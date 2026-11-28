@@ -1,0 +1,422 @@
+use adblock::{request::Request, Engine};
+use serde::{Deserialize, Serialize};
+use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::time::{Duration, Instant};
+use url::Url;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CleanUrlResult {
+    pub clean_url: String,
+    pub removed_params: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SiteProxyRule {
+    pub domain_pattern: String,
+    pub proxy_uri: String,
+    pub enabled: bool,
+    pub proxy_all_subresources: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParsedProxyConfig {
+    pub protocol: String,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub proxy_dns: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedProxyRoute {
+    pub proxy_uri: Option<String>,
+    pub reason: String,
+    pub isolate_all_subresources: bool,
+    pub parsed: Option<ParsedProxyConfig>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdBlockDecision {
+    pub blocked: bool,
+    pub engine: String,
+    pub matched_rule: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyTestResult {
+    pub reachable: bool,
+    pub latency_ms: u64,
+    pub error: Option<String>,
+}
+
+const TRACKING_PARAMS: &[&str] = &[
+    "utm_source",
+    "utm_medium",
+    "utm_campaign",
+    "utm_term",
+    "utm_content",
+    "utm_id",
+    "utm_name",
+    "utm_cid",
+    "utm_reader",
+    "fbclid",
+    "fb_action_ids",
+    "fb_action_types",
+    "gclid",
+    "gclsrc",
+    "dclid",
+    "yclid",
+    "ysclid",
+    "mc_cid",
+    "mc_eid",
+    "igshid",
+    "si",
+    "ref",
+    "ref_src",
+    "spm",
+    "msclkid",
+    "mkt_tok",
+    "_hsenc",
+    "_hsmi",
+    "ved",
+    "ei",
+    "twclid",
+    "ttclid",
+    "oly_anon_id",
+    "oly_enc_id",
+    "rb_clickid",
+    "s_cid",
+];
+
+pub fn default_adguard_rules() -> Vec<String> {
+    vec![
+        "||doubleclick.net^$third-party",
+        "||googlesyndication.com^",
+        "||googleadservices.com^",
+        "||adservice.google.com^",
+        "||mc.yandex.ru^",
+        "||an.yandex.ru^",
+        "||adfox.yandex.ru^",
+        "||pagead2.googlesyndication.com^",
+        "||ads.yahoo.com^",
+        "||criteo.com^$third-party",
+        "||outbrain.com^$third-party",
+        "||taboola.com^$third-party",
+        "||adnxs.com^$third-party",
+        "||rubiconproject.com^$third-party",
+        "||pubmatic.com^$third-party",
+        "||openx.net^$third-party",
+        "||scorecardresearch.com^",
+        "||quantserve.com^",
+        "##.ad-banner",
+        "##.sponsored-content",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+pub fn default_ublock_rules() -> Vec<String> {
+    vec![
+        "||google-analytics.com^",
+        "||googletagmanager.com^",
+        "||connect.facebook.net^$third-party",
+        "||pixel.facebook.com^",
+        "||hotjar.com^$third-party",
+        "||static.hotjar.com^",
+        "||cdn.segment.com^",
+        "||api.segment.io^",
+        "||mixpanel.com^$third-party",
+        "||amplitude.com^$third-party",
+        "||sentry.io^$third-party",
+        "||browser-intake-datadoghq.com^",
+        "||clarity.ms^$third-party",
+        "||tiktok.com/i18n/pixel/^",
+        "||snap.licdn.com^$third-party",
+        "||bat.bing.com^",
+        "||omtrdc.net^",
+        "||demdex.net^",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+pub fn clean_tracking_url(raw_url: &str) -> CleanUrlResult {
+    let Ok(mut parsed) = Url::parse(raw_url) else {
+        return CleanUrlResult {
+            clean_url: raw_url.to_string(),
+            removed_params: Vec::new(),
+        };
+    };
+
+    let mut kept: Vec<(String, String)> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+
+    for (k, v) in parsed.query_pairs() {
+        let lower = k.to_ascii_lowercase();
+        if TRACKING_PARAMS.contains(&lower.as_str()) || lower.starts_with("utm_") {
+            removed.push(format!("{k}={v}"));
+        } else {
+            kept.push((k.into_owned(), v.into_owned()));
+        }
+    }
+
+    if kept.is_empty() {
+        parsed.set_query(None);
+    } else {
+        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
+        for (k, v) in kept {
+            serializer.append_pair(&k, &v);
+        }
+        parsed.set_query(Some(&serializer.finish()));
+    }
+
+    CleanUrlResult {
+        clean_url: parsed.to_string(),
+        removed_params: removed,
+    }
+}
+
+pub struct DualAdBlockEngine {
+    adguard: Engine,
+    ublock: Engine,
+    adguard_enabled: bool,
+    ublock_enabled: bool,
+}
+
+impl DualAdBlockEngine {
+    pub fn new(
+        adguard_rules: &[String],
+        ublock_rules: &[String],
+        adguard_enabled: bool,
+        ublock_enabled: bool,
+    ) -> Self {
+        Self {
+            adguard: Engine::new_with_list_text(adguard_rules.join("\n")),
+            ublock: Engine::new_with_list_text(ublock_rules.join("\n")),
+            adguard_enabled,
+            ublock_enabled,
+        }
+    }
+
+    pub fn reload(
+        &mut self,
+        adguard_rules: &[String],
+        ublock_rules: &[String],
+        adguard_enabled: bool,
+        ublock_enabled: bool,
+    ) {
+        self.adguard = Engine::new_with_list_text(adguard_rules.join("\n"));
+        self.ublock = Engine::new_with_list_text(ublock_rules.join("\n"));
+        self.adguard_enabled = adguard_enabled;
+        self.ublock_enabled = ublock_enabled;
+    }
+
+    pub fn check_request(&self, url: &str, source_url: &str, request_type: &str) -> AdBlockDecision {
+        let Ok(req) = Request::new(url, source_url, request_type, "GET") else {
+            return AdBlockDecision {
+                blocked: false,
+                engine: "none".into(),
+                matched_rule: None,
+            };
+        };
+
+        if self.adguard_enabled {
+            let res = self.adguard.check_network_request(&req);
+            if res.should_block() {
+                return AdBlockDecision {
+                    blocked: true,
+                    engine: "AdGuard".into(),
+                    matched_rule: res.filter.as_ref().map(|f| format!("{f:?}")),
+                };
+            }
+        }
+
+        if self.ublock_enabled {
+            let res = self.ublock.check_network_request(&req);
+            if res.should_block() {
+                return AdBlockDecision {
+                    blocked: true,
+                    engine: "uBlock Origin".into(),
+                    matched_rule: res.filter.as_ref().map(|f| format!("{f:?}")),
+                };
+            }
+        }
+
+        AdBlockDecision {
+            blocked: false,
+            engine: "none".into(),
+            matched_rule: None,
+        }
+    }
+
+    pub fn cosmetic_css_for_url(&self, url: &str) -> String {
+        let mut selectors: Vec<String> = Vec::new();
+        if self.adguard_enabled {
+            let res = self.adguard.url_cosmetic_resources(url);
+            selectors.extend(res.hide_selectors);
+        }
+        if self.ublock_enabled {
+            let res = self.ublock.url_cosmetic_resources(url);
+            selectors.extend(res.hide_selectors);
+        }
+        selectors.sort();
+        selectors.dedup();
+        if selectors.is_empty() {
+            String::new()
+        } else {
+            format!("{} {{ display: none !important; }}", selectors.join(", "))
+        }
+    }
+}
+
+pub fn parse_proxy_uri(uri: &str) -> Option<ParsedProxyConfig> {
+    let trimmed = uri.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("direct") {
+        return None;
+    }
+    let parsed = Url::parse(trimmed).ok()?;
+    let scheme = parsed.scheme().to_ascii_lowercase();
+    let protocol = if scheme.starts_with("socks") {
+        "socks".to_string()
+    } else if scheme == "http" || scheme == "https" {
+        "http".to_string()
+    } else {
+        return None;
+    };
+    let host = parsed.host_str()?.to_string();
+    let port = parsed.port().unwrap_or(if protocol == "socks" { 1080 } else { 8080 });
+    let username = if parsed.username().is_empty() {
+        None
+    } else {
+        Some(parsed.username().to_string())
+    };
+    let password = parsed.password().map(String::from);
+    let proxy_dns = scheme == "socks5h" || protocol == "socks";
+
+    Some(ParsedProxyConfig {
+        protocol,
+        host,
+        port,
+        username,
+        password,
+        proxy_dns,
+    })
+}
+
+pub fn domain_matches_pattern(host: &str, pattern: &str) -> bool {
+    let normalized = host.trim().to_ascii_lowercase();
+    let pat = pattern.trim().to_ascii_lowercase();
+    if pat.is_empty() || normalized.is_empty() {
+        return false;
+    }
+    let clean_pat = pat.strip_prefix("*.").unwrap_or(&pat);
+    normalized == clean_pat || normalized.ends_with(&format!(".{clean_pat}"))
+}
+
+pub fn resolve_site_proxy_route(
+    host: &str,
+    is_incognito: bool,
+    incognito_proxy_enabled: bool,
+    rules: &[SiteProxyRule],
+    global_proxy_uri: Option<&str>,
+    incognito_default_uri: &str,
+) -> ResolvedProxyRoute {
+    // 1. Per-site rule takes highest priority and proxies ALL connections of the site.
+    for rule in rules.iter().filter(|r| r.enabled) {
+        if domain_matches_pattern(host, &rule.domain_pattern) {
+            let parsed = parse_proxy_uri(&rule.proxy_uri);
+            if parsed.is_some() {
+                return ResolvedProxyRoute {
+                    proxy_uri: Some(rule.proxy_uri.clone()),
+                    reason: "site_rule".into(),
+                    isolate_all_subresources: rule.proxy_all_subresources,
+                    parsed,
+                };
+            }
+        }
+    }
+
+    // 2. Incognito tab forces proxying unless explicitly disabled for that tab.
+    if is_incognito && incognito_proxy_enabled {
+        if let Some(parsed) = parse_proxy_uri(incognito_default_uri) {
+            return ResolvedProxyRoute {
+                proxy_uri: Some(incognito_default_uri.to_string()),
+                reason: "incognito_forced".into(),
+                isolate_all_subresources: true,
+                parsed: Some(parsed),
+            };
+        }
+    }
+
+    // 3. Global default proxy fallback.
+    if let Some(global) = global_proxy_uri {
+        if let Some(parsed) = parse_proxy_uri(global) {
+            return ResolvedProxyRoute {
+                proxy_uri: Some(global.to_string()),
+                reason: "global".into(),
+                isolate_all_subresources: true,
+                parsed: Some(parsed),
+            };
+        }
+    }
+
+    ResolvedProxyRoute {
+        proxy_uri: None,
+        reason: "direct".into(),
+        isolate_all_subresources: false,
+        parsed: None,
+    }
+}
+
+pub fn test_proxy_connectivity(proxy_uri: &str) -> ProxyTestResult {
+    let Some(parsed) = parse_proxy_uri(proxy_uri) else {
+        return ProxyTestResult {
+            reachable: true,
+            latency_ms: 1,
+            error: None,
+        };
+    };
+
+    let addr_str = format!("{}:{}", parsed.host, parsed.port);
+    let started = Instant::now();
+    let addrs: Vec<SocketAddr> = match addr_str.to_socket_addrs() {
+        Ok(it) => it.collect(),
+        Err(e) => {
+            return ProxyTestResult {
+                reachable: false,
+                latency_ms: 0,
+                error: Some(format!("DNS resolve failed: {e}")),
+            }
+        }
+    };
+
+    if let Some(first) = addrs.first() {
+        match TcpStream::connect_timeout(first, Duration::from_secs(4)) {
+            Ok(_) => ProxyTestResult {
+                reachable: true,
+                latency_ms: started.elapsed().as_millis().max(1) as u64,
+                error: None,
+            },
+            Err(e) => ProxyTestResult {
+                reachable: false,
+                latency_ms: started.elapsed().as_millis() as u64,
+                error: Some(e.to_string()),
+            },
+        }
+    } else {
+        ProxyTestResult {
+            reachable: false,
+            latency_ms: 0,
+            error: Some("No socket addresses resolved".into()),
+        }
+    }
+}

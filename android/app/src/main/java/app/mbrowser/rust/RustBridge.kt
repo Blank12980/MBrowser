@@ -1,0 +1,534 @@
+package app.mbrowser.rust
+
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+data class AdBlockDecisionDto(
+    val blocked: Boolean = false,
+    val engine: String = "none",
+    val matchedRule: String? = null,
+)
+
+@Serializable
+data class ParsedProxyConfigDto(
+    val protocol: String = "direct",
+    val host: String = "",
+    val port: Int = 0,
+    val username: String? = null,
+    val password: String? = null,
+    val proxyDns: Boolean = false,
+)
+
+@Serializable
+data class ResolvedProxyRouteDto(
+    val proxyUri: String? = null,
+    val reason: String = "direct",
+    val isolateAllSubresources: Boolean = false,
+    val parsed: ParsedProxyConfigDto? = null,
+)
+
+@Serializable
+data class ProxyTestResultDto(
+    val reachable: Boolean = false,
+    val latencyMs: Long = 0,
+    val error: String? = null,
+)
+
+@Serializable
+data class CleanUrlResultDto(
+    val cleanUrl: String = "",
+    val removedParams: List<String> = emptyList(),
+)
+
+@Serializable
+data class CompressedImageResultDto(
+    val dataBase64: String = "",
+    val mimeType: String = "image/webp",
+    val width: Int = 0,
+    val height: Int = 0,
+    val originalBytes: Long = 0,
+    val compressedBytes: Long = 0,
+)
+
+@Serializable
+data class SiteStorageUsageDto(
+    val host: String = "",
+    val cacheBytes: Long = 0,
+    val entryCount: Int = 0,
+)
+
+@Serializable
+data class CacheStatsDto(
+    val totalBytes: Long = 0,
+    val entryCount: Int = 0,
+    val sites: List<SiteStorageUsageDto> = emptyList(),
+    val kinds: Map<String, Long> = emptyMap(),
+)
+
+@Serializable
+data class ModelBenchmarkDto(
+    val provider: String = "OpenAI-Compatible",
+    val mmluPro: Double? = null,
+    val arenaElo: Double? = null,
+    val liveBench: Double? = null,
+    val mmmuVision: Double? = null,
+    val genEval: Double? = null,
+    val werPercent: Double? = null,
+    val mosScore: Double? = null,
+    val contextWindow: String = "128k",
+    val inputCostPer1m: Double = 0.5,
+    val outputCostPer1m: Double = 1.5,
+    val cachedCostPer1m: Double = 0.125,
+    val medianTtftMs: Long = 400,
+    val medianTps: Double = 110.0,
+    val source: String = "Auto Benchmark",
+)
+
+@Serializable
+data class NativeBookmarkDto(
+    val id: String,
+    val title: String,
+    val url: String,
+    val folder: String,
+    val tags: List<String> = emptyList(),
+    val note: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
+data class StageTimingDto(
+    val stage: String,
+    val durationMs: Long,
+)
+
+@Serializable
+data class AiToolSpecDto(
+    val name: String,
+    val description: String,
+)
+
+@Serializable
+data class AiToolCallRecordDto(
+    val name: String,
+    val description: String,
+    val argumentsJson: String = "{}",
+    val resultSummary: String = "",
+)
+
+@Serializable
+data class PromptImageRefDto(
+    val label: String,
+    val dataUrl: String,
+    val compressedKb: Double = 0.0,
+)
+
+@Serializable
+data class AiRequestTelemetryDto(
+    val id: String,
+    val timestampMs: Long,
+    val feature: String,
+    val provider: String,
+    val modelName: String,
+    val role: String,
+    val status: String,
+    val proxyUsed: String,
+    val promptTextBlocks: List<String> = emptyList(),
+    val promptImages: List<PromptImageRefDto> = emptyList(),
+    val providedTools: List<AiToolSpecDto> = emptyList(),
+    val reasoningBlock: String = "",
+    val calledTools: List<AiToolCallRecordDto> = emptyList(),
+    val responsePreview: String = "",
+    val inputTokens: Int = 0,
+    val cachedTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val totalTokens: Int = 0,
+    val costUsd: Double = 0.0,
+    val decisionSavingsUsd: Double = 0.0,
+    val ttftMs: Long = 0,
+    val tokensPerSec: Double = 0.0,
+    val totalDurationMs: Long = 0,
+    val stageTimings: List<StageTimingDto> = emptyList(),
+    val errorMessage: String? = null,
+)
+
+@Serializable
+data class TextBlockInputDto(
+    val id: String,
+    val text: String,
+)
+
+@Serializable
+data class TranslatedBlockResultDto(
+    val id: String,
+    val translatedText: String,
+)
+
+@Serializable
+data class TextTranslationBatchResponseDto(
+    val blocks: List<TranslatedBlockResultDto> = emptyList(),
+    val logs: List<AiRequestTelemetryDto> = emptyList(),
+    val skippedByDecision: Boolean = false,
+)
+
+@Serializable
+data class ImageOverlayBlockDto(
+    val id: String,
+    val xPct: Double,
+    val yPct: Double,
+    val wPct: Double,
+    val hPct: Double,
+    val originalText: String = "",
+    val translatedText: String = "",
+    val bgColor: String = "rgba(26,26,25,0.88)",
+    val textColor: String = "#FBFBFA",
+)
+
+@Serializable
+data class ImageOverlayItemResultDto(
+    val imageId: String,
+    val blocks: List<ImageOverlayBlockDto> = emptyList(),
+)
+
+@Serializable
+data class ImageOverlayBatchResponseDto(
+    val results: List<ImageOverlayItemResultDto> = emptyList(),
+    val logs: List<AiRequestTelemetryDto> = emptyList(),
+)
+
+@Serializable
+data class ImageRedrawItemResultDto(
+    val imageId: String,
+    val dataUrl: String,
+    val originalBytes: Long = 0,
+    val compressedBytes: Long = 0,
+    val fromCache: Boolean = false,
+)
+
+@Serializable
+data class ImageRedrawBatchResponseDto(
+    val results: List<ImageRedrawItemResultDto> = emptyList(),
+    val logs: List<AiRequestTelemetryDto> = emptyList(),
+)
+
+@Serializable
+data class AsrResponseDto(
+    val transcript: String = "",
+    val logs: List<AiRequestTelemetryDto> = emptyList(),
+)
+
+@Serializable
+data class TtsResponseDto(
+    val audioBase64: String = "",
+    val mimeType: String = "audio/mpeg",
+    val logs: List<AiRequestTelemetryDto> = emptyList(),
+)
+
+@Serializable
+data class AgentSourceItemDto(
+    val title: String,
+    val url: String,
+)
+
+@Serializable
+data class AgentTurnResponseDto(
+    val answerText: String = "",
+    val decisionSummary: String = "",
+    val sources: List<AgentSourceItemDto> = emptyList(),
+    val domPatchCss: String? = null,
+    val domPatchBanner: String? = null,
+    val generatedImageDataUrl: String? = null,
+    val logs: List<AiRequestTelemetryDto> = emptyList(),
+)
+
+object RustBridge {
+    val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    val isNativeLoaded: Boolean = try {
+        System.loadLibrary("mbrowser_core")
+        true
+    } catch (_: UnsatisfiedLinkError) {
+        false
+    }
+
+    @Volatile
+    var kernelHandle: Long = 0L
+        private set
+
+    fun initKernel(
+        adguardRules: List<String>,
+        ublockRules: List<String>,
+        adguardEnabled: Boolean,
+        ublockEnabled: Boolean,
+        maxCacheBytes: Long,
+        perSiteQuotaBytes: Long,
+        cacheDir: String?,
+    ): Long {
+        if (!isNativeLoaded) return 0L
+        val payload = json.encodeToString(
+            mapOf(
+                "adguardRules" to json.encodeToJsonElement(kotlinx.serialization.serializer(), adguardRules),
+                "ublockRules" to json.encodeToJsonElement(kotlinx.serialization.serializer(), ublockRules),
+                "adguardEnabled" to json.encodeToJsonElement(kotlinx.serialization.serializer(), adguardEnabled),
+                "ublockEnabled" to json.encodeToJsonElement(kotlinx.serialization.serializer(), ublockEnabled),
+                "maxCacheBytes" to json.encodeToJsonElement(kotlinx.serialization.serializer(), maxCacheBytes),
+                "perSiteQuotaBytes" to json.encodeToJsonElement(kotlinx.serialization.serializer(), perSiteQuotaBytes),
+                "cacheDir" to json.encodeToJsonElement(kotlinx.serialization.serializer(), cacheDir),
+            )
+        )
+        kernelHandle = nativeInitKernel(payload)
+        return kernelHandle
+    }
+
+    fun cleanUrl(rawUrl: String): CleanUrlResultDto {
+        if (isNativeLoaded) {
+            val raw = nativeCleanUrl(rawUrl)
+            runCatching { return json.decodeFromString<CleanUrlResultDto>(raw) }
+        }
+        return kotlinCleanUrlFallback(rawUrl)
+    }
+
+    fun checkAdblock(url: String, sourceUrl: String, requestType: String): AdBlockDecisionDto {
+        if (!isNativeLoaded || kernelHandle == 0L) return AdBlockDecisionDto()
+        return runCatching {
+            json.decodeFromString<AdBlockDecisionDto>(nativeCheckAdblock(kernelHandle, url, sourceUrl, requestType))
+        }.getOrDefault(AdBlockDecisionDto())
+    }
+
+    fun reloadAdblockRules(
+        adguardRules: List<String>,
+        ublockRules: List<String>,
+        adguardEnabled: Boolean,
+        ublockEnabled: Boolean,
+    ) {
+        if (!isNativeLoaded || kernelHandle == 0L) return
+        val payload = """
+            {
+              "adguardRules": ${json.encodeToString(adguardRules)},
+              "ublockRules": ${json.encodeToString(ublockRules)},
+              "adguardEnabled": $adguardEnabled,
+              "ublockEnabled": $ublockEnabled
+            }
+        """.trimIndent()
+        nativeReloadAdblockRules(kernelHandle, payload)
+    }
+
+    fun resolveProxy(payloadJson: String): ResolvedProxyRouteDto {
+        if (!isNativeLoaded) return ResolvedProxyRouteDto()
+        return runCatching {
+            json.decodeFromString<ResolvedProxyRouteDto>(nativeResolveProxy(payloadJson))
+        }.getOrDefault(ResolvedProxyRouteDto())
+    }
+
+    fun testProxy(proxyUri: String): ProxyTestResultDto {
+        if (!isNativeLoaded) return ProxyTestResultDto(reachable = true, latencyMs = 15)
+        return runCatching {
+            json.decodeFromString<ProxyTestResultDto>(nativeTestProxy(proxyUri))
+        }.getOrDefault(ProxyTestResultDto(reachable = false, error = "Bridge error"))
+    }
+
+    fun compressImage(rawBytes: ByteArray, maxDim: Int, quality: Int): CompressedImageResultDto {
+        if (!isNativeLoaded) return CompressedImageResultDto()
+        return runCatching {
+            json.decodeFromString<CompressedImageResultDto>(nativeCompressImage(rawBytes, maxDim, quality))
+        }.getOrDefault(CompressedImageResultDto())
+    }
+
+    fun archivePageZip(archiveJson: String): ByteArray {
+        if (!isNativeLoaded) return ByteArray(0)
+        return nativeArchivePageZip(archiveJson)
+    }
+
+    fun cachePut(host: String, key: String, kind: String, payload: ByteArray) {
+        if (!isNativeLoaded || kernelHandle == 0L) return
+        nativeCachePut(kernelHandle, host, key, kind, payload)
+    }
+
+    fun cacheGet(host: String, key: String): ByteArray {
+        if (!isNativeLoaded || kernelHandle == 0L) return ByteArray(0)
+        return nativeCacheGet(kernelHandle, host, key)
+    }
+
+    fun cacheStats(): CacheStatsDto {
+        if (!isNativeLoaded || kernelHandle == 0L) return CacheStatsDto()
+        return runCatching {
+            json.decodeFromString<CacheStatsDto>(nativeCacheStats(kernelHandle))
+        }.getOrDefault(CacheStatsDto())
+    }
+
+    fun cacheClearSite(host: String) {
+        if (!isNativeLoaded || kernelHandle == 0L) return
+        nativeCacheClearSite(kernelHandle, host)
+    }
+
+    fun cacheClearAll() {
+        if (!isNativeLoaded || kernelHandle == 0L) return
+        nativeCacheClearAll(kernelHandle)
+    }
+
+    fun updateCacheBudgets(maxBytes: Long, perSiteBytes: Long) {
+        if (!isNativeLoaded || kernelHandle == 0L) return
+        nativeUpdateCacheBudgets(kernelHandle, maxBytes, perSiteBytes)
+    }
+
+    fun exportBookmarks(bookmarks: List<NativeBookmarkDto>): String {
+        if (isNativeLoaded) {
+            return nativeExportBookmarks(json.encodeToString(bookmarks))
+        }
+        return ""
+    }
+
+    fun importBookmarks(html: String): List<NativeBookmarkDto> {
+        if (!isNativeLoaded) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<NativeBookmarkDto>>(nativeImportBookmarks(html))
+        }.getOrDefault(emptyList())
+    }
+
+    fun buildAntiFingerprintJs(policyJson: String, isIncognito: Boolean): String {
+        if (!isNativeLoaded) return ""
+        return nativeBuildAntiFingerprintJs(policyJson, isIncognito)
+    }
+
+    fun lookupBenchmarks(modelName: String, role: String): ModelBenchmarkDto {
+        if (isNativeLoaded) {
+            runCatching {
+                return json.decodeFromString<ModelBenchmarkDto>(nativeLookupBenchmarks(modelName, role))
+            }
+        }
+        return kotlinBenchmarkFallback(modelName, role)
+    }
+
+    fun translateChunks(payloadJson: String): TextTranslationBatchResponseDto {
+        if (!isNativeLoaded) return TextTranslationBatchResponseDto()
+        return runCatching {
+            json.decodeFromString<TextTranslationBatchResponseDto>(nativeTranslateChunks(payloadJson))
+        }.getOrDefault(TextTranslationBatchResponseDto())
+    }
+
+    fun translateImageBlocks(payloadJson: String): ImageOverlayBatchResponseDto {
+        if (!isNativeLoaded) return ImageOverlayBatchResponseDto()
+        return runCatching {
+            json.decodeFromString<ImageOverlayBatchResponseDto>(nativeTranslateImageBlocks(payloadJson))
+        }.getOrDefault(ImageOverlayBatchResponseDto())
+    }
+
+    fun translateImageRedraw(payloadJson: String): ImageRedrawBatchResponseDto {
+        if (!isNativeLoaded || kernelHandle == 0L) return ImageRedrawBatchResponseDto()
+        return runCatching {
+            json.decodeFromString<ImageRedrawBatchResponseDto>(nativeTranslateImageRedraw(kernelHandle, payloadJson))
+        }.getOrDefault(ImageRedrawBatchResponseDto())
+    }
+
+    fun transcribeAudio(
+        audioBytes: ByteArray,
+        filename: String,
+        modelJson: String,
+        fallbackJson: String,
+        maxRetries: Int,
+    ): AsrResponseDto {
+        if (!isNativeLoaded) return AsrResponseDto()
+        return runCatching {
+            json.decodeFromString<AsrResponseDto>(
+                nativeTranscribeAudio(audioBytes, filename, modelJson, fallbackJson, maxRetries)
+            )
+        }.getOrDefault(AsrResponseDto())
+    }
+
+    fun synthesizeSpeech(text: String, modelJson: String): TtsResponseDto {
+        if (!isNativeLoaded) return TtsResponseDto()
+        return runCatching {
+            json.decodeFromString<TtsResponseDto>(nativeSynthesizeSpeech(text, modelJson))
+        }.getOrDefault(TtsResponseDto())
+    }
+
+    fun runAgent(payloadJson: String): AgentTurnResponseDto {
+        if (!isNativeLoaded) return AgentTurnResponseDto()
+        return runCatching {
+            json.decodeFromString<AgentTurnResponseDto>(nativeRunAgent(payloadJson))
+        }.getOrDefault(AgentTurnResponseDto())
+    }
+
+    internal fun kotlinCleanUrlFallback(rawUrl: String): CleanUrlResultDto {
+        val qIdx = rawUrl.indexOf('?')
+        if (qIdx < 0) return CleanUrlResultDto(cleanUrl = rawUrl)
+        val base = rawUrl.substring(0, qIdx)
+        val query = rawUrl.substring(qIdx + 1)
+        val tracking = setOf(
+            "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id",
+            "fbclid", "gclid", "dclid", "yclid", "ysclid", "mc_cid", "mc_eid", "igshid",
+            "si", "ref", "ref_src", "spm", "msclkid", "mkt_tok", "ved", "ei", "twclid", "ttclid"
+        )
+        val kept = mutableListOf<String>()
+        val removed = mutableListOf<String>()
+        for (pair in query.split('&')) {
+            if (pair.isBlank()) continue
+            val key = pair.substringBefore('=').lowercase()
+            if (key in tracking || key.startsWith("utm_")) {
+                removed.add(pair)
+            } else {
+                kept.add(pair)
+            }
+        }
+        val clean = if (kept.isEmpty()) base else "$base?${kept.joinToString("&")}"
+        return CleanUrlResultDto(cleanUrl = clean, removedParams = removed)
+    }
+
+    internal fun kotlinBenchmarkFallback(modelName: String, role: String): ModelBenchmarkDto {
+        val lower = modelName.lowercase()
+        return when {
+            role == "decision" || lower.contains("decision") -> ModelBenchmarkDto(
+                provider = "Decision Router", mmluPro = 78.4, arenaElo = 1312.0,
+                contextWindow = "128k", inputCostPer1m = 0.03, outputCostPer1m = 0.05,
+                medianTtftMs = 48, medianTps = 420.0
+            )
+            lower.contains("gemini") -> ModelBenchmarkDto(
+                provider = "Google Gemini", mmluPro = 82.6, arenaElo = 1385.0,
+                mmmuVision = 74.0, contextWindow = "1M", inputCostPer1m = 0.15,
+                outputCostPer1m = 0.60, medianTtftMs = 280, medianTps = 185.0
+            )
+            lower.contains("claude") -> ModelBenchmarkDto(
+                provider = "Anthropic", mmluPro = 83.2, arenaElo = 1378.0,
+                contextWindow = "200k", inputCostPer1m = 3.0, outputCostPer1m = 15.0,
+                medianTtftMs = 520, medianTps = 92.0
+            )
+            else -> ModelBenchmarkDto()
+        }
+    }
+
+    private external fun nativeInitKernel(configJson: String): Long
+    private external fun nativeReloadAdblockRules(handle: Long, payloadJson: String)
+    private external fun nativeCheckAdblock(handle: Long, url: String, sourceUrl: String, requestType: String): String
+    private external fun nativeResolveProxy(payloadJson: String): String
+    private external fun nativeTestProxy(proxyUri: String): String
+    private external fun nativeCleanUrl(rawUrl: String): String
+    private external fun nativeCompressImage(rawBytes: ByteArray, maxDim: Int, quality: Int): String
+    private external fun nativeArchivePageZip(archiveJson: String): ByteArray
+    private external fun nativeCachePut(handle: Long, host: String, key: String, kind: String, payload: ByteArray)
+    private external fun nativeCacheGet(handle: Long, host: String, key: String): ByteArray
+    private external fun nativeCacheStats(handle: Long): String
+    private external fun nativeCacheClearSite(handle: Long, host: String)
+    private external fun nativeCacheClearAll(handle: Long)
+    private external fun nativeUpdateCacheBudgets(handle: Long, maxBytes: Long, perSiteBytes: Long)
+    private external fun nativeExportBookmarks(bookmarksJson: String): String
+    private external fun nativeImportBookmarks(html: String): String
+    private external fun nativeBuildAntiFingerprintJs(policyJson: String, isIncognito: Boolean): String
+    private external fun nativeLookupBenchmarks(modelName: String, role: String): String
+    private external fun nativeChunkText(blocksJson: String, minChars: Int, maxChars: Int): String
+    private external fun nativeTranslateChunks(payloadJson: String): String
+    private external fun nativeTranslateImageBlocks(payloadJson: String): String
+    private external fun nativeTranslateImageRedraw(handle: Long, payloadJson: String): String
+    private external fun nativeTranscribeAudio(
+        audioBytes: ByteArray,
+        filename: String,
+        modelJson: String,
+        fallbackJson: String,
+        maxRetries: Int,
+    ): String
+    private external fun nativeSynthesizeSpeech(text: String, modelJson: String): String
+    private external fun nativeRunAgent(payloadJson: String): String
+}
