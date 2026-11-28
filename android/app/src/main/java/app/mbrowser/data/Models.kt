@@ -23,9 +23,11 @@ enum class AiModelRole(val wire: String, val label: String) {
 
 @Serializable
 enum class ThemePreference(val label: String) {
-    LIGHT("Светлая"),
-    DARK("Тёмная"),
     SYSTEM("Системная"),
+    LIGHT("Светлая"),
+    LIGHT_HIGH_CONTRAST("Светлая с повышенным контрастом"),
+    DARK("Тёмная"),
+    DARK_HIGH_CONTRAST("Тёмная с повышенным контрастом"),
 }
 
 @Serializable
@@ -112,6 +114,7 @@ data class AiModelConfig(
     val priority: Int = 1,
     val enabled: Boolean = true,
     val proxyProfileIdOverride: String? = null,
+    val reasoningEffort: String = "low",
     val metadata: AiModelMetadata = AiModelMetadata(),
     val benchmark: ModelBenchmarkDto = ModelBenchmarkDto(),
 )
@@ -125,6 +128,163 @@ data class ResolvedAiModelRuntime(
     val effectiveProxyProfileId: String,
     val effectiveProxyUri: String?,
 )
+
+@Serializable
+enum class AiRoutingFeature(
+    val wire: String,
+    val title: String,
+    val description: String,
+    val defaultRole: AiModelRole,
+    val requiresVision: Boolean = false,
+    val supportsFallback: Boolean = true,
+) {
+    TEXT_TRANSLATION(
+        wire = "text_translation",
+        title = "Перевод текста",
+        description = "Перевод текста страниц и выделенных фрагментов",
+        defaultRole = AiModelRole.LLM,
+    ),
+    IMAGE_OVERLAY_TRANSLATION(
+        wire = "image_overlay",
+        title = "Перевод схем и вёрстки",
+        description = "Блочный перевод с сохранением вёрстки (Vision)",
+        defaultRole = AiModelRole.LLM,
+        requiresVision = true,
+    ),
+    IMAGE_GENERATION(
+        wire = "image_generation",
+        title = "Перевод изображений",
+        description = "Режим «Текст и изображения» и точечный перевод фото",
+        defaultRole = AiModelRole.IMAGE_GENERATE,
+    ),
+    AGENT(
+        wire = "agent",
+        title = "Ассистент",
+        description = "Модель по умолчанию для чата (автовыбор)",
+        defaultRole = AiModelRole.LLM,
+    ),
+    DECISION_GATE(
+        wire = "decision_gate",
+        title = "Модель принятия решений",
+        description = "Оптимизация запуска перевода и выбора инструментов",
+        defaultRole = AiModelRole.DECISION,
+        supportsFallback = false,
+    ),
+    ASR(
+        wire = "asr",
+        title = "Распознавание речи (ASR)",
+        description = "Расшифровка аудио со страницы",
+        defaultRole = AiModelRole.ASR,
+    ),
+    TTS(
+        wire = "tts",
+        title = "Озвучивание текста (TTS)",
+        description = "Синтез речи по расшифровке",
+        defaultRole = AiModelRole.TTS,
+        supportsFallback = false,
+    ),
+}
+
+data class AiModelRouteResolution(
+    val primary: AiModelConfig?,
+    val fallback: AiModelConfig?,
+    val routedModelId: String?,
+    val usingExplicitRoute: Boolean,
+    val configuredModelDisabled: Boolean,
+)
+
+fun isModelSelectableForFeature(feature: AiRoutingFeature, model: AiModelConfig): Boolean {
+    if (!model.enabled) return false
+    return when (feature) {
+        AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> model.role == AiModelRole.LLM && model.supportsVision
+        AiRoutingFeature.DECISION_GATE -> model.role == AiModelRole.DECISION || model.role == AiModelRole.LLM
+        else -> model.role == feature.defaultRole
+    }
+}
+
+fun selectableModelsForFeature(
+    feature: AiRoutingFeature,
+    models: List<AiModelConfig>,
+    canResolve: (AiModelConfig) -> Boolean = { true },
+): List<AiModelConfig> {
+    val eligible = models.filter { isModelSelectableForFeature(feature, it) && canResolve(it) }
+    return when (feature) {
+        AiRoutingFeature.DECISION_GATE -> eligible.sortedWith(
+            compareBy<AiModelConfig> { if (it.role == AiModelRole.DECISION) 0 else 1 }
+                .thenBy { it.priority }
+        )
+        else -> eligible.sortedBy { it.priority }
+    }
+}
+
+/**
+ * Resolves the primary and fallback model configs for an AI feature.
+ * Explicit per-feature or per-chat routing overrides only the primary pick
+ * while keeping fallback selection non-colliding and preferring reserve models.
+ */
+fun resolveFeatureModelConfigs(
+    feature: AiRoutingFeature,
+    models: List<AiModelConfig>,
+    routing: Map<String, String>,
+    explicitOverrideModelId: String? = null,
+    enableFallbackModel: Boolean = true,
+    canResolve: (AiModelConfig) -> Boolean = { true },
+): AiModelRouteResolution {
+    val enabledResolvable = models.filter { it.enabled && canResolve(it) }
+    val selectable = selectableModelsForFeature(feature, enabledResolvable)
+
+    val autoPool = when (feature) {
+        AiRoutingFeature.DECISION_GATE -> enabledResolvable
+            .filter { it.role == AiModelRole.DECISION }
+            .sortedBy { it.priority }
+        AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> selectable.ifEmpty {
+            enabledResolvable.filter { it.role == AiModelRole.LLM }.sortedBy { it.priority }
+        }
+        else -> selectable
+    }
+
+    val routedId = routing[feature.wire]
+    val overrideModel = explicitOverrideModelId?.let { id ->
+        enabledResolvable.firstOrNull { it.id == id && it.role == feature.defaultRole }
+            ?: enabledResolvable.firstOrNull { it.id == id }
+    }
+    val routedModel = routedId?.let { id -> selectable.firstOrNull { it.id == id } }
+    val configuredModelDisabled = overrideModel == null &&
+        routedId != null &&
+        routedModel == null &&
+        models.any { it.id == routedId }
+
+    val primary = overrideModel ?: routedModel ?: autoPool.firstOrNull()
+    val usingExplicitRoute = overrideModel == null && routedModel != null
+
+    val fallback = if (!enableFallbackModel || !feature.supportsFallback || primary == null) {
+        null
+    } else {
+        val fallbackCandidates = when (feature) {
+            AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> {
+                val visionOthers = enabledResolvable.filter {
+                    it.id != primary.id && it.role == AiModelRole.LLM && it.supportsVision
+                }
+                if (primary.supportsVision) visionOthers
+                else visionOthers.ifEmpty {
+                    enabledResolvable.filter { it.id != primary.id && it.role == AiModelRole.LLM }
+                }
+            }
+            else -> enabledResolvable.filter { it.id != primary.id && it.role == primary.role }
+        }
+        fallbackCandidates
+            .sortedWith(compareBy<AiModelConfig> { if (it.priority > 1) 0 else 1 }.thenBy { it.priority })
+            .firstOrNull()
+    }
+
+    return AiModelRouteResolution(
+        primary = primary,
+        fallback = fallback,
+        routedModelId = routedId,
+        usingExplicitRoute = usingExplicitRoute,
+        configuredModelDisabled = configuredModelDisabled,
+    )
+}
 
 @Serializable
 data class BrowserProfile(
@@ -164,13 +324,21 @@ data class BrowserTabState(
     val translationShowingOriginal: Boolean = false,
     val lastLoadError: String? = null,
     val lastErrorIsProxy: Boolean = false,
+    val insecureConnectionWarning: String? = null,
+    val isConnectionSecure: Boolean = true,
+    val savedSessionState: String? = null,
     val offlineEntryId: String? = null,
+    val offlineFilePath: String? = null,
+    val offlineSourceUrl: String? = null,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
     val customAgentCss: String? = null,
     val customAgentBanner: String? = null,
     val lastActiveAtMs: Long = System.currentTimeMillis(),
-)
+) {
+    val isOffline: Boolean
+        get() = offlineEntryId != null || url.startsWith("offline://") || url.startsWith("archive://")
+}
 
 @Serializable
 data class ClosedTabRecord(
@@ -213,6 +381,16 @@ data class HistoryEntry(
     val visitedAtMs: Long = System.currentTimeMillis(),
 )
 
+fun List<HistoryEntry>.consecutiveVisits(): List<List<HistoryEntry>> {
+    val groups = mutableListOf<MutableList<HistoryEntry>>()
+    for (entry in this) {
+        val previous = groups.lastOrNull()
+        if (previous?.first()?.url == entry.url) previous.add(entry)
+        else groups.add(mutableListOf(entry))
+    }
+    return groups
+}
+
 @Serializable
 data class DownloadTaskEntry(
     val id: String,
@@ -254,16 +432,16 @@ data class ProxyProfile(
     val reachable: Boolean = true,
     val testStatus: String = "Настроен",
 ) {
-    fun toUri(): String? = when (protocol) {
-        ProxyProtocol.DIRECT -> null
-        ProxyProtocol.SOCKS5 -> {
-            val auth = if (username.isNotBlank()) "${username}:${password}@" else ""
-            "socks5h://$auth$host:$port"
+    fun toUri(): String? {
+        val scheme = when (protocol) {
+            ProxyProtocol.DIRECT -> return null
+            ProxyProtocol.SOCKS5 -> "socks5h"
+            ProxyProtocol.HTTP -> "http"
         }
-        ProxyProtocol.HTTP -> {
-            val auth = if (username.isNotBlank()) "${username}:${password}@" else ""
-            "http://$auth$host:$port"
-        }
+        val server = host.removeSurrounding("[", "]").let { if (':' in it) "[$it]" else it }
+        fun encode(value: String) = java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+        val credentials = if (username.isNotBlank()) "${encode(username)}:${encode(password)}@" else ""
+        return "$scheme://$credentials$server:$port"
     }
 }
 
@@ -303,9 +481,8 @@ data class BlockedTrackerEvent(
 
 @Serializable
 data class FingerprintConfig(
-    val userAgentPreset: String = "android_chrome",
-    val customUserAgent: String =
-        "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36",
+    val userAgentPreset: String = "default",
+    val customUserAgent: String = "",
     val acceptLanguage: String = "ru-RU,ru;q=0.9,en-US;q=0.7",
     val sendClientHints: Boolean = false,
     val canvasNoise: Boolean = true,
@@ -319,7 +496,12 @@ data class FingerprintConfig(
     val sendDnt: Boolean = true,
     val sendGpc: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
-)
+) {
+    companion object {
+        const val LEGACY_CHROME_UA =
+            "Mozilla/5.0 (Linux; Android 15; Pixel 9 Pro) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
+    }
+}
 
 @Serializable
 data class SitePermissionEntry(
@@ -346,7 +528,7 @@ data class ConcurrencyAndCacheSettings(
     val maxCacheBudgetMb: Int = 512,
     val perSiteQuotaMb: Int = 64,
     val cacheTtlHours: Int = 48,
-    val autoSleepTabsMinutes: Int = 15,
+    val autoSleepTabsMinutes: Int = 5,
 )
 
 @Serializable
@@ -373,6 +555,7 @@ data class AiLogVisibilityConfig(
     val showProvidedTools: Boolean = true,
     // Response content group
     val showResponse: Boolean = true,
+    val showResponseImages: Boolean = true,
     val showReasoning: Boolean = true,
     val showCalledTools: Boolean = true,
     val showToolDescriptions: Boolean = true,
@@ -386,6 +569,7 @@ data class AiLogVisibilityConfig(
             showPromptImages = false,
             showProvidedTools = false,
             showResponse = false,
+            showResponseImages = false,
             showReasoning = false,
             showCalledTools = false,
             showToolDescriptions = false,
@@ -408,7 +592,7 @@ data class ReaderPreferences(
 data class CustomizationConfig(
     val homepageUrl: String = "https://www.google.com",
     val theme: ThemePreference = ThemePreference.SYSTEM,
-    val accentColorHex: String = "#155B5D",
+    val accentColorHex: String = "",
     val activeSearchEngineId: String = "duckduckgo",
     val homeSearchEngineId: String = "duckduckgo",
     val searchEngines: List<SearchEngineEntry> = DefaultData.defaultSearchEngines,
@@ -427,6 +611,7 @@ data class CustomizationConfig(
     val showRecentOnNewTab: Boolean = true,
     val showShieldStatsOnNewTab: Boolean = false,
     val translationBarHidden: Boolean = false,
+    val bannerDurationSeconds: Int = 5,
 )
 
 @Serializable
@@ -452,6 +637,8 @@ data class AgentAttachment(
     val localPath: String,
     val sizeBytes: Long,
     val isImage: Boolean = false,
+    val uncompressed: Boolean = false,
+    @kotlinx.serialization.Transient val memoryBytes: ByteArray? = null,
 )
 
 @Serializable
@@ -492,12 +679,55 @@ data class AgentConversation(
 data class PointImageContextState(
     val imageId: String,
     val imageUrl: String,
+    val contextId: String = "",
+    val documentId: String? = null,
+    val documentUrl: String? = null,
     val alt: String = "",
+    val targetLanguage: String = "ru",
+    val translatedLanguage: String? = null,
     val hasCachedTranslation: Boolean = false,
     val showingTranslated: Boolean = false,
     val cachedDataUrl: String? = null,
+    val originalPreviewUrl: String? = null,
+    val appliedToPage: Boolean = false,
     val originalBytes: Long = 0L,
     val compressedBytes: Long = 0L,
+    val isTranslating: Boolean = false,
+    val isDownloading: Boolean = false,
+    val useCachedImagesEnabled: Boolean = false,
+    val isCachedLocally: Boolean = false,
+    val isRefreshingImage: Boolean = false,
+    val linkUrl: String? = null,
+    val errorMessage: String? = null,
+)
+
+@Serializable
+data class PointLinkContextState(
+    val url: String,
+    val title: String = "",
+    val text: String = "",
+)
+
+data class PageLoadLogEntry(
+    val elapsedMs: Long,
+    val stage: String,
+    val message: String,
+    val isWarning: Boolean = false,
+)
+
+data class PageLoadState(
+    val tabId: String,
+    val targetUrl: String,
+    val host: String,
+    val routeLabel: String,
+    val startedAtMs: Long,
+    val progress: Int = 5,
+    val stageLabel: String = "Подготовка перехода",
+    val protocolLabel: String = "HTTPS",
+    val blockedCount: Int = 0,
+    val redirectedCount: Int = 0,
+    val isInsecureWarning: Boolean = false,
+    val logs: List<PageLoadLogEntry> = emptyList(),
 )
 
 @Serializable
@@ -579,6 +809,7 @@ data class PersistedProfileState(
     val aiProviders: List<AiProvider> = emptyList(),
     val aiApiKeys: List<AiApiKey> = emptyList(),
     val aiModels: List<AiModelConfig> = emptyList(),
+    val aiFeatureRouting: Map<String, String> = emptyMap(),
     val concurrencySettings: ConcurrencyAndCacheSettings = ConcurrencyAndCacheSettings(),
     val aiLogs: List<AiRequestTelemetryDto> = emptyList(),
     val logVisibility: AiLogVisibilityConfig = AiLogVisibilityConfig(),
@@ -587,4 +818,5 @@ data class PersistedProfileState(
     val agentMessages: List<AgentChatMessage> = emptyList(),
     val agentConversations: List<AgentConversation> = emptyList(),
     val activeConversationId: String? = null,
+    val siteCachedImageHosts: List<String> = emptyList(),
 )

@@ -97,26 +97,76 @@ const TRACKING_PARAMS: &[&str] = &[
 
 pub fn default_adguard_rules() -> Vec<String> {
     vec![
+        // AdGuard Base & Russian / Annoyances network rules
         "||doubleclick.net^$third-party",
         "||googlesyndication.com^",
         "||googleadservices.com^",
         "||adservice.google.com^",
+        "||adservice.google.ru^",
+        "||pagead2.googlesyndication.com^",
+        "||tpc.googlesyndication.com^",
         "||mc.yandex.ru^",
         "||an.yandex.ru^",
         "||adfox.yandex.ru^",
-        "||pagead2.googlesyndication.com^",
+        "||bs.yandex.ru^",
+        "||yabs.yandex.ru^",
+        "||awaps.yandex.net^",
+        "||ads.vk.com^",
+        "||r.vk.com^",
+        "||ad.mail.ru^",
+        "||rs.mail.ru^",
+        "||top-fwz1.mail.ru^",
+        "||counter.yadro.ru^",
+        "||ssp.rambler.ru^",
+        "||ads.rambler.ru^",
+        "||smi2.ru^$third-party",
+        "||smi2.net^$third-party",
+        "||mgid.com^$third-party",
+        "||propellerads.com^",
         "||ads.yahoo.com^",
         "||criteo.com^$third-party",
+        "||criteo.net^$third-party",
         "||outbrain.com^$third-party",
         "||taboola.com^$third-party",
         "||adnxs.com^$third-party",
         "||rubiconproject.com^$third-party",
         "||pubmatic.com^$third-party",
         "||openx.net^$third-party",
+        "||casalemedia.com^$third-party",
+        "||amazon-adsystem.com^$third-party",
+        "||aax-eu.amazon-adsystem.com^",
+        "||teads.tv^$third-party",
+        "||sharethrough.com^$third-party",
+        "||smartadserver.com^$third-party",
+        "||3lift.com^$third-party",
+        "||indexww.com^$third-party",
+        "||bidswitch.net^$third-party",
+        "||media.net^$third-party",
         "||scorecardresearch.com^",
         "||quantserve.com^",
+        "||moatads.com^",
+        "||doubleverify.com^$third-party",
+        "||adsafeprotected.com^$third-party",
+        // Cosmetic hiding rules
         "##.ad-banner",
         "##.sponsored-content",
+        "##.adsbygoogle",
+        "##ins.adsbygoogle",
+        "##[id^=\"yandex_rtb\"]",
+        "##[id^=\"adfox_\"]",
+        "##.ya-direct",
+        "##.ad-slot",
+        "##.ad-container",
+        "##.ad-wrapper",
+        "##.advert-block",
+        "##.advertisement",
+        "##.banner-ad",
+        "##.promo-banner",
+        "##.sponsored-post",
+        "##[data-ad-slot]",
+        "##[data-google-query-id]",
+        "##[aria-label=\"Реклама\"]",
+        "##[aria-label=\"Advertisement\"]",
     ]
     .into_iter()
     .map(String::from)
@@ -126,23 +176,53 @@ pub fn default_adguard_rules() -> Vec<String> {
 pub fn default_ublock_rules() -> Vec<String> {
     vec![
         "||google-analytics.com^",
+        "||ssl.google-analytics.com^",
         "||googletagmanager.com^",
+        "||googletagservices.com^",
         "||connect.facebook.net^$third-party",
         "||pixel.facebook.com^",
+        "||an.facebook.com^",
         "||hotjar.com^$third-party",
         "||static.hotjar.com^",
+        "||script.hotjar.com^",
         "||cdn.segment.com^",
         "||api.segment.io^",
         "||mixpanel.com^$third-party",
+        "||api-js.mixpanel.com^",
         "||amplitude.com^$third-party",
+        "||api2.amplitude.com^",
         "||sentry.io^$third-party",
+        "||browser.sentry-cdn.com^",
         "||browser-intake-datadoghq.com^",
         "||clarity.ms^$third-party",
+        "||analytics.tiktok.com^",
         "||tiktok.com/i18n/pixel/^",
         "||snap.licdn.com^$third-party",
+        "||px.ads.linkedin.com^",
         "||bat.bing.com^",
+        "||ads-twitter.com^",
+        "||analytics.twitter.com^",
+        "||ct.pinterest.com^",
+        "||sc-static.net^$third-party",
         "||omtrdc.net^",
         "||demdex.net^",
+        "||fullstory.com^$third-party",
+        "||mouseflow.com^$third-party",
+        "||logrocket.com^$third-party",
+        "||cdn.lr-ingest.io^",
+        "||app.link^$third-party",
+        "||appsflyer.com^$third-party",
+        "||adjust.com^$third-party",
+        "||js-agent.newrelic.com^",
+        "||bam.nr-data.net^",
+        "||notify.bugsnag.com^",
+        "||heapanalytics.com^$third-party",
+        "||mc.webvisor.org^",
+        "##.cookie-banner-ads",
+        "##.popup-advert",
+        "##.mgbox",
+        "##.taboola-widget",
+        "##.outbrain-widget",
     ]
     .into_iter()
     .map(String::from)
@@ -190,6 +270,19 @@ pub struct DualAdBlockEngine {
     ublock: Engine,
     adguard_enabled: bool,
     ublock_enabled: bool,
+    adguard_generic_cosmetic: Vec<String>,
+    ublock_generic_cosmetic: Vec<String>,
+}
+
+fn extract_generic_cosmetic_selectors(rules: &[String]) -> Vec<String> {
+    rules
+        .iter()
+        .filter_map(|r| {
+            let trimmed = r.trim();
+            trimmed.strip_prefix("##").map(|sel| sel.trim().to_string())
+        })
+        .filter(|sel| !sel.is_empty())
+        .collect()
 }
 
 impl DualAdBlockEngine {
@@ -204,6 +297,8 @@ impl DualAdBlockEngine {
             ublock: Engine::new_with_list_text(ublock_rules.join("\n")),
             adguard_enabled,
             ublock_enabled,
+            adguard_generic_cosmetic: extract_generic_cosmetic_selectors(adguard_rules),
+            ublock_generic_cosmetic: extract_generic_cosmetic_selectors(ublock_rules),
         }
     }
 
@@ -218,6 +313,8 @@ impl DualAdBlockEngine {
         self.ublock = Engine::new_with_list_text(ublock_rules.join("\n"));
         self.adguard_enabled = adguard_enabled;
         self.ublock_enabled = ublock_enabled;
+        self.adguard_generic_cosmetic = extract_generic_cosmetic_selectors(adguard_rules);
+        self.ublock_generic_cosmetic = extract_generic_cosmetic_selectors(ublock_rules);
     }
 
     pub fn check_request(&self, url: &str, source_url: &str, request_type: &str) -> AdBlockDecision {
@@ -262,10 +359,16 @@ impl DualAdBlockEngine {
         let mut selectors: Vec<String> = Vec::new();
         if self.adguard_enabled {
             let res = self.adguard.url_cosmetic_resources(url);
+            if !res.generichide {
+                selectors.extend(self.adguard_generic_cosmetic.iter().cloned());
+            }
             selectors.extend(res.hide_selectors);
         }
         if self.ublock_enabled {
             let res = self.ublock.url_cosmetic_resources(url);
+            if !res.generichide {
+                selectors.extend(self.ublock_generic_cosmetic.iter().cloned());
+            }
             selectors.extend(res.hide_selectors);
         }
         selectors.sort();

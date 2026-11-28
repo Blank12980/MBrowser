@@ -1,21 +1,23 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.mbrowser.ui.screens
 
-import android.graphics.BitmapFactory
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -28,7 +30,6 @@ import app.mbrowser.data.DefaultData
 import app.mbrowser.data.HomeBackgroundType
 import app.mbrowser.data.ThemePreference
 import app.mbrowser.ui.theme.*
-import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.io.File
@@ -37,56 +38,53 @@ import java.io.File
 fun ProfilesSubScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
 ) {
+    val c = MBrowserColors
     var showNewProfile by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = hPad),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
         ) {
             item {
-                Text(
-                    text = "Профили хранят собственные вкладки, историю, модели и настройки.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MBrowserColors.inkSecondary,
+                SectionIntroHeader(
+                    title = "Профили",
+                    lead = "Каждый профиль хранит собственные вкладки, историю, модели и настройки.",
                 )
             }
+            item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
             items(state.profiles, key = { it.id }) { prof ->
                 val isActive = prof.id == state.activeProfileId
                 RuleListRow(
                     title = prof.name,
                     detail = if (isActive) "Активный профиль" else "Свои вкладки и настройки",
-                    leadingIcon = Icons.Outlined.PersonOutline,
+                    leadingIcon = MBrowserIcons.User,
                     active = isActive,
+                    showChevron = false,
                     onClick = { viewModel.switchProfile(prof.id) },
                     trailing = {
                         if (isActive) {
-                            StatusPill("Активен", SemanticTone.POSITIVE)
+                            StatusTag("Активен", SemanticTone.POSITIVE)
                         } else {
-                            TextButton(
+                            MBrowserTextButton(
+                                label = "Выбрать",
                                 onClick = { viewModel.switchProfile(prof.id) },
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Выбрать") }
+                            )
                         }
                     }
                 )
             }
             item {
-                Spacer(Modifier.height(6.dp))
-                Button(
-                    onClick = { showNewProfile = true },
-                    shape = MBrowserTokens.ControlShape,
-                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Новый профиль")
+                MBrowserActionsRow {
+                    MBrowserPrimaryButton(
+                        label = "Новый профиль",
+                        icon = MBrowserIcons.Plus,
+                        onClick = { showNewProfile = true },
+                    )
                 }
             }
         }
@@ -94,30 +92,27 @@ fun ProfilesSubScreen(
 
     if (showNewProfile) {
         var name by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showNewProfile = false },
-            title = { Text("Новый профиль") },
-            text = {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Название профиля") },
-                    singleLine = true,
-                    shape = MBrowserTokens.ControlShape,
-                )
-            },
-            confirmButton = {
-                Button(
+        MBrowserBottomSheet(
+            title = "Новый профиль",
+            onDismiss = { showNewProfile = false },
+        ) {
+            MBrowserTextField(
+                label = "Название профиля",
+                value = name,
+                onValueChange = { name = it },
+                placeholder = "Например, Учёба",
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Создать",
                     enabled = name.isNotBlank(),
                     onClick = {
                         viewModel.createProfile(name, "https://duckduckgo.com", ThemePreference.SYSTEM)
                         showNewProfile = false
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Создать") }
-            },
-            dismissButton = { TextButton(onClick = { showNewProfile = false }) { Text("Отмена") } }
-        )
+                )
+            }
+        }
     }
 }
 
@@ -125,33 +120,90 @@ fun ProfilesSubScreen(
 fun AppearanceSubScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
 ) {
     val c = MBrowserColors
     val cust = state.customization
-    var customAccentHex by remember(cust.accentColorHex) { mutableStateOf(cust.accentColorHex) }
+    val systemDark = isSystemInDarkTheme()
+    val appliedHex = remember(c.accent) { c.accent.toHexString() }
+    var customAccentHex by remember(cust.accentColorHex, c.isDark, c.isHighContrast, appliedHex) {
+        val candidate = cust.accentColorHex.trim()
+        val initial = if (
+            candidate.isNotEmpty() &&
+            AccentContrastValidator.validateCustomAccent(candidate, c.isDark, c.isHighContrast).valid
+        ) candidate else appliedHex
+        mutableStateOf(initial)
+    }
     var accentError by remember { mutableStateOf<String?>(null) }
+    var accentNote by remember { mutableStateOf<String?>(null) }
+    val presets = remember(c.isDark, c.isHighContrast) {
+        DefaultData.accentPresetsForTheme(c.isDark, c.isHighContrast)
+    }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val themeSubtitles = mapOf(
+        ThemePreference.SYSTEM.label to "Повторяет системную тему устройства",
+        ThemePreference.LIGHT.label to "Тёплый светлый фон · стандартный контраст",
+        ThemePreference.LIGHT_HIGH_CONTRAST.label to "Светлый фон · повышенный контраст WCAG AAA и усиленные границы",
+        ThemePreference.DARK.label to "Тёплый тёмный фон · стандартный контраст",
+        ThemePreference.DARK_HIGH_CONTRAST.label to "Глубокий тёмный фон · максимальный контраст и чёткие границы",
+    )
+
+    MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+                .padding(horizontal = hPad),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             item {
-                SubheadTitle("Тема интерфейса")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    ThemePreference.entries.forEach { t ->
-                        FilterChip(
-                            selected = cust.theme == t,
-                            onClick = { viewModel.updateCustomization { copy(theme = t) } },
-                            label = { Text(t.label) },
-                        )
-                    }
-                }
+                SectionIntroHeader(
+                    title = "Оформление",
+                    lead = "Тема и настраиваемый акцент проверяются по контрасту независимо от режима сайтов.",
+                )
+            }
+
+            item {
+                MBrowserSelectField(
+                    label = "Тема интерфейса",
+                    options = ThemePreference.entries.map { it.label },
+                    selected = cust.theme.label,
+                    optionSubtitles = themeSubtitles,
+                    onSelect = { label ->
+                        val nextTheme = ThemePreference.entries.firstOrNull { it.label == label } ?: ThemePreference.SYSTEM
+                        val nextPalette = resolveThemePalette(nextTheme, systemDark)
+                        val nextAccent = if (cust.accentColorHex.isBlank()) {
+                            ""
+                        } else {
+                            val adapted = AccentContrastValidator.adaptAccentForTheme(
+                                cust.accentColorHex,
+                                nextPalette.isDark,
+                                nextPalette.isHighContrast,
+                            )
+                            if (adapted.valid) adapted.accentColor.toHexString() else ""
+                        }
+                        accentError = null
+                        accentNote = null
+                        viewModel.updateCustomization {
+                            copy(
+                                theme = nextTheme,
+                                accentColorHex = nextAccent,
+                            )
+                        }
+                    },
+                )
+            }
+
+            item {
+                val durations = listOf(2, 3, 5, 8, 10, 15, 30)
+                MBrowserSelectField(
+                    label = "Время показа уведомлений",
+                    options = durations.map { "$it с" },
+                    selected = "${cust.bannerDurationSeconds} с",
+                    onSelect = { label ->
+                        viewModel.updateCustomization { copy(bannerDurationSeconds = label.substringBefore(' ').toInt()) }
+                    },
+                )
             }
 
             item {
@@ -160,20 +212,25 @@ fun AppearanceSubScreen(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    DefaultData.accentPresets.forEach { preset ->
-                        val selected = cust.accentColorHex.equals(preset.hex, ignoreCase = true)
+                    presets.forEach { preset ->
+                        val selected = appliedHex.equals(preset.hex, ignoreCase = true)
                         Row(
                             modifier = Modifier
                                 .heightIn(min = MBrowserTokens.TouchTarget)
                                 .clip(MBrowserTokens.ControlShape)
+                                .background(if (selected) c.accentQuiet else c.surface)
                                 .border(
-                                    width = if (selected) 2.dp else 1.dp,
+                                    width = if (selected) 2.dp else c.controlBorderWidth,
                                     color = if (selected) c.accent else c.divider,
                                     shape = MBrowserTokens.ControlShape,
                                 )
                                 .clickable {
+                                    val adapted = AccentContrastValidator.adaptAccentForTheme(preset.hex, c.isDark, c.isHighContrast)
+                                    val finalHex = adapted.accentColor.toHexString()
+                                    customAccentHex = finalHex
                                     accentError = null
-                                    viewModel.updateCustomization { copy(accentColorHex = preset.hex) }
+                                    accentNote = null
+                                    viewModel.updateCustomization { copy(accentColorHex = finalHex) }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -192,60 +249,59 @@ fun AppearanceSubScreen(
             }
 
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = customAccentHex,
-                        onValueChange = { customAccentHex = it; accentError = null },
-                        label = { Text("Цвет HEX (#RRGGBB)") },
-                        singleLine = true,
-                        shape = MBrowserTokens.ControlShape,
-                        modifier = Modifier.weight(1f),
-                    )
-                    Button(
-                        onClick = {
-                            val check = AccentContrastValidator.validateCustomAccent(customAccentHex, c.isDark)
-                            if (check.valid) {
-                                accentError = null
-                                viewModel.updateCustomization { copy(accentColorHex = customAccentHex.trim()) }
-                            } else {
-                                accentError = check.errorMessage
-                            }
-                        },
-                        shape = MBrowserTokens.ControlShape,
-                        modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                    ) { Text("Применить") }
-                }
+                MBrowserTextField(
+                    label = "Цвет HEX",
+                    value = customAccentHex,
+                    onValueChange = { customAccentHex = it; accentError = null; accentNote = null },
+                    placeholder = appliedHex,
+                    errorText = accentError,
+                )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Цвет текста и фон действия пересчитываются по контрасту WCAG 2.2 (≥ 4.5:1).",
+                    text = accentNote ?: "Цвет текста и фон действия пересчитываются по контрасту автоматически.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = c.inkSecondary,
+                    color = if (accentNote != null) c.accent else c.inkSecondary,
                 )
-                accentError?.let { err ->
-                    Spacer(Modifier.height(8.dp))
-                    StatusBox(title = "Недостаточный контраст", detail = err, tone = SemanticTone.ERROR)
+                MBrowserActionsRow {
+                    MBrowserPrimaryButton(
+                        label = "Применить",
+                        onClick = {
+                            val adapted = AccentContrastValidator.adaptAccentForTheme(customAccentHex, c.isDark, c.isHighContrast)
+                            if (adapted.valid) {
+                                val resolvedHex = if (customAccentHex.trim().isEmpty()) "" else adapted.accentColor.toHexString()
+                                accentError = null
+                                accentNote = if (adapted.adjusted) {
+                                    "Оттенок адаптирован до $resolvedHex для читаемого контраста."
+                                } else null
+                                if (resolvedHex.isNotEmpty()) customAccentHex = resolvedHex
+                                viewModel.updateCustomization { copy(accentColorHex = resolvedHex) }
+                            } else {
+                                accentError = adapted.errorMessage
+                            }
+                        },
+                    )
+                    MBrowserTextButton(
+                        label = "Вернуть стандартный акцент",
+                        onClick = {
+                            accentError = null
+                            accentNote = null
+                            viewModel.updateCustomization { copy(accentColorHex = "") }
+                        },
+                    )
                 }
-                Spacer(Modifier.height(8.dp))
-                OutlinedButton(
-                    onClick = {
-                        accentError = null
-                        val fallbackHex = if (c.isDark) "#A2DDD4" else "#155B5D"
-                        viewModel.updateCustomization { copy(accentColorHex = fallbackHex) }
-                    },
-                    shape = MBrowserTokens.ControlShape,
-                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                ) { Text("Вернуть стандартный акцент") }
             }
 
             item {
-                RuleListRow(
-                    title = "Пример выбранного элемента",
-                    detail = "Тема веб-страницы сайта настраивается отдельно",
-                    leadingIcon = Icons.Outlined.CheckCircle,
-                    active = true,
-                    showBottomDivider = false,
-                    trailing = { StatusPill("Активен", SemanticTone.POSITIVE) },
-                )
+                MBrowserRuleList {
+                    RuleListRow(
+                        title = "Пример выбранного элемента",
+                        detail = "Тема страницы сайта настраивается отдельно",
+                        leadingIcon = MBrowserIcons.Check,
+                        active = true,
+                        showChevron = false,
+                        trailing = { StatusTag("Активен", SemanticTone.POSITIVE) },
+                    )
+                }
             }
         }
     }
@@ -255,63 +311,81 @@ fun AppearanceSubScreen(
 fun SearchSettingsSubScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
 ) {
     val c = MBrowserColors
     val cust = state.customization
     var showAddSearch by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    val engineNames = cust.searchEngines.map { it.name }
+    val customEngines = cust.searchEngines.filterNot { it.isBuiltIn }
+
+    MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .padding(horizontal = hPad),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item { SubheadTitle("Поиск в адресной строке") }
-            items(cust.searchEngines, key = { "addr-${it.id}" }) { se ->
-                RuleListRow(
-                    title = se.name,
-                    detail = se.urlTemplate,
-                    leadingIcon = Icons.Outlined.Search,
-                    active = cust.activeSearchEngineId == se.id,
-                    onClick = { viewModel.updateCustomization { copy(activeSearchEngineId = se.id) } },
-                )
-            }
+            item { SectionIntroHeader("Поисковые системы") }
 
-            item { SubheadTitle("Поиск на стартовой") }
-            items(cust.searchEngines, key = { "home-${it.id}" }) { se ->
-                RuleListRow(
-                    title = se.name,
-                    detail = if (se.isBuiltIn) "Встроенный" else se.urlTemplate,
-                    leadingIcon = Icons.Outlined.TravelExplore,
-                    active = cust.homeSearchEngineId == se.id,
-                    onClick = { viewModel.updateCustomization { copy(homeSearchEngineId = se.id) } },
-                    trailing = if (!se.isBuiltIn) {
-                        {
-                            IconButton(
-                                onClick = { viewModel.deleteSearchEngine(se.id) },
-                                modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                            ) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить", tint = c.inkSecondary)
-                            }
+            item {
+                MBrowserSelectField(
+                    label = "Поиск в адресной строке",
+                    options = engineNames,
+                    selected = state.activeSearchEngine.name,
+                    onSelect = { chosen ->
+                        cust.searchEngines.firstOrNull { it.name == chosen }?.let { se ->
+                            viewModel.updateCustomization { copy(activeSearchEngineId = se.id) }
                         }
-                    } else null
+                    },
                 )
             }
 
             item {
-                Spacer(Modifier.height(6.dp))
-                Button(
-                    onClick = { showAddSearch = true },
-                    shape = MBrowserTokens.ControlShape,
-                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                ) {
-                    Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("Добавить поисковик")
+                MBrowserSelectField(
+                    label = "Поиск на стартовой",
+                    options = engineNames,
+                    selected = state.homeSearchEngine.name,
+                    onSelect = { chosen ->
+                        cust.searchEngines.firstOrNull { it.name == chosen }?.let { se ->
+                            viewModel.updateCustomization { copy(homeSearchEngineId = se.id) }
+                        }
+                    },
+                )
+            }
+
+            item {
+                MBrowserActionsRow(modifier = Modifier.padding(vertical = 2.dp)) {
+                    MBrowserPrimaryButton(
+                        label = "Добавить поисковик",
+                        icon = MBrowserIcons.Plus,
+                        onClick = { showAddSearch = true },
+                    )
+                }
+            }
+
+            if (customEngines.isNotEmpty()) {
+                item {
+                    SubheadTitle("Добавленные поисковики")
+                    MBrowserRuleList {
+                        customEngines.forEach { se ->
+                            RuleListRow(
+                                title = se.name,
+                                detail = se.urlTemplate,
+                                leadingIcon = MBrowserIcons.Search,
+                                showChevron = false,
+                                trailing = {
+                                    MBrowserIconButton(
+                                        icon = MBrowserIcons.Close,
+                                        contentDescription = "Удалить ${se.name}",
+                                        onClick = { viewModel.deleteSearchEngine(se.id) },
+                                    )
+                                }
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -321,30 +395,31 @@ fun SearchSettingsSubScreen(
         var name by remember { mutableStateOf("") }
         var urlTpl by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
-        AlertDialog(
-            onDismissRequest = { showAddSearch = false },
-            title = { Text("Добавить поисковик") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Название") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(
-                        value = urlTpl,
-                        onValueChange = { urlTpl = it; error = null },
-                        label = { Text("Шаблон URL") },
-                        placeholder = { Text("https://search.example/?q={query}") },
-                        singleLine = true,
-                        shape = MBrowserTokens.ControlShape,
-                    )
-                    Text("Вместо {query} или %s браузер вставит поисковый запрос.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
-                    error?.let { StatusBox(title = it, tone = SemanticTone.ERROR) }
-                }
-            },
-            confirmButton = {
-                Button(
+
+        MBrowserBottomSheet(
+            title = "Добавить поисковик",
+            onDismiss = { showAddSearch = false },
+        ) {
+            MBrowserTextField(label = "Название", value = name, onValueChange = { name = it })
+            MBrowserTextField(
+                label = "Шаблон URL",
+                value = urlTpl,
+                onValueChange = { urlTpl = it; error = null },
+                placeholder = "https://search.example/?q={query}",
+                errorText = error,
+            )
+            Text(
+                text = "Вместо {query} браузер вставит поисковый запрос.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Сохранить",
                     enabled = name.isNotBlank(),
                     onClick = {
                         val trimmed = urlTpl.trim()
-                        if (!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true) ||
+                        if ((!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) ||
                             (!trimmed.contains("{query}") && !trimmed.contains("%s"))
                         ) {
                             error = "Укажите URL с https:// или http:// и подстановкой {query}."
@@ -353,11 +428,9 @@ fun SearchSettingsSubScreen(
                             showAddSearch = false
                         }
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Добавить") }
-            },
-            dismissButton = { TextButton(onClick = { showAddSearch = false }) { Text("Отмена") } }
-        )
+                )
+            }
+        }
     }
 }
 
@@ -365,124 +438,52 @@ fun SearchSettingsSubScreen(
 fun HomeSettingsSubScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
 ) {
     val c = MBrowserColors
     val cust = state.customization
     var customBgHex by remember(cust.homeBackgroundColorHex) { mutableStateOf(cust.homeBackgroundColorHex) }
 
-    val bgImagePicker = rememberLauncherForActivityResult(
-        ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            viewModel.updateCustomization { copy(homeWallpaperPreset = "Своё изображение", homeConfigured = true) }
-            viewModel.setHomeBackgroundImageFromUri(uri)
-        }
-    }
+    var showBgPicker by remember { mutableStateOf(false) }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(vertical = 14.dp),
+                .padding(horizontal = hPad),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // Live Preview matching prototype.js wallpaperPreview()
-            item {
-                val baseColor = when (cust.homeBackgroundType) {
-                    HomeBackgroundType.CUSTOM_COLOR -> parseHexColor(cust.homeBackgroundColorHex, c.canvas)
-                    else -> c.canvas
-                }
-                val bmp = remember(cust.homeBackgroundType, cust.homeWallpaperPreset, cust.homeBackgroundImagePath) {
-                    if (cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE &&
-                        cust.homeWallpaperPreset == "Своё изображение" &&
-                        !cust.homeBackgroundImagePath.isNullOrBlank()
-                    ) {
-                        val f = File(cust.homeBackgroundImagePath)
-                        if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
-                    } else null
-                }
-                val panelHidden = cust.homeTextPanelStyle == "Скрыта"
-                val alpha = cust.homeTextPanelOpacity.coerceIn(82, 100) / 100f
-                val panelBg = when (cust.homeTextPanelStyle) {
-                    "Светлая" -> Color(0xFFF7F6F1).copy(alpha = alpha)
-                    "Тёмная" -> Color(0xFF171917).copy(alpha = alpha)
-                    "Скрыта" -> Color.Transparent
-                    else -> c.canvas.copy(alpha = alpha)
-                }
-                val panelInk = when (cust.homeTextPanelStyle) {
-                    "Светлая" -> Color(0xFF20251F)
-                    "Тёмная" -> Color(0xFFF3F2E9)
-                    else -> c.ink
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .clip(MBrowserTokens.ControlShape)
-                        .background(baseColor)
-                        .border(1.dp, c.divider, MBrowserTokens.ControlShape),
-                    contentAlignment = Alignment.CenterStart,
-                ) {
-                    if (cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE) {
-                        if (bmp != null) {
-                            Image(
-                                bitmap = bmp,
-                                contentDescription = "Предпросмотр фона",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize(),
-                            )
-                        } else {
-                            BuiltInWallpaperCanvas(preset = cust.homeWallpaperPreset, isDark = c.isDark)
-                        }
-                        if (cust.homeBackgroundDimAlpha > 0f) {
-                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = cust.homeBackgroundDimAlpha.coerceIn(0f, 0.8f))))
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .padding(16.dp)
-                            .clip(MBrowserTokens.ControlShape)
-                            .background(panelBg)
-                            .let { if (!panelHidden) it.padding(horizontal = 14.dp, vertical = 10.dp) else it }
-                    ) {
-                        Text("Новая вкладка", style = MaterialTheme.typography.titleLarge, color = panelInk)
-                    }
-                }
-            }
+            item { SectionIntroHeader("Настроить стартовую") }
 
             item {
                 SubheadTitle("Фон стартовой")
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    HomeBackgroundType.entries.forEach { bt ->
-                        FilterChip(
-                            selected = cust.homeBackgroundType == bt,
-                            onClick = { viewModel.updateCustomization { copy(homeBackgroundType = bt, homeConfigured = true) } },
-                            label = { Text(bt.label) },
-                        )
-                    }
-                }
+                MBrowserSelectField(
+                    label = "Тип фона",
+                    options = HomeBackgroundType.entries.map { it.label },
+                    selected = cust.homeBackgroundType.label,
+                    onSelect = { label ->
+                        val next = HomeBackgroundType.entries.firstOrNull { it.label == label } ?: HomeBackgroundType.THEME_SURFACE
+                        viewModel.updateCustomization { copy(homeBackgroundType = next, homeConfigured = true) }
+                    },
+                )
             }
 
             if (cust.homeBackgroundType == HomeBackgroundType.CUSTOM_COLOR) {
                 item {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = customBgHex,
-                            onValueChange = { customBgHex = it },
-                            label = { Text("Цвет фона HEX") },
-                            singleLine = true,
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.weight(1f),
+                    MBrowserTextField(
+                        label = "Цвет фона",
+                        value = customBgHex,
+                        onValueChange = { customBgHex = it },
+                        placeholder = "#E3EADF",
+                    )
+                    MBrowserActionsRow {
+                        MBrowserSecondaryButton(
+                            label = "Применить цвет",
+                            onClick = {
+                                viewModel.updateCustomization { copy(homeBackgroundColorHex = customBgHex, homeConfigured = true) }
+                            },
                         )
-                        Button(
-                            onClick = { viewModel.updateCustomization { copy(homeBackgroundColorHex = customBgHex, homeConfigured = true) } },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Применить") }
                     }
                 }
             }
@@ -490,99 +491,202 @@ fun HomeSettingsSubScreen(
             if (cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE) {
                 item {
                     val presets = listOfNotNull("Берег", "Контуры", if (!cust.homeBackgroundImagePath.isNullOrBlank()) "Своё изображение" else null)
-                    Text("Фоновый рисунок", style = MaterialTheme.typography.titleMedium)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        presets.forEach { p ->
-                            FilterChip(
-                                selected = cust.homeWallpaperPreset == p,
-                                onClick = { viewModel.updateCustomization { copy(homeWallpaperPreset = p, homeConfigured = true) } },
-                                label = { Text(p) },
-                            )
-                        }
+                    MBrowserSelectField(
+                        label = "Фоновый рисунок",
+                        options = presets,
+                        selected = cust.homeWallpaperPreset.takeIf { it in presets } ?: "Берег",
+                        onSelect = { p ->
+                            viewModel.updateCustomization { copy(homeWallpaperPreset = p, homeConfigured = true) }
+                        },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
+                        MBrowserSecondaryButton(
+                            label = "Выбрать свой рисунок",
+                            icon = MBrowserIcons.Image,
+                            onClick = { showBgPicker = true },
+                        )
                     }
-                    Spacer(Modifier.height(6.dp))
-                    OutlinedButton(
-                        onClick = { bgImagePicker.launch(arrayOf("image/*")) },
-                        shape = MBrowserTokens.ControlShape,
-                        modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                    ) { Text("Выбрать свой рисунок") }
-                    Spacer(Modifier.height(6.dp))
-                    Text("Положение", style = MaterialTheme.typography.titleMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("Сверху", "По центру", "Снизу").forEach { pos ->
-                            FilterChip(
-                                selected = cust.homeWallpaperPosition == pos,
-                                onClick = { viewModel.updateCustomization { copy(homeWallpaperPosition = pos, homeConfigured = true) } },
-                                label = { Text(pos) },
-                            )
-                        }
-                    }
-                    Spacer(Modifier.height(6.dp))
-                    Text("Затемнение: ${(cust.homeBackgroundDimAlpha * 100).toInt()}%", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = cust.homeBackgroundImagePath?.let { File(it).name } ?: "Можно выбрать изображение с устройства.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary,
+                        modifier = Modifier.padding(top = 4.dp),
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    MBrowserSelectField(
+                        label = "Положение",
+                        options = listOf("Сверху", "По центру", "Снизу"),
+                        selected = cust.homeWallpaperPosition,
+                        onSelect = { pos ->
+                            viewModel.updateCustomization { copy(homeWallpaperPosition = pos, homeConfigured = true) }
+                        },
+                    )
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Затемнение: ${(cust.homeBackgroundDimAlpha * 100).toInt()}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary,
+                    )
                     Slider(
-                        value = cust.homeBackgroundDimAlpha,
+                        value = cust.homeBackgroundDimAlpha.coerceIn(0f, 1f),
                         onValueChange = { v -> viewModel.updateCustomization { copy(homeBackgroundDimAlpha = v, homeConfigured = true) } },
-                        valueRange = 0f..0.80f,
+                        valueRange = 0f..1f,
+                        colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
                     )
                 }
             }
 
             item {
                 SubheadTitle("Подложка текста")
-                Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    listOf("Из темы", "Светлая", "Тёмная", "Скрыта").forEach { styleName ->
-                        FilterChip(
-                            selected = cust.homeTextPanelStyle == styleName,
-                            onClick = { viewModel.updateCustomization { copy(homeTextPanelStyle = styleName, homeConfigured = true) } },
-                            label = { Text(styleName) },
+                MBrowserSelectField(
+                    label = "Плашка под текстом",
+                    options = listOf("Из темы", "Светлая", "Тёмная", "Скрыта"),
+                    selected = cust.homeTextPanelStyle,
+                    onSelect = { styleName ->
+                        viewModel.updateCustomization { copy(homeTextPanelStyle = styleName, homeConfigured = true) }
+                    },
+                )
+                if (cust.homeTextPanelStyle != "Скрыта") {
+                    Spacer(Modifier.height(10.dp))
+                    Text(
+                        text = "Непрозрачность плашки: ${cust.homeTextPanelOpacity.coerceIn(0, 100)}%",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary,
+                    )
+                    Slider(
+                        value = cust.homeTextPanelOpacity.coerceIn(0, 100).toFloat(),
+                        onValueChange = { v -> viewModel.updateCustomization { copy(homeTextPanelOpacity = v.toInt(), homeConfigured = true) } },
+                        valueRange = 0f..100f,
+                        colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
+                    )
+                }
+            }
+
+            // Live Preview (.wallpaper-preview)
+            item {
+                val baseColor = when (cust.homeBackgroundType) {
+                    HomeBackgroundType.CUSTOM_COLOR -> parseHexColor(cust.homeBackgroundColorHex, c.canvas)
+                    else -> c.canvas
+                }
+                val reference = cust.homeBackgroundImagePath.takeIf {
+                    cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE && cust.homeWallpaperPreset == "Своё изображение"
+                }
+                val previewWidth = with(androidx.compose.ui.platform.LocalDensity.current) {
+                    androidx.compose.ui.platform.LocalConfiguration.current.screenWidthDp.coerceAtMost(640).dp.roundToPx()
+                }
+                val bmp by androidx.compose.runtime.produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, reference, previewWidth) {
+                    value = loadSampledBitmap(previewWidth, path = reference)?.asImageBitmap()
+                }
+                val panelHidden = cust.homeTextPanelStyle == "Скрыта"
+                val alpha = cust.homeTextPanelOpacity.coerceIn(0, 100) / 100f
+                val panelBg = when (cust.homeTextPanelStyle) {
+                    "Светлая" -> Color(0xFFF7F6F1).copy(alpha = alpha)
+                    "Тёмная" -> Color(0xFF171917).copy(alpha = alpha)
+                    "Скрыта" -> Color.Transparent
+                    else -> c.canvas.copy(alpha = alpha)
+                }
+                val panelInk = when (cust.homeTextPanelStyle) {
+                    "Светлая" -> Color(0xFF242922)
+                    "Тёмная" -> Color(0xFFF3F2E9)
+                    else -> c.ink
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(2.4f)
+                        .heightIn(min = 84.dp)
+                        .clip(MBrowserTokens.ControlShape)
+                        .background(baseColor)
+                        .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE) {
+                        val preview = bmp
+                        if (preview != null) {
+                            Image(
+                                bitmap = preview,
+                                contentDescription = "Предпросмотр фона стартовой",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            BuiltInWallpaperCanvas(preset = cust.homeWallpaperPreset, isDark = c.isDark)
+                        }
+                        if (cust.homeBackgroundDimAlpha > 0f) {
+                            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = cust.homeBackgroundDimAlpha.coerceIn(0f, 1f))))
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(panelBg)
+                            .let { if (!panelHidden) it.padding(horizontal = 12.dp, vertical = 8.dp) else it }
+                    ) {
+                        Text(
+                            text = "Новая вкладка",
+                            style = MaterialTheme.typography.titleMedium.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.Serif),
+                            color = panelInk,
                         )
                     }
-                }
-                if (cust.homeTextPanelStyle != "Скрыта") {
-                    Spacer(Modifier.height(6.dp))
-                    Text("Непрозрачность плашки: ${cust.homeTextPanelOpacity}%", style = MaterialTheme.typography.bodySmall)
-                    Slider(
-                        value = cust.homeTextPanelOpacity.toFloat(),
-                        onValueChange = { v -> viewModel.updateCustomization { copy(homeTextPanelOpacity = v.toInt(), homeConfigured = true) } },
-                        valueRange = 82f..100f,
-                    )
                 }
             }
 
             item {
                 SubheadTitle("Разделы стартовой")
-                MinimalToggleRow("Закреплённые сайты", checked = cust.showHomePinnedWidget) { v ->
+                HorizontalDivider(thickness = 1.dp, color = c.divider)
+                MBrowserToggleRow("Закреплённые сайты", checked = cust.showHomePinnedWidget) { v ->
                     viewModel.updateCustomization { copy(showHomePinnedWidget = v, homeConfigured = true) }
                 }
-                MinimalToggleRow("Продолжить чтение", checked = cust.showRecentOnNewTab) { v ->
+                MBrowserToggleRow("Продолжить чтение", checked = cust.showRecentOnNewTab) { v ->
                     viewModel.updateCustomization { copy(showRecentOnNewTab = v, homeConfigured = true) }
                 }
-                MinimalToggleRow("Часы и дата", checked = cust.showHomeClockWidget) { v ->
+                MBrowserToggleRow("Часы и дата", checked = cust.showHomeClockWidget) { v ->
                     viewModel.updateCustomization { copy(showHomeClockWidget = v, homeConfigured = true) }
                 }
-                MinimalToggleRow("Статистика защиты", checked = cust.showShieldStatsOnNewTab) { v ->
+                MBrowserToggleRow("Статистика защиты", checked = cust.showShieldStatsOnNewTab) { v ->
                     viewModel.updateCustomization { copy(showShieldStatsOnNewTab = v, homeConfigured = true) }
                 }
             }
 
             item {
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(
+                MBrowserActionsRow {
+                    MBrowserPrimaryButton(
+                        label = "Готово",
                         onClick = { viewModel.saveHomeSettings() },
-                        shape = MBrowserTokens.ControlShape,
-                        modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                    ) { Text("Готово") }
-                    OutlinedButton(
+                    )
+                    MBrowserTextButton(
+                        label = "Посмотреть стартовую",
                         onClick = {
                             viewModel.markHomeConfigured()
                             viewModel.openNewTabHome()
                         },
-                        shape = MBrowserTokens.ControlShape,
-                        modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                    ) { Text("Посмотреть стартовую") }
+                    )
                 }
             }
         }
+    }
+
+    if (showBgPicker) {
+        MBrowserAttachmentPickerSheet(
+            title = "Фон стартовой страницы",
+            allowMultiple = false,
+            initialTab = AttachmentPickerTab.GALLERY,
+            allowGallery = true,
+            allowFiles = true,
+            mimeTypes = listOf("image/*"),
+            recentDownloads = state.downloads,
+            onConfirmItems = { items ->
+                val uri = items.firstOrNull()?.uri
+                if (uri != null) {
+                    viewModel.updateCustomization { copy(homeWallpaperPreset = "Своё изображение", homeConfigured = true) }
+                    viewModel.setHomeBackgroundImageFromUri(uri)
+                }
+                showBgPicker = false
+            },
+            onDismiss = { showBgPicker = false },
+        )
     }
 }
 
@@ -590,35 +694,39 @@ fun HomeSettingsSubScreen(
 fun TranslationSettingsSubScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
 ) {
+    val c = MBrowserColors
     val visible = !state.customization.translationBarHidden
-    Box(modifier = Modifier.fillMaxSize()) {
+
+    MBrowserSectionScaffold(onBack = onBack) { hPad ->
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp, vertical = 14.dp),
+                .padding(horizontal = hPad, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            MinimalToggleRow(
+            SectionIntroHeader("Перевод страниц")
+            HorizontalDivider(thickness = 1.dp, color = c.divider)
+            MBrowserToggleRow(
                 title = "Показывать плашку перевода",
                 subtitle = "Оригинал, перевод и текущий язык на странице",
                 checked = visible,
                 onCheckedChange = { v -> viewModel.setTranslationBarVisible(v) },
             )
             Text(
-                text = "Скрытие плашки сохраняет перевод на текущей странице. Вернуть её можно в любой момент здесь.",
+                text = "Скрытие плашки сохраняет перевод на текущей странице. Вернуть её можно здесь для всего профиля.",
                 style = MaterialTheme.typography.bodySmall,
-                color = MBrowserColors.inkSecondary,
+                color = c.inkSecondary,
             )
         }
     }
 }
 
-// Keep legacy wrapper so any unused references remain valid if needed
+// Legacy wrapper if referenced
 @Composable
 fun ProfilesCustomizationScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
-) = SettingsHubScreen(state = state, viewModel = viewModel)
+    onBack: () -> Unit = { viewModel.navigateBack() },
+) = SettingsHubScreen(state = state, viewModel = viewModel, onBack = onBack)

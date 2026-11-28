@@ -7,11 +7,28 @@ pub mod proxy_and_adblock;
 use cache_and_archive::SitePartitionedCache;
 use proxy_and_adblock::{default_adguard_rules, default_ublock_rules, AdBlockDecision, DualAdBlockEngine};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 
 pub struct MBrowserKernel {
     pub adblock: Mutex<DualAdBlockEngine>,
-    pub cache: Arc<Mutex<SitePartitionedCache>>,
+    cache: Mutex<KernelCache>,
+}
+
+enum KernelCache {
+    Pending { bytes: u64, per_site: u64, directory: Option<PathBuf> },
+    Loaded(SitePartitionedCache),
+}
+
+impl KernelCache {
+    fn get(&mut self) -> &mut SitePartitionedCache {
+        if let Self::Pending { bytes, per_site, directory } = self {
+            *self = Self::Loaded(SitePartitionedCache::new(*bytes, *per_site, directory.take()));
+        }
+        match self {
+            Self::Loaded(cache) => cache,
+            Self::Pending { .. } => unreachable!(),
+        }
+    }
 }
 
 impl MBrowserKernel {
@@ -36,11 +53,11 @@ impl MBrowserKernel {
         };
         Self {
             adblock: Mutex::new(DualAdBlockEngine::new(&ag, &ub, adguard_enabled, ublock_enabled)),
-            cache: Arc::new(Mutex::new(SitePartitionedCache::new(
-                max_cache_bytes,
-                per_site_quota_bytes,
-                cache_dir,
-            ))),
+            cache: Mutex::new(KernelCache::Pending {
+                bytes: max_cache_bytes,
+                per_site: per_site_quota_bytes,
+                directory: cache_dir,
+            }),
         }
     }
 
@@ -67,36 +84,50 @@ impl MBrowserKernel {
             })
     }
 
+    pub fn cosmetic_css_for_url(&self, url: &str) -> String {
+        self.adblock
+            .lock()
+            .map(|g| g.cosmetic_css_for_url(url))
+            .unwrap_or_default()
+    }
+
     pub fn put_site_cache(&self, host: &str, key: &str, kind: &str, payload: Vec<u8>) {
         if let Ok(mut guard) = self.cache.lock() {
-            guard.put(host, key, kind, payload);
+            guard.get().put(host, key, kind, payload);
         }
     }
 
     pub fn get_site_cache(&self, host: &str, key: &str) -> Option<Vec<u8>> {
-        self.cache.lock().ok().and_then(|mut g| g.get(host, key, None))
+        self.cache.lock().ok().and_then(|mut g| g.get().get(host, key, None))
     }
 
     pub fn clear_site_cache(&self, host: &str) {
         if let Ok(mut guard) = self.cache.lock() {
-            guard.clear_site(host);
+            guard.get().clear_site(host);
         }
     }
 
     pub fn clear_all_cache(&self) {
         if let Ok(mut guard) = self.cache.lock() {
-            guard.clear_all();
+            guard.get().clear_all();
         }
     }
 
     pub fn update_cache_budgets(&self, max_bytes: u64, per_site_bytes: u64) {
         if let Ok(mut guard) = self.cache.lock() {
-            guard.update_budgets(max_bytes, per_site_bytes);
+            match &mut *guard {
+                KernelCache::Pending { bytes, per_site, .. } => {
+                    *bytes = max_bytes;
+                    *per_site = per_site_bytes;
+                }
+                KernelCache::Loaded(cache) => cache.update_budgets(max_bytes, per_site_bytes),
+            }
         }
     }
 
     pub fn cache_stats_json(&self) -> String {
-        if let Ok(guard) = self.cache.lock() {
+        if let Ok(mut guard) = self.cache.lock() {
+            let guard = guard.get();
             serde_json::json!({
                 "totalBytes": guard.total_bytes(),
                 "entryCount": guard.entry_count(),
@@ -131,6 +162,102 @@ mod tests {
     }
 
     #[test]
+    fn image_translation_sends_source_pixels_to_a_local_edit_provider() {
+        use ai_orchestrator::{translate_images_redraw_parallel, AiModelEntry, ImageInputItem};
+        use base64::Engine;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+        use std::time::{Duration, Instant};
+
+        let mut png = Cursor::new(Vec::new());
+        ImageBuffer::from_pixel(16, 16, Rgb([10u8, 20, 30]))
+            .write_to(&mut png, ImageFormat::Png)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let base_url = format!("http://{}/v1", listener.local_addr().unwrap());
+        let answer = serde_json::json!({ "data": [{ "b64_json": data }] }).to_string();
+        let server = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("Local image provider did not receive a request: {error}"),
+                }
+            };
+            stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = BufReader::new(&mut stream);
+            let mut line = String::new();
+            request.read_line(&mut line).unwrap();
+            assert!(line.starts_with("POST /v1/images/edits "));
+            let mut bytes = 0;
+            loop {
+                line.clear();
+                assert!(request.read_line(&mut line).unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(length) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    bytes = length.trim().parse().unwrap();
+                }
+            }
+            assert!(bytes > 0);
+            let mut body = vec![0; bytes];
+            request.read_exact(&mut body).unwrap();
+            assert!(body.windows(12).any(|window| window == b"name=\"image\""));
+            let header = String::from_utf8_lossy(&body).to_ascii_lowercase();
+            assert!(
+                (header.contains("filename=\"input.webp\"") && header.contains("content-type: image/webp"))
+                    || (header.contains("filename=\"input.jpg\"") && header.contains("content-type: image/jpeg"))
+            );
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                answer.len(), answer,
+            ).unwrap();
+        });
+        let result = translate_images_redraw_parallel(
+            vec![ImageInputItem {
+                id: "element-id".into(),
+                host: "image-translations".into(),
+                mime_type: "image/png".into(),
+                data_base64: data,
+                alt: String::new(),
+            }],
+            "ru".into(),
+            AiModelEntry {
+                id: "test".into(),
+                name: "Local provider".into(),
+                role: "image_generate".into(),
+                base_url,
+                api_key: "test".into(),
+                model_name: "test-image".into(),
+                supports_vision: true,
+                proxy_uri: None,
+                priority: 1,
+                preferred_sub_provider: None,
+                provider_name: None,
+                reasoning_effort: Some("low".into()),
+            },
+            None,
+            1280,
+            80,
+            1,
+            0,
+        );
+        server.join().unwrap();
+        assert_eq!(result.results.len(), 1);
+        assert!(result.results[0].data_url.starts_with("data:image/"), "{:?}", result.logs);
+        assert_eq!(result.logs.len(), 1);
+        assert_eq!(result.logs[0].response_images.len(), 1);
+        assert!(result.logs[0].response_images[0].data_url.starts_with("data:image/"));
+    }
+
+    #[test]
     fn dual_adblock_blocks_adguard_and_ublock_rules() {
         let kernel = MBrowserKernel::new(
             default_adguard_rules(),
@@ -156,6 +283,24 @@ mod tests {
         );
         assert!(ub.blocked);
         assert_eq!(ub.engine, "uBlock Origin");
+
+        let yandex_rtb = kernel.check_adblock(
+            "https://an.yandex.ru/meta/123",
+            "https://news.example.org/post",
+            "script",
+        );
+        assert!(yandex_rtb.blocked);
+
+        let normal = kernel.check_adblock(
+            "https://auth.openai.com/api/accounts/authorize",
+            "https://chatgpt.com/",
+            "document",
+        );
+        assert!(!normal.blocked);
+
+        let css = kernel.cosmetic_css_for_url("https://news.example.org/post");
+        assert!(css.contains("display: none !important;"));
+        assert!(css.contains(".ad-banner"));
     }
 
     #[test]
@@ -307,9 +452,119 @@ mod tests {
             true,
         );
         assert!(js.contains("RTCPeerConnection"));
-        assert!(js.contains("document, 'cookie'"));
+        assert!(!js.contains("document, 'cookie'"));
 
         let bench = lookup_model_benchmarks("gemini-2.5-flash", "llm");
         assert_eq!(bench.provider, "Google Gemini");
+    }
+
+    #[test]
+    fn reasoning_effort_defaults_to_low_only_for_reasoning_models() {
+        use ai_orchestrator::{apply_reasoning_effort, model_supports_reasoning, AiModelEntry};
+
+        fn sample_model(base_url: &str, model_name: &str, role: &str, effort: Option<&str>) -> AiModelEntry {
+            AiModelEntry {
+                id: "m".into(),
+                name: model_name.into(),
+                role: role.into(),
+                base_url: base_url.into(),
+                api_key: "k".into(),
+                model_name: model_name.into(),
+                supports_vision: true,
+                proxy_uri: None,
+                priority: 1,
+                preferred_sub_provider: None,
+                provider_name: None,
+                reasoning_effort: effort.map(String::from),
+            }
+        }
+
+        let openrouter_gem = sample_model("https://openrouter.ai/api/v1", "google/gemini-2.5-flash", "llm", None);
+        assert!(model_supports_reasoning(&openrouter_gem));
+        let mut body = serde_json::json!({ "model": openrouter_gem.model_name, "temperature": 0.15 });
+        assert!(apply_reasoning_effort(&mut body, &openrouter_gem));
+        assert_eq!(body["reasoning"]["effort"].as_str(), Some("low"));
+        assert!(body.get("reasoning_effort").is_none());
+
+        let openai_o3 = sample_model("https://api.openai.com/v1", "o3-mini", "llm", Some("low"));
+        assert!(model_supports_reasoning(&openai_o3));
+        let mut o3_body = serde_json::json!({ "model": "o3-mini", "temperature": 0.15 });
+        assert!(apply_reasoning_effort(&mut o3_body, &openai_o3));
+        assert_eq!(o3_body["reasoning_effort"].as_str(), Some("low"));
+        assert!(o3_body.get("temperature").is_none());
+
+        let gemini_direct = sample_model("https://generativelanguage.googleapis.com/v1beta/openai", "gemini-2.5-pro", "llm", None);
+        assert!(model_supports_reasoning(&gemini_direct));
+        let mut gem_body = serde_json::json!({ "model": "gemini-2.5-pro", "temperature": 0.15 });
+        assert!(apply_reasoning_effort(&mut gem_body, &gemini_direct));
+        assert_eq!(gem_body["reasoning_effort"].as_str(), Some("low"));
+
+        let gpt4o = sample_model("https://api.openai.com/v1", "gpt-4o", "llm", Some("low"));
+        assert!(!model_supports_reasoning(&gpt4o));
+        let mut gpt4o_body = serde_json::json!({ "model": "gpt-4o", "temperature": 0.15 });
+        assert!(!apply_reasoning_effort(&mut gpt4o_body, &gpt4o));
+        assert!(gpt4o_body.get("reasoning").is_none());
+        assert!(gpt4o_body.get("reasoning_effort").is_none());
+
+        let llama = sample_model("https://openrouter.ai/api/v1", "meta-llama/llama-3.3-70b-instruct", "llm", Some("low"));
+        assert!(!model_supports_reasoning(&llama));
+
+        let agent_payload: ai_orchestrator::AgentRequestPayload = serde_json::from_str(
+            r#"{
+                "mode": "chat",
+                "prompt": "Опиши фото",
+                "pageTitle": "",
+                "pageUrl": "",
+                "pageText": "",
+                "quoteText": null,
+                "attachmentSummary": "photo.jpg (1200 B)",
+                "attachmentImages": [{"label":"photo.jpg","dataUrl":"data:image/webp;base64,QUJD","compressedKb":1.2}],
+                "attachmentTextContent": "note",
+                "primaryModel": {"id":"m1","name":"G","role":"llm","baseUrl":"https://openrouter.ai/api/v1","apiKey":"k","modelName":"google/gemini-2.5-flash","supportsVision":true,"proxyUri":null,"priority":1},
+                "fallbackModel": null,
+                "decisionModel": null,
+                "imageModel": null,
+                "useDecisionGate": false,
+                "maxRetries": 0
+            }"#,
+        )
+        .unwrap();
+        assert_eq!(agent_payload.attachment_images.len(), 1);
+        assert_eq!(agent_payload.attachment_text_content.as_deref(), Some("note"));
+    }
+
+    #[test]
+    fn disk_cache_persists_across_restarts_and_parses_ai_responses() {
+        let dir = std::env::temp_dir().join(format!("mb_cache_test_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1)));
+        let _ = std::fs::remove_dir_all(&dir);
+        {
+            let mut cache = SitePartitionedCache::new(10 * 1024 * 1024, 2 * 1024 * 1024, Some(dir.clone()));
+            cache.put("doc.rust-lang.org", "page:https://doc.rust-lang.org/", "page_html", b"<html>Rust</html>".to_vec());
+            assert_eq!(cache.site_bytes("doc.rust-lang.org"), 17);
+            assert_eq!(cache.entry_count(), 1);
+        }
+        {
+            let mut reopened = SitePartitionedCache::new(10 * 1024 * 1024, 2 * 1024 * 1024, Some(dir.clone()));
+            assert_eq!(reopened.site_bytes("doc.rust-lang.org"), 17);
+            assert_eq!(reopened.entry_count(), 1);
+            let got = reopened.get("doc.rust-lang.org", "page:https://doc.rust-lang.org/", None).unwrap();
+            assert_eq!(got, b"<html>Rust</html>");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let dec = ai_orchestrator::extract_json_object("```json\n{\"proceed\": false, \"reason\": \"Already RU\"}\n```").unwrap();
+        assert_eq!(dec["proceed"].as_bool(), Some(false));
+
+        let chat_img = serde_json::json!({
+            "choices": [{
+                "message": {
+                    "images": [{"image_url": {"url": "data:image/png;base64,QUJD"}}]
+                }
+            }]
+        });
+        assert_eq!(
+            ai_orchestrator::extract_image_ref_from_chat_json(&chat_img).as_deref(),
+            Some("data:image/png;base64,QUJD")
+        );
     }
 }

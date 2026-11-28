@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -12,6 +14,7 @@ import app.mbrowser.ui.screens.*
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserViewModel
+import org.mozilla.geckoview.GeckoSession
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -26,13 +29,26 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
     var showReaderSettings by remember { mutableStateOf(false) }
     var showAiLogOptionsSheet by remember { mutableStateOf(false) }
 
+    val screenState = rememberSaveableStateHolder()
+    val onBack: () -> Unit = { viewModel.navigateBack() }
+
     BackHandler(
-        enabled = state.showAgentSheet || state.activeScreen != MBrowserScreen.BROWSER || state.chromeHidden
+        enabled = state.showAgentSheet || state.activeScreen != MBrowserScreen.BROWSER ||
+            !state.showNewTabHome || state.missingOfflineEntry != null
     ) {
         when {
-            state.chromeHidden -> viewModel.restoreChrome()
             state.showAgentSheet -> viewModel.closeAgentSheet()
-            else -> viewModel.navigateBack()
+            state.activeScreen != MBrowserScreen.BROWSER -> viewModel.navigateBack()
+            else -> viewModel.browserBack()
+        }
+    }
+
+    val banner = state.undoBanner ?: state.statusBanner
+    LaunchedEffect(banner, state.customization.bannerDurationSeconds) {
+        if (banner != null) {
+            delay(state.customization.bannerDurationSeconds.coerceIn(1, 60) * 1000L)
+            if (banner is app.mbrowser.data.UndoBannerState) viewModel.dismissUndoBanner()
+            else viewModel.dismissBanner()
         }
     }
 
@@ -40,144 +56,148 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
         modifier = Modifier
             .fillMaxSize()
             .background(c.canvas)
-            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
     ) {
-        when (state.activeScreen) {
-            MBrowserScreen.BROWSER -> BrowserScreen(
-                state = state,
+        val editingAddress = state.activeScreen == MBrowserScreen.ADDRESS_EDITOR
+        if (state.activeScreen == MBrowserScreen.BROWSER || (editingAddress && !state.showNewTabHome)) {
+            BrowserScreen(
+                state = if (editingAddress) state.copy(addressInput = "") else state,
                 viewModel = viewModel,
                 onOpenMenu = { showMenuSheet = true },
                 onOpenSiteInfo = { showSiteInfoSheet = true },
                 onOpenTranslator = { showTranslatorSheet = true },
                 onOpenReaderSettings = { showReaderSettings = true },
+                coveredByAddressEditor = editingAddress,
             )
+        }
+
+        when (state.activeScreen) {
+            MBrowserScreen.BROWSER -> Unit
 
             MBrowserScreen.ADDRESS_EDITOR -> AddressEditorScreen(
                 state = state,
                 viewModel = viewModel,
-                onBack = { viewModel.navigateBack() },
+                onBack = onBack,
             )
 
-            MBrowserScreen.TABS -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Вкладки", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { TabsScreen(state = state, viewModel = viewModel) }
+            MBrowserScreen.TABS -> TabsScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
+
+            MBrowserScreen.LIBRARY -> screenState.SaveableStateProvider("library-${state.activeProfileId}") {
+                LibraryScreen(state, viewModel, onBack)
             }
 
-            MBrowserScreen.LIBRARY -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Библиотека", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { LibraryScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.PRIVACY -> PrivacyProxyScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+                onOpenSiteInfo = { showSiteInfoSheet = true },
+            )
 
-            MBrowserScreen.PRIVACY -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Приватность", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) {
-                    PrivacyProxyScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        onOpenSiteInfo = { showSiteInfoSheet = true },
-                    )
-                }
-            }
+            MBrowserScreen.SETTINGS_HUB -> SettingsHubScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.SETTINGS_HUB -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Настройки", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { SettingsHubScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.PROFILES -> ProfilesSubScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.PROFILES -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Профили", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { ProfilesSubScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.APPEARANCE -> AppearanceSubScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.APPEARANCE -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Оформление", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { AppearanceSubScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.SEARCH_SETTINGS -> SearchSettingsSubScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.SEARCH_SETTINGS -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Поисковые системы", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { SearchSettingsSubScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.HOME_SETTINGS -> HomeSettingsSubScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.HOME_SETTINGS -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Настроить стартовую", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { HomeSettingsSubScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.TRANSLATION_SETTINGS -> TranslationSettingsSubScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.TRANSLATION_SETTINGS -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Перевод страниц", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { TranslationSettingsSubScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.STORAGE -> StorageConcurrencyScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.STORAGE -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Память и потоки", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { StorageConcurrencyScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.MODELS -> ModelsScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.MODELS -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Модели ИИ", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { ModelsScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.AI_STATS -> AiStatsScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+                onOpenLogOptions = { showAiLogOptionsSheet = true },
+            )
 
-            MBrowserScreen.AI_STATS -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Статистика ИИ", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) {
-                    AiStatsScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        onOpenLogOptions = { showAiLogOptionsSheet = true },
-                    )
-                }
-            }
+            MBrowserScreen.AI_REQUEST_DETAIL -> AiRequestDetailScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+                onOpenLogOptions = { showAiLogOptionsSheet = true },
+            )
 
-            MBrowserScreen.AI_REQUEST_DETAIL -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Детали запроса ИИ", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) {
-                    AiRequestDetailScreen(
-                        state = state,
-                        viewModel = viewModel,
-                        onOpenLogOptions = { showAiLogOptionsSheet = true },
-                    )
-                }
-            }
+            MBrowserScreen.HELP_FAQ -> HelpScreen(onBack = onBack)
 
-            MBrowserScreen.HELP_FAQ -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Справка", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { HelpScreen() }
-            }
+            MBrowserScreen.DEVELOPER_HUB -> DeveloperHubScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.DEVELOPER_HUB -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Для разработчиков", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { DeveloperHubScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.DEVELOPER_LOGS -> DeveloperLogsScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.DEVELOPER_LOGS -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Журнал приложения", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { DeveloperLogsScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.DEVELOPER_STRESS -> DeveloperStressScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
 
-            MBrowserScreen.DEVELOPER_STRESS -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Стресс-тест", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { DeveloperStressScreen(state = state, viewModel = viewModel) }
-            }
-
-            MBrowserScreen.DEVELOPER_DIAGNOSTICS -> Column(Modifier.fillMaxSize()) {
-                SectionTopBar(title = "Диагностика", onBack = { viewModel.navigateBack() })
-                Box(Modifier.weight(1f)) { DeveloperDiagnosticsScreen(state = state, viewModel = viewModel) }
-            }
+            MBrowserScreen.DEVELOPER_DIAGNOSTICS -> DeveloperDiagnosticsScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
         }
 
-        // Undo Banner or Status Notification above bottom dock
-        val bottomClearance = if (state.activeScreen == MBrowserScreen.BROWSER && !state.chromeHidden) 118.dp else 16.dp
+        // Banner above bottom dock (.banner)
+        val bottomClearance = if (state.activeScreen == MBrowserScreen.BROWSER && !state.chromeHidden && !state.activeTab.isOffline && !state.activeTab.readerMode && state.missingOfflineEntry == null) 114.dp else 14.dp
         val activeUndo = state.undoBanner
         val activeToast = state.statusBanner
         if (activeUndo != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(start = 14.dp, end = 14.dp, bottom = bottomClearance)
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = bottomClearance)
             ) {
-                UndoSnackbarBanner(
+                MBrowserBanner(
                     message = activeUndo.message,
                     undoLabel = activeUndo.undoLabel,
                     onUndo = { viewModel.performUndo() },
@@ -188,9 +208,10 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(start = 14.dp, end = 14.dp, bottom = bottomClearance)
+                    .navigationBarsPadding()
+                    .padding(start = 12.dp, end = 12.dp, bottom = bottomClearance)
             ) {
-                UndoSnackbarBanner(
+                MBrowserBanner(
                     message = activeToast,
                     onDismiss = { viewModel.dismissBanner() },
                 )
@@ -213,6 +234,9 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
     if (state.showAgentSheet) {
         ModalBottomSheet(
             onDismissRequest = { viewModel.closeAgentSheet() },
+            modifier = Modifier
+                .statusBarsPadding()
+                .padding(top = 12.dp),
             sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
             containerColor = c.surface,
             scrimColor = c.scrim,
@@ -223,7 +247,8 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 480.dp)
-                    .fillMaxHeight(0.90f)
+                    .fillMaxHeight(0.92f)
+                    .navigationBarsPadding()
                     .imePadding()
             ) {
                 AgentScreen(
@@ -280,11 +305,81 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
         PointImageDialog(contextState = ctx, viewModel = viewModel)
     }
 
+    state.pointLinkContext?.let { link ->
+        PointLinkDialog(contextState = link, viewModel = viewModel)
+    }
+
     state.pointTextState?.let { txt ->
         PointTextDialog(textState = txt, viewModel = viewModel)
     }
 
     state.audioTranscriptState?.let { audio ->
         AudioTranscriptDialog(audioState = audio, viewModel = viewModel)
+    }
+
+    state.pendingWebFilePrompt?.let { req ->
+        val isImageOnly = req.mimeTypes.isNotEmpty() && req.mimeTypes.all { it.startsWith("image/", ignoreCase = true) }
+        val acceptsImages = req.mimeTypes.isEmpty() || req.mimeTypes.any { it == "*/*" || it.startsWith("image/", ignoreCase = true) }
+        val wantsCamera = req.captureMode != GeckoSession.PromptDelegate.FilePrompt.Capture.NONE
+        val wantsFront = req.captureMode == GeckoSession.PromptDelegate.FilePrompt.Capture.USER
+        MBrowserAttachmentPickerSheet(
+            title = req.title.ifBlank { if (isImageOnly) "Выбор фотографий" else "Прикрепить файл" },
+            allowMultiple = req.allowMultiple,
+            initialTab = if (acceptsImages) AttachmentPickerTab.GALLERY else AttachmentPickerTab.FILES,
+            allowGallery = acceptsImages,
+            allowFiles = !wantsCamera || !isImageOnly,
+            allowCamera = acceptsImages || wantsCamera,
+            startInCamera = wantsCamera,
+            initialFrontCamera = wantsFront,
+            mimeTypes = req.mimeTypes,
+            recentDownloads = state.downloads,
+            onConfirmItems = { items -> viewModel.completeWebFilePrompt(items.map { it.uri }) },
+            onDismiss = { viewModel.completeWebFilePrompt(null) },
+        )
+    }
+
+    state.pendingMediaPermission?.let { req ->
+        val permTitle = when {
+            req.requestsCamera && req.requestsMicrophone -> "Камера и микрофон"
+            req.requestsCamera -> "Доступ к камере"
+            else -> "Доступ к микрофону"
+        }
+        val whatText = when {
+            req.requestsCamera && req.requestsMicrophone -> "камере и микрофону"
+            req.requestsCamera -> "камере"
+            else -> "микрофону"
+        }
+        MBrowserBottomSheet(
+            title = permTitle,
+            onDismiss = { viewModel.respondToMediaPermission(false) },
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    MBrowserSecondaryButton(
+                        label = "Запретить",
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.respondToMediaPermission(false) },
+                    )
+                    MBrowserPrimaryButton(
+                        label = "Разрешить",
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.respondToMediaPermission(true) },
+                    )
+                }
+            },
+        ) {
+            Text(
+                text = "Сайт ${req.host} запрашивает доступ к $whatText.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.ink,
+            )
+            Text(
+                text = "Выбор сохранится в разрешениях сайта.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
+        }
     }
 }

@@ -1,13 +1,16 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
 
 android {
     namespace = "app.mbrowser"
-    compileSdk = 35
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId = "app.mbrowser"
@@ -16,8 +19,13 @@ android {
         versionCode = 1
         versionName = "1.0.0"
 
+        val targetAbis = (findProperty("mbrowserAbis") as String?)
+            ?.split(",")
+            ?.map { it.trim() }
+            ?.filter { it.isNotEmpty() }
+            ?: listOf("arm64-v8a")
         ndk {
-            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+            abiFilters += targetAbis
         }
     }
 
@@ -39,11 +47,14 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions {
-        jvmTarget = "17"
-    }
     buildFeatures {
         compose = true
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17)
     }
 }
 
@@ -58,7 +69,9 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
 
     // Mozilla GeckoView (Zero-telemetry browser rendering engine)
-    implementation("org.mozilla.geckoview:geckoview:134.0.20250113121357")
+    implementation("org.mozilla.geckoview:geckoview:161.0.20261118180411")
+    implementation("com.google.zxing:core:3.5.3")
+    implementation("androidx.profileinstaller:profileinstaller:1.4.1")
 
     // Encrypted local password & API key vault, background archiving, coroutines
     implementation("androidx.security:security-crypto:1.1.0-alpha06")

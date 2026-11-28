@@ -1,17 +1,22 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.mbrowser.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.*
 import app.mbrowser.ui.theme.*
@@ -19,14 +24,57 @@ import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 
+private const val TAB_MODELS = 0
+private const val TAB_ROUTING = 1
+private const val TAB_KEYS = 2
+private const val TAB_PROVIDERS = 3
+
+private fun routingFeatureIcon(feature: AiRoutingFeature): ImageVector = when (feature) {
+    AiRoutingFeature.TEXT_TRANSLATION -> MBrowserIcons.Lang
+    AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> MBrowserIcons.Layout
+    AiRoutingFeature.IMAGE_GENERATION -> MBrowserIcons.Image
+    AiRoutingFeature.AGENT -> MBrowserIcons.Agent
+    AiRoutingFeature.DECISION_GATE -> MBrowserIcons.Route
+    AiRoutingFeature.ASR -> MBrowserIcons.Mic
+    AiRoutingFeature.TTS -> MBrowserIcons.Text
+}
+
+private fun routingFeatureSummary(
+    feature: AiRoutingFeature,
+    resolution: AiModelRouteResolution,
+    enableFallbackModel: Boolean,
+): String {
+    val primaryText = when {
+        resolution.configuredModelDisabled ->
+            "Назначенная модель отключена · авто: ${resolution.primary?.displayName ?: "не задана"}"
+        resolution.usingExplicitRoute && resolution.primary != null ->
+            "Назначена: ${resolution.primary.displayName}"
+        resolution.primary != null ->
+            "Автовыбор: ${resolution.primary.displayName}"
+        feature == AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION ->
+            "Нет включённой LLM с Vision"
+        feature == AiRoutingFeature.DECISION_GATE ->
+            "Не задана · быстрая эвристика"
+        else ->
+            "Нет модели (${feature.defaultRole.label})"
+    }
+    if (!feature.supportsFallback || resolution.primary == null) return primaryText
+    val fallbackText = when {
+        !enableFallbackModel -> "резерв отключён"
+        resolution.fallback != null -> "резерв: ${resolution.fallback.displayName}"
+        else -> "резерв не задан"
+    }
+    return "$primaryText · $fallbackText"
+}
+
 @Composable
 fun ModelsScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
 ) {
     val c = MBrowserColors
-    var activeTab by remember { mutableIntStateOf(0) } // 0=Модели, 1=Ключи API, 2=Провайдеры
-    var roleFilter by remember { mutableStateOf<AiModelRole?>(null) }
+    var activeTab by remember { mutableIntStateOf(TAB_MODELS) }
 
     var showProviderDialog by remember { mutableStateOf(false) }
     var editingProvider by remember { mutableStateOf<AiProvider?>(null) }
@@ -37,204 +85,262 @@ fun ModelsScreen(
     var showModelDialog by remember { mutableStateOf(false) }
     var editingModel by remember { mutableStateOf<AiModelConfig?>(null) }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        ActionTabRow(
-            tabs = listOf(
-                "Модели (${state.aiModels.size})",
-                "Ключи API (${state.aiApiKeys.size})",
-                "Провайдеры (${state.aiProviders.size})",
-            ),
-            selectedIndex = activeTab,
-            onSelect = { activeTab = it },
-        )
+    var editingRouteFeature by remember { mutableStateOf<AiRoutingFeature?>(null) }
 
-        when (activeTab) {
-            0 -> {
-                val filtered = remember(state.aiModels, roleFilter) {
-                    if (roleFilter == null) state.aiModels else state.aiModels.filter { it.role == roleFilter }
-                }
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().widthIn(max = 640.dp).align(Alignment.CenterHorizontally).padding(horizontal = 16.dp),
-                    contentPadding = PaddingValues(vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            FilterChip(selected = roleFilter == null, onClick = { roleFilter = null }, label = { Text("Все") })
-                            AiModelRole.entries.forEach { r ->
-                                FilterChip(selected = roleFilter == r, onClick = { roleFilter = r }, label = { Text(r.label) })
-                            }
-                        }
-                    }
+    MBrowserSectionScaffold(onBack = onBack) { hPad ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = hPad),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
+        ) {
+            item { SectionIntroHeader("Модели ИИ") }
+            item {
+                ActionTabRow(
+                    tabs = listOf("Модели", "Маршрутизация", "Ключи", "Провайдеры"),
+                    selectedIndex = activeTab,
+                    onSelect = { activeTab = it },
+                )
+            }
 
-                    if (filtered.isEmpty()) {
+            when (activeTab) {
+                TAB_MODELS -> {
+                    if (state.aiModels.isEmpty()) {
                         item {
                             EmptyStateView(
-                                icon = Icons.Outlined.AutoAwesome,
+                                icon = MBrowserIcons.Agent,
                                 title = "Модели не добавлены",
-                                detail = "Архитектура: Провайдер -> Ключ API -> Модель (опционально с предпочитаемым подпровайдером).",
+                                detail = "Свяжите провайдера, ключ API и модель для перевода и ассистента.",
                             )
                         }
                     } else {
-                        items(filtered, key = { it.id }) { m ->
-                            val runtime = viewModel.resolveModelRuntime(m)
+                        item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
+                        items(state.aiModels, key = { it.id }) { m ->
+                            val assignedFeatures = AiRoutingFeature.entries.filter { state.aiFeatureRouting[it.wire] == m.id }
                             val detail = buildString {
                                 append(m.role.label)
                                 append(" · ")
-                                append(if (m.priority == 1) "основная" else "резервная (#${m.priority})")
-                                runtime?.let { append(" · ${it.provider.name}") }
-                                m.preferredSubProvider?.let { append(" -> $it") }
+                                append(if (m.priority == 1) "основная" else "резервная")
+                                if (assignedFeatures.isNotEmpty()) {
+                                    append(" · ")
+                                    append(assignedFeatures.joinToString(", ") { it.title })
+                                }
                             }
                             RuleListRow(
                                 title = m.displayName,
-                                detail = "$detail\n${m.modelId}",
-                                leadingIcon = Icons.Outlined.AutoAwesome,
+                                detail = detail,
+                                leadingIcon = MBrowserIcons.Agent,
                                 onClick = { editingModel = m; showModelDialog = true },
                                 trailing = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
                                         Switch(checked = m.enabled, onCheckedChange = { viewModel.toggleAiModelEnabled(m.id) })
-                                        IconButton(
+                                        MBrowserIconButton(
+                                            icon = MBrowserIcons.Close,
+                                            contentDescription = "Удалить модель",
                                             onClick = { viewModel.deleteAiModel(m.id) },
-                                            modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                                        ) {
-                                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить", tint = c.inkSecondary)
-                                        }
+                                        )
                                     }
                                 }
                             )
                         }
                     }
-
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
+                        MBrowserActionsRow {
+                            MBrowserPrimaryButton(
+                                label = if (state.aiApiKeys.isEmpty()) "Сначала добавьте ключ" else "Настроить модель",
+                                icon = MBrowserIcons.Plus,
                                 onClick = {
-                                    if (state.aiApiKeys.isEmpty()) activeTab = if (state.aiProviders.isEmpty()) 2 else 1
+                                    if (state.aiApiKeys.isEmpty()) activeTab = if (state.aiProviders.isEmpty()) TAB_PROVIDERS else TAB_KEYS
                                     else { editingModel = null; showModelDialog = true }
                                 },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) {
-                                Text(if (state.aiApiKeys.isEmpty()) "Сначала добавьте ключ" else "Настроить модель")
-                            }
-                            OutlinedButton(
+                            )
+                            MBrowserTextButton(
+                                label = "Статистика",
                                 onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Статистика") }
+                            )
                         }
                     }
                 }
-            }
 
-            1 -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().widthIn(max = 640.dp).align(Alignment.CenterHorizontally).padding(horizontal = 16.dp),
-                    contentPadding = PaddingValues(vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (state.aiApiKeys.isEmpty()) {
+                TAB_ROUTING -> {
+                    if (state.aiModels.isEmpty()) {
                         item {
                             EmptyStateView(
-                                icon = Icons.Outlined.Key,
-                                title = "Ключи не добавлены",
-                                detail = "Ключ API привязывается к Провайдеру и хранится в Android Keystore AES-256.",
+                                icon = MBrowserIcons.Route,
+                                title = "Модели не добавлены",
+                                detail = "Добавьте модели во вкладке «Модели», чтобы назначать их для перевода, ассистента и речи.",
+                                actionLabel = "Перейти к моделям",
+                                onAction = { activeTab = TAB_MODELS },
                             )
                         }
                     } else {
+                        item {
+                            Spacer(Modifier.height(12.dp))
+                            if (!state.concurrencySettings.enableFallbackModel) {
+                                StatusBox(
+                                    title = "Резервная модель отключена",
+                                    detail = "При сбое основной модели автоматический переход на резервную модель не выполнится. Включить можно в разделе «Память и потоки».",
+                                    tone = SemanticTone.WARNING,
+                                )
+                            } else {
+                                Text(
+                                    text = "Назначьте модель для отдельной функции или оставьте автовыбор по приоритету. Резервный переход (fallback) сохраняется.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.inkSecondary,
+                                )
+                            }
+                        }
+
+                        val routingGroups = listOf(
+                            "Перевод" to listOf(
+                                AiRoutingFeature.TEXT_TRANSLATION,
+                                AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION,
+                                AiRoutingFeature.IMAGE_GENERATION,
+                            ),
+                            "Ассистент и речь" to listOf(
+                                AiRoutingFeature.AGENT,
+                                AiRoutingFeature.DECISION_GATE,
+                                AiRoutingFeature.ASR,
+                                AiRoutingFeature.TTS,
+                            ),
+                        )
+                        routingGroups.forEach { (groupTitle, features) ->
+                            item(key = "route-grp-$groupTitle") {
+                                SubheadTitle(groupTitle)
+                                HorizontalDivider(thickness = 1.dp, color = c.divider)
+                            }
+                            items(features, key = { it.wire }) { feature ->
+                                val resolution = resolveFeatureModelConfigs(
+                                    feature = feature,
+                                    models = state.aiModels,
+                                    routing = state.aiFeatureRouting,
+                                    enableFallbackModel = state.concurrencySettings.enableFallbackModel,
+                                ) { viewModel.resolveModelRuntime(it) != null }
+                                RuleListRow(
+                                    title = feature.title,
+                                    detail = routingFeatureSummary(
+                                        feature = feature,
+                                        resolution = resolution,
+                                        enableFallbackModel = state.concurrencySettings.enableFallbackModel,
+                                    ),
+                                    leadingIcon = routingFeatureIcon(feature),
+                                    active = resolution.usingExplicitRoute,
+                                    onClick = { editingRouteFeature = feature },
+                                )
+                            }
+                        }
+
+                        item {
+                            MBrowserActionsRow {
+                                if (state.aiFeatureRouting.isNotEmpty()) {
+                                    MBrowserTextButton(
+                                        label = "Сбросить всё",
+                                        onClick = { viewModel.clearAllAiFeatureRoutes() },
+                                    )
+                                }
+                                MBrowserTextButton(
+                                    label = "Настройки резерва",
+                                    onClick = { viewModel.navigateScreen(MBrowserScreen.STORAGE) },
+                                )
+                                MBrowserTextButton(
+                                    label = "Статистика",
+                                    onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
+                                )
+                            }
+                        }
+                    }
+                }
+
+                TAB_KEYS -> {
+                    if (state.aiApiKeys.isEmpty()) {
+                        item {
+                            EmptyStateView(
+                                icon = MBrowserIcons.Key,
+                                title = "Ключи не добавлены",
+                                detail = "Ключ API привязывается к провайдеру и шифруется в Android Keystore.",
+                            )
+                        }
+                    } else {
+                        item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                         items(state.aiApiKeys, key = { it.id }) { k ->
                             val prov = state.aiProviders.firstOrNull { it.id == k.providerId }
                             val tail = if (k.secretKey.isBlank()) "пусто" else "•••• ${k.secretKey.takeLast(4)}"
                             RuleListRow(
                                 title = k.label,
                                 detail = "${prov?.name ?: k.providerId} · $tail",
-                                leadingIcon = Icons.Outlined.Key,
+                                leadingIcon = MBrowserIcons.Key,
                                 onClick = { editingKey = k; showKeyDialog = true },
                                 trailing = {
-                                    IconButton(
+                                    MBrowserIconButton(
+                                        icon = MBrowserIcons.Close,
+                                        contentDescription = "Удалить ключ",
                                         onClick = { viewModel.deleteApiKey(k.id) },
-                                        modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                                    ) {
-                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить", tint = c.inkSecondary)
-                                    }
+                                    )
                                 }
                             )
                         }
                     }
-
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
+                        MBrowserActionsRow {
+                            MBrowserPrimaryButton(
+                                label = if (state.aiProviders.isEmpty()) "Сначала добавьте провайдера" else "Добавить ключ",
+                                icon = MBrowserIcons.Plus,
                                 onClick = {
-                                    if (state.aiProviders.isEmpty()) activeTab = 2
+                                    if (state.aiProviders.isEmpty()) activeTab = TAB_PROVIDERS
                                     else { editingKey = null; showKeyDialog = true }
                                 },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) {
-                                Text(if (state.aiProviders.isEmpty()) "Сначала добавьте провайдера" else "Добавить ключ")
-                            }
-                            OutlinedButton(
+                            )
+                            MBrowserTextButton(
+                                label = "Статистика",
                                 onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Статистика") }
+                            )
                         }
                     }
                 }
-            }
 
-            else -> {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize().widthIn(max = 640.dp).align(Alignment.CenterHorizontally).padding(horizontal = 16.dp),
-                    contentPadding = PaddingValues(vertical = 14.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                else -> {
                     if (state.aiProviders.isEmpty()) {
                         item {
                             EmptyStateView(
-                                icon = Icons.Outlined.Public,
+                                icon = MBrowserIcons.Globe,
                                 title = "Провайдеры не добавлены",
-                                detail = "Добавьте провайдера (OpenRouter, OpenAI, Gemini или локальный сервер), чтобы подключать ключи и модели.",
+                                detail = "Добавьте провайдера (OpenRouter, OpenAI, Gemini или локальный сервер).",
                             )
                         }
                     } else {
+                        item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                         items(state.aiProviders, key = { it.id }) { p ->
+                            val routeName = when (p.defaultProxyProfileId) {
+                                "global" -> "маршрут по умолчанию"
+                                "direct" -> "прямой маршрут"
+                                else -> state.proxyProfiles.firstOrNull { it.id == p.defaultProxyProfileId }?.name ?: p.defaultProxyProfileId
+                            }
                             RuleListRow(
                                 title = p.name,
-                                detail = "${p.baseUrl} · маршрут: ${p.defaultProxyProfileId}",
-                                leadingIcon = Icons.Outlined.Public,
+                                detail = "${p.baseUrl} · $routeName",
+                                leadingIcon = MBrowserIcons.Globe,
                                 onClick = { editingProvider = p; showProviderDialog = true },
                                 trailing = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        if (p.supportsSubProviders) StatusPill("Подпровайдеры", SemanticTone.NEUTRAL)
-                                        IconButton(
-                                            onClick = { viewModel.deleteProvider(p.id) },
-                                            modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                                        ) {
-                                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить", tint = c.inkSecondary)
-                                        }
-                                    }
+                                    MBrowserIconButton(
+                                        icon = MBrowserIcons.Close,
+                                        contentDescription = "Удалить провайдера",
+                                        onClick = { viewModel.deleteProvider(p.id) },
+                                    )
                                 }
                             )
                         }
                     }
-
                     item {
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Button(
+                        MBrowserActionsRow {
+                            MBrowserPrimaryButton(
+                                label = "Добавить провайдера",
+                                icon = MBrowserIcons.Plus,
                                 onClick = { editingProvider = null; showProviderDialog = true },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Добавить провайдера") }
-                            OutlinedButton(
+                            )
+                            MBrowserTextButton(
+                                label = "Статистика",
                                 onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Статистика") }
+                            )
                         }
                     }
                 }
@@ -242,103 +348,111 @@ fun ModelsScreen(
         }
     }
 
-    // 1. Add/Edit Provider Dialog
+    // 1. Provider Edit Sheet
     if (showProviderDialog) {
-        var name by remember { mutableStateOf(editingProvider?.name ?: "") }
-        var baseUrl by remember { mutableStateOf(editingProvider?.baseUrl ?: "") }
-        var proxyId by remember { mutableStateOf(editingProvider?.defaultProxyProfileId ?: "global") }
-        var supportsSub by remember { mutableStateOf(editingProvider?.supportsSubProviders ?: false) }
-        var notes by remember { mutableStateOf(editingProvider?.notes ?: "") }
+        var name by remember(editingProvider) { mutableStateOf(editingProvider?.name ?: "") }
+        var baseUrl by remember(editingProvider) { mutableStateOf(editingProvider?.baseUrl ?: "") }
+        var proxyId by remember(editingProvider) { mutableStateOf(editingProvider?.defaultProxyProfileId ?: "global") }
+        var supportsSub by remember(editingProvider) { mutableStateOf(editingProvider?.supportsSubProviders ?: false) }
+        var notes by remember(editingProvider) { mutableStateOf(editingProvider?.notes ?: "") }
 
-        AlertDialog(
-            onDismissRequest = { showProviderDialog = false },
-            title = { Text(if (editingProvider == null) "Новый провайдер" else "Настройка провайдера") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Быстрая подстановка:", style = MaterialTheme.typography.labelMedium)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        DefaultData.providerPresets.forEach { tpl ->
-                            FilterChip(
-                                selected = name == tpl.name,
-                                onClick = {
-                                    name = tpl.name
-                                    baseUrl = tpl.baseUrl
-                                    supportsSub = tpl.supportsSubProviders
-                                },
-                                label = { Text(tpl.name) },
-                            )
+        val presetNames = listOf("Вручную") + DefaultData.providerPresets.map { it.name }
+        val routeOptions = listOf("global" to "Наследовать", "direct" to "Прямой") +
+            state.proxyProfiles.filter { it.id != "direct" }.map { it.id to it.name }
+
+        MBrowserBottomSheet(
+            title = "Настройка провайдера",
+            onDismiss = { showProviderDialog = false },
+        ) {
+            if (editingProvider == null) {
+                MBrowserSelectField(
+                    label = "Шаблон провайдера",
+                    options = presetNames,
+                    selected = DefaultData.providerPresets.firstOrNull { it.name == name }?.name ?: "Вручную",
+                    onSelect = { chosen ->
+                        DefaultData.providerPresets.firstOrNull { it.name == chosen }?.let { tpl ->
+                            name = tpl.name
+                            baseUrl = tpl.baseUrl
+                            supportsSub = tpl.supportsSubProviders
                         }
-                    }
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Название") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = baseUrl, onValueChange = { baseUrl = it }, label = { Text("Базовый URL") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    MinimalToggleRow(
-                        title = "Подпровайдеры",
-                        subtitle = "Например Google / Anthropic через OpenRouter",
-                        checked = supportsSub,
-                        onCheckedChange = { supportsSub = it },
-                    )
-                    Text("Маршрут:", style = MaterialTheme.typography.labelMedium)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = proxyId == "global", onClick = { proxyId = "global" }, label = { Text("Наследовать") })
-                        FilterChip(selected = proxyId == "direct", onClick = { proxyId = "direct" }, label = { Text("Прямой") })
-                        state.proxyProfiles.filter { it.id != "direct" }.forEach { p ->
-                            FilterChip(selected = proxyId == p.id, onClick = { proxyId = p.id }, label = { Text(p.name) })
-                        }
-                    }
-                    OutlinedTextField(value = notes, onValueChange = { notes = it }, label = { Text("Заметка") }, shape = MBrowserTokens.ControlShape)
-                }
-            },
-            confirmButton = {
-                Button(
+                    },
+                )
+            }
+            MBrowserTextField(label = "Название", value = name, onValueChange = { name = it })
+            MBrowserTextField(label = "Базовый URL", value = baseUrl, onValueChange = { baseUrl = it }, placeholder = "https://openrouter.ai/api/v1")
+            MBrowserSelectField(
+                label = "Маршрут",
+                options = routeOptions.map { it.second },
+                selected = routeOptions.firstOrNull { it.first == proxyId }?.second ?: "Наследовать",
+                onSelect = { chosen ->
+                    proxyId = routeOptions.firstOrNull { it.second == chosen }?.first ?: "global"
+                },
+            )
+            MBrowserToggleRow(
+                title = "Подпровайдеры",
+                subtitle = "Например, через OpenRouter",
+                checked = supportsSub,
+                onCheckedChange = { supportsSub = it },
+                showBottomDivider = false,
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Сохранить",
                     enabled = name.isNotBlank() && baseUrl.isNotBlank(),
                     onClick = {
                         viewModel.addOrUpdateProvider(name, baseUrl, proxyId, supportsSub, notes, editingProvider?.id)
                         showProviderDialog = false
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Сохранить") }
-            },
-            dismissButton = { TextButton(onClick = { showProviderDialog = false }) { Text("Отмена") } }
-        )
+                )
+            }
+        }
     }
 
-    // 2. Add/Edit API Key Dialog
+    // 2. API Key Edit Sheet
     if (showKeyDialog) {
-        var selectedProvId by remember { mutableStateOf(editingKey?.providerId ?: state.aiProviders.firstOrNull()?.id.orEmpty()) }
+        var selectedProvId by remember(editingKey) { mutableStateOf(editingKey?.providerId ?: state.aiProviders.firstOrNull()?.id.orEmpty()) }
         val selectedProvider = state.aiProviders.firstOrNull { it.id == selectedProvId }
-        var label by remember { mutableStateOf(editingKey?.label ?: "") }
-        var secret by remember { mutableStateOf(editingKey?.secretKey ?: "") }
-        var baseUrlOverride by remember(selectedProvId) {
+        var label by remember(editingKey) { mutableStateOf(editingKey?.label ?: "") }
+        var secret by remember(editingKey) { mutableStateOf(editingKey?.secretKey ?: "") }
+        var baseUrlOverride by remember(selectedProvId, editingKey) {
             mutableStateOf(editingKey?.baseUrlOverride ?: selectedProvider?.baseUrl.orEmpty())
         }
-        var proxyOverride by remember { mutableStateOf(editingKey?.proxyProfileIdOverride ?: "") }
+        var proxyOverride by remember(editingKey) { mutableStateOf(editingKey?.proxyProfileIdOverride ?: "") }
 
-        AlertDialog(
-            onDismissRequest = { showKeyDialog = false },
-            title = { Text(if (editingKey == null) "Новый ключ API" else "Настройка ключа") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Провайдер:", style = MaterialTheme.typography.labelMedium)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        state.aiProviders.forEach { p ->
-                            FilterChip(selected = selectedProvId == p.id, onClick = { selectedProvId = p.id }, label = { Text(p.name) })
-                        }
-                    }
-                    OutlinedTextField(value = label, onValueChange = { label = it }, label = { Text("Название ключа") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = secret, onValueChange = { secret = it }, label = { Text("Ключ API") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = baseUrlOverride, onValueChange = { baseUrlOverride = it }, label = { Text("Base URL (от провайдера)") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    Text("Маршрут:", style = MaterialTheme.typography.labelMedium)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = proxyOverride.isEmpty(), onClick = { proxyOverride = "" }, label = { Text("Наследовать") })
-                        FilterChip(selected = proxyOverride == "direct", onClick = { proxyOverride = "direct" }, label = { Text("Прямой") })
-                        state.proxyProfiles.filter { it.id != "direct" }.forEach { p ->
-                            FilterChip(selected = proxyOverride == p.id, onClick = { proxyOverride = p.id }, label = { Text(p.name) })
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
+        val routeOptions = listOf("" to "Наследовать", "direct" to "Прямой") +
+            state.proxyProfiles.filter { it.id != "direct" }.map { it.id to it.name }
+
+        MBrowserBottomSheet(
+            title = "Настройка ключа",
+            onDismiss = { showKeyDialog = false },
+        ) {
+            MBrowserSelectField(
+                label = "Провайдер",
+                options = state.aiProviders.map { it.name },
+                selected = selectedProvider?.name ?: "",
+                onSelect = { chosen ->
+                    state.aiProviders.firstOrNull { it.name == chosen }?.let { selectedProvId = it.id }
+                },
+            )
+            MBrowserTextField(label = "Название ключа", value = label, onValueChange = { label = it })
+            MBrowserTextField(
+                label = "Ключ API",
+                value = secret,
+                onValueChange = { secret = it },
+                visualTransformation = PasswordVisualTransformation(),
+            )
+            MBrowserTextField(label = "Base URL (опционально)", value = baseUrlOverride, onValueChange = { baseUrlOverride = it })
+            MBrowserSelectField(
+                label = "Маршрут",
+                options = routeOptions.map { it.second },
+                selected = routeOptions.firstOrNull { it.first == proxyOverride }?.second ?: "Наследовать",
+                onSelect = { chosen ->
+                    proxyOverride = routeOptions.firstOrNull { it.second == chosen }?.first ?: ""
+                },
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Сохранить",
                     enabled = selectedProvId.isNotBlank() && secret.isNotBlank(),
                     onClick = {
                         viewModel.addOrUpdateApiKey(
@@ -351,75 +465,103 @@ fun ModelsScreen(
                         )
                         showKeyDialog = false
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Сохранить") }
-            },
-            dismissButton = { TextButton(onClick = { showKeyDialog = false }) { Text("Отмена") } }
-        )
+                )
+            }
+        }
     }
 
-    // 3. Add/Edit Model Dialog
+    // 3. Model Edit Sheet
     if (showModelDialog) {
-        var selectedKeyId by remember { mutableStateOf(editingModel?.apiKeyId ?: state.aiApiKeys.firstOrNull()?.id.orEmpty()) }
+        var selectedKeyId by remember(editingModel) { mutableStateOf(editingModel?.apiKeyId ?: state.aiApiKeys.firstOrNull()?.id.orEmpty()) }
         val selectedKey = state.aiApiKeys.firstOrNull { it.id == selectedKeyId }
         val selectedProv = state.aiProviders.firstOrNull { it.id == selectedKey?.providerId }
 
-        var modelId by remember { mutableStateOf(editingModel?.modelId ?: "") }
-        var displayName by remember { mutableStateOf(editingModel?.displayName ?: "") }
-        var role by remember { mutableStateOf(editingModel?.role ?: AiModelRole.LLM) }
-        var supportsVision by remember { mutableStateOf(editingModel?.supportsVision ?: true) }
-        var preferredSubProvider by remember { mutableStateOf(editingModel?.preferredSubProvider ?: "") }
-        var priority by remember { mutableStateOf((editingModel?.priority ?: 1).toString()) }
-        var ctxWindow by remember { mutableStateOf(editingModel?.metadata?.contextWindow ?: "") }
-        var maxOut by remember { mutableStateOf(editingModel?.metadata?.maxOutputTokens?.toString() ?: "") }
-        var desc by remember { mutableStateOf(editingModel?.metadata?.description ?: "") }
-        var proxyOverride by remember { mutableStateOf(editingModel?.proxyProfileIdOverride ?: "") }
+        var modelId by remember(editingModel) { mutableStateOf(editingModel?.modelId ?: "") }
+        var displayName by remember(editingModel) { mutableStateOf(editingModel?.displayName ?: "") }
+        var role by remember(editingModel) { mutableStateOf(editingModel?.role ?: AiModelRole.LLM) }
+        var supportsVision by remember(editingModel) { mutableStateOf(editingModel?.supportsVision ?: true) }
+        var preferredSubProvider by remember(editingModel) { mutableStateOf(editingModel?.preferredSubProvider ?: "") }
+        var priority by remember(editingModel) { mutableStateOf(editingModel?.priority ?: 1) }
+        var proxyOverride by remember(editingModel) { mutableStateOf(editingModel?.proxyProfileIdOverride ?: "") }
+        var reasoningEffort by remember(editingModel) { mutableStateOf(editingModel?.reasoningEffort ?: "low") }
 
-        AlertDialog(
-            onDismissRequest = { showModelDialog = false },
-            title = { Text(if (editingModel == null) "Новая модель" else "Настройка модели") },
-            text = {
-                Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Ключ:", style = MaterialTheme.typography.labelMedium)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        state.aiApiKeys.forEach { k ->
-                            val pName = state.aiProviders.firstOrNull { it.id == k.providerId }?.name ?: ""
-                            FilterChip(selected = selectedKeyId == k.id, onClick = { selectedKeyId = k.id }, label = { Text("${k.label} ($pName)") })
-                        }
-                    }
-                    selectedProv?.let {
-                        Text("Base URL: ${selectedKey?.baseUrlOverride ?: it.baseUrl}", style = MaterialTheme.typography.labelMedium, color = c.accent)
-                    }
+        val reasoningOptions = listOf(
+            "low" to "Низкий (по умолчанию)",
+            "medium" to "Средний",
+            "high" to "Высокий",
+            "none" to "Выкл",
+            "auto" to "Авто (провайдер)",
+        )
+        val routeOptions = listOf("" to "Наследовать", "direct" to "Прямой") +
+            state.proxyProfiles.filter { it.id != "direct" }.map { it.id to it.name }
 
-                    Text("Роль:", style = MaterialTheme.typography.labelMedium)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        AiModelRole.entries.forEach { r ->
-                            FilterChip(selected = role == r, onClick = { role = r }, label = { Text(r.label) })
-                        }
-                    }
-                    OutlinedTextField(value = modelId, onValueChange = { modelId = it }, label = { Text("Идентификатор модели") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = displayName, onValueChange = { displayName = it }, label = { Text("Название модели") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = preferredSubProvider, onValueChange = { preferredSubProvider = it }, label = { Text("Предпочитаемый подпровайдер (опц.)") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = priority, onValueChange = { priority = it }, label = { Text("Приоритет (1 = основная)") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    MinimalToggleRow("Поддержка Vision", checked = supportsVision) { supportsVision = it }
-
-                    HorizontalDivider(thickness = 1.dp, color = c.divider)
-                    OutlinedTextField(value = ctxWindow, onValueChange = { ctxWindow = it }, label = { Text("Контекст (напр. 1M)") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = maxOut, onValueChange = { maxOut = it }, label = { Text("Max output tokens") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = desc, onValueChange = { desc = it }, label = { Text("Описание") }, shape = MBrowserTokens.ControlShape)
-
-                    Text("Маршрут:", style = MaterialTheme.typography.labelMedium)
-                    Row(modifier = Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        FilterChip(selected = proxyOverride.isEmpty(), onClick = { proxyOverride = "" }, label = { Text("Наследовать") })
-                        FilterChip(selected = proxyOverride == "direct", onClick = { proxyOverride = "direct" }, label = { Text("Прямой") })
-                        state.proxyProfiles.filter { it.id != "direct" }.forEach { p ->
-                            FilterChip(selected = proxyOverride == p.id, onClick = { proxyOverride = p.id }, label = { Text(p.name) })
-                        }
-                    }
-                }
-            },
-            confirmButton = {
-                Button(
+        MBrowserBottomSheet(
+            title = "Настройка модели",
+            onDismiss = { showModelDialog = false },
+        ) {
+            MBrowserSelectField(
+                label = "Ключ",
+                options = state.aiApiKeys.map { it.label },
+                selected = selectedKey?.label ?: "",
+                onSelect = { chosen ->
+                    state.aiApiKeys.firstOrNull { it.label == chosen }?.let { selectedKeyId = it.id }
+                },
+            )
+            selectedProv?.let {
+                Text(
+                    text = "Base URL: ${selectedKey?.baseUrlOverride ?: it.baseUrl}",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.accent,
+                )
+            }
+            MBrowserSelectField(
+                label = "Роль",
+                options = AiModelRole.entries.map { it.label },
+                selected = role.label,
+                onSelect = { chosen ->
+                    role = AiModelRole.entries.firstOrNull { it.label == chosen } ?: AiModelRole.LLM
+                },
+            )
+            MBrowserTextField(label = "Название модели", value = displayName, onValueChange = { displayName = it })
+            MBrowserTextField(label = "Идентификатор модели", value = modelId, onValueChange = { modelId = it }, placeholder = "google/gemini-2.5-flash")
+            MBrowserSelectField(
+                label = "Приоритет",
+                options = listOf("Основная", "Резервная"),
+                selected = if (priority == 1) "Основная" else "Резервная",
+                onSelect = { chosen -> priority = if (chosen == "Основная") 1 else 2 },
+            )
+            MBrowserSelectField(
+                label = "Маршрут",
+                options = routeOptions.map { it.second },
+                selected = routeOptions.firstOrNull { it.first == proxyOverride }?.second ?: "Наследовать",
+                onSelect = { chosen ->
+                    proxyOverride = routeOptions.firstOrNull { it.second == chosen }?.first ?: ""
+                },
+            )
+            MBrowserTextField(
+                label = "Подпровайдер (опционально)",
+                value = preferredSubProvider,
+                onValueChange = { preferredSubProvider = it },
+            )
+            if (role == AiModelRole.LLM || role == AiModelRole.DECISION || role == AiModelRole.IMAGE_GENERATE) {
+                MBrowserSelectField(
+                    label = "Уровень рассуждения (Reasoning)",
+                    options = reasoningOptions.map { it.second },
+                    selected = reasoningOptions.firstOrNull { it.first == reasoningEffort }?.second ?: "Низкий (по умолчанию)",
+                    onSelect = { chosen ->
+                        reasoningEffort = reasoningOptions.firstOrNull { it.second == chosen }?.first ?: "low"
+                    },
+                )
+            }
+            MBrowserToggleRow(
+                title = "Поддержка Vision",
+                checked = supportsVision,
+                onCheckedChange = { supportsVision = it },
+                showBottomDivider = false,
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Сохранить",
                     enabled = selectedKeyId.isNotBlank() && modelId.isNotBlank(),
                     onClick = {
                         viewModel.addOrUpdateAiModel(
@@ -429,21 +571,163 @@ fun ModelsScreen(
                             role = role,
                             supportsVision = supportsVision,
                             preferredSubProvider = preferredSubProvider.ifBlank { null },
-                            priority = priority.toIntOrNull() ?: 1,
+                            priority = priority,
                             proxyProfileIdOverride = proxyOverride.ifBlank { null },
-                            metadata = AiModelMetadata(
-                                contextWindow = ctxWindow.trim(),
-                                maxOutputTokens = maxOut.toIntOrNull(),
-                                description = desc.trim(),
-                            ),
+                            reasoningEffort = reasoningEffort,
+                            metadata = editingModel?.metadata ?: AiModelMetadata(),
                             existingId = editingModel?.id,
                         )
                         showModelDialog = false
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Сохранить") }
+                )
+            }
+        }
+    }
+
+    // 4. Feature Routing Picker Sheet
+    editingRouteFeature?.let { feature ->
+        RoutingFeaturePickerSheet(
+            feature = feature,
+            state = state,
+            viewModel = viewModel,
+            onDismiss = { editingRouteFeature = null },
+            onOpenModelsTab = {
+                editingRouteFeature = null
+                activeTab = TAB_MODELS
             },
-            dismissButton = { TextButton(onClick = { showModelDialog = false }) { Text("Отмена") } }
         )
+    }
+}
+
+@Composable
+private fun RoutingFeaturePickerSheet(
+    feature: AiRoutingFeature,
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    onDismiss: () -> Unit,
+    onOpenModelsTab: () -> Unit,
+) {
+    val c = MBrowserColors
+    val selectable = selectableModelsForFeature(
+        feature = feature,
+        models = state.aiModels,
+        canResolve = { viewModel.resolveModelRuntime(it) != null },
+    )
+    val autoResolution = resolveFeatureModelConfigs(
+        feature = feature,
+        models = state.aiModels,
+        routing = emptyMap(),
+        enableFallbackModel = state.concurrencySettings.enableFallbackModel,
+    ) { viewModel.resolveModelRuntime(it) != null }
+    val configuredId = state.aiFeatureRouting[feature.wire]
+    val disabledConfigured = configuredId?.let { id ->
+        state.aiModels.firstOrNull { it.id == id && (!it.enabled || viewModel.resolveModelRuntime(it) == null) }
+    }
+    val autoSubtitle = when {
+        feature == AiRoutingFeature.DECISION_GATE && autoResolution.primary == null ->
+            "Сейчас: быстрая эвристика без запроса к модели"
+        autoResolution.primary != null ->
+            "Сейчас: ${autoResolution.primary.displayName} (${autoResolution.primary.modelId})"
+        else ->
+            "По приоритету роли «${feature.defaultRole.label}»"
+    }
+    val checkTrailing: @Composable () -> Unit = {
+        Icon(
+            imageVector = MBrowserIcons.Check,
+            contentDescription = "Выбрано",
+            tint = c.accent,
+            modifier = Modifier.size(20.dp),
+        )
+    }
+
+    MBrowserBottomSheet(
+        title = feature.title,
+        onDismiss = onDismiss,
+    ) {
+        Text(
+            text = feature.description,
+            style = MaterialTheme.typography.bodySmall,
+            color = c.inkSecondary,
+        )
+        if (disabledConfigured != null) {
+            StatusBox(
+                title = "Назначенная модель отключена",
+                detail = "Модель «${disabledConfigured.displayName}» выключена или недоступна, поэтому используется автовыбор.",
+                tone = SemanticTone.WARNING,
+            )
+        }
+        MBrowserRuleList {
+            RuleListRow(
+                title = "Автовыбор (по умолчанию)",
+                detail = autoSubtitle,
+                active = configuredId == null,
+                showBottomDivider = selectable.isNotEmpty(),
+                showChevron = false,
+                onClick = {
+                    viewModel.setAiFeatureRoute(feature, null)
+                    onDismiss()
+                },
+                trailing = if (configuredId == null) checkTrailing else null,
+            )
+            selectable.forEachIndexed { idx, m ->
+                val isSelected = configuredId == m.id
+                val provName = viewModel.resolveModelRuntime(m)?.provider?.name
+                val modelDetail = buildString {
+                    append(m.modelId)
+                    append(" · ")
+                    append(if (m.priority == 1) "основная" else "резервная")
+                    if (feature == AiRoutingFeature.DECISION_GATE) {
+                        append(" · ")
+                        append(m.role.label)
+                    }
+                    if (feature == AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION && m.supportsVision) {
+                        append(" · Vision")
+                    }
+                    if (!provName.isNullOrBlank()) {
+                        append(" · ")
+                        append(provName)
+                    }
+                }
+                RuleListRow(
+                    title = m.displayName,
+                    detail = modelDetail,
+                    active = isSelected,
+                    showBottomDivider = idx < selectable.lastIndex,
+                    showChevron = false,
+                    onClick = {
+                        viewModel.setAiFeatureRoute(feature, m.id)
+                        onDismiss()
+                    },
+                    trailing = if (isSelected) checkTrailing else null,
+                )
+            }
+        }
+        if (selectable.isEmpty()) {
+            Text(
+                text = when (feature) {
+                    AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> "Нет включённых LLM-моделей с поддержкой Vision."
+                    AiRoutingFeature.DECISION_GATE -> "Нет включённых моделей Decision Model или LLM."
+                    else -> "Нет включённых моделей с ролью «${feature.defaultRole.label}»."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
+            MBrowserActionsRow {
+                MBrowserSecondaryButton(
+                    label = "Открыть модели",
+                    onClick = onOpenModelsTab,
+                )
+            }
+        } else if (feature.supportsFallback) {
+            Text(
+                text = if (state.concurrencySettings.enableFallbackModel) {
+                    "Резервный переход (fallback) сохраняется и при ошибке выберет другую доступную модель."
+                } else {
+                    "Резервная модель отключена в разделе «Память и потоки»."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
+        }
     }
 }

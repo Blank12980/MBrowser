@@ -1,14 +1,9 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.mbrowser.ui.screens
 
-import android.graphics.BitmapFactory
 import android.net.Uri
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
+import android.view.View
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -17,19 +12,18 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.automirrored.outlined.ArrowForward
-import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
@@ -38,25 +32,26 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import app.mbrowser.data.HomeBackgroundType
+import app.mbrowser.data.PageLoadState
 import app.mbrowser.data.ReaderTheme
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.ui.theme.*
-import app.mbrowser.viewmodel.LibrarySubTab
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
+import kotlinx.coroutines.delay
+import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-
-private val DockEnterEasing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
 
 @Composable
 fun BrowserScreen(
@@ -66,311 +61,724 @@ fun BrowserScreen(
     onOpenSiteInfo: () -> Unit,
     onOpenTranslator: () -> Unit,
     onOpenReaderSettings: () -> Unit,
+    coveredByAddressEditor: Boolean = false,
 ) {
     val c = MBrowserColors
     val activeTab = state.activeTab
-    val isOffline = activeTab.offlineEntryId != null ||
-        activeTab.url.startsWith("offline://") ||
-        activeTab.url.startsWith("archive://")
+    val isOffline = activeTab.isOffline
+    val offlineOriginalUrl = activeTab.offlineSourceUrl ?: state.readingList.firstOrNull { it.id == activeTab.offlineEntryId }?.url
     val offlineItem = remember(activeTab.offlineEntryId, state.readingList) {
         activeTab.offlineEntryId?.let { id -> state.readingList.firstOrNull { it.id == id } }
+    }
+    val hideDock = activeTab.readerMode || isOffline || state.missingOfflineEntry != null
+    val incogProxyName = remember(state.proxyProfiles, state.incognitoDefaultProxyId) {
+        state.proxyProfiles.firstOrNull { it.id == state.incognitoDefaultProxyId }?.name ?: "SOCKS5"
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(c.canvas)
+    ) {
+        // Private strip (.private-strip) shown on incognito tabs unless chrome is hidden
+        if (activeTab.incognito && !state.chromeHidden && !activeTab.readerMode && !isOffline) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 36.dp)
+                    .background(c.privateQuiet)
+                    .padding(horizontal = 16.dp, vertical = 5.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Icon(
+                        imageVector = MBrowserIcons.Private,
+                        contentDescription = null,
+                        tint = c.privateInk,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "Инкогнито",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.privateInk,
+                    )
+                }
+                Text(
+                    text = when {
+                        activeTab.lastErrorIsProxy -> "Маршрут недоступен"
+                        activeTab.incognitoProxyEnabled -> "Прокси · $incogProxyName"
+                        else -> "Прямой"
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.privateInk,
+                    modifier = Modifier
+                        .clip(MBrowserTokens.BadgeShape)
+                        .clickable { viewModel.toggleIncognitoProxy(activeTab.id) }
+                        .padding(horizontal = 6.dp, vertical = 3.dp),
+                )
+            }
+        }
+
+        // Non-blocking insecure connection warning strip (shown for HTTP / TLS fallback / bad cert)
+        val activeHost = remember(activeTab.url) {
+            runCatching { Uri.parse(activeTab.url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        }
+        val showInsecureStrip = !state.showNewTabHome &&
+            !state.chromeHidden &&
+            !activeTab.readerMode &&
+            !isOffline &&
+            activeTab.lastLoadError.isNullOrBlank() &&
+            (!activeTab.isConnectionSecure || activeTab.url.startsWith("http://", true) || !activeTab.insecureConnectionWarning.isNullOrBlank()) &&
+            activeHost !in state.dismissedInsecureHosts
+        if (showInsecureStrip) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.warning.copy(alpha = 0.14f))
+                    .clickable(onClick = onOpenSiteInfo)
+                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(
+                    imageVector = MBrowserIcons.Warning,
+                    contentDescription = null,
+                    tint = c.warning,
+                    modifier = Modifier.size(18.dp),
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Соединение не защищено",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = c.warning,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = activeTab.insecureConnectionWarning
+                            ?: "Данные передаются без шифрования HTTPS.",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (activeHost.isNotBlank()) {
+                    MBrowserIconButton(
+                        icon = MBrowserIcons.Close,
+                        contentDescription = "Скрыть предупреждение",
+                        onClick = { viewModel.dismissInsecureWarningForHost(activeHost) },
+                        tint = c.warning,
+                    )
+                }
+            }
+        }
+
+        // Offline top bar (matches prototype.js `topBar("Офлайн-копия", "reading", iconLink("Ассистент", ...))`)
+        if (isOffline && !state.showNewTabHome && state.missingOfflineEntry == null && !activeTab.readerMode) {
+            MBrowserCompactTopBar(
+                title = "Офлайн-копия",
+                onBack = viewModel::browserBack,
+                trailing = {
+                    MBrowserIconButton(
+                        icon = MBrowserIcons.Agent,
+                        contentDescription = "Ассистент",
+                        onClick = { viewModel.openAgentSheet() },
+                    )
+                }
+            )
+            val domain = remember(offlineOriginalUrl, activeTab.url) {
+                val u = offlineOriginalUrl ?: activeTab.title
+                runCatching { Uri.parse(u).host.orEmpty() }.getOrDefault("").ifBlank { u }
+            }
+            val savedTime = remember(offlineItem?.savedAtMs) {
+                offlineItem?.savedAtMs?.let {
+                    SimpleDateFormat("d MMMM, HH:mm", Locale("ru")).format(Date(it))
+                }
+            }
+            val sizeLabel = offlineItem?.offlineSizeKb?.let { "$it КБ" } ?: ""
+            Text(
+                text = listOfNotNull(domain, savedTime?.let { "сохранено $it" }, sizeLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
+                style = MaterialTheme.typography.labelMedium,
+                color = c.inkSecondary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 640.dp)
+                    .align(Alignment.CenterHorizontally)
+                    .padding(horizontal = 20.dp, vertical = 4.dp),
+            )
+        }
+
+        // Main Viewport
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            when {
+                state.missingOfflineEntry != null -> {
+                    val missing = state.missingOfflineEntry
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 640.dp)
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                    ) {
+                        EmptyStateView(
+                            icon = MBrowserIcons.Archive,
+                            title = "Файл копии недоступен",
+                            detail = "Копия «${missing.title}» отсутствует. Можно снова открыть исходную страницу и сохранить её.",
+                            actionLabel = "Открыть оригинал",
+                            onAction = { viewModel.navigateToInput(missing.url) },
+                            secondaryActionLabel = "Назад",
+                            onSecondaryAction = viewModel::browserBack,
+                        )
+                    }
+                }
+
+                state.showNewTabHome && activeTab.incognito -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 640.dp)
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                    ) {
+                        EmptyStateView(
+                            icon = MBrowserIcons.Private,
+                            title = "Новая вкладка инкогнито",
+                            detail = "Адрес или запрос можно ввести в нижней панели.",
+                        )
+                    }
+                }
+
+                state.showNewTabHome -> {
+                    NewTabHomeSurface(state = state, viewModel = viewModel)
+                }
+
+                !activeTab.lastLoadError.isNullOrBlank() -> {
+                    val isProxyErr = activeTab.lastErrorIsProxy
+                    val host = remember(activeTab.url) {
+                        runCatching { Uri.parse(activeTab.url).host.orEmpty() }.getOrDefault("").ifBlank { activeTab.url }
+                    }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 640.dp)
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                    ) {
+                        EmptyStateView(
+                            icon = MBrowserIcons.Warning,
+                            title = if (isProxyErr) "Прокси недоступен" else "Страница не загрузилась",
+                            detail = if (isProxyErr) {
+                                "Заданный маршрут не ответил. ${activeTab.lastLoadError}"
+                            } else {
+                                "$host · ${activeTab.lastLoadError}"
+                            },
+                            actionLabel = "Повторить",
+                            onAction = viewModel::reloadActivePage,
+                            secondaryActionLabel = when {
+                                isProxyErr || activeTab.incognito -> "Настройки прокси"
+                                else -> "Открыть кэш"
+                            },
+                            onSecondaryAction = if (isProxyErr || activeTab.incognito) {
+                                {
+                                    viewModel.selectPrivacyTab(1)
+                                    viewModel.navigateScreen(MBrowserScreen.PRIVACY)
+                                }
+                            } else viewModel::openCachedActivePage,
+                        )
+                    }
+                }
+
+                activeTab.readerMode -> {
+                    ReaderModeSurface(
+                        state = state,
+                        onExitReader = { viewModel.toggleReaderMode() },
+                        onOpenSettings = onOpenReaderSettings,
+                    )
+                }
+
+                activeTab.sleeping || activeTab.frozen -> {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 640.dp)
+                            .align(Alignment.TopCenter)
+                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                    ) {
+                        EmptyStateView(
+                            icon = MBrowserIcons.History,
+                            title = if (activeTab.frozen) "Вкладка заморожена" else "Спящая вкладка",
+                            detail = "${activeTab.title}. Сохранена позиция чтения.",
+                            actionLabel = "Возобновить",
+                            onAction = {
+                                if (activeTab.frozen) viewModel.toggleFreezeActiveTab()
+                                else viewModel.toggleSleepTab(activeTab.id)
+                            },
+                        )
+                    }
+                }
+
+                else -> {
+                    val sessionEpoch = state.sessionVersions[activeTab.id] ?: 0
+                    val session = remember(activeTab.id, activeTab.desktopMode, activeTab.incognito, sessionEpoch) {
+                        viewModel.geckoEngine.getOrCreateSession(activeTab, state.fingerprintConfig)
+                    }
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        GeckoViewport(
+                            session = session,
+                            resumeCounter = state.foregroundResumeCounter,
+                            coveredByAddressEditor = coveredByAddressEditor || state.activePageLoad != null,
+                        )
+                        state.activePageLoad?.let { loadState ->
+                            PageTransitionLoaderOverlay(
+                                loadState = loadState,
+                                onStop = viewModel::stopLoadingActivePage,
+                                onRetry = viewModel::reloadActivePage,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Offline footer actions (matches prototype.js lines 287-290)
+        if (isOffline && !state.showNewTabHome && state.missingOfflineEntry == null && !activeTab.readerMode) {
+            val showOfflineTranslation = activeTab.translationMode != TranslationMode.OFF &&
+                !state.customization.translationBarHidden
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface)
+                    .let { if (!showOfflineTranslation) it.navigationBarsPadding() else it }
+            ) {
+                HorizontalDivider(thickness = 1.dp, color = c.divider)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 640.dp)
+                        .align(Alignment.CenterHorizontally)
+                        .padding(horizontal = 20.dp, vertical = 8.dp),
+                ) {
+                    MBrowserActionsRow {
+                        MBrowserSecondaryButton(
+                            label = "Перевести",
+                            icon = MBrowserIcons.Lang,
+                            onClick = onOpenTranslator,
+                        )
+                        offlineOriginalUrl?.takeIf { it.startsWith("http") }?.let { origUrl ->
+                            MBrowserTextButton(
+                                label = "Открыть оригинал",
+                                onClick = { viewModel.navigateToInput(origUrl) },
+                            )
+                        }
+                    }
+                    (activeTab.offlineFilePath ?: offlineItem?.offlineHtmlPath)?.takeIf { it.isNotBlank() }?.let { path ->
+                        Text(
+                            text = "Файл · ${File(path).name}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.inkSecondary,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
+                }
+            }
+            if (showOfflineTranslation) {
+                TranslationBarStrip(
+                    tab = activeTab,
+                    onToggleOriginal = { viewModel.toggleActiveTabTranslationOriginal() },
+                    onOpenTranslator = onOpenTranslator,
+                    onHide = { viewModel.hideTranslationBar() },
+                    modifier = Modifier.navigationBarsPadding(),
+                )
+            }
+        }
+
+        // Docked Selection Actions Bar (.selection-actions) above bottom dock
+        state.activeTextSelection?.let { sel ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(c.surface)
+                    .let { if (hideDock || state.chromeHidden) it.navigationBarsPadding() else it }
+            ) {
+                HorizontalDivider(thickness = 1.dp, color = c.divider)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 12.dp, vertical = 2.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    MBrowserTextButton(
+                        label = "Перевести",
+                        icon = MBrowserIcons.Lang,
+                        onClick = { viewModel.openPointTextTranslation(sel.text) },
+                    )
+                    MBrowserTextButton(
+                        label = "В чат",
+                        onClick = { viewModel.attachQuoteToAgent(sel.text) },
+                    )
+                    MBrowserTextButton(
+                        label = "Копировать",
+                        onClick = { viewModel.geckoEngine.copyActiveSelection() },
+                    )
+                    if (sel.isEditable) {
+                        MBrowserTextButton(
+                            label = "Вставить",
+                            onClick = { viewModel.geckoEngine.pasteActiveSelection() },
+                        )
+                    }
+                    MBrowserIconButton(
+                        icon = MBrowserIcons.Close,
+                        contentDescription = "Снять выделение",
+                        onClick = { viewModel.geckoEngine.clearActiveSelection() },
+                    )
+                }
+            }
+        }
+
+        if (!hideDock && !state.chromeHidden) {
+            BottomBrowserDock(
+                state = state,
+                isOffline = isOffline,
+                onOpenAddressEditor = { viewModel.openAddressEditor() },
+                onOpenSiteInfo = onOpenSiteInfo,
+                onReloadOrStop = {
+                    if (state.activePageLoad != null || state.pageProgress in 1..99) {
+                        viewModel.stopLoadingActivePage()
+                    } else {
+                        viewModel.reloadActivePage()
+                    }
+                },
+                onBack = viewModel::browserBack,
+                onForward = { viewModel.geckoEngine.goForward(activeTab.id) },
+                onOpenTabs = {
+                    viewModel.selectTabsCollection(if (activeTab.incognito) 1 else 0)
+                    viewModel.navigateScreen(MBrowserScreen.TABS)
+                },
+                onOpenAgent = { viewModel.openAgentSheet() },
+                onOpenMenu = onOpenMenu,
+                onToggleTranslationOriginal = { viewModel.toggleActiveTabTranslationOriginal() },
+                onOpenTranslator = onOpenTranslator,
+                onHideTranslationBar = { viewModel.hideTranslationBar() },
+            )
+        }
+    }
+}
+
+@Composable
+private fun GeckoViewport(
+    session: GeckoSession,
+    resumeCounter: Int,
+    coveredByAddressEditor: Boolean,
+) {
+    AndroidView(
+        factory = { GeckoView(it) },
+        update = { view ->
+            if (view.session !== session) {
+                if (view.session != null) view.releaseSession()
+                view.setSession(session)
+            }
+            if (resumeCounter > 0 && session.isOpen) {
+                session.setActive(true)
+                session.setFocused(true)
+            }
+            view.importantForAccessibility = if (coveredByAddressEditor) {
+                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+            } else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+        },
+        onRelease = { view -> if (view.session != null) view.releaseSession() },
+        modifier = Modifier.fillMaxSize(),
+    )
+}
+
+@Composable
+private fun PageTransitionLoaderOverlay(
+    loadState: PageLoadState,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val c = MBrowserColors
+    var nowMs by remember(loadState.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(loadState.startedAtMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(100L)
+        }
+    }
+    val elapsedMs = (nowMs - loadState.startedAtMs).coerceAtLeast(0L)
+    val elapsedText = String.format(Locale.US, "%.1f с", elapsedMs / 1000f)
+    val logListState = rememberLazyListState()
+    LaunchedEffect(loadState.logs.size) {
+        if (loadState.logs.isNotEmpty()) {
+            logListState.scrollToItem(loadState.logs.lastIndex)
+        }
     }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(c.canvas)
+            .clickable(enabled = true, onClick = {})
+            .padding(horizontal = 20.dp, vertical = 18.dp),
     ) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            // Private session header banner when incognito is active on non-home view
-            if (activeTab.incognito && !state.showNewTabHome) {
-                Row(
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 640.dp)
+                .align(Alignment.TopCenter),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .background(c.privateQuiet)
-                        .padding(horizontal = 16.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(c.accentQuiet),
+                    contentAlignment = Alignment.Center,
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Outlined.VisibilityOff, contentDescription = null, tint = c.privateInk, modifier = Modifier.size(16.dp))
-                        Text("Инкогнито · cookies не сохраняются", style = MaterialTheme.typography.labelMedium, color = c.privateInk)
-                    }
+                    Icon(
+                        imageVector = MBrowserIcons.Globe,
+                        contentDescription = null,
+                        tint = c.accent,
+                        modifier = Modifier.size(21.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = if (activeTab.incognitoProxyEnabled) "Прокси: вкл" else "Прокси: выкл",
+                        text = loadState.host.ifBlank { "Загрузка страницы" },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = loadState.targetUrl,
                         style = MaterialTheme.typography.labelMedium,
-                        color = c.privateInk,
-                        modifier = Modifier
-                            .clip(MBrowserTokens.BadgeShape)
-                            .border(1.dp, c.privateInk.copy(alpha = 0.4f), MBrowserTokens.BadgeShape)
-                            .clickable { viewModel.toggleIncognitoProxy(activeTab.id) }
-                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                        color = c.inkSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 }
             }
 
-            // Offline copy source ribbon separated cleanly from online navigation
-            if (isOffline && !state.showNewTabHome && state.missingOfflineEntry == null && !activeTab.readerMode) {
-                OfflineCopyHeaderStrip(
-                    title = activeTab.title,
-                    sourceUrl = offlineItem?.url ?: activeTab.url,
-                    sizeKb = offlineItem?.offlineSizeKb,
-                    onTranslateCopy = onOpenTranslator,
-                    onAskAssistant = { viewModel.openAgentSheet() },
-                    onOpenOriginal = {
-                        offlineItem?.url?.takeIf { it.startsWith("http") }?.let { viewModel.navigateToInput(it) }
-                    },
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(
+                    progress = { (loadState.progress.coerceIn(1, 100)) / 100f },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(5.dp)
+                        .clip(RoundedCornerShape(4.dp)),
+                    color = if (loadState.isInsecureWarning) c.warning else c.accent,
+                    trackColor = c.surfaceQuiet,
                 )
-            }
-
-            // Main Viewport
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                when {
-                    state.missingOfflineEntry != null -> {
-                        val missing = state.missingOfflineEntry
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(20.dp)
-                                .widthIn(max = 560.dp)
-                                .align(Alignment.Center),
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            StatusBox(
-                                title = "Файл офлайн-копии недоступен",
-                                detail = "${missing.title}\nЛокальный файл не найден по пути: ${missing.offlineHtmlPath}",
-                                tone = SemanticTone.WARNING,
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = { viewModel.navigateToInput(missing.url) },
-                                    shape = MBrowserTokens.ControlShape,
-                                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                                ) { Text("Открыть оригинал") }
-                                OutlinedButton(
-                                    onClick = {
-                                        viewModel.clearMissingOfflineEntry()
-                                        viewModel.selectLibraryTab(LibrarySubTab.READING_LIST)
-                                        viewModel.navigateScreen(MBrowserScreen.LIBRARY)
-                                    },
-                                    shape = MBrowserTokens.ControlShape,
-                                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                                ) { Text("К списку офлайн") }
-                            }
-                        }
-                    }
-
-                    state.showNewTabHome && activeTab.incognito -> {
-                        PrivateHomeSurface(
-                            state = state,
-                            viewModel = viewModel,
-                            onOpenProxySettings = {
-                                viewModel.selectPrivacyTab(1)
-                                viewModel.navigateScreen(MBrowserScreen.PRIVACY)
-                            },
-                        )
-                    }
-
-                    state.showNewTabHome -> {
-                        NewTabHomeSurface(state = state, viewModel = viewModel)
-                    }
-
-                    !activeTab.lastLoadError.isNullOrBlank() -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(20.dp)
-                                .widthIn(max = 560.dp)
-                                .align(Alignment.Center),
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            StatusBox(
-                                title = if (activeTab.lastErrorIsProxy) "Прокси недоступен" else "Ошибка загрузки страницы",
-                                detail = activeTab.lastLoadError,
-                                tone = if (activeTab.lastErrorIsProxy && activeTab.incognito) SemanticTone.PRIVATE else SemanticTone.ERROR,
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                Button(
-                                    onClick = { viewModel.geckoEngine.reload(activeTab.id) },
-                                    shape = MBrowserTokens.ControlShape,
-                                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                                ) { Text("Повторить") }
-                                if (activeTab.lastErrorIsProxy || activeTab.incognito) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            viewModel.selectPrivacyTab(1)
-                                            viewModel.navigateScreen(MBrowserScreen.PRIVACY)
-                                        },
-                                        shape = MBrowserTokens.ControlShape,
-                                        modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                                    ) { Text("Настройки прокси") }
-                                }
-                            }
-                        }
-                    }
-
-                    activeTab.readerMode -> {
-                        ReaderModeSurface(
-                            state = state,
-                            onExitReader = { viewModel.toggleReaderMode() },
-                            onOpenSettings = onOpenReaderSettings,
-                        )
-                    }
-
-                    activeTab.sleeping || activeTab.frozen -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(20.dp)
-                                .widthIn(max = 520.dp)
-                                .align(Alignment.Center),
-                            verticalArrangement = Arrangement.Center,
-                        ) {
-                            StatusBox(
-                                title = if (activeTab.frozen) "Вкладка заморожена" else "Спящая вкладка",
-                                detail = "${activeTab.title}\nПозиция чтения (${activeTab.scrollPositionY}px) сохранена. Скрипты и таймеры остановлены.",
-                                tone = SemanticTone.NEUTRAL,
-                            )
-                            Spacer(Modifier.height(14.dp))
-                            Button(
-                                onClick = {
-                                    if (activeTab.frozen) viewModel.toggleFreezeActiveTab()
-                                    else viewModel.toggleSleepTab(activeTab.id)
-                                },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) {
-                                Text("Возобновить вкладку")
-                            }
-                        }
-                    }
-
-                    else -> {
-                        val session = remember(activeTab.id, activeTab.desktopMode, activeTab.incognito) {
-                            viewModel.geckoEngine.getOrCreateSession(activeTab, state.fingerprintConfig)
-                        }
-                        AndroidView(
-                            factory = { ctx -> GeckoView(ctx) },
-                            update = { gv ->
-                                if (gv.session !== session) {
-                                    gv.releaseSession()
-                                    gv.setSession(session)
-                                }
-                            },
-                            modifier = Modifier.fillMaxSize(),
-                        )
-                    }
-                }
-
-                // Contextual Text Selection Toolbar
-                state.activeTextSelection?.let { sel ->
-                    Surface(
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        shape = MBrowserTokens.ControlShape,
-                        color = c.surface,
-                        shadowElevation = 4.dp,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, c.controlOutline),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .horizontalScroll(rememberScrollState())
-                                .padding(horizontal = 8.dp, vertical = 4.dp),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            FilledTonalButton(
-                                onClick = { viewModel.openPointTextTranslation(sel.text) },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) {
-                                Icon(Icons.Outlined.Translate, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("Перевести")
-                            }
-                            OutlinedButton(
-                                onClick = { viewModel.attachQuoteToAgent(sel.text) },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) {
-                                Text("В чат")
-                            }
-                            TextButton(
-                                onClick = { viewModel.geckoEngine.copyActiveSelection() },
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Копировать") }
-                            TextButton(
-                                onClick = { viewModel.geckoEngine.selectAllActiveSelection() },
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Выбрать всё") }
-                            if (sel.isEditable) {
-                                TextButton(
-                                    onClick = { viewModel.geckoEngine.pasteActiveSelection() },
-                                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                                ) { Text("Вставить") }
-                            }
-                            IconButton(
-                                onClick = { viewModel.geckoEngine.clearActiveSelection() },
-                                modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                            ) {
-                                Icon(Icons.Outlined.Close, contentDescription = "Снять выделение", modifier = Modifier.size(18.dp))
-                            }
-                        }
-                    }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = loadState.stageLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.ink,
+                    )
+                    Text(
+                        text = "${loadState.progress}% · $elapsedText",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.inkSecondary,
+                    )
                 }
             }
 
-            // Bottom Browser Dock (DESIGN.md §5 & design-contract.md AS-004/005)
-            AnimatedVisibility(
-                visible = !state.chromeHidden,
-                enter = slideInVertically(tween(220, easing = DockEnterEasing)) { it } + fadeIn(tween(180)),
-                exit = slideOutVertically(tween(160)) { it } + fadeOut(tween(140)),
+            // 2x2 Live Telemetry Grid
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                BottomBrowserDock(
-                    state = state,
-                    isOffline = isOffline,
-                    onOpenAddressEditor = { viewModel.openAddressEditor() },
-                    onOpenSiteInfo = onOpenSiteInfo,
-                    onReloadOrStop = {
-                        if (state.pageProgress in 1..99) viewModel.geckoEngine.stopLoading(activeTab.id)
-                        else viewModel.geckoEngine.reload(activeTab.id)
-                    },
-                    onBack = {
-                        if (activeTab.canGoBack) viewModel.geckoEngine.goBack(activeTab.id)
-                        else if (!state.showNewTabHome) viewModel.openNewTabHome()
-                    },
-                    onForward = { viewModel.geckoEngine.goForward(activeTab.id) },
-                    onOpenTabs = { viewModel.navigateScreen(MBrowserScreen.TABS) },
-                    onOpenAgent = { viewModel.openAgentSheet() },
-                    onOpenMenu = onOpenMenu,
-                    onToggleTranslationOriginal = { viewModel.toggleActiveTabTranslationOriginal() },
-                    onOpenTranslator = onOpenTranslator,
-                    onHideTranslationBar = { viewModel.hideTranslationBar() },
+                LoaderMetricTile(
+                    label = "Маршрут",
+                    value = loadState.routeLabel,
+                    modifier = Modifier.weight(1f),
+                )
+                LoaderMetricTile(
+                    label = "Протокол",
+                    value = loadState.protocolLabel,
+                    warning = loadState.isInsecureWarning,
+                    modifier = Modifier.weight(1f),
                 )
             }
-        }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                LoaderMetricTile(
+                    label = "Время ожидания",
+                    value = elapsedText,
+                    modifier = Modifier.weight(1f),
+                )
+                LoaderMetricTile(
+                    label = "Блокировки / редиректы",
+                    value = "${loadState.blockedCount} / ${loadState.redirectedCount}",
+                    modifier = Modifier.weight(1f),
+                )
+            }
 
-        // Restore Chrome floating pill shown ONLY when user scrolled down into immersive reading mode
-        if (state.chromeHidden) {
-            FilledTonalIconButton(
-                onClick = { viewModel.restoreChrome() },
+            if (loadState.isInsecureWarning) {
+                StatusBox(
+                    title = "Незащищённое соединение",
+                    detail = "Страница открывается по HTTP без шифрования TLS.",
+                    tone = SemanticTone.WARNING,
+                )
+            }
+
+            Column(
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(14.dp)
-                    .size(MBrowserTokens.TouchTarget)
-                    .border(1.dp, c.controlOutline, MBrowserTokens.ControlShape),
-                shape = MBrowserTokens.ControlShape,
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(MBrowserTokens.CardShape)
+                    .background(c.surface)
+                    .border(1.dp, c.divider, MBrowserTokens.CardShape)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Icon(Icons.Outlined.KeyboardArrowUp, contentDescription = "Показать панель браузера")
+                Text(
+                    text = "Журнал загрузки",
+                    style = MaterialTheme.typography.titleSmall,
+                    color = c.ink,
+                )
+                HorizontalDivider(thickness = 1.dp, color = c.divider)
+                LazyColumn(
+                    state = logListState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(loadState.logs) { entry ->
+                        Text(
+                            text = "[+${entry.elapsedMs} мс] ${entry.stage}: ${entry.message}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                            ),
+                            color = if (entry.isWarning) c.warning else c.inkSecondary,
+                        )
+                    }
+                }
+            }
+
+            MBrowserActionsRow {
+                MBrowserSecondaryButton(
+                    label = "Остановить",
+                    icon = MBrowserIcons.Stop,
+                    onClick = onStop,
+                )
+                MBrowserTextButton(
+                    label = "Повторить",
+                    icon = MBrowserIcons.Refresh,
+                    onClick = onRetry,
+                )
             }
         }
     }
+}
+
+@Composable
+private fun LoaderMetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    warning: Boolean = false,
+) {
+    val c = MBrowserColors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.surfaceQuiet)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = c.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = if (warning) c.warning else c.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun TranslationBarStrip(
+    tab: app.mbrowser.data.BrowserTabState,
+    onToggleOriginal: () -> Unit,
+    onOpenTranslator: () -> Unit,
+    onHide: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = MBrowserColors
+    val langLabel = translationLanguageLabel(tab.targetLanguage)
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(c.surface)
+            .padding(start = 15.dp, end = 4.dp, top = 4.dp, bottom = 5.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = MBrowserIcons.Lang,
+            contentDescription = null,
+            tint = c.accent,
+            modifier = Modifier.size(20.dp),
+        )
+        Spacer(Modifier.width(4.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = if (tab.translationShowingOriginal) "Оригинал" else "Перевод на странице",
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "Язык → $langLabel",
+                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                color = c.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+        MBrowserTextButton(
+            label = if (tab.translationShowingOriginal) "Перевод" else "Оригинал",
+            onClick = onToggleOriginal,
+        )
+        MBrowserIconButton(
+            icon = MBrowserIcons.Settings,
+            contentDescription = "Параметры перевода",
+            onClick = onOpenTranslator,
+        )
+        MBrowserIconButton(
+            icon = MBrowserIcons.Collapse,
+            contentDescription = "Свернуть плашку перевода",
+            onClick = onHide,
+        )
+    }
+    HorizontalDivider(thickness = 1.dp, color = c.divider)
 }
 
 @Composable
@@ -391,338 +799,197 @@ private fun BottomBrowserDock(
 ) {
     val c = MBrowserColors
     val tab = state.activeTab
-    val showTranslationBar = !state.showNewTabHome &&
+    val newTab = state.showNewTabHome
+    val showTranslationBar = !newTab &&
         tab.translationMode != TranslationMode.OFF &&
         !state.customization.translationBarHidden
 
-    val hostLabel = remember(tab.url, state.showNewTabHome, isOffline) {
+    val hostLabel = remember(tab.url, newTab, isOffline) {
         when {
-            state.showNewTabHome -> ""
-            isOffline -> tab.title
+            newTab -> ""
+            isOffline -> "Офлайн-копия · ${tab.title}"
             else -> runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("").ifBlank { tab.url }
         }
+    }
+
+    val tabCount = remember(state.tabs, tab.incognito) {
+        if (tab.incognito) state.tabs.count { it.incognito } else state.tabs.count { !it.incognito }
     }
 
     Column(
         modifier = Modifier
             .fillMaxWidth()
             .background(c.surface)
+            .navigationBarsPadding()
     ) {
         HorizontalDivider(thickness = 1.dp, color = c.divider)
 
-        // Collapsible Page Translation Bar
         if (showTranslationBar) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(c.accentQuiet)
-                    .padding(start = 14.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Icon(Icons.Outlined.Translate, contentDescription = null, tint = c.accent, modifier = Modifier.size(18.dp))
-                Text(
-                    text = if (tab.translationShowingOriginal) "Показан оригинал" else "Перевод на странице",
-                    style = MaterialTheme.typography.bodySmall,
-                    fontWeight = FontWeight.Medium,
-                    color = c.ink,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                TextButton(
-                    onClick = onToggleTranslationOriginal,
-                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                ) {
-                    Text(if (tab.translationShowingOriginal) "Перевод" else "Оригинал", color = c.accent)
-                }
-                IconButton(onClick = onOpenTranslator, modifier = Modifier.size(MBrowserTokens.TouchTarget)) {
-                    Icon(Icons.Outlined.Tune, contentDescription = "Параметры перевода", tint = c.ink)
-                }
-                IconButton(onClick = onHideTranslationBar, modifier = Modifier.size(MBrowserTokens.TouchTarget)) {
-                    Icon(Icons.Outlined.KeyboardArrowDown, contentDescription = "Свернуть плашку", tint = c.inkSecondary)
-                }
-            }
-            HorizontalDivider(thickness = 1.dp, color = c.divider)
+            TranslationBarStrip(
+                tab = tab,
+                onToggleOriginal = onToggleTranslationOriginal,
+                onOpenTranslator = onOpenTranslator,
+                onHide = onHideTranslationBar,
+            )
         }
 
-        // Thin 4dp Loading Meter
-        if (state.pageProgress in 1..99 && !state.showNewTabHome) {
+        if (state.pageProgress in 1..99 && !newTab) {
             LinearProgressIndicator(
                 progress = { state.pageProgress / 100f },
                 modifier = Modifier.fillMaxWidth().height(4.dp),
                 color = c.accent,
-                trackColor = c.divider,
+                trackColor = c.surfaceQuiet,
             )
         }
 
-        // Address Shell (48dp min height, 14dp radius)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp)
-                .heightIn(min = MBrowserTokens.TouchTarget)
-                .clip(MBrowserTokens.ControlShape)
-                .background(if (tab.incognito) c.privateQuiet else c.surfaceQuiet)
-                .border(1.dp, c.controlOutline, MBrowserTokens.ControlShape),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            IconButton(
-                onClick = if (state.showNewTabHome) onOpenAddressEditor else onOpenSiteInfo,
-                modifier = Modifier.size(MBrowserTokens.TouchTarget),
-            ) {
-                Icon(
-                    imageVector = when {
-                        state.showNewTabHome -> Icons.Outlined.Search
-                        tab.incognito -> Icons.Outlined.VisibilityOff
-                        isOffline -> Icons.Outlined.Archive
-                        tab.url.startsWith("http://") -> Icons.Outlined.WarningAmber
-                        else -> Icons.Outlined.Lock
-                    },
-                    contentDescription = if (state.showNewTabHome) "Поиск" else "О сайте",
-                    tint = when {
-                        tab.incognito -> c.privateInk
-                        tab.url.startsWith("http://") -> c.warning
-                        else -> c.inkSecondary
-                    },
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-
-            Box(
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val dockHPad = if (maxWidth < 345.dp) 8.dp else 12.dp
+            Column(
                 modifier = Modifier
-                    .weight(1f)
-                    .heightIn(min = MBrowserTokens.TouchTarget)
-                    .clickable(onClick = onOpenAddressEditor),
-                contentAlignment = Alignment.CenterStart,
+                    .fillMaxWidth()
+                    .widthIn(max = 584.dp)
+                    .align(Alignment.Center)
+                    .padding(start = dockHPad, end = dockHPad, top = 6.dp),
             ) {
-                Text(
-                    text = if (hostLabel.isBlank()) "Поиск или адрес" else hostLabel,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (hostLabel.isBlank()) c.inkSecondary else c.ink,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-
-            if (!state.showNewTabHome && !isOffline) {
-                val isLoading = state.pageProgress in 1..99
-                IconButton(
-                    onClick = onReloadOrStop,
-                    modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                ) {
-                    Icon(
-                        imageVector = if (isLoading) Icons.Outlined.Close else Icons.Outlined.Refresh,
-                        contentDescription = if (isLoading) "Остановить загрузку" else "Обновить страницу",
-                        tint = c.ink,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
-
-        // 5-action Dock Row (every item is 48x48dp min target)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            val canNavigateBack = activeTabHasBack(state)
-            IconButton(
-                onClick = onBack,
-                enabled = canNavigateBack,
-                modifier = Modifier.size(MBrowserTokens.TouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowBack,
-                    contentDescription = "Назад",
-                    tint = if (canNavigateBack) c.ink else c.inkSecondary.copy(alpha = 0.45f),
-                )
-            }
-
-            IconButton(
-                onClick = onForward,
-                enabled = tab.canGoForward,
-                modifier = Modifier.size(MBrowserTokens.TouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Outlined.ArrowForward,
-                    contentDescription = "Вперёд",
-                    tint = if (tab.canGoForward) c.ink else c.inkSecondary.copy(alpha = 0.45f),
-                )
-            }
-
-            // Tab count badge (mono tabular numerals)
-            Box(
-                modifier = Modifier
-                    .size(MBrowserTokens.TouchTarget)
-                    .clip(MBrowserTokens.ControlShape)
-                    .clickable(onClick = onOpenTabs),
-                contentAlignment = Alignment.Center,
-            ) {
-                Box(
+                // .address-shell (48dp min height, 14dp radius, surfaceQuiet bg, controlOutline border)
+                Row(
                     modifier = Modifier
-                        .size(24.dp)
-                        .clip(RoundedCornerShape(7.dp))
-                        .border(1.5.dp, c.ink, RoundedCornerShape(7.dp)),
-                    contentAlignment = Alignment.Center,
+                        .fillMaxWidth()
+                        .heightIn(min = MBrowserTokens.TouchTarget)
+                        .clip(MBrowserTokens.ControlShape)
+                        .background(c.surfaceQuiet)
+                        .border(c.controlBorderWidth, c.controlOutline, MBrowserTokens.ControlShape),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text(
-                        text = "${state.tabs.size}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.ink,
-                    )
+                    if (newTab) {
+                        Box(
+                            modifier = Modifier.size(MBrowserTokens.TouchTarget),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = if (tab.incognito) MBrowserIcons.Private else MBrowserIcons.Search,
+                                contentDescription = null,
+                                tint = if (tab.incognito) c.privateInk else c.inkSecondary,
+                                modifier = Modifier.size(21.dp),
+                            )
+                        }
+                    } else {
+                        val insecureSite = !isOffline && (
+                            !tab.isConnectionSecure ||
+                                tab.url.startsWith("http://", true) ||
+                                !tab.insecureConnectionWarning.isNullOrBlank()
+                        )
+                        MBrowserIconButton(
+                            icon = when {
+                                tab.incognito -> MBrowserIcons.Private
+                                isOffline -> MBrowserIcons.Archive
+                                insecureSite -> MBrowserIcons.Warning
+                                else -> MBrowserIcons.Site
+                            },
+                            contentDescription = "О сайте",
+                            onClick = onOpenSiteInfo,
+                            tint = when {
+                                tab.incognito -> c.privateInk
+                                insecureSite -> c.warning
+                                else -> c.inkSecondary
+                            },
+                        )
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = MBrowserTokens.TouchTarget)
+                            .clickable(onClick = onOpenAddressEditor),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Text(
+                            text = if (hostLabel.isBlank()) "Поиск или адрес" else hostLabel,
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+
+                    if (!newTab && !isOffline) {
+                        val isLoading = state.activePageLoad != null || state.pageProgress in 1..99
+                        MBrowserIconButton(
+                            icon = if (isLoading) MBrowserIcons.Stop else MBrowserIcons.Refresh,
+                            contentDescription = if (isLoading) "Остановить" else "Обновить",
+                            onClick = onReloadOrStop,
+                            tint = c.ink,
+                        )
+                    }
                 }
-            }
 
-            IconButton(
-                onClick = onOpenAgent,
-                modifier = Modifier.size(MBrowserTokens.TouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.AutoAwesome,
-                    contentDescription = "Ассистент",
-                    tint = c.accent,
-                )
-            }
-
-            IconButton(
-                onClick = onOpenMenu,
-                modifier = Modifier.size(MBrowserTokens.TouchTarget),
-            ) {
-                Icon(
-                    imageVector = Icons.Outlined.MoreHoriz,
-                    contentDescription = "Меню браузера",
-                    tint = c.ink,
-                )
-            }
-        }
-    }
-}
-
-private fun activeTabHasBack(state: MBrowserUiState): Boolean =
-    state.activeTab.canGoBack || !state.showNewTabHome
-
-@Composable
-private fun OfflineCopyHeaderStrip(
-    title: String,
-    sourceUrl: String,
-    sizeKb: Int?,
-    onTranslateCopy: () -> Unit,
-    onAskAssistant: () -> Unit,
-    onOpenOriginal: () -> Unit,
-) {
-    val c = MBrowserColors
-    val domain = remember(sourceUrl) { runCatching { Uri.parse(sourceUrl).host.orEmpty() }.getOrDefault("").ifBlank { sourceUrl } }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(c.surfaceQuiet)
-            .padding(horizontal = 14.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text("Локальная копия · $domain", style = MaterialTheme.typography.labelMedium, color = c.accent)
-                Text(
-                    text = listOfNotNull(title, sizeKb?.let { "$it КБ" }).joinToString(" · "),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.inkSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            StatusPill("Офлайн", SemanticTone.POSITIVE)
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
-                onClick = onTranslateCopy,
-                shape = MBrowserTokens.ControlShape,
-                modifier = Modifier.heightIn(min = 42.dp),
-            ) { Text("Перевести копию") }
-            OutlinedButton(
-                onClick = onAskAssistant,
-                shape = MBrowserTokens.ControlShape,
-                modifier = Modifier.heightIn(min = 42.dp),
-            ) { Text("В чат") }
-            if (sourceUrl.startsWith("http")) {
-                TextButton(
-                    onClick = onOpenOriginal,
-                    modifier = Modifier.heightIn(min = 42.dp),
-                ) { Text("Открыть оригинал") }
-            }
-        }
-        HorizontalDivider(thickness = 1.dp, color = c.divider)
-    }
-}
-
-@Composable
-private fun PrivateHomeSurface(
-    state: MBrowserUiState,
-    viewModel: MBrowserViewModel,
-    onOpenProxySettings: () -> Unit,
-) {
-    val c = MBrowserColors
-    val tab = state.activeTab
-    val incogProxy = state.proxyProfiles.firstOrNull { it.id == state.incognitoDefaultProxyId }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 28.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            StatusPill("Инкогнито", SemanticTone.PRIVATE)
-            TextButton(
-                onClick = { viewModel.navigateScreen(MBrowserScreen.PROFILES) },
-                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-            ) {
-                Text(state.activeProfile.name)
-            }
-        }
-        Text(
-            text = "Приватный просмотр",
-            style = MaterialTheme.typography.displaySmall,
-            color = c.ink,
-        )
-        Text(
-            text = "История, cookies и чаты этой сессии удаляются при закрытии всех вкладок инкогнито.",
-            style = MaterialTheme.typography.bodyMedium,
-            color = c.inkSecondary,
-        )
-        StatusBox(
-            title = if (tab.incognitoProxyEnabled) {
-                "Маршрут: ${incogProxy?.name ?: "SOCKS5"}"
-            } else {
-                "Прямой маршрут в приватной вкладке"
-            },
-            detail = if (incogProxy != null) "${incogProxy.protocol.label} · ${incogProxy.host}:${incogProxy.port}" else null,
-            tone = SemanticTone.PRIVATE,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            OutlinedButton(
-                onClick = { viewModel.toggleIncognitoProxy(tab.id) },
-                shape = MBrowserTokens.ControlShape,
-                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-            ) {
-                Text(if (tab.incognitoProxyEnabled) "Отключить прокси" else "Включить прокси")
-            }
-            TextButton(
-                onClick = onOpenProxySettings,
-                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-            ) {
-                Text("Настройки прокси")
+                // .dock-actions (5 equal-width 48dp circular targets)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val canNavigateBack = tab.canGoBack || !newTab
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.Back,
+                            contentDescription = "Назад",
+                            enabled = canNavigateBack,
+                            onClick = onBack,
+                        )
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.Forward,
+                            contentDescription = "Вперёд",
+                            enabled = tab.canGoForward,
+                            onClick = onForward,
+                        )
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(MBrowserTokens.TouchTarget)
+                                .clip(androidx.compose.foundation.shape.CircleShape)
+                                .clickable(onClick = onOpenTabs),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .defaultMinSize(minWidth = 19.dp)
+                                    .height(18.dp)
+                                    .border(1.5.dp, c.ink, RoundedCornerShape(4.dp))
+                                    .padding(horizontal = 3.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = "$tabCount",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                                    color = c.ink,
+                                )
+                            }
+                        }
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.Agent,
+                            contentDescription = "Ассистент",
+                            onClick = onOpenAgent,
+                            tint = c.ink,
+                        )
+                    }
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.More,
+                            contentDescription = "Меню браузера",
+                            onClick = onOpenMenu,
+                            tint = c.ink,
+                        )
+                    }
+                }
             }
         }
     }
@@ -737,18 +1004,20 @@ private fun NewTabHomeSurface(
     val cust = state.customization
     val pinnedBookmarks = remember(state.bookmarks) { state.bookmarks.filter { it.pinnedOnNewTab } }
 
+    val customBackground = cust.homeBackgroundType != HomeBackgroundType.THEME_SURFACE
     val baseBgColor = when (cust.homeBackgroundType) {
         HomeBackgroundType.CUSTOM_COLOR -> parseHexColor(cust.homeBackgroundColorHex, c.canvas)
         else -> c.canvas
     }
-    val bgBitmap = remember(cust.homeBackgroundType, cust.homeWallpaperPreset, cust.homeBackgroundImagePath) {
-        if (cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE &&
-            cust.homeWallpaperPreset == "Своё изображение" &&
-            !cust.homeBackgroundImagePath.isNullOrBlank()
-        ) {
-            val f = File(cust.homeBackgroundImagePath)
-            if (f.exists()) BitmapFactory.decodeFile(f.absolutePath)?.asImageBitmap() else null
-        } else null
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val wallpaperPixels = with(androidx.compose.ui.platform.LocalDensity.current) {
+        maxOf(configuration.screenWidthDp, configuration.screenHeightDp).dp.roundToPx()
+    }
+    val backgroundPath = cust.homeBackgroundImagePath.takeIf {
+        cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE && cust.homeWallpaperPreset == "Своё изображение"
+    }
+    val bgBitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, backgroundPath, wallpaperPixels) {
+        value = loadSampledBitmap(wallpaperPixels, path = backgroundPath)?.asImageBitmap()
     }
     val imageAlignment = when (cust.homeWallpaperPosition) {
         "Сверху" -> Alignment.TopCenter
@@ -756,31 +1025,37 @@ private fun NewTabHomeSurface(
         else -> Alignment.Center
     }
 
-    // Text panel colors (Home Panel settings from prototype.js)
     val panelHidden = cust.homeTextPanelStyle == "Скрыта"
-    val panelAlpha = (cust.homeTextPanelOpacity.coerceIn(82, 100) / 100f)
-    val panelBg = when (cust.homeTextPanelStyle) {
-        "Светлая" -> Color(0xFFF7F6F1).copy(alpha = panelAlpha)
-        "Тёмная" -> Color(0xFF171917).copy(alpha = panelAlpha)
-        "Скрыта" -> Color.Transparent
+    val panelAlpha = cust.homeTextPanelOpacity.coerceIn(0, 100) / 100f
+    val panelBg = when {
+        panelHidden -> Color.Transparent
+        !customBackground && cust.homeTextPanelStyle == "Из темы" -> Color.Transparent
+        cust.homeTextPanelStyle == "Светлая" -> Color(0xFFF7F6F1).copy(alpha = panelAlpha)
+        cust.homeTextPanelStyle == "Тёмная" -> Color(0xFF171917).copy(alpha = panelAlpha)
         else -> c.canvas.copy(alpha = panelAlpha)
     }
-    val panelInk = when (cust.homeTextPanelStyle) {
-        "Светлая" -> Color(0xFF20251F)
-        "Тёмная" -> Color(0xFFF3F2E9)
+    val panelInk = when {
+        !panelHidden && cust.homeTextPanelStyle == "Светлая" -> Color(0xFF242922)
+        !panelHidden && cust.homeTextPanelStyle == "Тёмная" -> Color(0xFFF3F2E9)
         else -> c.ink
     }
-    val panelMuted = when (cust.homeTextPanelStyle) {
-        "Светлая" -> Color(0xFF545D52)
-        "Тёмная" -> Color(0xFFB9C2B5)
+    val panelMuted = when {
+        !panelHidden && cust.homeTextPanelStyle == "Светлая" -> Color(0xFF374239)
+        !panelHidden && cust.homeTextPanelStyle == "Тёмная" -> Color(0xFFE1E5DC)
         else -> c.inkSecondary
     }
+    val hasShownPanel = !panelHidden && (customBackground || cust.homeTextPanelStyle != "Из темы")
 
-    Box(modifier = Modifier.fillMaxSize().background(baseBgColor)) {
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(baseBgColor)
+    ) {
         if (cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE) {
-            if (bgBitmap != null) {
+            val wallpaper = bgBitmap
+            if (wallpaper != null) {
                 Image(
-                    bitmap = bgBitmap,
+                    bitmap = wallpaper,
                     contentDescription = "Фон стартовой страницы",
                     contentScale = ContentScale.Crop,
                     alignment = imageAlignment,
@@ -793,188 +1068,284 @@ private fun NewTabHomeSurface(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = cust.homeBackgroundDimAlpha.coerceIn(0f, 0.8f)))
+                        .background(Color.Black.copy(alpha = cust.homeBackgroundDimAlpha.coerceIn(0f, 1f)))
                 )
             }
         }
 
+        val outerHPad = if (maxWidth < 345.dp) 16.dp else if (maxWidth >= 580.dp) 32.dp else 20.dp
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 680.dp)
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 20.dp),
-            contentPadding = PaddingValues(vertical = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp),
+                .widthIn(max = 640.dp)
+                .align(Alignment.TopCenter),
+            contentPadding = PaddingValues(
+                horizontal = if (customBackground) 12.dp else 0.dp,
+                vertical = if (customBackground) 12.dp else 0.dp,
+            ),
         ) {
-            // Brand mark + Profile pill
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(c.accent),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Text("M", color = c.onAccent, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        }
-                        Text("MBrowser", style = MaterialTheme.typography.titleMedium, color = panelInk)
-                    }
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 40.dp)
-                            .clip(MBrowserTokens.ControlShape)
-                            .background(c.surfaceQuiet)
-                            .border(1.dp, c.divider, MBrowserTokens.ControlShape)
-                            .clickable { viewModel.navigateScreen(MBrowserScreen.PROFILES) }
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Icon(Icons.Outlined.PersonOutline, contentDescription = null, modifier = Modifier.size(16.dp), tint = c.inkSecondary)
-                        Text(state.activeProfile.name, style = MaterialTheme.typography.bodySmall, color = c.ink)
-                    }
-                }
-            }
-
-            // Editorial Title inside configurable text backdrop panel + Pencil setup shortcut (only before configured)
             item {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(MBrowserTokens.ControlShape)
+                        .clip(if (customBackground) MBrowserTokens.ControlShape else RoundedCornerShape(0.dp))
                         .background(panelBg)
-                        .let { if (!panelHidden) it.padding(horizontal = 16.dp, vertical = 14.dp) else it }
+                        .padding(horizontal = outerHPad, vertical = 18.dp),
                 ) {
+                    // .home-top: Brand mark + Profile link
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Text(
-                            text = "Новая вкладка",
-                            style = MaterialTheme.typography.displaySmall,
-                            color = panelInk,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (!cust.homeConfigured) {
-                            IconButton(
-                                onClick = { viewModel.navigateScreen(MBrowserScreen.HOME_SETTINGS) },
-                                modifier = Modifier.size(MBrowserTokens.TouchTarget),
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .border(c.controlBorderWidth, c.controlOutline, RoundedCornerShape(8.dp))
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                                contentAlignment = Alignment.Center,
                             ) {
-                                Icon(
-                                    imageVector = Icons.Outlined.Edit,
+                                Text(
+                                    text = "M",
+                                    fontFamily = FontFamily.Serif,
+                                    fontSize = 17.sp,
+                                    lineHeight = 18.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (hasShownPanel) panelInk else c.accent,
+                                )
+                            }
+                            Text(
+                                text = "MBrowser",
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = if (hasShownPanel) panelInk else c.accent,
+                            )
+                        }
+
+                        MBrowserTextButton(
+                            label = state.activeProfile.name,
+                            icon = MBrowserIcons.User,
+                            tint = if (hasShownPanel) panelInk else c.accent,
+                            onClick = { viewModel.navigateScreen(MBrowserScreen.PROFILES) },
+                        )
+                    }
+
+                    // .home-heading: Editorial Serif Title + optional pencil before first configuration
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 28.dp, bottom = 16.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Новая вкладка",
+                                style = MaterialTheme.typography.displaySmall,
+                                color = panelInk,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (!cust.homeConfigured) {
+                                MBrowserIconButton(
+                                    icon = MBrowserIcons.Pencil,
                                     contentDescription = "Настроить стартовую",
                                     tint = panelInk,
+                                    onClick = { viewModel.navigateScreen(MBrowserScreen.HOME_SETTINGS) },
+                                )
+                            }
+                        }
+                        if (cust.showHomeClockWidget) {
+                            Spacer(Modifier.height(9.dp))
+                            val nowText = remember {
+                                SimpleDateFormat("HH:mm · EEEE, d MMMM", Locale("ru")).format(Date())
+                            }
+                            Text(
+                                text = nowText,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = panelMuted,
+                            )
+                        }
+                    }
+
+                    // .shortcut-row: 3-column rounded card with internal dividers
+                    if (cust.showHomePinnedWidget && pinnedBookmarks.isNotEmpty()) {
+                        Text(
+                            text = "Закреплённые сайты",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = panelInk,
+                            modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
+                        )
+                        val rows = pinnedBookmarks.take(6).chunked(3)
+                        val shortcutBg = if (customBackground && panelHidden) c.surface.copy(alpha = 0.92f) else c.surface
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MBrowserTokens.ControlShape)
+                                .background(shortcutBg)
+                                .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape),
+                        ) {
+                            rows.forEachIndexed { rIdx, chunk ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min),
+                                ) {
+                                    for (colIdx in 0 until 3) {
+                                        val bm = chunk.getOrNull(colIdx)
+                                        if (bm != null) {
+                                            val letter = bm.title.trim().firstOrNull()?.uppercaseChar()?.toString() ?: "•"
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .padding(4.dp)
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clickable { viewModel.navigateToInput(bm.url) }
+                                                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                                                horizontalAlignment = Alignment.CenterHorizontally,
+                                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(32.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(c.surfaceQuiet),
+                                                    contentAlignment = Alignment.Center,
+                                                ) {
+                                                    Text(
+                                                        text = letter,
+                                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp),
+                                                        color = c.accent,
+                                                    )
+                                                }
+                                                Text(
+                                                    text = bm.title,
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = if (customBackground && panelHidden) c.ink else panelInk,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    textAlign = TextAlign.Center,
+                                                )
+                                            }
+                                        } else {
+                                            Spacer(Modifier.weight(1f))
+                                        }
+                                        if (colIdx < 2) {
+                                            VerticalDivider(
+                                                modifier = Modifier.fillMaxHeight(),
+                                                thickness = 1.dp,
+                                                color = c.divider,
+                                            )
+                                        }
+                                    }
+                                }
+                                if (rIdx < rows.lastIndex) {
+                                    HorizontalDivider(thickness = 1.dp, color = c.divider)
+                                }
+                            }
+                        }
+                    }
+
+                    // .resume-card: "Продолжить чтение"
+                    if (cust.showRecentOnNewTab) {
+                        val recentOffline = state.readingList.firstOrNull()
+                        val recentTab = state.tabs.firstOrNull { !it.incognito && it.url.startsWith("http") && it.id != state.activeTabId }
+                        if (recentOffline != null || recentTab != null) {
+                            Text(
+                                text = "Продолжить чтение",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = panelInk,
+                                modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
+                            )
+                            val resumeTitle = recentOffline?.title ?: recentTab?.title.orEmpty()
+                            val resumeDetail = if (recentOffline != null) {
+                                "Офлайн · прочитано ${recentOffline.savedScrollPct}%"
+                            } else {
+                                runCatching { Uri.parse(recentTab?.url.orEmpty()).host.orEmpty() }.getOrDefault("")
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 70.dp)
+                                    .clip(MBrowserTokens.ControlShape)
+                                    .background(c.surface)
+                                    .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape)
+                                    .clickable {
+                                        if (recentOffline != null) viewModel.openOfflineReadingItemInBrowser(recentOffline)
+                                        else if (recentTab != null) viewModel.selectTab(recentTab.id)
+                                    }
+                                    .padding(7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                CoastThumbnail(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(RoundedCornerShape(8.dp))
+                                )
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                                ) {
+                                    Text(
+                                        text = resumeTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = c.ink,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                    Text(
+                                        text = resumeDetail,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.inkSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                                Icon(
+                                    imageVector = MBrowserIcons.Next,
+                                    contentDescription = null,
+                                    tint = c.inkSecondary,
+                                    modifier = Modifier.size(21.dp),
                                 )
                             }
                         }
                     }
-                    if (cust.showHomeClockWidget) {
-                        Spacer(Modifier.height(6.dp))
-                        val nowText = remember {
-                            SimpleDateFormat("HH:mm · EEEE, d MMMM", Locale("ru")).format(Date())
-                        }
-                        Text(nowText, style = MaterialTheme.typography.bodySmall, color = panelMuted)
-                    }
-                }
-            }
 
-            // 3-column hairline-divided Pinned Shortcuts Grid (AS-004: NO duplicate search input box)
-            if (cust.showHomePinnedWidget && pinnedBookmarks.isNotEmpty()) {
-                item {
-                    val rows = pinnedBookmarks.take(6).chunked(3)
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(MBrowserTokens.ControlShape)
-                            .background(if (panelHidden) c.surface.copy(alpha = 0.92f) else panelBg)
-                            .border(1.dp, c.divider, MBrowserTokens.ControlShape)
-                    ) {
-                        rows.forEachIndexed { rIdx, chunk ->
-                            Row(modifier = Modifier.fillMaxWidth()) {
-                                chunk.forEachIndexed { idx, bm ->
-                                    val domain = runCatching { Uri.parse(bm.url).host.orEmpty() }.getOrDefault("").ifBlank { bm.url }
-                                    Column(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .heightIn(min = 68.dp)
-                                            .clickable { viewModel.navigateToInput(bm.url) }
-                                            .padding(12.dp),
-                                        verticalArrangement = Arrangement.spacedBy(3.dp),
-                                    ) {
-                                        Text(
-                                            text = bm.title,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = c.ink,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                        Text(
-                                            text = domain,
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = c.inkSecondary,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                    if (idx < chunk.lastIndex) {
-                                        VerticalDivider(modifier = Modifier.height(68.dp), thickness = 1.dp, color = c.divider)
-                                    }
-                                }
-                            }
-                            if (rIdx < rows.lastIndex) {
-                                HorizontalDivider(thickness = 1.dp, color = c.divider)
-                            }
-                        }
-                    }
-                }
-            }
-
-            // "Продолжить чтение" card
-            if (cust.showRecentOnNewTab) {
-                val recentOffline = state.readingList.firstOrNull()
-                val recentTab = state.tabs.firstOrNull { !it.incognito && it.url.startsWith("http") && it.id != state.activeTabId }
-                if (recentOffline != null || recentTab != null) {
-                    item {
-                        SubheadTitle("Продолжить чтение")
-                        if (recentOffline != null) {
+                    // Optional Shield Row (disabled by default per DESIGN.md §9)
+                    if (cust.showShieldStatsOnNewTab) {
+                        Text(
+                            text = "Защита",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = panelInk,
+                            modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
+                        )
+                        val shieldBg = if (customBackground && panelHidden) c.surface.copy(alpha = 0.92f) else c.surface
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(MBrowserTokens.ControlShape)
+                                .background(shieldBg)
+                                .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape)
+                                .padding(horizontal = 6.dp)
+                        ) {
                             RuleListRow(
-                                title = recentOffline.title,
-                                detail = "${runCatching { Uri.parse(recentOffline.url).host.orEmpty() }.getOrDefault("")} · прочитано ${recentOffline.savedScrollPct}%",
-                                leadingIcon = Icons.Outlined.MenuBook,
-                                onClick = { viewModel.openOfflineReadingItemInBrowser(recentOffline) },
-                            )
-                        } else if (recentTab != null) {
-                            RuleListRow(
-                                title = recentTab.title,
-                                detail = recentTab.url,
-                                leadingIcon = Icons.Outlined.History,
-                                onClick = { viewModel.selectTab(recentTab.id) },
+                                title = "Блокировка",
+                                detail = "AdGuard и uBlock Origin · заблокировано ${state.adBlockConfig.totalBlockedCount}",
+                                leadingIcon = MBrowserIcons.Shield,
+                                showBottomDivider = false,
+                                onClick = { viewModel.navigateScreen(MBrowserScreen.PRIVACY) },
                             )
                         }
                     }
-                }
-            }
-
-            // Optional Shield Row (disabled by default per DESIGN.md §9)
-            if (cust.showShieldStatsOnNewTab) {
-                item {
-                    RuleListRow(
-                        title = "Защита и маршрут",
-                        detail = "Фильтров заблокировано: ${state.adBlockConfig.totalBlockedCount} · Прокси: ${state.proxyProfiles.firstOrNull { it.id == state.globalProxyId }?.name ?: "Прямой"}",
-                        leadingIcon = Icons.Outlined.Shield,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.PRIVACY) },
-                    )
                 }
             }
         }
@@ -982,44 +1353,74 @@ private fun NewTabHomeSurface(
 }
 
 @Composable
-fun BuiltInWallpaperCanvas(preset: String, isDark: Boolean) {
-    val bgTop = if (isDark) Color(0xFF1A2220) else Color(0xFFDCEBE5)
-    val bgBottom = if (isDark) Color(0xFF171917) else Color(0xFFF3EFE4)
-    val lineColor = if (isDark) Color(0xFF426A63).copy(alpha = 0.45f) else Color(0xFF155B5D).copy(alpha = 0.25f)
+private fun CoastThumbnail(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.background(Color(0xFF294B48))) {
+        val land = Path().apply {
+            moveTo(size.width * 0.62f, 0f)
+            lineTo(size.width, 0f)
+            lineTo(size.width, size.height)
+            lineTo(size.width * 0.38f, size.height)
+            lineTo(size.width * 0.44f, size.height * 0.72f)
+            lineTo(size.width * 0.54f, size.height * 0.56f)
+            lineTo(size.width * 0.62f, size.height * 0.36f)
+            close()
+        }
+        drawPath(land, Color(0xFFA9BBB1).copy(alpha = 0.78f))
+        for (i in 1..3) {
+            drawCircle(
+                color = Color(0xFFC6D9C7).copy(alpha = 0.25f),
+                radius = size.minDimension * (0.28f * i),
+                center = Offset(size.width * 0.19f, size.height * 1.02f),
+                style = Stroke(width = 1.5.dp.toPx()),
+            )
+        }
+    }
+}
 
-    Canvas(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(bgTop)
-    ) {
-        drawRect(color = bgBottom, topLeft = Offset(0f, size.height * 0.45f))
+@Composable
+fun BuiltInWallpaperCanvas(preset: String, isDark: Boolean) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
         if (preset == "Контуры") {
-            val steps = 6
-            for (i in 1..steps) {
-                val y = size.height * (0.18f + i * 0.11f)
-                val path = Path().apply {
-                    moveTo(0f, y)
-                    cubicTo(
-                        size.width * 0.3f, y - 48f * ((i % 2) * 2 - 1),
-                        size.width * 0.65f, y + 52f * ((i % 2) * 2 - 1),
-                        size.width, y - 16f
-                    )
-                }
-                drawPath(path = path, color = lineColor, style = Stroke(width = 3f, cap = StrokeCap.Round))
-            }
-        } else {
-            // "Берег" horizon ridges
-            for (i in 0..3) {
-                val base = size.height * (0.48f + i * 0.12f)
-                val path = Path().apply {
-                    moveTo(0f, size.height)
-                    lineTo(0f, base)
-                    quadraticBezierTo(size.width * 0.35f, base - 70f, size.width * 0.72f, base + 20f)
-                    quadraticBezierTo(size.width * 0.88f, base + 45f, size.width, base - 15f)
-                    lineTo(size.width, size.height)
+            val stripes = listOf(
+                Color(0xFF344F43),
+                Color(0xFF4B6B57),
+                Color(0xFF567661),
+                Color(0xFF6A8573),
+            )
+            val band = 26.dp.toPx()
+            var offset = -size.height
+            var idx = 0
+            while (offset < size.width + size.height) {
+                val p = Path().apply {
+                    moveTo(offset, 0f)
+                    lineTo(offset + band, 0f)
+                    lineTo(offset + band - size.height * 0.72f, size.height)
+                    lineTo(offset - size.height * 0.72f, size.height)
                     close()
                 }
-                drawPath(path = path, color = lineColor.copy(alpha = (0.14f + i * 0.08f).coerceAtMost(0.45f)))
+                drawPath(p, stripes[idx % stripes.size])
+                offset += band * 0.92f
+                idx++
+            }
+        } else {
+            drawRect(
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF355950), Color(0xFF86A196), Color(0xFFBBC6AC)),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, size.height),
+                )
+            )
+            val origin = Offset(size.width * 0.14f, size.height * 0.86f)
+            val maxR = size.maxDimension * 1.15f
+            var r = 24.dp.toPx()
+            while (r < maxR) {
+                drawCircle(
+                    color = Color(0xFFDEEDE0).copy(alpha = 0.38f),
+                    radius = r,
+                    center = origin,
+                    style = Stroke(width = 1.5.dp.toPx()),
+                )
+                r += 22.dp.toPx()
             }
         }
     }
@@ -1042,14 +1443,14 @@ private fun ReaderModeSurface(
         ReaderTheme.PAPER, ReaderTheme.SEPIA -> Color(0xFF20251F)
         ReaderTheme.SLATE, ReaderTheme.INK -> Color(0xFFF3F2E9)
     }
-    val muted = fg.copy(alpha = 0.7f)
+    val muted = fg.copy(alpha = 0.78f)
     val font = when (prefs.fontFamily) {
         "serif" -> FontFamily.Serif
         "mono" -> FontFamily.Monospace
         else -> FontFamily.SansSerif
     }
-    val fontSize = if (prefs.compactText) (prefs.fontSizeSp - 2).coerceAtLeast(14) else prefs.fontSizeSp
-    val maxWidth = if (prefs.narrowColumn) 380.dp else prefs.lineWidthDp.dp
+    val fontSize = if (prefs.compactText) 16 else prefs.fontSizeSp
+    val maxWidth = if (prefs.narrowColumn) 360.dp else 680.dp
     val article = state.readerArticle
     val title = article?.title?.takeIf { it.isNotBlank() } ?: state.activeTab.title
     val source = article?.url?.takeIf { it.isNotBlank() } ?: state.activeTab.url
@@ -1059,63 +1460,67 @@ private fun ReaderModeSurface(
         modifier = Modifier
             .fillMaxSize()
             .background(bg)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 20.dp, vertical = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Column(
-            modifier = Modifier.widthIn(max = maxWidth).fillMaxWidth(),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Режим чтения", style = MaterialTheme.typography.labelMedium, color = muted)
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(
-                        onClick = onOpenSettings,
-                        modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                    ) { Text("Вид чтения", color = fg) }
-                    TextButton(
-                        onClick = onExitReader,
-                        modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                    ) { Text("Закрыть", color = fg) }
-                }
+        MBrowserCompactTopBar(
+            title = "Режим чтения",
+            onBack = onExitReader,
+            backgroundColor = bg,
+            contentColor = fg,
+            trailing = {
+                MBrowserTextButton(
+                    label = "Шрифт и фон",
+                    onClick = onOpenSettings,
+                    tint = fg,
+                )
             }
-            Text(
-                text = title,
-                fontFamily = FontFamily.Serif,
-                fontSize = 32.sp,
-                lineHeight = 38.sp,
-                fontWeight = FontWeight.Medium,
-                color = fg,
-            )
-            Text(
-                text = source,
-                style = MaterialTheme.typography.labelMedium,
-                color = muted,
-            )
-            HorizontalDivider(thickness = 1.dp, color = fg.copy(alpha = 0.18f))
-
-            if (blocks.isEmpty()) {
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .navigationBarsPadding()
+                .padding(horizontal = 20.dp, vertical = 20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Column(
+                modifier = Modifier.widthIn(max = maxWidth).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
                 Text(
-                    text = "Текст статьи не найден на текущей странице. Откройте страницу со статьёй или сохранённую офлайн-копию.",
-                    fontFamily = font,
-                    fontSize = fontSize.sp,
-                    lineHeight = (fontSize * 1.55f).sp,
+                    text = runCatching { Uri.parse(source).host.orEmpty() }.getOrDefault("").ifBlank { source },
+                    style = MaterialTheme.typography.labelMedium,
                     color = muted,
                 )
-            } else {
-                blocks.forEach { para ->
+                Text(
+                    text = title,
+                    fontFamily = if (prefs.fontFamily == "mono") FontFamily.Monospace else if (prefs.fontFamily == "sans") FontFamily.SansSerif else FontFamily.Serif,
+                    fontSize = 36.sp,
+                    lineHeight = 40.sp,
+                    fontWeight = FontWeight.Normal,
+                    letterSpacing = (-0.8).sp,
+                    color = fg,
+                )
+                HorizontalDivider(thickness = 1.dp, color = fg.copy(alpha = 0.16f))
+
+                if (blocks.isEmpty()) {
                     Text(
-                        text = para,
+                        text = "Текст статьи не найден на текущей странице. Откройте страницу со статьёй или сохранённую офлайн-копию.",
                         fontFamily = font,
                         fontSize = fontSize.sp,
-                        lineHeight = (fontSize * 1.58f).sp,
-                        color = fg,
+                        lineHeight = (fontSize * 1.55f).sp,
+                        color = muted,
                     )
+                } else {
+                    blocks.forEach { para ->
+                        Text(
+                            text = para,
+                            fontFamily = font,
+                            fontSize = fontSize.sp,
+                            lineHeight = (fontSize * 1.55f).sp,
+                            color = fg,
+                        )
+                    }
                 }
             }
         }

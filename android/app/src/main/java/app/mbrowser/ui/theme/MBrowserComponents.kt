@@ -1,0 +1,1273 @@
+@file:OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+
+package app.mbrowser.ui.theme
+
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+
+/**
+ * 1:1 port of dev/design/prototype.css & prototype.js UI primitives.
+ */
+
+@Composable
+fun MBrowserCompactTopBar(
+    title: String,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    backgroundColor: Color = MBrowserColors.canvas,
+    contentColor: Color = MBrowserColors.ink,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+) {
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .heightIn(min = 52.dp)
+            .background(backgroundColor)
+            .padding(horizontal = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        MBrowserIconButton(
+            icon = MBrowserIcons.Back,
+            contentDescription = "Назад",
+            onClick = onBack,
+            tint = contentColor,
+        )
+        if (title.isNotEmpty()) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+        } else {
+            Spacer(Modifier.weight(1f))
+        }
+        if (trailing != null) {
+            Row(verticalAlignment = Alignment.CenterVertically, content = trailing)
+        }
+    }
+}
+
+@Composable
+fun SectionTopBar(
+    title: String,
+    onBack: () -> Unit,
+    trailing: (@Composable RowScope.() -> Unit)? = null,
+) {
+    MBrowserCompactTopBar(
+        title = title,
+        onBack = onBack,
+        trailing = trailing,
+    )
+}
+
+@Composable
+fun SectionIntroHeader(
+    title: String,
+    lead: String? = null,
+    modifier: Modifier = Modifier,
+) {
+    val c = MBrowserColors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(bottom = 16.dp),
+    ) {
+        Text(
+            text = title,
+            style = MaterialTheme.typography.headlineMedium,
+            color = c.ink,
+        )
+        if (!lead.isNullOrBlank()) {
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = lead,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
+        }
+    }
+}
+
+/**
+ * Standard section screen shell matching prototype `section()` + `.title-row` + `.page-body`.
+ * Keeps a calm 52dp borderless top bar while the 30sp section title lives inside the scrolling body.
+ */
+@Composable
+fun MBrowserSectionScaffold(
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier,
+    topBarTitle: String = "",
+    trailingAction: (@Composable RowScope.() -> Unit)? = null,
+    stickySubHeader: (@Composable ColumnScope.() -> Unit)? = null,
+    wideSplit: Boolean = false,
+    content: @Composable BoxScope.(horizontalPadding: Dp) -> Unit,
+) {
+    val c = MBrowserColors
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .background(c.canvas)
+    ) {
+        MBrowserCompactTopBar(
+            title = topBarTitle,
+            onBack = onBack,
+            trailing = trailingAction,
+        )
+        if (stickySubHeader != null) {
+            stickySubHeader()
+        }
+        BoxWithConstraints(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth()
+                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+        ) {
+            val hPad = if (maxWidth < 345.dp) 16.dp else 20.dp
+            val maxContainer = if (wideSplit && maxWidth >= 770.dp) 800.dp else 640.dp
+            Box(
+                modifier = Modifier
+                    .fillMaxHeight()
+                    .widthIn(max = maxContainer)
+                    .fillMaxWidth()
+                    .align(Alignment.TopCenter),
+            ) {
+                content(hPad)
+            }
+        }
+    }
+}
+
+@Composable
+fun SubheadTitle(
+    text: String,
+    modifier: Modifier = Modifier,
+) {
+    Text(
+        text = text,
+        style = MaterialTheme.typography.titleSmall,
+        color = MBrowserColors.ink,
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 18.dp, bottom = 6.dp),
+    )
+}
+
+@Composable
+fun MBrowserRuleList(
+    modifier: Modifier = Modifier,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    Column(modifier = modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = MBrowserColors.divider)
+        content()
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun RuleListRow(
+    title: String,
+    detail: String? = null,
+    leadingIcon: ImageVector? = null,
+    onClick: (() -> Unit)? = null,
+    active: Boolean = false,
+    privateHighlight: Boolean = false,
+    showBottomDivider: Boolean = true,
+    showChevron: Boolean = true,
+    onLongClick: (() -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+) {
+    val c = MBrowserColors
+    val bg = when {
+        active && privateHighlight -> c.privateQuiet
+        active -> c.accentQuiet
+        else -> Color.Transparent
+    }
+    val iconTint = when {
+        privateHighlight -> c.privateInk
+        active -> c.accent
+        else -> c.inkSecondary
+    }
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = if (active) 3.dp else 1.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(bg)
+                .let {
+                    when {
+                        onClick == null -> it
+                        onLongClick != null -> it.combinedClickable(onClick = onClick, onLongClick = onLongClick)
+                        else -> it.clickable(onClick = onClick)
+                    }
+                }
+                .heightIn(min = 54.dp)
+                .padding(horizontal = if (active) 10.dp else 6.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (leadingIcon != null) {
+                Icon(
+                    imageVector = leadingIcon,
+                    contentDescription = null,
+                    tint = iconTint,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.ink,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!detail.isNullOrBlank()) {
+                    Text(
+                        text = detail,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            if (trailing != null) {
+                trailing()
+            } else if (onClick != null && showChevron) {
+                Icon(
+                    imageVector = MBrowserIcons.Next,
+                    contentDescription = null,
+                    tint = c.inkSecondary,
+                    modifier = Modifier.size(21.dp),
+                )
+            }
+        }
+        if (showBottomDivider) {
+            HorizontalDivider(thickness = 1.dp, color = c.divider)
+        }
+    }
+}
+
+@Composable
+fun ActionTabRow(
+    tabs: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = MBrowserColors
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            tabs.forEachIndexed { idx, label ->
+                val selected = idx == selectedIndex
+                Box(
+                    modifier = Modifier
+                        .heightIn(min = MBrowserTokens.TouchTarget)
+                        .widthIn(min = MBrowserTokens.TouchTarget)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(if (selected) c.accentQuiet.copy(alpha = 0.55f) else Color.Transparent)
+                        .clickable { onSelect(idx) }
+                        .padding(horizontal = 10.dp),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = if (selected) c.accent else c.inkSecondary,
+                        maxLines = 1,
+                    )
+                    if (selected) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .matchParentSize()
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .height(2.dp)
+                                    .clip(RoundedCornerShape(2.dp))
+                                    .background(c.accent)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = c.divider)
+    }
+}
+
+@Composable
+fun MBrowserActionsRow(
+    modifier: Modifier = Modifier,
+    content: @Composable FlowRowScope.() -> Unit,
+) {
+    FlowRow(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        content = content,
+    )
+}
+
+@Composable
+fun MBrowserPrimaryButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+) {
+    val c = MBrowserColors
+    val alpha = if (enabled) 1f else 0.48f
+    Row(
+        modifier = modifier
+            .heightIn(min = MBrowserTokens.TouchTarget)
+            .clip(MBrowserTokens.ControlShape)
+            .background(c.accent.copy(alpha = alpha))
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = c.onAccent, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(7.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = c.onAccent,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun MBrowserSecondaryButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+) {
+    val c = MBrowserColors
+    val alpha = if (enabled) 1f else 0.48f
+    Row(
+        modifier = modifier
+            .heightIn(min = MBrowserTokens.TouchTarget)
+            .clip(MBrowserTokens.ControlShape)
+            .background(c.surface)
+            .border(c.controlBorderWidth, c.controlOutline.copy(alpha = alpha), MBrowserTokens.ControlShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = c.ink.copy(alpha = alpha), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(7.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = c.ink.copy(alpha = alpha),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun MBrowserTextButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+    tint: Color = MBrowserColors.accent,
+) {
+    val alpha = if (enabled) 1f else 0.48f
+    Row(
+        modifier = modifier
+            .heightIn(min = MBrowserTokens.TouchTarget)
+            .clip(MBrowserTokens.ControlShape)
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center,
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = tint.copy(alpha = alpha), modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(7.dp))
+        }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelLarge,
+            color = tint.copy(alpha = alpha),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+fun MBrowserDangerButton(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    enabled: Boolean = true,
+) {
+    MBrowserTextButton(
+        label = label,
+        onClick = onClick,
+        modifier = modifier,
+        icon = icon,
+        enabled = enabled,
+        tint = MBrowserColors.error,
+    )
+}
+
+@Composable
+fun MBrowserIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    tint: Color = MBrowserColors.ink,
+    iconSize: Dp = 21.dp,
+) {
+    val alpha = if (enabled) 1f else 0.45f
+    Box(
+        modifier = modifier
+            .size(MBrowserTokens.TouchTarget)
+            .clip(CircleShape)
+            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = tint.copy(alpha = alpha),
+            modifier = Modifier.size(iconSize),
+        )
+    }
+}
+
+@Composable
+fun MBrowserTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    label: String? = null,
+    placeholder: String = "",
+    singleLine: Boolean = true,
+    minLines: Int = 1,
+    maxLines: Int = if (singleLine) 1 else 6,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default,
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    readOnly: Boolean = false,
+    enabled: Boolean = true,
+    errorText: String? = null,
+    leading: (@Composable () -> Unit)? = null,
+    trailing: (@Composable () -> Unit)? = null,
+    textFieldModifier: Modifier = Modifier,
+) {
+    val c = MBrowserColors
+    val interactionSource = remember { MutableInteractionSource() }
+    val focused by interactionSource.collectIsFocusedAsState()
+    val borderColor = when {
+        !errorText.isNullOrBlank() -> c.error
+        focused -> c.accent
+        else -> c.controlOutline
+    }
+    val borderWidth = if (focused) 2.dp else c.controlBorderWidth
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        if (!label.isNullOrBlank()) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = MBrowserTokens.TouchTarget)
+                .clip(MBrowserTokens.ControlShape)
+                .background(c.surface)
+                .border(borderWidth, borderColor, MBrowserTokens.ControlShape)
+                .padding(horizontal = 11.dp, vertical = if (singleLine) 8.dp else 10.dp),
+            verticalAlignment = if (singleLine) Alignment.CenterVertically else Alignment.Top,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (leading != null) {
+                leading()
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(vertical = 2.dp),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                BasicTextField(
+                    value = value,
+                    onValueChange = onValueChange,
+                    enabled = enabled,
+                    readOnly = readOnly,
+                    singleLine = singleLine,
+                    minLines = minLines,
+                    maxLines = maxLines,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = if (enabled) c.ink else c.inkSecondary
+                    ),
+                    cursorBrush = SolidColor(c.accent),
+                    keyboardOptions = keyboardOptions,
+                    keyboardActions = keyboardActions,
+                    visualTransformation = visualTransformation,
+                    interactionSource = interactionSource,
+                    decorationBox = { inner ->
+                        Box(contentAlignment = Alignment.CenterStart) {
+                            if (value.isEmpty() && placeholder.isNotEmpty()) {
+                                Text(
+                                    text = placeholder,
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = c.inkSecondary,
+                                    maxLines = if (singleLine) 1 else 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            inner()
+                        }
+                    },
+                    modifier = textFieldModifier.fillMaxWidth(),
+                )
+            }
+            if (trailing != null) {
+                trailing()
+            }
+        }
+        if (!errorText.isNullOrBlank()) {
+            Text(
+                text = errorText,
+                style = MaterialTheme.typography.bodySmall,
+                color = c.error,
+            )
+        }
+    }
+}
+
+@Composable
+fun MBrowserSelectField(
+    label: String,
+    options: List<String>,
+    selected: String,
+    onSelect: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    optionSubtitles: Map<String, String> = emptyMap(),
+) {
+    val c = MBrowserColors
+    var showPicker by remember { mutableStateOf(false) }
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = c.inkSecondary,
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = MBrowserTokens.TouchTarget)
+                .clip(MBrowserTokens.ControlShape)
+                .background(c.surface)
+                .border(c.controlBorderWidth, c.controlOutline, MBrowserTokens.ControlShape)
+                .clickable(enabled = enabled && options.isNotEmpty()) { showPicker = true }
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = selected,
+                style = MaterialTheme.typography.bodyLarge,
+                color = if (enabled) c.ink else c.inkSecondary,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Spacer(Modifier.width(8.dp))
+            Icon(
+                imageVector = MBrowserIcons.Collapse,
+                contentDescription = "Выбрать «$label»",
+                tint = c.inkSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+    }
+
+    if (showPicker) {
+        MBrowserBottomSheet(
+            title = label,
+            onDismiss = { showPicker = false },
+        ) {
+            MBrowserRuleList {
+                options.forEachIndexed { idx, opt ->
+                    val isSelected = opt == selected
+                    RuleListRow(
+                        title = opt,
+                        detail = optionSubtitles[opt],
+                        active = isSelected,
+                        showBottomDivider = idx < options.lastIndex,
+                        showChevron = false,
+                        onClick = {
+                            onSelect(opt)
+                            showPicker = false
+                        },
+                        trailing = if (isSelected) {
+                            {
+                                Icon(
+                                    imageVector = MBrowserIcons.Check,
+                                    contentDescription = "Выбрано",
+                                    tint = c.accent,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        } else null,
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MBrowserToggleRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    showBottomDivider: Boolean = true,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    val c = MBrowserColors
+    val reducedMotion = LocalReducedMotion.current
+    val trackBg by animateColorAsState(
+        targetValue = if (checked) c.accent else c.surfaceQuiet,
+        animationSpec = tween(if (reducedMotion) 0 else 100),
+        label = "toggleTrack",
+    )
+    val trackBorder by animateColorAsState(
+        targetValue = if (checked) c.accent else c.controlOutline,
+        animationSpec = tween(if (reducedMotion) 0 else 100),
+        label = "toggleBorder",
+    )
+    val thumbColor = if (checked) c.onAccent else c.inkSecondary
+    val thumbOffset by animateDpAsState(
+        targetValue = if (checked) 22.dp else 4.dp,
+        animationSpec = tween(if (reducedMotion) 0 else 100),
+        label = "toggleThumb",
+    )
+
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+                .heightIn(min = 54.dp)
+                .semantics { stateDescription = if (checked) "Включено" else "Выключено" }
+                .padding(horizontal = 4.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.ink,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary,
+                    )
+                }
+            }
+            Box(
+                modifier = Modifier.size(MBrowserTokens.TouchTarget),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 42.dp, height = 24.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(trackBg)
+                        .border(c.controlBorderWidth, trackBorder, RoundedCornerShape(14.dp)),
+                    contentAlignment = Alignment.CenterStart,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .offset(x = thumbOffset)
+                            .size(16.dp)
+                            .clip(CircleShape)
+                            .background(thumbColor)
+                    )
+                }
+            }
+        }
+        if (showBottomDivider) {
+            HorizontalDivider(thickness = 1.dp, color = c.divider)
+        }
+    }
+}
+
+@Composable
+fun MinimalToggleRow(
+    title: String,
+    subtitle: String? = null,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    MBrowserToggleRow(
+        title = title,
+        subtitle = subtitle,
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+    )
+}
+
+@Composable
+fun StatusTag(
+    text: String,
+    tone: SemanticTone = SemanticTone.NEUTRAL,
+    modifier: Modifier = Modifier,
+) {
+    val fg = toneForeground(tone)
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelMedium,
+        color = fg,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = modifier,
+    )
+}
+
+@Composable
+fun StatusPill(
+    text: String,
+    tone: SemanticTone = SemanticTone.NEUTRAL,
+    modifier: Modifier = Modifier,
+) = StatusTag(text = text, tone = tone, modifier = modifier)
+
+@Composable
+fun StatusBox(
+    title: String,
+    detail: String? = null,
+    tone: SemanticTone = SemanticTone.NEUTRAL,
+    modifier: Modifier = Modifier,
+) {
+    val c = MBrowserColors
+    val barColor = when (tone) {
+        SemanticTone.NEUTRAL, SemanticTone.POSITIVE -> c.accent
+        SemanticTone.WARNING -> c.warning
+        SemanticTone.ERROR -> c.error
+        SemanticTone.PRIVATE -> c.privateInk
+    }
+    val bgColor = toneBackground(tone)
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(IntrinsicSize.Min)
+            .clip(RoundedCornerShape(12.dp))
+            .background(bgColor)
+    ) {
+        Box(
+            modifier = Modifier
+                .width(3.dp)
+                .fillMaxHeight()
+                .background(barColor)
+        )
+        Column(
+            modifier = Modifier
+                .weight(1f)
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold,
+                ),
+                color = c.ink,
+            )
+            if (!detail.isNullOrBlank()) {
+                Text(
+                    text = detail,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp),
+                    color = c.ink,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun EmptyStateView(
+    icon: ImageVector,
+    title: String,
+    detail: String,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    secondaryActionLabel: String? = null,
+    onSecondaryAction: (() -> Unit)? = null,
+    modifier: Modifier = Modifier,
+) {
+    val c = MBrowserColors
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .padding(top = 28.dp, bottom = 16.dp),
+        horizontalAlignment = Alignment.Start,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = c.accent,
+            modifier = Modifier.size(27.dp),
+        )
+        Text(
+            text = title,
+            style = MaterialTheme.typography.titleLarge.copy(fontSize = 18.sp),
+            color = c.ink,
+        )
+        Text(
+            text = detail,
+            style = MaterialTheme.typography.bodyMedium.copy(fontSize = 14.sp),
+            color = c.inkSecondary,
+            modifier = Modifier.widthIn(max = 360.dp),
+        )
+        if ((!actionLabel.isNullOrBlank() && onAction != null) || (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null)) {
+            MBrowserActionsRow {
+                if (!actionLabel.isNullOrBlank() && onAction != null) {
+                    MBrowserPrimaryButton(label = actionLabel, onClick = onAction)
+                }
+                if (!secondaryActionLabel.isNullOrBlank() && onSecondaryAction != null) {
+                    MBrowserTextButton(label = secondaryActionLabel, onClick = onSecondaryAction)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun MBrowserDisclosure(
+    title: String,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    badge: (@Composable () -> Unit)? = null,
+    initiallyExpanded: Boolean = false,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    var expanded by remember(initiallyExpanded) { mutableStateOf(initiallyExpanded) }
+    MBrowserControlledDisclosure(
+        title = title,
+        expanded = expanded,
+        onToggle = { expanded = !expanded },
+        modifier = modifier,
+        subtitle = subtitle,
+        badge = badge,
+        content = content,
+    )
+}
+
+@Composable
+fun MBrowserControlledDisclosure(
+    title: String,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier,
+    subtitle: String? = null,
+    badge: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = MBrowserColors
+    val reducedMotion = LocalReducedMotion.current
+    Column(modifier = modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .clickable(onClick = onToggle)
+                .heightIn(min = MBrowserTokens.TouchTarget)
+                .padding(horizontal = 4.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                if (badge != null) {
+                    badge()
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = c.ink,
+                )
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary,
+                    )
+                }
+            }
+            Icon(
+                imageVector = if (expanded) MBrowserIcons.Expand else MBrowserIcons.Collapse,
+                contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                tint = c.inkSecondary,
+                modifier = Modifier.size(18.dp),
+            )
+        }
+        AnimatedVisibility(
+            visible = expanded,
+            enter = if (reducedMotion) fadeIn(tween(0)) else expandVertically(tween(140)) + fadeIn(tween(140)),
+            exit = if (reducedMotion) fadeOut(tween(0)) else shrinkVertically(tween(120)) + fadeOut(tween(120)),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = 10.dp),
+                content = content,
+            )
+        }
+        HorizontalDivider(thickness = 1.dp, color = c.divider)
+    }
+}
+
+@Composable
+fun MBrowserBanner(
+    message: String,
+    undoLabel: String? = null,
+    onUndo: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val c = MBrowserColors
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .widthIn(max = 520.dp)
+            .clip(MBrowserTokens.ControlShape)
+            .background(c.accentQuiet)
+            .let {
+                if (c.isHighContrast) it.border(1.dp, c.controlOutline, MBrowserTokens.ControlShape) else it
+            }
+            .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = message,
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp),
+            color = c.ink,
+            modifier = Modifier.weight(1f),
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (!undoLabel.isNullOrBlank() && onUndo != null) {
+            MBrowserTextButton(label = undoLabel, onClick = onUndo)
+        } else {
+            MBrowserIconButton(
+                icon = MBrowserIcons.Close,
+                contentDescription = "Закрыть уведомление",
+                onClick = onDismiss,
+                tint = c.ink,
+            )
+        }
+    }
+}
+
+@Composable
+fun UndoSnackbarBanner(
+    message: String,
+    undoLabel: String? = null,
+    onUndo: (() -> Unit)? = null,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+) = MBrowserBanner(
+    message = message,
+    undoLabel = undoLabel,
+    onUndo = onUndo,
+    onDismiss = onDismiss,
+    modifier = modifier,
+)
+
+@Composable
+fun MBrowserMetricGrid(
+    items: List<Pair<String, String>>,
+    modifier: Modifier = Modifier,
+    labelFirst: Boolean = false,
+) {
+    val c = MBrowserColors
+    Column(modifier = modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = c.divider)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            items.chunked(2).forEach { pair ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    pair.forEach { (label, value) ->
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                        ) {
+                            if (labelFirst) {
+                                Text(label, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                                Text(value, style = MBrowserTypographyExtra.metricValue, color = c.ink)
+                            } else {
+                                Text(value, style = MBrowserTypographyExtra.metricValue, color = c.ink)
+                                Text(label, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                            }
+                        }
+                    }
+                    if (pair.size == 1) {
+                        Spacer(Modifier.weight(1f))
+                    }
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = c.divider)
+    }
+}
+
+@Composable
+fun SheetHeaderBar(
+    title: String,
+    onClose: () -> Unit,
+    extraActions: (@Composable RowScope.() -> Unit)? = null,
+) {
+    val c = MBrowserColors
+    Column(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 20.dp, end = 10.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.titleLarge,
+                color = c.ink,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
+            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (extraActions != null) extraActions()
+                MBrowserIconButton(
+                    icon = MBrowserIcons.Close,
+                    contentDescription = "Закрыть",
+                    onClick = onClose,
+                )
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = c.divider)
+    }
+}
+
+@Composable
+fun MBrowserBottomSheet(
+    title: String,
+    onDismiss: () -> Unit,
+    extraHeaderActions: (@Composable RowScope.() -> Unit)? = null,
+    scrollableBody: Boolean = true,
+    footer: (@Composable ColumnScope.() -> Unit)? = null,
+    body: @Composable ColumnScope.() -> Unit,
+) {
+    val c = MBrowserColors
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        modifier = Modifier
+            .statusBarsPadding()
+            .padding(top = 12.dp),
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = c.surface,
+        scrimColor = c.scrim,
+        shape = MBrowserTokens.SheetTopShape,
+        dragHandle = null,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 480.dp)
+                .navigationBarsPadding()
+                .imePadding()
+        ) {
+            SheetHeaderBar(
+                title = title,
+                onClose = onDismiss,
+                extraActions = extraHeaderActions,
+            )
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f, fill = false)
+                    .let { if (scrollableBody) it.verticalScroll(rememberScrollState()) else it }
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                content = body,
+            )
+            if (footer != null) {
+                HorizontalDivider(thickness = 1.dp, color = c.divider)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                    content = footer,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MinimalSegmentedTabs(
+    options: List<String>,
+    selectedIndex: Int,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) = ActionTabRow(tabs = options, selectedIndex = selectedIndex, onSelect = onSelect, modifier = modifier)
+
+@Composable
+fun NumericParamFieldWithWarning(
+    label: String,
+    value: Int,
+    recommendedLabel: String,
+    isOutOfRecommended: (Int) -> Boolean,
+    riskWarning: String,
+    onValueCommit: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    recommendationNote: String = "Рекомендуется: $recommendedLabel",
+) {
+    var text by remember(value) { mutableStateOf(value.toString()) }
+    val parsed = text.toIntOrNull()
+    val showWarning = parsed == null || isOutOfRecommended(parsed)
+
+    Column(modifier = modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        MBrowserTextField(
+            label = label,
+            value = text,
+            onValueChange = { raw ->
+                val filtered = raw.filter { it.isDigit() }
+                text = filtered
+                filtered.toIntOrNull()?.let { num ->
+                    if (num > 0) onValueCommit(num)
+                }
+            },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
+        Text(
+            text = recommendationNote,
+            style = MaterialTheme.typography.bodySmall,
+            color = MBrowserColors.inkSecondary,
+        )
+        if (showWarning) {
+            StatusBox(
+                title = if (parsed == null) "Введите положительное целое число" else "Вне рекомендуемого диапазона",
+                detail = if (parsed == null) "Значение сохранится после ввода числа." else riskWarning,
+                tone = SemanticTone.WARNING,
+            )
+        }
+    }
+}
