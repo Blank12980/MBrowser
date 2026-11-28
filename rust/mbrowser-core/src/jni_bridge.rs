@@ -1,0 +1,576 @@
+use crate::ai_orchestrator::{
+    chunk_text_for_translation, lookup_model_benchmarks, run_agent_turn, synthesize_speech_tts,
+    transcribe_audio_asr, translate_images_overlay_parallel, translate_images_redraw_parallel,
+    translate_text_blocks_parallel, AgentRequestPayload, AiModelEntry, ImageInputItem,
+    TextBlockInput,
+};
+use crate::bookmarks_and_privacy::{
+    build_anti_fingerprint_script, export_netscape_bookmarks, import_netscape_bookmarks,
+    FingerprintPolicy, NativeBookmark,
+};
+use crate::cache_and_archive::{
+    archive_page_to_zip, compress_intermediate_image, PageArchiveInput,
+};
+use crate::proxy_and_adblock::{
+    clean_tracking_url, resolve_site_proxy_route, test_proxy_connectivity, SiteProxyRule,
+};
+use crate::MBrowserKernel;
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+use jni::objects::{JByteArray, JClass, JString};
+use jni::sys::{jbyteArray, jint, jlong, jstring};
+use jni::JNIEnv;
+use once_cell::sync::Lazy;
+use serde::Deserialize;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+static KERNELS: Lazy<Mutex<HashMap<jlong, Arc<MBrowserKernel>>>> =
+    Lazy::new(|| Mutex::new(HashMap::new()));
+static NEXT_HANDLE: Lazy<Mutex<jlong>> = Lazy::new(|| Mutex::new(1));
+
+fn get_str(env: &mut JNIEnv, s: JString) -> String {
+    env.get_string(&s)
+        .map(|js| String::from(js))
+        .unwrap_or_default()
+}
+
+fn to_jstring(env: &mut JNIEnv, s: &str) -> jstring {
+    env.new_string(s)
+        .map(|js| js.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn to_jbytes(env: &mut JNIEnv, bytes: &[u8]) -> jbyteArray {
+    env.byte_array_from_slice(bytes)
+        .map(|arr| arr.into_raw())
+        .unwrap_or(std::ptr::null_mut())
+}
+
+fn get_kernel(handle: jlong) -> Option<Arc<MBrowserKernel>> {
+    KERNELS.lock().ok().and_then(|g| g.get(&handle).cloned())
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InitKernelPayload {
+    adguard_rules: Vec<String>,
+    ublock_rules: Vec<String>,
+    adguard_enabled: bool,
+    ublock_enabled: bool,
+    max_cache_bytes: u64,
+    per_site_quota_bytes: u64,
+    cache_dir: Option<String>,
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeInitKernel(
+    mut env: JNIEnv,
+    _class: JClass,
+    config_json: JString,
+) -> jlong {
+    let raw = get_str(&mut env, config_json);
+    let parsed: InitKernelPayload = serde_json::from_str(&raw).unwrap_or(InitKernelPayload {
+        adguard_rules: Vec::new(),
+        ublock_rules: Vec::new(),
+        adguard_enabled: true,
+        ublock_enabled: true,
+        max_cache_bytes: 512 * 1024 * 1024,
+        per_site_quota_bytes: 64 * 1024 * 1024,
+        cache_dir: None,
+    });
+
+    let kernel = Arc::new(MBrowserKernel::new(
+        parsed.adguard_rules,
+        parsed.ublock_rules,
+        parsed.adguard_enabled,
+        parsed.ublock_enabled,
+        parsed.max_cache_bytes,
+        parsed.per_site_quota_bytes,
+        parsed.cache_dir.map(PathBuf::from),
+    ));
+
+    let mut id_guard = NEXT_HANDLE.lock().unwrap();
+    let handle = *id_guard;
+    *id_guard += 1;
+    KERNELS.lock().unwrap().insert(handle, kernel);
+    handle
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeReloadAdblockRules(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    payload_json: JString,
+) {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        adguard_rules: Vec<String>,
+        ublock_rules: Vec<String>,
+        adguard_enabled: bool,
+        ublock_enabled: bool,
+    }
+    let raw = get_str(&mut env, payload_json);
+    if let (Some(k), Ok(p)) = (get_kernel(handle), serde_json::from_str::<Payload>(&raw)) {
+        k.reload_adblock(p.adguard_rules, p.ublock_rules, p.adguard_enabled, p.ublock_enabled);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCheckAdblock(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    url: JString,
+    source_url: JString,
+    request_type: JString,
+) -> jstring {
+    let u = get_str(&mut env, url);
+    let s = get_str(&mut env, source_url);
+    let t = get_str(&mut env, request_type);
+    let decision = get_kernel(handle)
+        .map(|k| k.check_adblock(&u, &s, &t))
+        .unwrap_or(crate::proxy_and_adblock::AdBlockDecision {
+            blocked: false,
+            engine: "none".into(),
+            matched_rule: None,
+        });
+    let json = serde_json::to_string(&decision).unwrap_or_else(|_| "{}".into());
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeResolveProxy(
+    mut env: JNIEnv,
+    _class: JClass,
+    payload_json: JString,
+) -> jstring {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        host: String,
+        is_incognito: bool,
+        incognito_proxy_enabled: bool,
+        rules: Vec<SiteProxyRule>,
+        global_proxy_uri: Option<String>,
+        incognito_default_uri: String,
+    }
+    let raw = get_str(&mut env, payload_json);
+    let json = match serde_json::from_str::<Payload>(&raw) {
+        Ok(p) => {
+            let route = resolve_site_proxy_route(
+                &p.host,
+                p.is_incognito,
+                p.incognito_proxy_enabled,
+                &p.rules,
+                p.global_proxy_uri.as_deref(),
+                &p.incognito_default_uri,
+            );
+            serde_json::to_string(&route).unwrap_or_else(|_| "{}".into())
+        }
+        Err(_) => "{}".into(),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTestProxy(
+    mut env: JNIEnv,
+    _class: JClass,
+    proxy_uri: JString,
+) -> jstring {
+    let uri = get_str(&mut env, proxy_uri);
+    let res = test_proxy_connectivity(&uri);
+    let json = serde_json::to_string(&res).unwrap_or_else(|_| "{}".into());
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCleanUrl(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_url: JString,
+) -> jstring {
+    let u = get_str(&mut env, raw_url);
+    let res = clean_tracking_url(&u);
+    let json = serde_json::to_string(&res).unwrap_or_else(|_| "{}".into());
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCompressImage(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_bytes: JByteArray,
+    max_dim: jint,
+    quality: jint,
+) -> jstring {
+    let bytes = env.convert_byte_array(&raw_bytes).unwrap_or_default();
+    let res = compress_intermediate_image(&bytes, max_dim.max(256) as u32, quality.clamp(30, 95) as u8);
+    let out = serde_json::json!({
+        "dataBase64": B64.encode(&res.bytes),
+        "mimeType": res.mime_type,
+        "width": res.width,
+        "height": res.height,
+        "originalBytes": res.original_bytes,
+        "compressedBytes": res.compressed_bytes,
+    });
+    to_jstring(&mut env, &out.to_string())
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeArchivePageZip(
+    mut env: JNIEnv,
+    _class: JClass,
+    archive_json: JString,
+) -> jbyteArray {
+    let raw = get_str(&mut env, archive_json);
+    let zip_bytes = match serde_json::from_str::<PageArchiveInput>(&raw) {
+        Ok(input) => archive_page_to_zip(input),
+        Err(_) => Vec::new(),
+    };
+    to_jbytes(&mut env, &zip_bytes)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCachePut(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    host: JString,
+    key: JString,
+    kind: JString,
+    payload: JByteArray,
+) {
+    let h = get_str(&mut env, host);
+    let k = get_str(&mut env, key);
+    let kd = get_str(&mut env, kind);
+    let bytes = env.convert_byte_array(&payload).unwrap_or_default();
+    if let Some(kernel) = get_kernel(handle) {
+        kernel.put_site_cache(&h, &k, &kd, bytes);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCacheGet(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    host: JString,
+    key: JString,
+) -> jbyteArray {
+    let h = get_str(&mut env, host);
+    let k = get_str(&mut env, key);
+    let bytes = get_kernel(handle)
+        .and_then(|kernel| kernel.get_site_cache(&h, &k))
+        .unwrap_or_default();
+    to_jbytes(&mut env, &bytes)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCacheStats(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) -> jstring {
+    let json = if let Some(kernel) = get_kernel(handle) {
+        kernel.cache_stats_json()
+    } else {
+        "{}".into()
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCacheClearSite(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    host: JString,
+) {
+    let h = get_str(&mut env, host);
+    if let Some(kernel) = get_kernel(handle) {
+        kernel.clear_site_cache(&h);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCacheClearAll(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+) {
+    if let Some(kernel) = get_kernel(handle) {
+        kernel.clear_all_cache();
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeUpdateCacheBudgets(
+    _env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    max_bytes: jlong,
+    per_site_bytes: jlong,
+) {
+    if let Some(kernel) = get_kernel(handle) {
+        kernel.update_cache_budgets(max_bytes.max(1) as u64, per_site_bytes.max(1) as u64);
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeExportBookmarks(
+    mut env: JNIEnv,
+    _class: JClass,
+    bookmarks_json: JString,
+) -> jstring {
+    let raw = get_str(&mut env, bookmarks_json);
+    let list: Vec<NativeBookmark> = serde_json::from_str(&raw).unwrap_or_default();
+    let html = export_netscape_bookmarks(&list);
+    to_jstring(&mut env, &html)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeImportBookmarks(
+    mut env: JNIEnv,
+    _class: JClass,
+    html: JString,
+) -> jstring {
+    let raw = get_str(&mut env, html);
+    let list = import_netscape_bookmarks(&raw);
+    let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".into());
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeBuildAntiFingerprintJs(
+    mut env: JNIEnv,
+    _class: JClass,
+    policy_json: JString,
+    is_incognito: jni::sys::jboolean,
+) -> jstring {
+    let raw = get_str(&mut env, policy_json);
+    let js = match serde_json::from_str::<FingerprintPolicy>(&raw) {
+        Ok(policy) => build_anti_fingerprint_script(&policy, is_incognito != 0),
+        Err(_) => String::new(),
+    };
+    to_jstring(&mut env, &js)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeLookupBenchmarks(
+    mut env: JNIEnv,
+    _class: JClass,
+    model_name: JString,
+    role: JString,
+) -> jstring {
+    let m = get_str(&mut env, model_name);
+    let r = get_str(&mut env, role);
+    let bench = lookup_model_benchmarks(&m, &r);
+    let json = serde_json::to_string(&bench).unwrap_or_else(|_| "{}".into());
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeChunkText(
+    mut env: JNIEnv,
+    _class: JClass,
+    blocks_json: JString,
+    min_chars: jint,
+    max_chars: jint,
+) -> jstring {
+    let raw = get_str(&mut env, blocks_json);
+    let blocks: Vec<TextBlockInput> = serde_json::from_str(&raw).unwrap_or_default();
+    let chunks = chunk_text_for_translation(&blocks, min_chars as u32, max_chars as u32);
+    let json = serde_json::to_string(&chunks).unwrap_or_else(|_| "[]".into());
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateChunks(
+    mut env: JNIEnv,
+    _class: JClass,
+    payload_json: JString,
+) -> jstring {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        blocks: Vec<TextBlockInput>,
+        target_language: String,
+        primary_model: AiModelEntry,
+        fallback_model: Option<AiModelEntry>,
+        decision_model: Option<AiModelEntry>,
+        use_decision_gate: bool,
+        min_chars: u32,
+        max_chars: u32,
+        max_parallel: u32,
+        max_retries: u32,
+    }
+    let raw = get_str(&mut env, payload_json);
+    let json = match serde_json::from_str::<Payload>(&raw) {
+        Ok(p) => {
+            let resp = translate_text_blocks_parallel(
+                p.blocks,
+                p.target_language,
+                p.primary_model,
+                p.fallback_model,
+                p.decision_model,
+                p.use_decision_gate,
+                p.min_chars,
+                p.max_chars,
+                p.max_parallel,
+                p.max_retries,
+            );
+            serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
+        }
+        Err(e) => format!("{{\"error\":\"{e}\"}}"),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateImageBlocks(
+    mut env: JNIEnv,
+    _class: JClass,
+    payload_json: JString,
+) -> jstring {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        images: Vec<ImageInputItem>,
+        target_language: String,
+        vision_model: AiModelEntry,
+        fallback_model: Option<AiModelEntry>,
+        decision_model: Option<AiModelEntry>,
+        use_decision_gate: bool,
+        max_image_dim: u32,
+        webp_quality: u8,
+        max_parallel: u32,
+        max_retries: u32,
+    }
+    let raw = get_str(&mut env, payload_json);
+    let json = match serde_json::from_str::<Payload>(&raw) {
+        Ok(p) => {
+            let resp = translate_images_overlay_parallel(
+                p.images,
+                p.target_language,
+                p.vision_model,
+                p.fallback_model,
+                p.decision_model,
+                p.use_decision_gate,
+                p.max_image_dim,
+                p.webp_quality,
+                p.max_parallel,
+                p.max_retries,
+            );
+            serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
+        }
+        Err(e) => format!("{{\"error\":\"{e}\"}}"),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateImageRedraw(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    payload_json: JString,
+) -> jstring {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Payload {
+        images: Vec<ImageInputItem>,
+        target_language: String,
+        image_model: AiModelEntry,
+        fallback_model: Option<AiModelEntry>,
+        force_regenerate: bool,
+        max_image_dim: u32,
+        webp_quality: u8,
+        max_parallel: u32,
+        max_retries: u32,
+    }
+    let raw = get_str(&mut env, payload_json);
+    let json = match (get_kernel(handle), serde_json::from_str::<Payload>(&raw)) {
+        (Some(kernel), Ok(p)) => {
+            let resp = translate_images_redraw_parallel(
+                Arc::clone(&kernel.cache),
+                p.images,
+                p.target_language,
+                p.image_model,
+                p.fallback_model,
+                p.force_regenerate,
+                p.max_image_dim,
+                p.webp_quality,
+                p.max_parallel,
+                p.max_retries,
+            );
+            serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
+        }
+        _ => "{}".into(),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranscribeAudio(
+    mut env: JNIEnv,
+    _class: JClass,
+    audio_bytes: JByteArray,
+    filename: JString,
+    model_json: JString,
+    fallback_json: JString,
+    max_retries: jint,
+) -> jstring {
+    let bytes = env.convert_byte_array(&audio_bytes).unwrap_or_default();
+    let fname = get_str(&mut env, filename);
+    let m_raw = get_str(&mut env, model_json);
+    let fb_raw = get_str(&mut env, fallback_json);
+    let json = match serde_json::from_str::<AiModelEntry>(&m_raw) {
+        Ok(model) => {
+            let fb = serde_json::from_str::<AiModelEntry>(&fb_raw).ok();
+            let resp = transcribe_audio_asr(bytes, fname, model, fb, max_retries.max(0) as u32);
+            serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
+        }
+        Err(e) => format!("{{\"error\":\"{e}\"}}"),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeSynthesizeSpeech(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+    model_json: JString,
+) -> jstring {
+    let t = get_str(&mut env, text);
+    let m_raw = get_str(&mut env, model_json);
+    let json = match serde_json::from_str::<AiModelEntry>(&m_raw) {
+        Ok(model) => {
+            let resp = synthesize_speech_tts(t, model);
+            serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
+        }
+        Err(e) => format!("{{\"error\":\"{e}\"}}"),
+    };
+    to_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeRunAgent(
+    mut env: JNIEnv,
+    _class: JClass,
+    payload_json: JString,
+) -> jstring {
+    let raw = get_str(&mut env, payload_json);
+    let json = match serde_json::from_str::<AgentRequestPayload>(&raw) {
+        Ok(req) => {
+            let resp = run_agent_turn(req);
+            serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
+        }
+        Err(e) => format!("{{\"error\":\"{e}\"}}"),
+    };
+    to_jstring(&mut env, &json)
+}

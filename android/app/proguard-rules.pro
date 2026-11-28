@@ -1,0 +1,3 @@
+-keep class app.mbrowser.rust.RustBridge { *; }
+-keepclasseswithmembers class app.mbrowser.rust.RustBridge { native <methods>; }
+-keep class kotlinx.serialization.** { *; }
