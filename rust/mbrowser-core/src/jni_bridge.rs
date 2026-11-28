@@ -142,6 +142,20 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCheckAdblock(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCosmeticCssForUrl(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    url: JString,
+) -> jstring {
+    let u = get_str(&mut env, url);
+    let css = get_kernel(handle)
+        .map(|k| k.cosmetic_css_for_url(&u))
+        .unwrap_or_default();
+    to_jstring(&mut env, &css)
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeResolveProxy(
     mut env: JNIEnv,
     _class: JClass,
@@ -476,7 +490,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateImageBlo
 pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateImageRedraw(
     mut env: JNIEnv,
     _class: JClass,
-    handle: jlong,
+    _handle: jlong,
     payload_json: JString,
 ) -> jstring {
     #[derive(Deserialize)]
@@ -486,22 +500,19 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateImageRed
         target_language: String,
         image_model: AiModelEntry,
         fallback_model: Option<AiModelEntry>,
-        force_regenerate: bool,
         max_image_dim: u32,
         webp_quality: u8,
         max_parallel: u32,
         max_retries: u32,
     }
     let raw = get_str(&mut env, payload_json);
-    let json = match (get_kernel(handle), serde_json::from_str::<Payload>(&raw)) {
-        (Some(kernel), Ok(p)) => {
+    let json = match serde_json::from_str::<Payload>(&raw) {
+        Ok(p) => {
             let resp = translate_images_redraw_parallel(
-                Arc::clone(&kernel.cache),
                 p.images,
                 p.target_language,
                 p.image_model,
                 p.fallback_model,
-                p.force_regenerate,
                 p.max_image_dim,
                 p.webp_quality,
                 p.max_parallel,

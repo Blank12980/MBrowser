@@ -3,4 +3,8 @@
     <files-path name="archives" path="archives/" />
     <files-path name="downloads" path="downloads/" />
     <files-path name="exports" path="exports/" />
+    <cache-path name="shared" path="shared/" />
+    <cache-path name="web_uploads" path="web_uploads/" />
+    <cache-path name="picker_staged" path="picker_staged/" />
+    <cache-path name="camera_captures" path="camera_captures/" />
 </paths>

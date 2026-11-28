@@ -1,12 +1,15 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.mbrowser.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -18,11 +21,11 @@ import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PrivacyProxyScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
     onOpenSiteInfo: () -> Unit,
 ) {
     val c = MBrowserColors
@@ -32,81 +35,72 @@ fun PrivacyProxyScreen(
     var newCustomRule by remember { mutableStateOf("") }
     var showAddProxy by remember { mutableStateOf(false) }
     var detailProxy by remember { mutableStateOf<ProxyProfile?>(null) }
-    var newSitePattern by remember { mutableStateOf("") }
-    var newSiteProxyId by remember { mutableStateOf(state.proxyProfiles.lastOrNull()?.id ?: "direct") }
-    var proxyAllSub by remember { mutableStateOf(true) }
+    var showAddSiteRule by remember { mutableStateOf(false) }
 
     val activeHost = remember(state.activeTab.url) {
         runCatching { Uri.parse(state.activeTab.url).host.orEmpty() }.getOrDefault("google.com").ifBlank { "google.com" }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        ActionTabRow(
-            tabs = subTabs,
-            selectedIndex = subTab,
-            onSelect = { viewModel.selectPrivacyTab(it) },
-        )
-
+    MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
             modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .widthIn(max = 640.dp)
-                .align(Alignment.CenterHorizontally)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .fillMaxSize()
+                .padding(horizontal = hPad),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
         ) {
+            item { SectionIntroHeader("Приватность") }
+            item {
+                ActionTabRow(
+                    tabs = subTabs,
+                    selectedIndex = subTab,
+                    onSelect = { viewModel.selectPrivacyTab(it) },
+                )
+            }
+
             when (subTab) {
                 0 -> {
-                    item { SubheadTitle("Источники правил") }
                     item {
-                        MinimalToggleRow(
+                        SubheadTitle("Источники правил")
+                        HorizontalDivider(thickness = 1.dp, color = c.divider)
+                        MBrowserToggleRow(
                             title = "AdGuard",
                             subtitle = "Реклама и трекеры",
                             checked = state.adBlockConfig.adGuardEnabled,
                             onCheckedChange = { v -> viewModel.updateAdBlock { copy(adGuardEnabled = v) } },
                         )
-                    }
-                    item {
-                        MinimalToggleRow(
+                        MBrowserToggleRow(
                             title = "uBlock Origin",
                             subtitle = "Дополнительные списки и EasyList RU",
                             checked = state.adBlockConfig.uBlockEnabled,
                             onCheckedChange = { v -> viewModel.updateAdBlock { copy(uBlockEnabled = v) } },
                         )
-                    }
-                    item {
-                        MinimalToggleRow(
+                        MBrowserToggleRow(
                             title = "Удалять метки из ссылок",
-                            subtitle = "utm_source, fbclid, gclid и др.",
                             checked = state.adBlockConfig.stripTrackingParams,
                             onCheckedChange = { v -> viewModel.updateAdBlock { copy(stripTrackingParams = v) } },
                         )
                     }
                     item {
                         SubheadTitle("Пользовательское правило")
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            OutlinedTextField(
-                                value = newCustomRule,
-                                onValueChange = { newCustomRule = it },
-                                placeholder = { Text("||tracker.example^") },
-                                singleLine = true,
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.weight(1f),
-                            )
-                            Button(
+                        MBrowserTextField(
+                            label = "Правило фильтра",
+                            value = newCustomRule,
+                            onValueChange = { newCustomRule = it },
+                            placeholder = "||tracker.example^",
+                        )
+                        MBrowserActionsRow {
+                            MBrowserPrimaryButton(
+                                label = "Добавить",
+                                enabled = newCustomRule.isNotBlank(),
                                 onClick = { viewModel.addCustomAdBlockRule(newCustomRule); newCustomRule = "" },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Добавить") }
+                            )
                         }
                     }
-                    items(state.adBlockConfig.customRules) { rule ->
-                        RuleListRow(title = rule, detail = "Добавлено вручную", leadingIcon = Icons.Outlined.FilterAlt)
+                    if (state.adBlockConfig.customRules.isNotEmpty()) {
+                        item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
+                        items(state.adBlockConfig.customRules) { rule ->
+                            RuleListRow(title = rule, detail = "Добавлено вручную")
+                        }
                     }
                     item { SubheadTitle("Последние блокировки") }
                     if (state.blockedEvents.isEmpty()) {
@@ -118,12 +112,13 @@ fun PrivacyProxyScreen(
                             )
                         }
                     } else {
+                        item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                         items(state.blockedEvents.take(20), key = { it.id }) { evt ->
                             RuleListRow(
                                 title = evt.domain,
                                 detail = "${evt.engine} · ${evt.rule}",
-                                leadingIcon = Icons.Outlined.Shield,
-                                trailing = { StatusPill("Заблокировано", SemanticTone.POSITIVE) },
+                                leadingIcon = MBrowserIcons.Shield,
+                                trailing = { StatusTag("Заблокировано", SemanticTone.POSITIVE) },
                             )
                         }
                     }
@@ -132,171 +127,183 @@ fun PrivacyProxyScreen(
                 1 -> {
                     item {
                         SubheadTitle("Профили")
-                        Button(
-                            onClick = { showAddProxy = true },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                        ) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Добавить прокси")
-                        }
+                        HorizontalDivider(thickness = 1.dp, color = c.divider)
                     }
                     items(state.proxyProfiles, key = { it.id }) { p ->
-                        val tone = when (p.testStatus) {
-                            "Проверен", "Прямой" -> SemanticTone.POSITIVE
-                            "Ошибка" -> SemanticTone.ERROR
-                            "Проверяется" -> SemanticTone.WARNING
-                            else -> SemanticTone.NEUTRAL
-                        }
                         val detail = buildString {
                             append(p.protocol.label)
                             if (p.protocol != ProxyProtocol.DIRECT) {
                                 append(" · ${p.host}:${p.port}")
-                                if (p.latencyMs > 0 && p.reachable) append(" · ${p.latencyMs} мс")
                             }
-                            if (state.globalProxyId == p.id) append(" · Обычные")
-                            if (state.incognitoDefaultProxyId == p.id) append(" · Инкогнито")
+                            append(" · ${p.testStatus}")
                         }
                         RuleListRow(
                             title = p.name,
                             detail = detail,
-                            leadingIcon = Icons.Outlined.Route,
+                            leadingIcon = MBrowserIcons.Route,
                             onClick = { detailProxy = p },
-                            trailing = { StatusPill(p.testStatus, tone) },
                         )
+                    }
+                    item {
+                        MBrowserActionsRow {
+                            MBrowserPrimaryButton(
+                                label = "Добавить прокси",
+                                icon = MBrowserIcons.Plus,
+                                onClick = { showAddProxy = true },
+                            )
+                        }
                     }
 
                     item {
                         SubheadTitle("Маршруты по умолчанию")
-                        Text("Обычные вкладки", style = MaterialTheme.typography.titleMedium)
-                        Spacer(Modifier.height(4.dp))
-                        state.proxyProfiles.forEach { p ->
-                            RuleListRow(
-                                title = p.name,
-                                detail = p.protocol.label,
-                                active = state.globalProxyId == p.id,
-                                onClick = { viewModel.setGlobalProxy(p.id) },
-                            )
-                        }
-                        SubheadTitle("Вкладки инкогнито")
-                        state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }.forEach { p ->
-                            RuleListRow(
-                                title = p.name,
-                                detail = "${p.protocol.label} · ${p.host}:${p.port}",
-                                active = state.incognitoDefaultProxyId == p.id,
-                                privateHighlight = true,
-                                onClick = { viewModel.setIncognitoDefaultProxy(p.id) },
-                            )
-                        }
+                        val allNames = state.proxyProfiles.map { it.name }
+                        val currentGlobalName = state.proxyProfiles.firstOrNull { it.id == state.globalProxyId }?.name ?: "Прямой"
+                        MBrowserSelectField(
+                            label = "Обычные вкладки",
+                            options = allNames,
+                            selected = currentGlobalName,
+                            onSelect = { chosen ->
+                                state.proxyProfiles.firstOrNull { it.name == chosen }?.let { viewModel.setGlobalProxy(it.id) }
+                            },
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        val incogProxies = state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }
+                        val currentIncogName = incogProxies.firstOrNull { it.id == state.incognitoDefaultProxyId }?.name
+                            ?: incogProxies.firstOrNull()?.name ?: "Север"
+                        MBrowserSelectField(
+                            label = "Вкладки инкогнито",
+                            options = incogProxies.map { it.name },
+                            selected = currentIncogName,
+                            onSelect = { chosen ->
+                                incogProxies.firstOrNull { it.name == chosen }?.let { viewModel.setIncognitoDefaultProxy(it.id) }
+                            },
+                        )
                     }
 
                     item {
                         SubheadTitle("Правила сайтов")
-                        OutlinedTextField(
-                            value = newSitePattern,
-                            onValueChange = { newSitePattern = it },
-                            label = { Text("Домен или маска") },
-                            singleLine = true,
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        MinimalToggleRow(
-                            title = "Для всех ресурсов сайта",
-                            subtitle = "Изображения, запросы страницы и WebSocket",
-                            checked = proxyAllSub,
-                            onCheckedChange = { proxyAllSub = it },
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }.forEach { p ->
-                                FilterChip(
-                                    selected = newSiteProxyId == p.id,
-                                    onClick = { newSiteProxyId = p.id },
-                                    label = { Text(p.name) },
-                                )
-                            }
+                        MBrowserActionsRow(modifier = Modifier.padding(top = 0.dp, bottom = 6.dp)) {
+                            MBrowserSecondaryButton(
+                                label = "Добавить правило сайта",
+                                icon = MBrowserIcons.Plus,
+                                onClick = { showAddSiteRule = true },
+                            )
                         }
-                        Button(
-                            enabled = newSitePattern.isNotBlank(),
-                            onClick = {
-                                viewModel.addSiteProxyRule(newSitePattern, newSiteProxyId, proxyAllSub)
-                                newSitePattern = ""
-                            },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Добавить правило сайта") }
                     }
-                    items(state.siteProxyRules, key = { it.id }) { rule ->
-                        val prof = state.proxyProfiles.firstOrNull { it.id == rule.proxyProfileId }
-                        RuleListRow(
-                            title = rule.domainPattern,
-                            detail = "${prof?.name ?: rule.proxyProfileId} · ${if (rule.proxyAllSubresources) "все ресурсы сайта" else "только документ"}",
-                            leadingIcon = Icons.Outlined.Public,
-                            trailing = {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Switch(checked = rule.enabled, onCheckedChange = { viewModel.toggleSiteProxyRule(rule.id) })
-                                    IconButton(
-                                        onClick = { viewModel.removeSiteProxyRule(rule.id) },
-                                        modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                                    ) {
-                                        Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить правило", tint = c.inkSecondary)
+                    if (state.siteProxyRules.isNotEmpty()) {
+                        item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
+                        items(state.siteProxyRules, key = { it.id }) { rule ->
+                            val prof = state.proxyProfiles.firstOrNull { it.id == rule.proxyProfileId }
+                            RuleListRow(
+                                title = rule.domainPattern,
+                                detail = "${prof?.name ?: rule.proxyProfileId} · ${if (rule.proxyAllSubresources) "все ресурсы сайта" else "только документ"}",
+                                leadingIcon = MBrowserIcons.Globe,
+                                showChevron = false,
+                                trailing = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Switch(checked = rule.enabled, onCheckedChange = { viewModel.toggleSiteProxyRule(rule.id) })
+                                        MBrowserIconButton(
+                                            icon = MBrowserIcons.Close,
+                                            contentDescription = "Удалить правило",
+                                            onClick = { viewModel.removeSiteProxyRule(rule.id) },
+                                        )
                                     }
                                 }
-                            }
-                        )
+                            )
+                        }
                     }
                 }
 
                 2 -> {
                     item {
                         val fp = state.fingerprintConfig
-                        SubheadTitle("Защита отпечатка")
-                        MinimalToggleRow("Защита Canvas", checked = fp.canvasNoise) { v -> viewModel.updateFingerprint { copy(canvasNoise = v) } }
-                        MinimalToggleRow("Защита AudioContext", checked = fp.audioContextNoise) { v -> viewModel.updateFingerprint { copy(audioContextNoise = v) } }
-                        MinimalToggleRow("Защита WebGL", checked = fp.webglSpoof) { v -> viewModel.updateFingerprint { copy(webglSpoof = v) } }
-                        MinimalToggleRow("Ограничить WebRTC", subtitle = "Проверяйте звонки после изменения", checked = fp.webrtcPolicy == "disable_non_proxied") { v ->
-                            viewModel.updateFingerprint { copy(webrtcPolicy = if (v) "disable_non_proxied" else "default") }
-                        }
-                        MinimalToggleRow("Скрывать Client Hints", checked = !fp.sendClientHints) { v -> viewModel.updateFingerprint { copy(sendClientHints = !v) } }
-                        MinimalToggleRow("Заголовки DNT и Sec-GPC", checked = fp.sendDnt && fp.sendGpc) { v -> viewModel.updateFingerprint { copy(sendDnt = v, sendGpc = v) } }
-                        MinimalToggleRow("Очищать сторонние cookie", checked = fp.blockThirdPartyCookies) { v -> viewModel.updateFingerprint { copy(blockThirdPartyCookies = v) } }
+                        HorizontalDivider(thickness = 1.dp, color = c.divider)
+                        MBrowserToggleRow(
+                            title = "Защита Canvas",
+                            checked = fp.canvasNoise,
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(canvasNoise = v) } },
+                        )
+                        MBrowserToggleRow(
+                            title = "Защита AudioContext",
+                            checked = fp.audioContextNoise,
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(audioContextNoise = v) } },
+                        )
+                        MBrowserToggleRow(
+                            title = "Защита WebGL",
+                            checked = fp.webglSpoof,
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(webglSpoof = v) } },
+                        )
+                        MBrowserToggleRow(
+                            title = "Ограничить WebRTC",
+                            subtitle = "Проверяйте звонки после изменения",
+                            checked = fp.webrtcPolicy == "disable_non_proxied",
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(webrtcPolicy = if (v) "disable_non_proxied" else "default") } },
+                        )
+                        MBrowserToggleRow(
+                            title = "Скрывать Client Hints",
+                            checked = !fp.sendClientHints,
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(sendClientHints = !v) } },
+                        )
+                        MBrowserToggleRow(
+                            title = "Заголовки DNT и Sec-GPC",
+                            checked = fp.sendDnt && fp.sendGpc,
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(sendDnt = v, sendGpc = v) } },
+                        )
+                        MBrowserToggleRow(
+                            title = "Очищать сторонние cookie",
+                            checked = fp.blockThirdPartyCookies,
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(blockThirdPartyCookies = v) } },
+                        )
                         SubheadTitle("Заголовки и данные устройства")
-                        OutlinedTextField(
+                        val langOptions = listOf(
+                            "Как в системе" to "ru-RU,ru;q=0.9,en-US;q=0.7",
+                            "Русский" to "ru-RU,ru;q=0.9",
+                            "English" to "en-US,en;q=0.9",
+                        )
+                        val selectedLang = langOptions.firstOrNull { it.second == fp.acceptLanguage }?.first ?: "Как в системе"
+                        MBrowserSelectField(
+                            label = "Язык",
+                            options = langOptions.map { it.first },
+                            selected = selectedLang,
+                            onSelect = { chosen ->
+                                val hdr = langOptions.firstOrNull { it.first == chosen }?.second ?: fp.acceptLanguage
+                                viewModel.updateFingerprint { copy(acceptLanguage = hdr) }
+                            },
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        MBrowserTextField(
+                            label = "User-Agent",
                             value = fp.customUserAgent,
                             onValueChange = { v -> viewModel.updateFingerprint { copy(customUserAgent = v) } },
-                            label = { Text("User-Agent") },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        Spacer(Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = fp.acceptLanguage,
-                            onValueChange = { v -> viewModel.updateFingerprint { copy(acceptLanguage = v) } },
-                            label = { Text("Язык (Accept-Language)") },
-                            singleLine = true,
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = "По умолчанию (GeckoView)",
+                            singleLine = false,
+                            minLines = 2,
+                            maxLines = 4,
                         )
                     }
                 }
 
-                3 -> {
+                else -> {
                     item {
                         val currentPerm = state.sitePermissions.firstOrNull { it.host == activeHost } ?: SitePermissionEntry(host = activeHost)
                         SubheadTitle("Разрешения: $activeHost")
-                        MinimalToggleRow("Камера", checked = currentPerm.camera) { v -> viewModel.setSitePermission(activeHost) { copy(camera = v) } }
-                        MinimalToggleRow("Микрофон", checked = currentPerm.microphone) { v -> viewModel.setSitePermission(activeHost) { copy(microphone = v) } }
-                        MinimalToggleRow("Геолокация", checked = currentPerm.geolocation) { v -> viewModel.setSitePermission(activeHost) { copy(geolocation = v) } }
-                        MinimalToggleRow("Уведомления", checked = currentPerm.notifications) { v -> viewModel.setSitePermission(activeHost) { copy(notifications = v) } }
-                        MinimalToggleRow("Буфер обмена", checked = currentPerm.clipboard) { v -> viewModel.setSitePermission(activeHost) { copy(clipboard = v) } }
+                        HorizontalDivider(thickness = 1.dp, color = c.divider)
+                        MBrowserToggleRow("Камера", checked = currentPerm.camera, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(camera = v) } })
+                        MBrowserToggleRow("Микрофон", checked = currentPerm.microphone, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(microphone = v) } })
+                        MBrowserToggleRow("Геолокация", checked = currentPerm.geolocation, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(geolocation = v) } })
+                        MBrowserToggleRow("Уведомления", checked = currentPerm.notifications, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(notifications = v) } })
+                        MBrowserToggleRow("Буфер обмена", checked = currentPerm.clipboard, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(clipboard = v) } })
                     }
                     if (state.sitePermissions.isNotEmpty()) {
-                        item { SubheadTitle("Все сайты с правилами") }
+                        item {
+                            SubheadTitle("Все сайты с правилами")
+                            HorizontalDivider(thickness = 1.dp, color = c.divider)
+                        }
                         items(state.sitePermissions, key = { it.host }) { perm ->
                             RuleListRow(
                                 title = perm.host,
                                 detail = "Уведомления: ${if (perm.notifications) "да" else "запрашивать"} · Камера: ${if (perm.camera) "да" else "нет"}",
-                                leadingIcon = Icons.Outlined.Public,
+                                leadingIcon = MBrowserIcons.Globe,
                                 onClick = onOpenSiteInfo,
                             )
                         }
@@ -308,47 +315,35 @@ fun PrivacyProxyScreen(
 
     detailProxy?.let { latestRef ->
         val p = state.proxyProfiles.firstOrNull { it.id == latestRef.id } ?: latestRef
-        ModalBottomSheet(
-            onDismissRequest = { detailProxy = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-            scrimColor = c.scrim,
-            shape = MBrowserTokens.SheetTopShape,
-            dragHandle = null,
+        MBrowserBottomSheet(
+            title = "Профиль прокси",
+            onDismiss = { detailProxy = null },
         ) {
-            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp)) {
-                SheetHeaderBar(title = "Профиль прокси", onClose = { detailProxy = null })
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("${p.protocol.label} · ${p.host}:${p.port}", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                    StatusBox(
-                        title = p.testStatus,
-                        detail = if (p.reachable && p.latencyMs > 0) "Ответ получен · ${p.latencyMs} мс" else "Проверка не выполнялась или узел недоступен",
-                        tone = when (p.testStatus) {
-                            "Проверен", "Прямой" -> SemanticTone.POSITIVE
-                            "Ошибка" -> SemanticTone.ERROR
-                            "Проверяется" -> SemanticTone.WARNING
-                            else -> SemanticTone.NEUTRAL
-                        },
+            Text("${p.protocol.label} · ${p.host}:${p.port}", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+            StatusBox(
+                title = p.testStatus,
+                detail = if (p.reachable && p.latencyMs > 0) "Ответ получен · ${p.latencyMs} мс" else "Проверка ещё не выполнялась",
+                tone = when (p.testStatus) {
+                    "Проверен", "Прямой" -> SemanticTone.POSITIVE
+                    "Ошибка" -> SemanticTone.ERROR
+                    "Проверяется" -> SemanticTone.WARNING
+                    else -> SemanticTone.NEUTRAL
+                },
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Проверить",
+                    onClick = { viewModel.testProxyProfile(p.id) },
+                )
+                MBrowserTextButton(
+                    label = "По умолчанию",
+                    onClick = { viewModel.setGlobalProxy(p.id); detailProxy = null },
+                )
+                if (p.protocol != ProxyProtocol.DIRECT) {
+                    MBrowserTextButton(
+                        label = "Для инкогнито",
+                        onClick = { viewModel.setIncognitoDefaultProxy(p.id); detailProxy = null },
                     )
-                    Button(
-                        onClick = { viewModel.testProxyProfile(p.id) },
-                        shape = MBrowserTokens.ControlShape,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = MBrowserTokens.TouchTarget),
-                    ) { Text("Проверить") }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { viewModel.setGlobalProxy(p.id); detailProxy = null },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.weight(1f).heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("По умолчанию") }
-                        if (p.protocol != ProxyProtocol.DIRECT) {
-                            OutlinedButton(
-                                onClick = { viewModel.setIncognitoDefaultProxy(p.id); detailProxy = null },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.weight(1f).heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Для инкогнито") }
-                        }
-                    }
                 }
             }
         }
@@ -361,33 +356,78 @@ fun PrivacyProxyScreen(
         var port by remember { mutableStateOf("1080") }
         var user by remember { mutableStateOf("") }
         var pass by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showAddProxy = false },
-            title = { Text("Добавить прокси") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilterChip(selected = proto == ProxyProtocol.SOCKS5, onClick = { proto = ProxyProtocol.SOCKS5; port = "1080" }, label = { Text("SOCKS5") })
-                        FilterChip(selected = proto == ProxyProtocol.HTTP, onClick = { proto = ProxyProtocol.HTTP; port = "8080" }, label = { Text("HTTP") })
-                    }
-                    OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Название") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = host, onValueChange = { host = it }, label = { Text("Сервер") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = port, onValueChange = { port = it }, label = { Text("Порт") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Логин") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Пароль") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                }
-            },
-            confirmButton = {
-                Button(
+
+        MBrowserBottomSheet(
+            title = "Добавить прокси",
+            onDismiss = { showAddProxy = false },
+        ) {
+            MBrowserSelectField(
+                label = "Протокол",
+                options = listOf("SOCKS5", "HTTP"),
+                selected = proto.label,
+                onSelect = { chosen ->
+                    proto = if (chosen == "HTTP") ProxyProtocol.HTTP else ProxyProtocol.SOCKS5
+                    port = if (proto == ProxyProtocol.HTTP) "8080" else "1080"
+                },
+            )
+            MBrowserTextField(label = "Название", value = name, onValueChange = { name = it })
+            MBrowserTextField(label = "Сервер", value = host, onValueChange = { host = it }, placeholder = "proxy.example")
+            MBrowserTextField(label = "Порт", value = port, onValueChange = { port = it })
+            MBrowserTextField(label = "Логин", value = user, onValueChange = { user = it })
+            MBrowserTextField(label = "Пароль", value = pass, onValueChange = { pass = it })
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Сохранить",
                     enabled = host.isNotBlank(),
                     onClick = {
                         viewModel.addProxyProfile(name, proto, host, port.toIntOrNull() ?: 1080, user, pass, proto.name)
                         showAddProxy = false
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Сохранить") }
-            },
-            dismissButton = { TextButton(onClick = { showAddProxy = false }) { Text("Отмена") } }
-        )
+                )
+            }
+        }
+    }
+
+    if (showAddSiteRule) {
+        val incogProxies = state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }
+        var newSitePattern by remember { mutableStateOf("") }
+        var selectedProxyName by remember { mutableStateOf(incogProxies.firstOrNull()?.name ?: "Прямой") }
+        var proxyAllSub by remember { mutableStateOf(true) }
+
+        MBrowserBottomSheet(
+            title = "Правило сайта",
+            onDismiss = { showAddSiteRule = false },
+        ) {
+            MBrowserTextField(
+                label = "Домен или маска",
+                value = newSitePattern,
+                onValueChange = { newSitePattern = it },
+                placeholder = "atlas.example",
+            )
+            MBrowserSelectField(
+                label = "Маршрут",
+                options = state.proxyProfiles.map { it.name },
+                selected = selectedProxyName,
+                onSelect = { selectedProxyName = it },
+            )
+            MBrowserToggleRow(
+                title = "Для всех ресурсов сайта",
+                subtitle = "Изображения, запросы страницы и WebSocket",
+                checked = proxyAllSub,
+                onCheckedChange = { proxyAllSub = it },
+                showBottomDivider = false,
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Применить",
+                    enabled = newSitePattern.isNotBlank(),
+                    onClick = {
+                        val pId = state.proxyProfiles.firstOrNull { it.name == selectedProxyName }?.id ?: "direct"
+                        viewModel.addSiteProxyRule(newSitePattern, pId, proxyAllSub)
+                        showAddSiteRule = false
+                    },
+                )
+            }
+        }
     }
 }

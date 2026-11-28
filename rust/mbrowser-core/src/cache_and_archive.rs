@@ -6,8 +6,7 @@ use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::fs;
 use std::io::{Cursor, Write};
-use std::num::NonZeroUsize;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -50,11 +49,14 @@ pub struct SiteStorageUsage {
     pub entry_count: u32,
 }
 
-#[derive(Debug, Clone)]
-struct CacheRecord {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PersistedCacheEntry {
+    composite: String,
     host: String,
     kind: String,
-    payload: Vec<u8>,
+    filename: String,
+    bytes: u64,
     created_at_ms: i64,
 }
 
@@ -150,11 +152,8 @@ pub fn archive_page_to_zip(input: PageArchiveInput) -> Vec<u8> {
 
         let mut asset_entries = Vec::new();
         for asset in input.images {
-            let compressed = compress_intermediate_image(
-                &asset.data,
-                input.max_image_dim,
-                input.webp_quality,
-            );
+            let compressed =
+                compress_intermediate_image(&asset.data, input.max_image_dim, input.webp_quality);
             let ext = if compressed.mime_type == "image/jpeg" {
                 "jpg"
             } else {
@@ -192,168 +191,285 @@ pub fn archive_page_to_zip(input: PageArchiveInput) -> Vec<u8> {
     buffer.into_inner()
 }
 
-/// Byte-budgeted LRU + disk-backed page & image cache partitioned by site host.
+/// Disk-backed cache with separate accounting for the resident hot set.
 pub struct SitePartitionedCache {
     max_bytes: u64,
     per_site_quota_bytes: u64,
     total_bytes: u64,
-    lru: LruCache<String, CacheRecord>,
+    resident_bytes: u64,
+    lru: LruCache<String, Vec<u8>>,
     host_totals: HashMap<String, (u64, u32)>,
+    entries: HashMap<String, PersistedCacheEntry>,
     disk_dir: Option<PathBuf>,
 }
 
 impl SitePartitionedCache {
+    const RAM_BUDGET: u64 = 16 * 1024 * 1024;
+
     pub fn new(max_bytes: u64, per_site_quota_bytes: u64, disk_dir: Option<PathBuf>) -> Self {
-        if let Some(dir) = &disk_dir {
-            let _ = fs::create_dir_all(dir);
-        }
-        Self {
-            max_bytes: max_bytes.max(1024 * 1024),
-            per_site_quota_bytes: per_site_quota_bytes.max(512 * 1024),
+        let disk_dir = disk_dir.filter(|dir| fs::create_dir_all(dir).is_ok());
+        let mut cache = Self {
+            max_bytes,
+            per_site_quota_bytes,
             total_bytes: 0,
-            lru: LruCache::new(NonZeroUsize::new(8192).unwrap()),
+            resident_bytes: 0,
+            lru: LruCache::unbounded(),
             host_totals: HashMap::new(),
+            entries: HashMap::new(),
             disk_dir,
+        };
+        cache.load_entries();
+        cache.update_budgets(max_bytes, per_site_quota_bytes);
+        cache
+    }
+
+    fn load_entries(&mut self) {
+        let Some(dir) = self.disk_dir.clone() else {
+            return;
+        };
+        if let Ok(files) = fs::read_dir(&dir) {
+            for file in files.flatten() {
+                let path = file.path();
+                if path.extension().and_then(|s| s.to_str()) != Some("entry") {
+                    continue;
+                }
+                let entry = fs::read(&path)
+                    .ok()
+                    .and_then(|raw| serde_json::from_slice::<PersistedCacheEntry>(&raw).ok());
+                if let Some(entry) = entry.filter(|e| self.valid_disk_entry(e)) {
+                    self.insert_entry(entry);
+                } else {
+                    let _ = fs::remove_file(path);
+                }
+            }
         }
+
+        // Migrate existing caches. Keep the old index until every live entry has metadata.
+        let legacy_path = dir.join("index.json");
+        if let Ok(raw) = fs::read(&legacy_path) {
+            if let Ok(legacy) = serde_json::from_slice::<Vec<PersistedCacheEntry>>(&raw) {
+                let mut migrated = true;
+                for entry in legacy {
+                    if !self.entries.contains_key(&entry.composite) && self.valid_disk_entry(&entry)
+                    {
+                        migrated &= self.write_metadata(&entry);
+                        self.insert_entry(entry);
+                    }
+                }
+                if migrated {
+                    let _ = fs::remove_file(legacy_path);
+                }
+            }
+        }
+
+        // Interrupted writes can leave a temporary file or a payload without metadata.
+        if let Ok(files) = fs::read_dir(&dir) {
+            let live: std::collections::HashSet<_> =
+                self.entries.values().map(|e| e.filename.as_str()).collect();
+            for file in files.flatten() {
+                let name = file.file_name();
+                let Some(name) = name.to_str() else { continue };
+                if name.ends_with(".tmp") || (name.ends_with(".bin") && !live.contains(name)) {
+                    let _ = fs::remove_file(file.path());
+                }
+            }
+        }
+    }
+
+    fn valid_disk_entry(&self, entry: &PersistedCacheEntry) -> bool {
+        self.disk_dir.as_ref().is_some_and(|dir| {
+            entry.filename == Self::disk_filename_for(&entry.composite)
+                && fs::metadata(dir.join(&entry.filename))
+                    .is_ok_and(|file| file.is_file() && file.len() == entry.bytes)
+        })
+    }
+
+    fn write_metadata(&self, entry: &PersistedCacheEntry) -> bool {
+        let Some(dir) = &self.disk_dir else {
+            return true;
+        };
+        let path = dir.join(&entry.filename).with_extension("entry");
+        serde_json::to_vec(entry).is_ok_and(|bytes| Self::write_atomic(path, &bytes))
+    }
+
+    fn write_atomic(path: PathBuf, bytes: &[u8]) -> bool {
+        let temporary = path.with_extension(format!(
+            "{}.tmp",
+            path.extension().unwrap_or_default().to_string_lossy()
+        ));
+        let result = fs::write(&temporary, bytes).and_then(|_| fs::rename(&temporary, path));
+        if result.is_err() {
+            let _ = fs::remove_file(temporary);
+        }
+        result.is_ok()
     }
 
     pub fn update_budgets(&mut self, max_bytes: u64, per_site_quota_bytes: u64) {
-        self.max_bytes = max_bytes.max(1024 * 1024);
-        self.per_site_quota_bytes = per_site_quota_bytes.max(512 * 1024);
-        self.evict_until_within_budget(0);
+        self.max_bytes = if self.disk_dir.is_some() {
+            max_bytes
+        } else {
+            max_bytes.min(Self::RAM_BUDGET)
+        };
+        self.per_site_quota_bytes = per_site_quota_bytes;
+        for host in self.host_totals.keys().cloned().collect::<Vec<_>>() {
+            self.evict_until_fit(Some(&host), 0, self.per_site_quota_bytes);
+        }
+        self.evict_until_fit(None, 0, self.max_bytes);
+        self.trim_resident(0);
     }
 
-    fn disk_path_for(&self, composite: &str) -> Option<PathBuf> {
-        let dir = self.disk_dir.as_ref()?;
-        let mut hasher = Sha256::new();
-        hasher.update(composite.as_bytes());
-        let hex: String = hasher
-            .finalize()
-            .iter()
-            .map(|b| format!("{b:02x}"))
+    fn disk_filename_for(composite: &str) -> String {
+        format!("{:x}.bin", Sha256::digest(composite.as_bytes()))
+    }
+
+    fn insert_entry(&mut self, entry: PersistedCacheEntry) {
+        self.total_bytes += entry.bytes;
+        let totals = self.host_totals.entry(entry.host.clone()).or_default();
+        totals.0 += entry.bytes;
+        totals.1 += 1;
+        self.entries.insert(entry.composite.clone(), entry);
+    }
+
+    fn remove_entry(&mut self, key: &str, delete_files: bool) {
+        if let Some(payload) = self.lru.pop(key) {
+            self.resident_bytes -= payload.len() as u64;
+        }
+        if let Some(entry) = self.entries.remove(key) {
+            self.total_bytes -= entry.bytes;
+            if let Some(totals) = self.host_totals.get_mut(&entry.host) {
+                totals.0 -= entry.bytes;
+                totals.1 -= 1;
+                if totals.1 == 0 {
+                    self.host_totals.remove(&entry.host);
+                }
+            }
+            if let Some(dir) = self.disk_dir.as_ref().filter(|_| delete_files) {
+                let path = dir.join(entry.filename);
+                let _ = fs::remove_file(&path);
+                let _ = fs::remove_file(path.with_extension("entry"));
+            }
+        }
+    }
+
+    fn evict_until_fit(&mut self, host: Option<&str>, incoming: u64, limit: u64) {
+        let usage = |cache: &Self| host.map_or(cache.total_bytes, |name| cache.site_bytes(name));
+        if usage(self).saturating_add(incoming) <= limit {
+            return;
+        }
+        let mut victims: Vec<_> = self
+            .entries
+            .values()
+            .filter(|entry| host.is_none_or(|name| entry.host == name))
+            .map(|entry| (entry.created_at_ms, entry.composite.clone()))
             .collect();
-        Some(dir.join(format!("{hex}.bin")))
+        victims.sort_unstable();
+        for (_, key) in victims {
+            self.remove_entry(&key, true);
+            if usage(self).saturating_add(incoming) <= limit {
+                break;
+            }
+        }
     }
 
-    fn evict_until_within_budget(&mut self, incoming_bytes: u64) {
-        while self.total_bytes + incoming_bytes > self.max_bytes {
-            let Some((evicted_key, evicted)) = self.lru.pop_lru() else {
+    fn trim_resident(&mut self, incoming: u64) {
+        let limit = Self::RAM_BUDGET.min(self.max_bytes);
+        while self.resident_bytes.saturating_add(incoming) > limit
+            || (incoming != 0 && self.lru.len() >= 8192)
+        {
+            let Some((key, payload)) = self.lru.pop_lru() else {
                 break;
             };
-            self.subtract_record(&evicted_key, &evicted);
-        }
-    }
-
-    fn evict_host_if_over_quota(&mut self, host: &str, incoming_bytes: u64) {
-        loop {
-            let host_bytes = self.host_totals.get(host).map(|x| x.0).unwrap_or(0);
-            if host_bytes + incoming_bytes <= self.per_site_quota_bytes {
-                break;
-            }
-            let oldest_for_host = self
-                .lru
-                .iter()
-                .rev()
-                .find(|(_, rec)| rec.host == host)
-                .map(|(k, _)| k.clone());
-            let Some(victim_key) = oldest_for_host else {
-                break;
-            };
-            if let Some(rec) = self.lru.pop(&victim_key) {
-                self.subtract_record(&victim_key, &rec);
+            self.resident_bytes -= payload.len() as u64;
+            if self.disk_dir.is_none() {
+                self.remove_entry(&key, false);
             }
         }
     }
 
-    fn subtract_record(&mut self, composite_key: &str, rec: &CacheRecord) {
-        let len = rec.payload.len() as u64;
-        self.total_bytes = self.total_bytes.saturating_sub(len);
-        if let Some((bytes, count)) = self.host_totals.get_mut(&rec.host) {
-            *bytes = bytes.saturating_sub(len);
-            *count = count.saturating_sub(1);
-            if *count == 0 {
-                self.host_totals.remove(&rec.host);
-            }
-        }
-        if let Some(path) = self.disk_path_for(composite_key) {
-            let _ = fs::remove_file(path);
-        }
+    fn keep_resident(&mut self, key: String, payload: Vec<u8>) {
+        let size = payload.len() as u64;
+        self.trim_resident(size);
+        self.resident_bytes += size;
+        self.lru.put(key, payload);
     }
 
     pub fn put(&mut self, host: &str, key: &str, kind: &str, payload: Vec<u8>) {
-        let normalized_host = if host.trim().is_empty() {
+        let host = if host.trim().is_empty() {
             "global"
         } else {
             host.trim()
         };
-        let composite = format!("{normalized_host}::{key}");
-        let new_len = payload.len() as u64;
-
-        if let Some(old_rec) = self.lru.pop(&composite) {
-            self.subtract_record(&composite, &old_rec);
+        let bytes = payload.len() as u64;
+        if bytes == 0 || bytes > self.max_bytes || bytes > self.per_site_quota_bytes {
+            return;
         }
-
-        self.evict_host_if_over_quota(normalized_host, new_len);
-        self.evict_until_within_budget(new_len);
-
-        if let Some(path) = self.disk_path_for(&composite) {
-            let _ = fs::write(Path::new(&path), &payload);
+        let composite = format!("{host}::{key}");
+        let entry = PersistedCacheEntry {
+            host: host.to_owned(),
+            kind: kind.to_owned(),
+            filename: Self::disk_filename_for(&composite),
+            composite: composite.clone(),
+            bytes,
+            created_at_ms: chrono::Utc::now().timestamp_millis(),
+        };
+        if let Some(dir) = &self.disk_dir {
+            let path = dir.join(&entry.filename);
+            if !Self::write_atomic(path.clone(), &payload) {
+                return;
+            }
+            if !self.write_metadata(&entry) {
+                let _ = fs::remove_file(&path);
+                self.remove_entry(&composite, true);
+                return;
+            }
         }
-
-        self.total_bytes += new_len;
-        let entry = self
-            .host_totals
-            .entry(normalized_host.to_string())
-            .or_insert((0, 0));
-        entry.0 += new_len;
-        entry.1 += 1;
-
-        self.lru.put(
-            composite,
-            CacheRecord {
-                host: normalized_host.to_string(),
-                kind: kind.to_string(),
-                payload,
-                created_at_ms: chrono::Utc::now().timestamp_millis(),
-            },
-        );
+        self.remove_entry(&composite, false);
+        self.evict_until_fit(Some(host), bytes, self.per_site_quota_bytes);
+        self.evict_until_fit(None, bytes, self.max_bytes);
+        self.insert_entry(entry);
+        if bytes <= Self::RAM_BUDGET {
+            self.keep_resident(composite, payload);
+        }
     }
 
     pub fn get(&mut self, host: &str, key: &str, max_age_ms: Option<i64>) -> Option<Vec<u8>> {
-        let normalized_host = if host.trim().is_empty() {
+        let host = if host.trim().is_empty() {
             "global"
         } else {
             host.trim()
         };
-        let composite = format!("{normalized_host}::{key}");
-        let now = chrono::Utc::now().timestamp_millis();
-
-        if let Some(rec) = self.lru.get(&composite) {
-            if let Some(ttl) = max_age_ms {
-                if now - rec.created_at_ms > ttl {
-                    if let Some(expired) = self.lru.pop(&composite) {
-                        self.subtract_record(&composite, &expired);
-                    }
-                    return None;
+        let composite = format!("{host}::{key}");
+        let meta = self.entries.get(&composite)?;
+        if max_age_ms
+            .is_some_and(|ttl| chrono::Utc::now().timestamp_millis() - meta.created_at_ms > ttl)
+        {
+            self.remove_entry(&composite, true);
+            return None;
+        }
+        if let Some(payload) = self.lru.get(&composite) {
+            return Some(payload.clone());
+        }
+        let path = self.disk_dir.as_ref()?.join(&meta.filename);
+        match fs::read(path) {
+            Ok(payload) if payload.len() as u64 == meta.bytes => {
+                if meta.bytes <= Self::RAM_BUDGET {
+                    self.keep_resident(composite, payload.clone());
                 }
+                Some(payload)
             }
-            return Some(rec.payload.clone());
-        }
-
-        if let Some(path) = self.disk_path_for(&composite) {
-            if let Ok(bytes) = fs::read(path) {
-                return Some(bytes);
+            _ => {
+                self.remove_entry(&composite, true);
+                None
             }
         }
-        None
     }
 
     pub fn site_bytes(&self, host: &str) -> u64 {
-        self.host_totals.get(host).map(|x| x.0).unwrap_or(0)
+        self.host_totals.get(host).map_or(0, |totals| totals.0)
     }
 
     pub fn list_site_usage(&self) -> Vec<SiteStorageUsage> {
-        let mut list: Vec<SiteStorageUsage> = self
+        let mut list: Vec<_> = self
             .host_totals
             .iter()
             .map(|(host, (bytes, count))| SiteStorageUsage {
@@ -362,40 +478,27 @@ impl SitePartitionedCache {
                 entry_count: *count,
             })
             .collect();
-        list.sort_by(|a, b| b.cache_bytes.cmp(&a.cache_bytes));
+        list.sort_by_key(|usage| std::cmp::Reverse(usage.cache_bytes));
         list
     }
 
     pub fn clear_site(&mut self, host: &str) {
-        let prefix = format!("{host}::");
-        let keys: Vec<String> = self
-            .lru
-            .iter()
-            .filter_map(|(k, _)| {
-                if k.starts_with(&prefix) {
-                    Some(k.clone())
-                } else {
-                    None
-                }
-            })
+        let keys: Vec<_> = self
+            .entries
+            .values()
+            .filter(|e| e.host == host)
+            .map(|e| e.composite.clone())
             .collect();
-        for k in keys {
-            if let Some(rec) = self.lru.pop(&k) {
-                self.subtract_record(&k, &rec);
-            }
+        for key in keys {
+            self.remove_entry(&key, true);
         }
-        self.host_totals.remove(host);
     }
 
     pub fn clear_all(&mut self) {
-        let keys: Vec<String> = self.lru.iter().map(|(k, _)| k.clone()).collect();
-        for k in keys {
-            if let Some(rec) = self.lru.pop(&k) {
-                self.subtract_record(&k, &rec);
-            }
+        let keys: Vec<_> = self.entries.keys().cloned().collect();
+        for key in keys {
+            self.remove_entry(&key, true);
         }
-        self.total_bytes = 0;
-        self.host_totals.clear();
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -403,14 +506,54 @@ impl SitePartitionedCache {
     }
 
     pub fn entry_count(&self) -> usize {
-        self.lru.len()
+        self.entries.len()
     }
 
     pub fn kinds_summary(&self) -> HashMap<String, u64> {
         let mut map = HashMap::new();
-        for (_, rec) in self.lru.iter() {
-            *map.entry(rec.kind.clone()).or_insert(0) += rec.payload.len() as u64;
+        for entry in self.entries.values() {
+            *map.entry(entry.kind.clone()).or_insert(0) += entry.bytes;
         }
         map
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oversized_entry_preserves_existing_entries_and_limits() {
+        let mut cache = SitePartitionedCache::new(1024 * 1024, 512 * 1024, None);
+        cache.put("a.example", "small", "test", vec![0; 256 * 1024]);
+        cache.put("a.example", "large", "test", vec![1; 2 * 1024 * 1024]);
+        assert_eq!(cache.total_bytes(), 256 * 1024);
+        assert_eq!(cache.site_bytes("a.example"), 256 * 1024);
+        assert!(cache.get("a.example", "small", None).is_some());
+        assert!(cache.get("a.example", "large", None).is_none());
+        cache.update_budgets(1024 * 1024, 64 * 1024);
+        assert_eq!(cache.total_bytes(), 0);
+    }
+
+    #[test]
+    fn resident_eviction_preserves_payload_on_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "mbrowser-resident-cache-{}",
+            std::process::id()
+        ));
+        let size = 9 * 1024 * 1024;
+        let mut cache = SitePartitionedCache::new(64 << 20, 64 << 20, Some(dir.clone()));
+        cache.put("a.example", "first", "test", vec![1; size]);
+        cache.put("a.example", "second", "test", vec![2; size]);
+        assert_eq!(cache.lru.len(), 1);
+        assert_eq!(cache.total_bytes(), (size * 2) as u64);
+        assert_eq!(cache.get("a.example", "first", None).unwrap()[0], 1);
+        assert_eq!(cache.lru.len(), 1);
+        drop(cache);
+        let mut cache = SitePartitionedCache::new(64 << 20, 64 << 20, Some(dir.clone()));
+        assert_eq!(cache.entry_count(), 2);
+        assert_eq!(cache.get("a.example", "second", None).unwrap()[0], 2);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

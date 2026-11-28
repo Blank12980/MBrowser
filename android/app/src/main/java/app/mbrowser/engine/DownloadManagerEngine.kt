@@ -1,22 +1,26 @@
 package app.mbrowser.engine
 
+import android.util.Base64
 import app.mbrowser.data.DownloadTaskEntry
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.RandomAccessFile
+import java.net.Authenticator
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
+import java.net.PasswordAuthentication
 import java.net.Proxy
 import java.net.URL
 import java.util.concurrent.ConcurrentHashMap
 
 /**
  * HTTP Range-resumable download manager supporting Pause/Resume, proxy routing,
- * and live progress callbacks.
+ * redirects, and live progress callbacks.
  */
 class DownloadManagerEngine(
     private val scope: CoroutineScope,
@@ -30,15 +34,25 @@ class DownloadManagerEngine(
         proxyHost: String? = null,
         proxyPort: Int = 0,
         isSocks: Boolean = false,
+        proxyUser: String? = null,
+        proxyPass: String? = null,
     ) {
-        activeJobs[entry.id]?.cancel()
-        val job = scope.launch(Dispatchers.IO) {
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             downloadsDir.mkdirs()
             val targetFile = File(entry.localPath.ifBlank { File(downloadsDir, entry.filename).absolutePath })
             var downloaded = if (targetFile.exists()) targetFile.length() else 0L
 
             try {
                 val proxy = if (!proxyHost.isNullOrBlank() && proxyPort > 0) {
+                    if (!proxyUser.isNullOrBlank()) {
+                        Authenticator.setDefault(object : Authenticator() {
+                            override fun getPasswordAuthentication(): PasswordAuthentication? {
+                                return if (requestorType == RequestorType.PROXY) {
+                                    PasswordAuthentication(proxyUser, (proxyPass ?: "").toCharArray())
+                                } else null
+                            }
+                        })
+                    }
                     Proxy(
                         if (isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP,
                         InetSocketAddress(proxyHost, proxyPort)
@@ -47,19 +61,60 @@ class DownloadManagerEngine(
                     Proxy.NO_PROXY
                 }
 
-                val conn = (URL(entry.sourceUrl).openConnection(proxy) as HttpURLConnection).apply {
-                    connectTimeout = 10_000
-                    readTimeout = 20_000
-                    if (downloaded > 0) {
-                        setRequestProperty("Range", "bytes=$downloaded-")
+                fun openFollowingRedirects(urlStr: String, rangeFrom: Long): HttpURLConnection {
+                    var currentUrl = urlStr
+                    for (hop in 0..5) {
+                        val conn = (URL(currentUrl).openConnection(proxy) as HttpURLConnection).apply {
+                            connectTimeout = 15_000
+                            readTimeout = 30_000
+                            instanceFollowRedirects = false
+                            setRequestProperty(
+                                "User-Agent",
+                                "Mozilla/5.0 (Android 13; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0"
+                            )
+                            if (!isSocks && !proxyUser.isNullOrBlank()) {
+                                val creds = Base64.encodeToString(
+                                    "$proxyUser:${proxyPass.orEmpty()}".toByteArray(),
+                                    Base64.NO_WRAP
+                                )
+                                setRequestProperty("Proxy-Authorization", "Basic $creds")
+                            }
+                            if (rangeFrom > 0) {
+                                setRequestProperty("Range", "bytes=$rangeFrom-")
+                            }
+                        }
+                        val code = conn.responseCode
+                        if (code in listOf(301, 302, 303, 307, 308)) {
+                            val loc = conn.getHeaderField("Location")
+                            conn.disconnect()
+                            if (loc.isNullOrBlank()) return conn
+                            currentUrl = URL(URL(currentUrl), loc).toString()
+                            continue
+                        }
+                        return conn
                     }
+                    throw IllegalStateException("Слишком много перенаправлений")
+                }
+
+                var conn = openFollowingRedirects(entry.sourceUrl, downloaded)
+                if (conn.responseCode == 416 && downloaded > 0) {
+                    conn.disconnect()
+                    targetFile.delete()
+                    downloaded = 0L
+                    conn = openFollowingRedirects(entry.sourceUrl, 0L)
                 }
 
                 val code = conn.responseCode
+                if (code !in 200..299) {
+                    conn.disconnect()
+                    throw IllegalStateException("Сервер вернул HTTP $code")
+                }
+
                 val resumable = code == HttpURLConnection.HTTP_PARTIAL ||
                     conn.getHeaderField("Accept-Ranges")?.contains("bytes", ignoreCase = true) == true
                 if (code == HttpURLConnection.HTTP_OK && downloaded > 0) {
                     downloaded = 0L
+                    if (targetFile.exists()) targetFile.delete()
                 }
                 val contentLen = conn.contentLengthLong
                 val total = if (contentLen > 0) contentLen + downloaded else entry.totalBytes.coerceAtLeast(downloaded)
@@ -75,7 +130,7 @@ class DownloadManagerEngine(
                             raf.write(buf, 0, n)
                             downloaded += n
                             val now = System.currentTimeMillis()
-                            if (now - lastNotify > 250) {
+                            if (isActive && now - lastNotify > 250) {
                                 lastNotify = now
                                 onUpdate(
                                     entry.copy(
@@ -85,12 +140,14 @@ class DownloadManagerEngine(
                                         resumable = resumable,
                                         paused = false,
                                         completed = false,
+                                        failedMessage = null,
                                     )
                                 )
                             }
                         }
                     }
                 }
+                conn.disconnect()
 
                 if (isActive) {
                     onUpdate(
@@ -106,22 +163,28 @@ class DownloadManagerEngine(
                     )
                 }
             } catch (e: Exception) {
-                onUpdate(
+                if (isActive) onUpdate(
                     entry.copy(
                         localPath = targetFile.absolutePath,
                         downloadedBytes = downloaded,
                         paused = true,
                         completed = false,
-                        failedMessage = e.message ?: "Ошибка загрузки",
+                        failedMessage = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName,
                     )
                 )
             }
         }
-        activeJobs[entry.id] = job
+        activeJobs.put(entry.id, job)?.cancel()
+        job.invokeOnCompletion { activeJobs.remove(entry.id, job) }
+        job.start()
+    }
+
+    fun cancel(id: String) {
+        activeJobs.remove(id)?.cancel()
     }
 
     fun pause(entry: DownloadTaskEntry) {
-        activeJobs.remove(entry.id)?.cancel()
+        cancel(entry.id)
         onUpdate(entry.copy(paused = true))
     }
 }

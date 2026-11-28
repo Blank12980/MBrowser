@@ -140,6 +140,7 @@ data class AiRequestTelemetryDto(
     val reasoningBlock: String = "",
     val calledTools: List<AiToolCallRecordDto> = emptyList(),
     val responsePreview: String = "",
+    val responseImages: List<PromptImageRefDto> = emptyList(),
     val inputTokens: Int = 0,
     val cachedTokens: Int = 0,
     val outputTokens: Int = 0,
@@ -151,7 +152,27 @@ data class AiRequestTelemetryDto(
     val totalDurationMs: Long = 0,
     val stageTimings: List<StageTimingDto> = emptyList(),
     val errorMessage: String? = null,
+    val redacted: Boolean = false,
 )
+
+internal const val PRIVATE_AI_PAYLOAD = "не сохранено в рамках безопасности"
+
+internal fun List<AiRequestTelemetryDto>.withoutPrivatePayload(incognito: Boolean): List<AiRequestTelemetryDto> {
+    if (!incognito) return this
+    return map { log ->
+        log.copy(
+            promptTextBlocks = listOf(PRIVATE_AI_PAYLOAD),
+            promptImages = emptyList(),
+            providedTools = emptyList(),
+            reasoningBlock = "",
+            calledTools = emptyList(),
+            responsePreview = PRIVATE_AI_PAYLOAD,
+            responseImages = emptyList(),
+            errorMessage = log.errorMessage?.let { PRIVATE_AI_PAYLOAD },
+            redacted = true,
+        )
+    }
+}
 
 @Serializable
 data class TextBlockInputDto(
@@ -189,6 +210,7 @@ data class ImageOverlayBlockDto(
 data class ImageOverlayItemResultDto(
     val imageId: String,
     val blocks: List<ImageOverlayBlockDto> = emptyList(),
+    val cacheable: Boolean = false,
 )
 
 @Serializable
@@ -259,6 +281,7 @@ object RustBridge {
     var kernelHandle: Long = 0L
         private set
 
+    @Synchronized
     fun initKernel(
         adguardRules: List<String>,
         ublockRules: List<String>,
@@ -269,6 +292,11 @@ object RustBridge {
         cacheDir: String?,
     ): Long {
         if (!isNativeLoaded) return 0L
+        if (kernelHandle != 0L) {
+            reloadAdblockRules(adguardRules, ublockRules, adguardEnabled, ublockEnabled)
+            updateCacheBudgets(maxCacheBytes, perSiteQuotaBytes)
+            return kernelHandle
+        }
         val payload = json.encodeToString(
             mapOf(
                 "adguardRules" to json.encodeToJsonElement(kotlinx.serialization.serializer(), adguardRules),
@@ -297,6 +325,11 @@ object RustBridge {
         return runCatching {
             json.decodeFromString<AdBlockDecisionDto>(nativeCheckAdblock(kernelHandle, url, sourceUrl, requestType))
         }.getOrDefault(AdBlockDecisionDto())
+    }
+
+    fun cosmeticCssForUrl(url: String): String {
+        if (!isNativeLoaded || kernelHandle == 0L || url.isBlank()) return ""
+        return runCatching { nativeCosmeticCssForUrl(kernelHandle, url) }.getOrDefault("")
     }
 
     fun reloadAdblockRules(
@@ -503,6 +536,7 @@ object RustBridge {
     private external fun nativeInitKernel(configJson: String): Long
     private external fun nativeReloadAdblockRules(handle: Long, payloadJson: String)
     private external fun nativeCheckAdblock(handle: Long, url: String, sourceUrl: String, requestType: String): String
+    private external fun nativeCosmeticCssForUrl(handle: Long, url: String): String
     private external fun nativeResolveProxy(payloadJson: String): String
     private external fun nativeTestProxy(proxyUri: String): String
     private external fun nativeCleanUrl(rawUrl: String): String

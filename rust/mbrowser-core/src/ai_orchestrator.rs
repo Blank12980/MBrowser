@@ -1,10 +1,10 @@
-use crate::cache_and_archive::{compress_intermediate_image, SitePartitionedCache};
+use crate::cache_and_archive::compress_intermediate_image;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use once_cell::sync::Lazy;
 use reqwest::{multipart, Client, Proxy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
@@ -37,6 +37,10 @@ pub struct ModelBenchmarkInfo {
     pub source: String,
 }
 
+fn default_reasoning_effort() -> Option<String> {
+    Some("low".to_string())
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AiModelEntry {
@@ -51,6 +55,10 @@ pub struct AiModelEntry {
     pub priority: i32,
     #[serde(default)]
     pub preferred_sub_provider: Option<String>,
+    #[serde(default)]
+    pub provider_name: Option<String>,
+    #[serde(default = "default_reasoning_effort")]
+    pub reasoning_effort: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -101,6 +109,8 @@ pub struct AiRequestTelemetry {
     pub reasoning_block: String,
     pub called_tools: Vec<AiToolCallRecord>,
     pub response_preview: String,
+    #[serde(default)]
+    pub response_images: Vec<PromptImageRef>,
     pub input_tokens: u32,
     pub cached_tokens: u32,
     pub output_tokens: u32,
@@ -174,6 +184,7 @@ pub struct ImageOverlayBlock {
 pub struct ImageOverlayItemResult {
     pub image_id: String,
     pub blocks: Vec<ImageOverlayBlock>,
+    pub cacheable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -232,6 +243,10 @@ pub struct AgentRequestPayload {
     pub page_text: String,
     pub quote_text: Option<String>,
     pub attachment_summary: Option<String>,
+    #[serde(default)]
+    pub attachment_images: Vec<PromptImageRef>,
+    #[serde(default)]
+    pub attachment_text_content: Option<String>,
     pub primary_model: AiModelEntry,
     pub fallback_model: Option<AiModelEntry>,
     pub decision_model: Option<AiModelEntry>,
@@ -555,6 +570,252 @@ fn proxy_label(proxy_uri: &Option<String>) -> String {
         .to_string()
 }
 
+fn effective_provider_label(model: &AiModelEntry, bench: &ModelBenchmarkInfo) -> String {
+    let base = model
+        .provider_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from)
+        .unwrap_or_else(|| {
+            let url = model.base_url.to_ascii_lowercase();
+            if url.contains("openrouter.ai") {
+                "OpenRouter".to_string()
+            } else if url.contains("api.openai.com") {
+                "OpenAI".to_string()
+            } else if url.contains("generativelanguage.googleapis.com") {
+                "Google Gemini".to_string()
+            } else if url.contains("api.deepseek.com") {
+                "DeepSeek".to_string()
+            } else if url.contains("api.anthropic.com") {
+                "Anthropic".to_string()
+            } else {
+                bench.provider.clone()
+            }
+        });
+    match model
+        .preferred_sub_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(sub) => format!("{base} -> {sub}"),
+        None => base,
+    }
+}
+
+pub fn extract_json_object(raw: &str) -> Option<Value> {
+    let trimmed = raw.trim();
+    if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
+        if v.is_object() {
+            return Some(v);
+        }
+    }
+    if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
+        if end > start {
+            if let Ok(v) = serde_json::from_str::<Value>(&trimmed[start..=end]) {
+                if v.is_object() {
+                    return Some(v);
+                }
+            }
+        }
+    }
+    None
+}
+
+pub fn extract_image_ref_from_chat_json(val: &Value) -> Option<String> {
+    let msg = &val["choices"][0]["message"];
+    if let Some(images) = msg["images"].as_array() {
+        for img in images {
+            for candidate in [
+                img["image_url"]["url"].as_str(),
+                img["imageUrl"]["url"].as_str(),
+                img["url"].as_str(),
+                img["b64_json"].as_str(),
+            ] {
+                if let Some(s) = candidate.filter(|s| !s.trim().is_empty()) {
+                    return Some(s.to_string());
+                }
+            }
+        }
+    }
+    if let Some(arr) = msg["content"].as_array() {
+        for part in arr {
+            for candidate in [
+                part["image_url"]["url"].as_str(),
+                part["imageUrl"]["url"].as_str(),
+                part["url"].as_str(),
+                part["b64_json"].as_str(),
+            ] {
+                if let Some(s) = candidate.filter(|s| !s.trim().is_empty()) {
+                    return Some(s.to_string());
+                }
+            }
+            if let Some(b64) = part["inline_data"]["data"].as_str().filter(|s| !s.is_empty()) {
+                let mime = part["inline_data"]["mime_type"].as_str().unwrap_or("image/png");
+                return Some(format!("data:{mime};base64,{b64}"));
+            }
+        }
+    }
+    if let Some(s) = msg["content"].as_str() {
+        if let Some(idx) = s.find("data:image/") {
+            let tail = &s[idx..];
+            let end = tail
+                .find(|c: char| c.is_whitespace() || c == ')' || c == '"' || c == '\'')
+                .unwrap_or(tail.len());
+            return Some(tail[..end].to_string());
+        }
+    }
+    if let Some(b64) = val["data"][0]["b64_json"].as_str().filter(|s| !s.is_empty()) {
+        return Some(b64.to_string());
+    }
+    if let Some(u) = val["data"][0]["url"].as_str().filter(|s| !s.is_empty()) {
+        return Some(u.to_string());
+    }
+    None
+}
+
+pub fn model_supports_reasoning(model: &AiModelEntry) -> bool {
+    if model.role == "asr" || model.role == "tts" || model.model_name.trim().is_empty() {
+        return false;
+    }
+    let full = model.model_name.trim().to_ascii_lowercase();
+    let slug = full.rsplit('/').next().unwrap_or(&full);
+    if ["whisper", "tts", "dall-e", "flux", "imagen", "embedding", "moderation"]
+        .iter()
+        .any(|kw| slug.contains(kw))
+    {
+        return false;
+    }
+    slug == "o1"
+        || slug.starts_with("o1-")
+        || slug == "o3"
+        || slug.starts_with("o3-")
+        || slug == "o4"
+        || slug.starts_with("o4-")
+        || slug == "gpt-5"
+        || slug.starts_with("gpt-5-")
+        || slug.starts_with("gpt-5.")
+        || slug.contains("codex")
+        || slug.starts_with("gemini-2.5")
+        || slug.starts_with("gemini-3")
+        || slug.starts_with("gemini-4")
+        || slug.contains("thinking")
+        || slug.contains("claude-3-7")
+        || slug.contains("claude-3.7")
+        || slug.contains("claude-4")
+        || slug.contains("claude-sonnet-4")
+        || slug.contains("claude-opus-4")
+        || slug.contains("claude-haiku-4")
+        || slug.contains("deepseek-r1")
+        || slug.contains("deepseek-r2")
+        || slug.contains("deepseek-reasoner")
+        || slug.contains("deepseek-v3.1")
+        || slug.contains("deepseek-v3.2")
+        || slug.contains("qwq")
+        || slug.starts_with("qwen3")
+        || slug.contains("grok-3-mini")
+        || slug.contains("grok-4")
+        || slug.contains("kimi-k2-thinking")
+        || slug.starts_with("glm-4.5")
+        || slug.starts_with("glm-4.6")
+        || slug.starts_with("glm-4.7")
+        || slug.starts_with("glm-5")
+        || slug.starts_with("minimax-m1")
+        || slug.starts_with("minimax-m2")
+        || slug.contains("reasoner")
+        || slug.contains("reasoning")
+        || slug.contains("think")
+}
+
+fn is_openai_fixed_temperature_reasoning(model_name: &str) -> bool {
+    let full = model_name.trim().to_ascii_lowercase();
+    let slug = full.rsplit('/').next().unwrap_or(&full);
+    slug == "o1"
+        || slug.starts_with("o1-")
+        || slug == "o3"
+        || slug.starts_with("o3-")
+        || slug == "o4"
+        || slug.starts_with("o4-")
+        || slug == "gpt-5"
+        || slug.starts_with("gpt-5-")
+        || slug.starts_with("gpt-5.")
+}
+
+pub fn apply_reasoning_effort(body: &mut Value, model: &AiModelEntry) -> bool {
+    if !model_supports_reasoning(model) {
+        return false;
+    }
+    let effort = model
+        .reasoning_effort
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("low")
+        .to_ascii_lowercase();
+    if effort == "auto" {
+        return false;
+    }
+    let normalized = match effort.as_str() {
+        "low" | "medium" | "high" | "none" | "minimal" => effort.as_str(),
+        _ => "low",
+    };
+    if is_openrouter(model) {
+        if normalized == "none" {
+            body["reasoning"] = json!({ "enabled": false });
+        } else {
+            body["reasoning"] = json!({ "effort": normalized });
+        }
+    } else {
+        body["reasoning_effort"] = json!(normalized);
+        if is_openai_fixed_temperature_reasoning(&model.model_name) {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("temperature");
+            }
+        }
+    }
+    true
+}
+
+fn strip_reasoning_params(body: &mut Value) {
+    if let Some(obj) = body.as_object_mut() {
+        obj.remove("reasoning");
+        obj.remove("reasoning_effort");
+    }
+}
+
+fn extract_reasoning_text(msg: &Value) -> String {
+    for key in ["reasoning_content", "reasoning"] {
+        if let Some(s) = msg[key].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            return s.to_string();
+        }
+    }
+    if let Some(arr) = msg["reasoning_details"].as_array() {
+        let joined: Vec<&str> = arr
+            .iter()
+            .filter_map(|item| {
+                item["text"]
+                    .as_str()
+                    .or_else(|| item["summary"].as_str())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .collect();
+        if !joined.is_empty() {
+            return joined.join("\n");
+        }
+    }
+    String::new()
+}
+
+pub struct DecisionOutcome {
+    pub proceed: bool,
+    pub reason: String,
+    pub suggested_mode: Option<String>,
+    pub needs_web_search: Option<bool>,
+    pub log: Option<AiRequestTelemetry>,
+}
+
 async fn run_decision_gate(
     decision_model: Option<&AiModelEntry>,
     task_name: &str,
@@ -562,80 +823,168 @@ async fn run_decision_gate(
     heuristic_pass: bool,
     heuristic_reason: &str,
     estimated_saved_usd: f64,
-) -> (bool, String, AiRequestTelemetry) {
+) -> DecisionOutcome {
+    let Some(dm) = decision_model else {
+        return DecisionOutcome {
+            proceed: heuristic_pass,
+            reason: heuristic_reason.to_string(),
+            suggested_mode: None,
+            needs_web_search: None,
+            log: None,
+        };
+    };
+    if dm.base_url.trim().is_empty() || dm.api_key.trim().is_empty() {
+        return DecisionOutcome {
+            proceed: heuristic_pass,
+            reason: heuristic_reason.to_string(),
+            suggested_mode: None,
+            needs_web_search: None,
+            log: None,
+        };
+    }
+
     let started = Instant::now();
-    let dm_name = decision_model
-        .map(|m| m.model_name.clone())
-        .unwrap_or_else(|| "mbrowser-decision-v1".into());
-    let dm_proxy = decision_model.and_then(|m| m.proxy_uri.clone());
+    let dm_name = dm.model_name.clone();
+    let dm_proxy = dm.proxy_uri.clone();
+    let bench = lookup_model_benchmarks(&dm_name, "decision");
+    let provider_label = effective_provider_label(dm, &bench);
 
     let mut allow = heuristic_pass;
     let mut reasoning = heuristic_reason.to_string();
-    let mut input_tokens = 140u32;
-    let mut output_tokens = 18u32;
-    let mut status = "success".to_string();
+    let mut suggested_mode: Option<String> = None;
+    let mut needs_web_search: Option<bool> = None;
+    let mut input_tokens = 0u32;
+    let mut cached_tokens = 0u32;
+    let mut output_tokens = 0u32;
+    let mut status = "error".to_string();
+    let mut err_msg: Option<String> = None;
+    let mut ttft_ms = 0u64;
 
-    if let Some(dm) = decision_model {
-        if !dm.base_url.trim().is_empty() && !dm.api_key.trim().is_empty() {
-            if let Ok(client) = build_http_client(dm.proxy_uri.as_deref()) {
-                let endpoint = format!("{}/chat/completions", dm.base_url.trim_end_matches('/'));
-                let body = json!({
-                    "model": dm.model_name,
-                    "temperature": 0.0,
-                    "max_tokens": 120,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": "You are a fast Decision Model gate. Reply with JSON {\"proceed\": true|false, \"reason\": \"short\"}."
-                        },
-                        { "role": "user", "content": format!("Task: {task_name}\nContext: {prompt_summary}") }
-                    ]
-                });
-                if let Ok(resp) = client
-                    .post(&endpoint)
-                    .bearer_auth(&dm.api_key)
-                    .json(&body)
-                    .send()
-                    .await
-                {
+    match build_http_client(dm.proxy_uri.as_deref()) {
+        Ok(client) => {
+            let endpoint = api_endpoint(&dm.base_url, "chat/completions");
+            let mut body = json!({
+                "model": dm.model_name,
+                "temperature": 0.0,
+                "max_tokens": 160,
+                "messages": [
+                    {
+                        "role": "system",
+                        "content": "You are a fast Decision Model gate. Reply strictly with valid JSON {\"proceed\": true|false, \"reason\": \"short\", \"mode\": \"chat|summarize|modify_code|search_sources|fact_check\", \"needs_web_search\": true|false}."
+                    },
+                    { "role": "user", "content": format!("Task: {task_name}\nContext: {prompt_summary}") }
+                ]
+            });
+            if let Some(sub) = dm
+                .preferred_sub_provider
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                body["provider"] = json!({ "order": [sub], "allow_fallbacks": true });
+            }
+            let applied_reasoning = apply_reasoning_effort(&mut body, dm);
+            if applied_reasoning {
+                body["max_tokens"] = json!(512);
+            }
+
+            let mut req_start = Instant::now();
+            let send_res = match client
+                .post(&endpoint)
+                .bearer_auth(&dm.api_key)
+                .header("HTTP-Referer", "https://mbrowser.app")
+                .header("X-Title", "MBrowser")
+                .json(&body)
+                .send()
+                .await
+            {
+                Ok(resp) if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) => {
+                    strip_reasoning_params(&mut body);
+                    req_start = Instant::now();
+                    client
+                        .post(&endpoint)
+                        .bearer_auth(&dm.api_key)
+                        .header("HTTP-Referer", "https://mbrowser.app")
+                        .header("X-Title", "MBrowser")
+                        .json(&body)
+                        .send()
+                        .await
+                }
+                other => other,
+            };
+            match send_res
+            {
+                Ok(resp) => {
+                    ttft_ms = req_start.elapsed().as_millis().max(1) as u64;
                     if resp.status().is_success() {
-                        if let Ok(val) = resp.json::<Value>().await {
-                            if let Some(content) = val["choices"][0]["message"]["content"].as_str() {
-                                if let Ok(parsed) = serde_json::from_str::<Value>(content) {
-                                    if let Some(p) = parsed["proceed"].as_bool() {
-                                        allow = p;
+                        match resp.json::<Value>().await {
+                            Ok(val) => {
+                                status = "success".to_string();
+                                if let Some(content) = val["choices"][0]["message"]["content"].as_str() {
+                                    if let Some(parsed) = extract_json_object(content) {
+                                        if let Some(p) = parsed["proceed"].as_bool() {
+                                            allow = p;
+                                        }
+                                        if let Some(r) = parsed["reason"].as_str().filter(|s| !s.trim().is_empty()) {
+                                            reasoning = r.to_string();
+                                        }
+                                        suggested_mode = parsed["mode"]
+                                            .as_str()
+                                            .map(str::trim)
+                                            .filter(|m| matches!(*m, "chat" | "summarize" | "modify_code" | "search_sources" | "fact_check"))
+                                            .map(String::from);
+                                        needs_web_search = parsed["needs_web_search"].as_bool();
+                                    } else {
+                                        reasoning = content.trim().chars().take(220).collect();
                                     }
-                                    if let Some(r) = parsed["reason"].as_str() {
-                                        reasoning = r.to_string();
-                                    }
-                                } else {
-                                    reasoning = format!("{heuristic_reason} (Decision raw: {content})");
                                 }
+                                input_tokens = val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32;
+                                cached_tokens = val["usage"]["prompt_tokens_details"]["cached_tokens"]
+                                    .as_u64()
+                                    .unwrap_or(0) as u32;
+                                output_tokens = val["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
                             }
-                            input_tokens = val["usage"]["prompt_tokens"].as_u64().unwrap_or(140) as u32;
-                            output_tokens = val["usage"]["completion_tokens"].as_u64().unwrap_or(24) as u32;
+                            Err(e) => {
+                                err_msg = Some(format!("JSON decode error: {e}"));
+                            }
                         }
                     } else {
-                        status = "fallback".into();
+                        let code = resp.status();
+                        let txt = resp.text().await.unwrap_or_default();
+                        err_msg = Some(format!("HTTP {code}: {}", txt.chars().take(200).collect::<String>()));
                     }
+                }
+                Err(e) => {
+                    ttft_ms = req_start.elapsed().as_millis().max(1) as u64;
+                    err_msg = Some(e.to_string());
                 }
             }
         }
+        Err(e) => {
+            err_msg = Some(e.to_string());
+        }
     }
 
-    let elapsed = started.elapsed().as_millis().max(12) as u64;
-    let bench = lookup_model_benchmarks(&dm_name, "decision");
-    let cost = compute_cost_usd(&bench, input_tokens, input_tokens / 2, output_tokens);
-    let savings = if allow { 0.0 } else { estimated_saved_usd };
+    let elapsed = started.elapsed().as_millis().max(1) as u64;
+    let cost = if status == "success" {
+        compute_cost_usd(&bench, input_tokens, cached_tokens, output_tokens)
+    } else {
+        0.0
+    };
+    let savings = if status == "success" && !allow {
+        estimated_saved_usd
+    } else {
+        0.0
+    };
 
     let log = AiRequestTelemetry {
         id: now_id("dec"),
         timestamp_ms: chrono::Utc::now().timestamp_millis(),
         feature: "decision_gate".into(),
-        provider: bench.provider,
+        provider: provider_label,
         model_name: dm_name,
         role: "decision".into(),
-        status,
+        status: status.clone(),
         proxy_used: proxy_label(&dm_proxy),
         prompt_text_blocks: vec![format!("[{task_name}] {prompt_summary}")],
         prompt_images: Vec::new(),
@@ -643,22 +992,29 @@ async fn run_decision_gate(
             name: "decision_gate".into(),
             description: "Fast binary/routing check to reduce cost and latency".into(),
         }],
-        reasoning_block: reasoning.clone(),
+        reasoning_block: err_msg.clone().unwrap_or_else(|| reasoning.clone()),
         called_tools: vec![AiToolCallRecord {
             name: "decision_gate".into(),
             description: "Evaluate whether heavy LLM / ImageGen invocation is required".into(),
             arguments_json: json!({ "task": task_name }).to_string(),
-            result_summary: format!("proceed={allow}"),
+            result_summary: if status == "success" {
+                format!("proceed={allow}")
+            } else {
+                format!("error (fail-open proceed={allow})")
+            },
         }],
-        response_preview: format!("proceed={allow} · {reasoning}"),
+        response_preview: err_msg
+            .clone()
+            .unwrap_or_else(|| format!("proceed={allow} · {reasoning}")),
+        response_images: Vec::new(),
         input_tokens,
-        cached_tokens: input_tokens / 2,
+        cached_tokens,
         output_tokens,
         total_tokens: input_tokens + output_tokens,
         cost_usd: cost,
         decision_savings_usd: savings,
-        ttft_ms: elapsed.min(48),
-        tokens_per_sec: if elapsed > 0 {
+        ttft_ms,
+        tokens_per_sec: if elapsed > 0 && output_tokens > 0 {
             (output_tokens as f64) / (elapsed as f64 / 1000.0)
         } else {
             0.0
@@ -668,10 +1024,16 @@ async fn run_decision_gate(
             stage: "Decision Gate".into(),
             duration_ms: elapsed,
         }],
-        error_message: None,
+        error_message: err_msg,
     };
 
-    (allow, reasoning, log)
+    DecisionOutcome {
+        proceed: allow,
+        reason: reasoning,
+        suggested_mode,
+        needs_web_search,
+        log: Some(log),
+    }
 }
 
 async fn call_chat_completion(
@@ -689,7 +1051,7 @@ async fn call_chat_completion(
     }
 
     let client = build_http_client(model.proxy_uri.as_deref()).map_err(|e| e.to_string())?;
-    let endpoint = format!("{}/chat/completions", model.base_url.trim_end_matches('/'));
+    let endpoint = api_endpoint(&model.base_url, "chat/completions");
     let connect_ms = started.elapsed().as_millis() as u64;
 
     let mut body = json!({
@@ -711,15 +1073,31 @@ async fn call_chat_completion(
             "allow_fallbacks": true
         });
     }
+    let applied_reasoning = apply_reasoning_effort(&mut body, model);
 
-    let req_start = Instant::now();
-    let resp = client
+    let mut req_start = Instant::now();
+    let mut resp = client
         .post(&endpoint)
         .bearer_auth(&model.api_key)
+        .header("HTTP-Referer", "https://mbrowser.app")
+        .header("X-Title", "MBrowser")
         .json(&body)
         .send()
         .await
         .map_err(|e| e.to_string())?;
+    if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) {
+        strip_reasoning_params(&mut body);
+        req_start = Instant::now();
+        resp = client
+            .post(&endpoint)
+            .bearer_auth(&model.api_key)
+            .header("HTTP-Referer", "https://mbrowser.app")
+            .header("X-Title", "MBrowser")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+    }
     let ttft_ms = req_start.elapsed().as_millis().max(1) as u64;
 
     if !resp.status().is_success() {
@@ -731,16 +1109,29 @@ async fn call_chat_completion(
     let payload: Value = resp.json().await.map_err(|e| e.to_string())?;
     let total_duration_ms = started.elapsed().as_millis().max(1) as u64;
 
-    let text = payload["choices"][0]["message"]["content"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
-    let reasoning = payload["choices"][0]["message"]["reasoning_content"]
-        .as_str()
-        .unwrap_or("")
-        .to_string();
+    let msg = &payload["choices"][0]["message"];
+    let content = &msg["content"];
+    let text = if let Some(text) = content.as_str() {
+        text.to_owned()
+    } else if let Some(parts) = content.as_array() {
+        parts.iter().filter_map(|part| part["text"].as_str()).collect::<Vec<_>>().join("\n")
+    } else {
+        String::new()
+    };
+    let reasoning = extract_reasoning_text(msg);
+    let mut response_images = Vec::new();
+    if let Some(img_ref) = extract_image_ref_from_chat_json(&payload) {
+        if img_ref.starts_with("data:image/") {
+            let kb = (img_ref.len() as f64 * 0.75) / 1024.0;
+            response_images.push(PromptImageRef {
+                label: "Сгенерированное изображение".into(),
+                data_url: img_ref,
+                compressed_kb: kb,
+            });
+        }
+    }
 
-    let input_tokens = payload["usage"]["prompt_tokens"].as_u64().unwrap_or(512) as u32;
+    let input_tokens = payload["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32;
     let cached_tokens = payload["usage"]["prompt_tokens_details"]["cached_tokens"]
         .as_u64()
         .unwrap_or(0) as u32;
@@ -753,15 +1144,7 @@ async fn call_chat_completion(
     let cost_usd = compute_cost_usd(&bench, input_tokens, cached_tokens, output_tokens);
     let decode_ms = total_duration_ms.saturating_sub(connect_ms + ttft_ms).max(1);
     let tokens_per_sec = (output_tokens as f64) / (decode_ms as f64 / 1000.0);
-    let provider_label = match model
-        .preferred_sub_provider
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        Some(sub) => format!("{} -> {}", bench.provider, sub),
-        None => bench.provider,
-    };
+    let provider_label = effective_provider_label(model, &bench);
 
     let telemetry = AiRequestTelemetry {
         id: now_id("ai"),
@@ -778,6 +1161,7 @@ async fn call_chat_completion(
         reasoning_block: reasoning,
         called_tools: Vec::new(),
         response_preview: text.chars().take(360).collect(),
+        response_images,
         input_tokens,
         cached_tokens,
         output_tokens,
@@ -892,7 +1276,7 @@ pub fn translate_text_blocks_parallel(
             let cyrillic_count = sample.chars().filter(|c| ('А'..='я').contains(c)).count();
             let already_target = target_language.eq_ignore_ascii_case("ru")
                 && cyrillic_count > sample.chars().count() / 2;
-            let (proceed, _, dec_log) = run_decision_gate(
+            let dec = run_decision_gate(
                 decision_model.as_ref(),
                 "needs_page_translation",
                 &format!("target={target_language}, sample={}", sample.chars().take(160).collect::<String>()),
@@ -905,8 +1289,10 @@ pub fn translate_text_blocks_parallel(
                 0.012,
             )
             .await;
-            logs.push(dec_log);
-            if !proceed {
+            if let Some(dlog) = dec.log {
+                logs.push(dlog);
+            }
+            if !dec.proceed {
                 return TextTranslationBatchResponse {
                     blocks: blocks
                         .into_iter()
@@ -998,7 +1384,7 @@ pub fn translate_text_blocks_parallel(
                     id: now_id("err"),
                     timestamp_ms: chrono::Utc::now().timestamp_millis(),
                     feature: "translate_text".into(),
-                    provider: lookup_model_benchmarks(&p_c.model_name, &p_c.role).provider,
+                    provider: effective_provider_label(&p_c, &lookup_model_benchmarks(&p_c.model_name, &p_c.role)),
                     model_name: p_c.model_name.clone(),
                     role: p_c.role.clone(),
                     status: "error".into(),
@@ -1009,6 +1395,7 @@ pub fn translate_text_blocks_parallel(
                     reasoning_block: format!("Failed after {max_retries} retries: {last_err}"),
                     called_tools: Vec::new(),
                     response_preview: String::new(),
+                    response_images: Vec::new(),
                     input_tokens: 0,
                     cached_tokens: 0,
                     output_tokens: 0,
@@ -1082,7 +1469,7 @@ pub fn translate_images_overlay_parallel(
 
                 if use_decision_gate {
                     let likely_decorative = compressed.width > 0 && compressed.width < 96 && compressed.height < 96;
-                    let (proceed, _, dlog) = run_decision_gate(
+                    let dec = run_decision_gate(
                         dm_c.as_ref().as_ref(),
                         "image_has_translatable_text",
                         &format!("img={} ({}x{}), alt='{}'", item.id, compressed.width, compressed.height, item.alt),
@@ -1095,9 +1482,14 @@ pub fn translate_images_overlay_parallel(
                         0.008,
                     )
                     .await;
-                    local_logs.push(dlog);
-                    if !proceed {
-                        return (ImageOverlayItemResult { image_id: item.id, blocks: Vec::new() }, local_logs);
+                    if let Some(dlog) = dec.log {
+                        local_logs.push(dlog);
+                    }
+                    if !dec.proceed {
+                        return (
+                            ImageOverlayItemResult { image_id: item.id, blocks: Vec::new(), cacheable: true },
+                            local_logs,
+                        );
                     }
                 }
 
@@ -1142,15 +1534,15 @@ pub fn translate_images_overlay_parallel(
                     {
                         Ok((raw, mut log)) => {
                             log.stage_timings.insert(0, StageTiming { stage: "Image Compress".into(), duration_ms: comp_ms });
-                            if let Some(start) = raw.find('[') {
-                                if let Some(end) = raw.rfind(']') {
-                                    if let Ok(arr) = serde_json::from_str::<Vec<ImageOverlayBlock>>(&raw[start..=end]) {
-                                        parsed_blocks = arr;
-                                    }
-                                }
+                            let parsed = raw.find('[').zip(raw.rfind(']'))
+                                .and_then(|(start, end)| raw.get(start..=end))
+                                .and_then(|array| serde_json::from_str::<Vec<ImageOverlayBlock>>(array).ok());
+                            if let Some(blocks) = parsed {
+                                parsed_blocks = blocks;
+                                success_log = Some(log);
+                                break;
                             }
-                            success_log = Some(log);
-                            break;
+                            last_err = "Модель вернула неверный формат перевода изображения".into();
                         }
                         Err(e) => {
                             last_err = e;
@@ -1159,6 +1551,7 @@ pub fn translate_images_overlay_parallel(
                     }
                 }
 
+                let cacheable = success_log.is_some();
                 if let Some(log) = success_log {
                     local_logs.push(log);
                 } else {
@@ -1166,7 +1559,7 @@ pub fn translate_images_overlay_parallel(
                         id: now_id("err"),
                         timestamp_ms: chrono::Utc::now().timestamp_millis(),
                         feature: "translate_image".into(),
-                        provider: lookup_model_benchmarks(&m_c.model_name, &m_c.role).provider,
+                        provider: effective_provider_label(&m_c, &lookup_model_benchmarks(&m_c.model_name, &m_c.role)),
                         model_name: m_c.model_name.clone(),
                         role: m_c.role.clone(),
                         status: "error".into(),
@@ -1177,6 +1570,7 @@ pub fn translate_images_overlay_parallel(
                         reasoning_block: last_err.clone(),
                         called_tools: Vec::new(),
                         response_preview: String::new(),
+                        response_images: Vec::new(),
                         input_tokens: 0,
                         cached_tokens: 0,
                         output_tokens: 0,
@@ -1191,7 +1585,7 @@ pub fn translate_images_overlay_parallel(
                     });
                 }
 
-                (ImageOverlayItemResult { image_id: item.id, blocks: parsed_blocks }, local_logs)
+                (ImageOverlayItemResult { image_id: item.id, blocks: parsed_blocks, cacheable }, local_logs)
             }));
         }
 
@@ -1208,18 +1602,229 @@ pub fn translate_images_overlay_parallel(
 }
 
 /// Mode C & Point-Translate Image:
-/// 1) Check cache (unless force_regenerate)
-/// 2) Pre-compress original image via Rust intermediate WebP/JPEG compressor
-/// 3) Send to Image Generation model with per-model proxy + retries + fallback
-/// 4) Re-compress generated image for storage efficiency
-/// 5) Save into SitePartitionedCache & return base64 dataUrl + byte metrics + telemetry.
+/// Compresses source and translated images and calls the selected image editing backend.
+fn is_openrouter(active: &AiModelEntry) -> bool {
+    reqwest::Url::parse(active.base_url.trim())
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+        .is_some_and(|host| host == "openrouter.ai")
+}
+
+fn api_endpoint(base_url: &str, path: &str) -> String {
+    let base = base_url.trim().trim_end_matches('/');
+    let base = ["/chat/completions", "/images/edits", "/images/generations", "/images"]
+        .iter()
+        .find_map(|suffix| base.strip_suffix(suffix))
+        .unwrap_or(base);
+    let base = match base {
+        "https://openrouter.ai" => "https://openrouter.ai/api/v1",
+        "https://api.openai.com" => "https://api.openai.com/v1",
+        _ => base,
+    };
+    format!("{base}/{path}")
+}
+
+fn should_use_chat_image_api(active: &AiModelEntry) -> bool {
+    active.base_url.to_ascii_lowercase().contains("generativelanguage.googleapis.com")
+        || active.model_name.contains('/')
+}
+
+async fn request_openrouter_image(
+    client: &Client,
+    model: &AiModelEntry,
+    prompt: &str,
+    source: &str,
+) -> Result<(Vec<u8>, u32, u32), (u16, String)> {
+    let mut payload = json!({
+        "model": model.model_name,
+        "prompt": prompt,
+        "input_references": [{ "type": "image_url", "image_url": { "url": source } }],
+        "response_format": "url"
+    });
+    if let Some(provider) = model.preferred_sub_provider.as_deref().filter(|value| !value.trim().is_empty()) {
+        payload["provider"] = json!({ "order": [provider], "allow_fallbacks": true });
+    }
+    let response = client
+        .post(api_endpoint(&model.base_url, "images"))
+        .bearer_auth(&model.api_key)
+        .header("HTTP-Referer", "https://mbrowser.app")
+        .header("X-Title", "MBrowser")
+        .json(&payload)
+        .send()
+        .await
+        .map_err(|error| (0, error.to_string()))?;
+    let status = response.status();
+    let data = response.text().await.map_err(|error| (status.as_u16(), error.to_string()))?;
+    if !status.is_success() {
+        return Err((status.as_u16(), format!("HTTP {status}: {}", data.chars().take(400).collect::<String>())));
+    }
+    let value: Value = serde_json::from_str(&data).map_err(|error| (status.as_u16(), error.to_string()))?;
+    let reference = extract_image_ref_from_chat_json(&value)
+        .ok_or_else(|| (status.as_u16(), "OpenRouter не вернул изображение".to_string()))?;
+    let bytes = resolve_extracted_image_bytes(client, &reference).await.map_err(|error| (status.as_u16(), error))?;
+    let input = value["usage"]["input_tokens"].as_u64().unwrap_or(0) as u32;
+    let output = value["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32;
+    Ok((bytes, input, output))
+}
+
+async fn resolve_extracted_image_bytes(client: &Client, ref_str: &str) -> Result<Vec<u8>, String> {
+    let trimmed = ref_str.trim();
+    if trimmed.starts_with("data:") {
+        if let Some((_, b64_part)) = trimmed.split_once("base64,") {
+            return B64
+                .decode(b64_part.trim())
+                .map_err(|e| format!("Invalid base64 image data: {e}"));
+        }
+    }
+    if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        let resp = client
+            .get(trimmed)
+            .send()
+            .await
+            .map_err(|e| format!("Failed downloading generated image URL: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Generated image URL HTTP {}", resp.status()));
+        }
+        return resp
+            .bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| format!("Failed reading generated image bytes: {e}"));
+    }
+    B64.decode(trimmed)
+        .map_err(|_| "Response did not contain decodable image bytes".to_string())
+}
+
+async fn request_image_via_chat(
+    client: &Client,
+    active: &AiModelEntry,
+    prompt: &str,
+    pre_data_url: &str,
+) -> Result<(Vec<u8>, u32, u32), (u16, String)> {
+    let endpoint = api_endpoint(&active.base_url, "chat/completions");
+    let mut body = json!({
+        "model": active.model_name,
+        "modalities": ["image", "text"],
+        "messages": [{
+            "role": "user",
+            "content": [
+                { "type": "text", "text": prompt },
+                { "type": "image_url", "image_url": { "url": pre_data_url } }
+            ]
+        }]
+    });
+    if let Some(sub) = active
+        .preferred_sub_provider
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        body["provider"] = json!({ "order": [sub], "allow_fallbacks": true });
+    }
+    let applied_reasoning = apply_reasoning_effort(&mut body, active);
+
+    let mut resp = client
+        .post(&endpoint)
+        .bearer_auth(&active.api_key)
+        .header("HTTP-Referer", "https://mbrowser.app")
+        .header("X-Title", "MBrowser")
+        .json(&body)
+        .send()
+        .await
+        .map_err(|e| (0u16, e.to_string()))?;
+    if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) {
+        strip_reasoning_params(&mut body);
+        resp = client
+            .post(&endpoint)
+            .bearer_auth(&active.api_key)
+            .header("HTTP-Referer", "https://mbrowser.app")
+            .header("X-Title", "MBrowser")
+            .json(&body)
+            .send()
+            .await
+            .map_err(|e| (0u16, e.to_string()))?;
+    }
+
+    let status_u16 = resp.status().as_u16();
+    if !resp.status().is_success() {
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err((
+            status_u16,
+            format!("HTTP {}: {}", status_u16, err_body.chars().take(200).collect::<String>()),
+        ));
+    }
+
+    let val: Value = resp.json().await.map_err(|e| (0u16, e.to_string()))?;
+    let in_tok = val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32;
+    let out_tok = val["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
+    let img_ref = extract_image_ref_from_chat_json(&val).ok_or_else(|| {
+        (
+            200u16,
+            "Модель не вернула сгенерированное изображение в ответе".to_string(),
+        )
+    })?;
+    let bytes = resolve_extracted_image_bytes(client, &img_ref)
+        .await
+        .map_err(|e| (200u16, e))?;
+    Ok((bytes, in_tok, out_tok))
+}
+
+async fn request_image_via_edits(
+    client: &Client,
+    active: &AiModelEntry,
+    prompt: &str,
+    pre_comp_bytes: &[u8],
+    pre_mime: &str,
+) -> Result<(Vec<u8>, u32, u32), (u16, String)> {
+    let endpoint = api_endpoint(&active.base_url, "images/edits");
+    let filename = match pre_mime {
+        "image/jpeg" => "input.jpg",
+        "image/png" => "input.png",
+        "image/webp" => "input.webp",
+        _ => "input",
+    };
+    let part = multipart::Part::bytes(pre_comp_bytes.to_vec())
+        .file_name(filename)
+        .mime_str(pre_mime)
+        .unwrap_or_else(|_| multipart::Part::bytes(pre_comp_bytes.to_vec()));
+    let form = multipart::Form::new()
+        .text("model", active.model_name.clone())
+        .text("prompt", prompt.to_string())
+        .text("response_format", "b64_json")
+        .part("image", part);
+    let resp = client
+        .post(&endpoint)
+        .bearer_auth(&active.api_key)
+        .header("HTTP-Referer", "https://mbrowser.app")
+        .header("X-Title", "MBrowser")
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|e| (0u16, e.to_string()))?;
+
+    let status_u16 = resp.status().as_u16();
+    if !resp.status().is_success() {
+        let err_body = resp.text().await.unwrap_or_default();
+        return Err((
+            status_u16,
+            format!("HTTP {}: {}", status_u16, err_body.chars().take(200).collect::<String>()),
+        ));
+    }
+
+    let val: Value = resp.json().await.map_err(|e| (0u16, e.to_string()))?;
+    let img_ref = extract_image_ref_from_chat_json(&val)
+        .ok_or_else(|| (200u16, "API не вернул data[0].b64_json или url".to_string()))?;
+    let bytes = resolve_extracted_image_bytes(client, &img_ref)
+        .await
+        .map_err(|e| (200u16, e))?;
+    Ok((bytes, 0, 0))
+}
+
 pub fn translate_images_redraw_parallel(
-    cache: Arc<Mutex<SitePartitionedCache>>,
     images: Vec<ImageInputItem>,
     target_language: String,
     image_model: AiModelEntry,
     fallback_model: Option<AiModelEntry>,
-    force_regenerate: bool,
     max_image_dim: u32,
     webp_quality: u8,
     max_parallel: u32,
@@ -1235,62 +1840,57 @@ pub fn translate_images_redraw_parallel(
             let sem_c = Arc::clone(&sem);
             let m_c = Arc::clone(&model);
             let fb_c = Arc::clone(&fallback);
-            let cache_c = Arc::clone(&cache);
             let lang = target_language.clone();
 
             handles.push(tokio::spawn(async move {
                 let _permit = sem_c.acquire_owned().await.unwrap();
-                let cache_key = format!("img_tr:{lang}:{}", item.id);
-
-                if !force_regenerate {
-                    if let Ok(mut guard) = cache_c.lock() {
-                        if let Some(cached_bytes) = guard.get(&item.host, &cache_key, None) {
-                            let b64 = B64.encode(&cached_bytes);
-                            let data_url = format!("data:image/webp;base64,{b64}");
-                            let cached_len = cached_bytes.len() as u64;
-                            let log = AiRequestTelemetry {
-                                id: now_id("cache"),
-                                timestamp_ms: chrono::Utc::now().timestamp_millis(),
-                                feature: "translate_image".into(),
-                                provider: "MBrowser Local Cache".into(),
-                                model_name: m_c.model_name.clone(),
-                                role: "image_generate".into(),
-                                status: "success".into(),
-                                proxy_used: "local_cache".into(),
-                                prompt_text_blocks: vec![format!("Cache hit for {} -> {lang}", item.id)],
-                                prompt_images: Vec::new(),
-                                provided_tools: Vec::new(),
-                                reasoning_block: "Served compressed translated image directly from site-partitioned cache.".into(),
-                                called_tools: Vec::new(),
-                                response_preview: format!("Cache hit ({cached_len} bytes)"),
-                                input_tokens: 0,
-                                cached_tokens: 0,
-                                output_tokens: 0,
-                                total_tokens: 0,
-                                cost_usd: 0.0,
-                                decision_savings_usd: 0.02,
-                                ttft_ms: 2,
-                                tokens_per_sec: 0.0,
-                                total_duration_ms: 4,
-                                stage_timings: vec![StageTiming { stage: "Cache Lookup".into(), duration_ms: 4 }],
-                                error_message: None,
-                            };
-                            return (
-                                ImageRedrawItemResult {
-                                    image_id: item.id,
-                                    data_url,
-                                    original_bytes: cached_len,
-                                    compressed_bytes: cached_len,
-                                    from_cache: true,
-                                },
-                                log,
-                            );
-                        }
-                    }
-                }
+                let bench = lookup_model_benchmarks(&m_c.model_name, "image_generate");
+                let provider_label = effective_provider_label(&m_c, &bench);
 
                 let raw_bytes = B64.decode(&item.data_base64).unwrap_or_default();
                 let original_bytes = raw_bytes.len() as u64;
+                if raw_bytes.is_empty() {
+                    let err_text = "Не удалось загрузить исходное изображение со страницы".to_string();
+                    let log = AiRequestTelemetry {
+                        id: now_id("err"),
+                        timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                        feature: "translate_image".into(),
+                        provider: provider_label,
+                        model_name: m_c.model_name.clone(),
+                        role: "image_generate".into(),
+                        status: "error".into(),
+                        proxy_used: proxy_label(&m_c.proxy_uri),
+                        prompt_text_blocks: Vec::new(),
+                        prompt_images: Vec::new(),
+                        provided_tools: Vec::new(),
+                        reasoning_block: err_text.clone(),
+                        called_tools: Vec::new(),
+                        response_preview: err_text.clone(),
+                        response_images: Vec::new(),
+                        input_tokens: 0,
+                        cached_tokens: 0,
+                        output_tokens: 0,
+                        total_tokens: 0,
+                        cost_usd: 0.0,
+                        decision_savings_usd: 0.0,
+                        ttft_ms: 0,
+                        tokens_per_sec: 0.0,
+                        total_duration_ms: 0,
+                        stage_timings: Vec::new(),
+                        error_message: Some(err_text),
+                    };
+                    return (
+                        ImageRedrawItemResult {
+                            image_id: item.id,
+                            data_url: String::new(),
+                            original_bytes: 0,
+                            compressed_bytes: 0,
+                            from_cache: false,
+                        },
+                        log,
+                    );
+                }
+
                 let pre_start = Instant::now();
                 let pre_comp = compress_intermediate_image(&raw_bytes, max_image_dim, webp_quality);
                 let pre_ms = pre_start.elapsed().as_millis() as u64;
@@ -1302,10 +1902,12 @@ pub fn translate_images_redraw_parallel(
 
                 let mut generated_bytes: Option<Vec<u8>> = None;
                 let mut err_msg = String::new();
+                let mut used_in_tok = 0u32;
+                let mut used_out_tok = 0u32;
                 let req_start = Instant::now();
 
                 for attempt in 0..=max_retries {
-                    let active = if attempt == max_retries {
+                    let active = if attempt > 0 && attempt == max_retries {
                         fb_c.as_ref().as_ref().unwrap_or(&m_c)
                     } else {
                         &m_c
@@ -1314,63 +1916,73 @@ pub fn translate_images_redraw_parallel(
                         err_msg = "Image generation model API key / base URL not configured".into();
                         break;
                     }
-                    if let Ok(client) = build_http_client(active.proxy_uri.as_deref()) {
-                        let endpoint = format!("{}/images/edits", active.base_url.trim_end_matches('/'));
-                        let part = multipart::Part::bytes(pre_comp.bytes.clone())
-                            .file_name("input.webp")
-                            .mime_str(&pre_comp.mime_type)
-                            .unwrap_or_else(|_| multipart::Part::bytes(pre_comp.bytes.clone()));
-                        let form = multipart::Form::new()
-                            .text("model", active.model_name.clone())
-                            .text("prompt", prompt.clone())
-                            .text("response_format", "b64_json")
-                            .part("image", part);
-                        match client.post(&endpoint).bearer_auth(&active.api_key).multipart(form).send().await {
-                            Ok(resp) if resp.status().is_success() => {
-                                if let Ok(val) = resp.json::<Value>().await {
-                                    if let Some(b64) = val["data"][0]["b64_json"].as_str() {
-                                        if let Ok(decoded) = B64.decode(b64) {
-                                            generated_bytes = Some(decoded);
-                                            break;
-                                        }
+                    match build_http_client(active.proxy_uri.as_deref()) {
+                        Ok(client) => {
+                            let primary_res = if is_openrouter(active) {
+                                match request_openrouter_image(&client, active, &prompt, &pre_data_url).await {
+                                    Err((404 | 405, original)) => {
+                                        request_image_via_chat(&client, active, &prompt, &pre_data_url)
+                                            .await
+                                            .map_err(|(status, chat)| (status, format!("{original} · Chat: {chat}")))
                                     }
+                                    result => result,
+                                }
+                            } else if should_use_chat_image_api(active) {
+                                match request_image_via_chat(&client, active, &prompt, &pre_data_url).await {
+                                    Ok(ok) => Ok(ok),
+                                    Err((404 | 405, _)) => {
+                                        request_image_via_edits(&client, active, &prompt, &pre_comp.bytes, &pre_comp.mime_type).await
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            } else {
+                                match request_image_via_edits(&client, active, &prompt, &pre_comp.bytes, &pre_comp.mime_type).await {
+                                    Ok(ok) => Ok(ok),
+                                    Err((404 | 405, _)) => {
+                                        request_image_via_chat(&client, active, &prompt, &pre_data_url).await
+                                    }
+                                    Err(e) => Err(e),
+                                }
+                            };
+                            match primary_res {
+                                Ok((bytes, in_t, out_t)) => {
+                                    generated_bytes = Some(bytes);
+                                    used_in_tok = in_t;
+                                    used_out_tok = out_t;
+                                    break;
+                                }
+                                Err((_, msg)) => {
+                                    err_msg = msg;
                                 }
                             }
-                            Ok(resp) => {
-                                err_msg = format!("HTTP {}", resp.status());
-                            }
-                            Err(e) => {
-                                err_msg = e.to_string();
-                            }
+                        }
+                        Err(e) => {
+                            err_msg = e.to_string();
                         }
                     }
                 }
                 let api_ms = req_start.elapsed().as_millis().max(1) as u64;
 
                 let post_start = Instant::now();
-                let (final_bytes, final_mime, status, err_opt) = if let Some(gen_raw) = generated_bytes {
+                let (final_data_url, final_len, status, err_opt) = if let Some(gen_raw) = generated_bytes {
                     let post_comp = compress_intermediate_image(&gen_raw, max_image_dim, webp_quality);
-                    (post_comp.bytes, post_comp.mime_type, "success".to_string(), None)
+                    if post_comp.width == 0 || post_comp.height == 0 {
+                        (String::new(), 0, "error".to_string(), Some("Провайдер вернул неподдерживаемое изображение".into()))
+                    } else {
+                        let len = post_comp.bytes.len() as u64;
+                        let url = format!("data:{};base64,{}", post_comp.mime_type, B64.encode(&post_comp.bytes));
+                        (url, len, "success".to_string(), None)
+                    }
                 } else {
-                    (pre_comp.bytes.clone(), pre_comp.mime_type.clone(), "error".to_string(), Some(err_msg.clone()))
+                    (String::new(), 0u64, "error".to_string(), Some(err_msg.clone()))
                 };
                 let post_ms = post_start.elapsed().as_millis() as u64;
-                let final_len = final_bytes.len() as u64;
-
-                if status == "success" {
-                    if let Ok(mut guard) = cache_c.lock() {
-                        guard.put(&item.host, &cache_key, "translated_image", final_bytes.clone());
-                    }
-                }
-
-                let final_data_url = format!("data:{final_mime};base64,{}", B64.encode(&final_bytes));
-                let bench = lookup_model_benchmarks(&m_c.model_name, "image_generate");
 
                 let log = AiRequestTelemetry {
                     id: now_id("img"),
                     timestamp_ms: chrono::Utc::now().timestamp_millis(),
                     feature: "translate_image".into(),
-                    provider: bench.provider,
+                    provider: provider_label,
                     model_name: m_c.model_name.clone(),
                     role: "image_generate".into(),
                     status: status.clone(),
@@ -1385,21 +1997,38 @@ pub fn translate_images_redraw_parallel(
                         name: "redraw_translated_image".into(),
                         description: "Compress -> Image Generate edit -> Re-compress -> Cache".into(),
                     }],
-                    reasoning_block: format!(
-                        "Pre-compressed {}B -> {}B; Post-compressed output to {}B.",
-                        original_bytes, pre_comp.compressed_bytes, final_len
-                    ),
+                    reasoning_block: if status == "success" {
+                        format!(
+                            "Pre-compressed {}B -> {}B; Post-compressed output to {}B.",
+                            original_bytes, pre_comp.compressed_bytes, final_len
+                        )
+                    } else {
+                        err_msg.clone()
+                    },
                     called_tools: Vec::new(),
                     response_preview: if status == "success" {
                         format!("Translated & compressed to {final_len} B")
                     } else {
                         err_msg.clone()
                     },
-                    input_tokens: 1200,
+                    response_images: if status == "success" && !final_data_url.is_empty() {
+                        vec![PromptImageRef {
+                            label: format!("{} (результат)", item.id),
+                            data_url: final_data_url.clone(),
+                            compressed_kb: (final_len as f64) / 1024.0,
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    input_tokens: used_in_tok,
                     cached_tokens: 0,
-                    output_tokens: 1500,
-                    total_tokens: 2700,
-                    cost_usd: if status == "success" { 0.018 } else { 0.0 },
+                    output_tokens: used_out_tok,
+                    total_tokens: used_in_tok + used_out_tok,
+                    cost_usd: if status == "success" {
+                        compute_cost_usd(&bench, used_in_tok, 0, used_out_tok)
+                    } else {
+                        0.0
+                    },
                     decision_savings_usd: 0.0,
                     ttft_ms: api_ms,
                     tokens_per_sec: 0.0,
@@ -1486,7 +2115,7 @@ pub fn transcribe_audio_asr(
             id: now_id("asr"),
             timestamp_ms: chrono::Utc::now().timestamp_millis(),
             feature: "asr".into(),
-            provider: bench.provider,
+            provider: effective_provider_label(&asr_model, &bench),
             model_name: asr_model.model_name,
             role: "asr".into(),
             status,
@@ -1504,6 +2133,7 @@ pub fn transcribe_audio_asr(
             },
             called_tools: Vec::new(),
             response_preview: transcript.chars().take(320).collect(),
+            response_images: Vec::new(),
             input_tokens: ((audio_bytes.len() / 256) as u32).max(64),
             cached_tokens: 0,
             output_tokens: ((transcript.len() / 4) as u32).max(1),
@@ -1555,7 +2185,7 @@ pub fn synthesize_speech_tts(text: String, tts_model: AiModelEntry) -> TtsRespon
             id: now_id("tts"),
             timestamp_ms: chrono::Utc::now().timestamp_millis(),
             feature: "tts".into(),
-            provider: bench.provider,
+            provider: effective_provider_label(&tts_model, &bench),
             model_name: tts_model.model_name,
             role: "tts".into(),
             status,
@@ -1573,6 +2203,7 @@ pub fn synthesize_speech_tts(text: String, tts_model: AiModelEntry) -> TtsRespon
             } else {
                 format!("Audio generated ({} chars b64)", audio_b64.len())
             },
+            response_images: Vec::new(),
             input_tokens: (text.len() / 4) as u32,
             cached_tokens: 0,
             output_tokens: 0,
@@ -1647,8 +2278,9 @@ pub fn run_agent_turn(req: AgentRequestPayload) -> AgentTurnResponse {
             }
         }
 
+        let mut decision_web_search: Option<bool> = None;
         if req.use_decision_gate {
-            let (_, reason, dec_log) = run_decision_gate(
+            let dec = run_decision_gate(
                 req.decision_model.as_ref(),
                 &format!("agent_route:{effective_mode}"),
                 &format!("title='{}', prompt='{}'", req.page_title, req.prompt.chars().take(120).collect::<String>()),
@@ -1657,13 +2289,23 @@ pub fn run_agent_turn(req: AgentRequestPayload) -> AgentTurnResponse {
                 0.004,
             )
             .await;
-            decision_summary = reason;
-            logs.push(dec_log);
+            decision_summary = dec.reason;
+            if req.mode == "chat" {
+                if let Some(m) = dec.suggested_mode {
+                    effective_mode = m;
+                }
+            }
+            decision_web_search = dec.needs_web_search;
+            if let Some(dec_log) = dec.log {
+                logs.push(dec_log);
+            }
         }
 
         let mut sources = Vec::new();
         let mut called_tools = Vec::new();
-        if effective_mode == "search_sources" || effective_mode == "fact_check" {
+        let should_search = (effective_mode == "search_sources" || effective_mode == "fact_check")
+            && decision_web_search != Some(false);
+        if should_search {
             let q = if req.prompt.trim().is_empty() {
                 req.page_title.clone()
             } else {
@@ -1700,6 +2342,9 @@ pub fn run_agent_turn(req: AgentRequestPayload) -> AgentTurnResponse {
         if let Some(att) = &req.attachment_summary {
             full_prompt.push_str(&format!("\nAttached File:\n{att}\n"));
         }
+        if let Some(att_txt) = &req.attachment_text_content {
+            full_prompt.push_str(&format!("\nAttached File Contents:\n{att_txt}\n"));
+        }
         if !sources.is_empty() {
             full_prompt.push_str("\nExternal Sources:\n");
             for s in &sources {
@@ -1707,6 +2352,16 @@ pub fn run_agent_turn(req: AgentRequestPayload) -> AgentTurnResponse {
             }
         }
         full_prompt.push_str(&format!("\nPage Content Excerpt:\n{}", req.page_text.chars().take(18_000).collect::<String>()));
+
+        let user_content = if req.attachment_images.is_empty() {
+            Value::String(full_prompt.clone())
+        } else {
+            let mut parts = vec![json!({ "type": "text", "text": full_prompt.clone() })];
+            for img in &req.attachment_images {
+                parts.push(json!({ "type": "image_url", "image_url": { "url": img.data_url } }));
+            }
+            Value::Array(parts)
+        };
 
         let mut answer_text = String::new();
         let mut dom_patch_css = None;
@@ -1723,9 +2378,9 @@ pub fn run_agent_turn(req: AgentRequestPayload) -> AgentTurnResponse {
                 active,
                 "agent",
                 sys_prompt,
-                Value::String(full_prompt.clone()),
+                user_content.clone(),
                 vec![format!("[mode={}] {}", req.mode, req.prompt)],
-                Vec::new(),
+                req.attachment_images.clone(),
                 provided_tools.clone(),
             )
             .await
@@ -1766,7 +2421,7 @@ pub fn run_agent_turn(req: AgentRequestPayload) -> AgentTurnResponse {
                 id: now_id("err"),
                 timestamp_ms: chrono::Utc::now().timestamp_millis(),
                 feature: "agent".into(),
-                provider: lookup_model_benchmarks(&req.primary_model.model_name, "llm").provider,
+                provider: effective_provider_label(&req.primary_model, &lookup_model_benchmarks(&req.primary_model.model_name, "llm")),
                 model_name: req.primary_model.model_name,
                 role: "llm".into(),
                 status: "error".into(),
@@ -1777,6 +2432,7 @@ pub fn run_agent_turn(req: AgentRequestPayload) -> AgentTurnResponse {
                 reasoning_block: last_err.clone(),
                 called_tools,
                 response_preview: answer_text.clone(),
+                response_images: Vec::new(),
                 input_tokens: 0,
                 cached_tokens: 0,
                 output_tokens: 0,

@@ -219,7 +219,12 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
       const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
       HTMLCanvasElement.prototype.toDataURL = function() {{
         const ctx = this.getContext('2d');
-        if (ctx) {{ ctx.fillStyle = 'rgba(1,2,3,0.003)'; ctx.fillRect(0, 0, 1, 1); }}
+        if (ctx) {{
+          ctx.save();
+          ctx.fillStyle = 'rgba(1,2,3,0.003)';
+          ctx.fillRect(0, 0, 1, 1);
+          ctx.restore();
+        }}
         return origToDataURL.apply(this, arguments);
       }};
     }} catch (e) {{}}
@@ -251,11 +256,6 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
       window.webkitRTCPeerConnection = window.RTCPeerConnection;
     }} catch (e) {{}}
   }}
-  if ({is_incognito}) {{
-    try {{
-      Object.defineProperty(document, 'cookie', {{ get: () => '', set: () => true }});
-    }} catch (e) {{}}
-  }}
 }})();"#,
         hw = hw,
         mem = mem,
@@ -268,6 +268,5 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
         webgl = webgl,
         vendor = vendor,
         disable_webrtc = disable_webrtc,
-        is_incognito = is_incognito,
     )
 }

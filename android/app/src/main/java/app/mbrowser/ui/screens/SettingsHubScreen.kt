@@ -2,14 +2,11 @@ package app.mbrowser.ui.screens
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import app.mbrowser.ui.theme.RuleListRow
-import app.mbrowser.ui.theme.SubheadTitle
+import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -18,109 +15,100 @@ import app.mbrowser.viewmodel.MBrowserViewModel
 fun SettingsHubScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
 ) {
-    Box(modifier = Modifier.fillMaxSize()) {
+    val c = MBrowserColors
+    MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(bottom = 28.dp),
+                .padding(horizontal = hPad),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
         ) {
-            item { SubheadTitle("Браузер") }
+            item { SectionIntroHeader("Настройки") }
+
             item {
-                RuleListRow(
-                    title = "Профили",
-                    detail = state.activeProfile.name,
-                    leadingIcon = Icons.Outlined.PersonOutline,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.PROFILES) },
-                )
-            }
-            item {
-                RuleListRow(
-                    title = "Оформление",
-                    detail = "Тема и акцент",
-                    leadingIcon = Icons.Outlined.Palette,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.APPEARANCE) },
-                )
-            }
-            item {
-                RuleListRow(
-                    title = "Поисковые системы",
-                    detail = state.activeSearchEngine.name,
-                    leadingIcon = Icons.Outlined.Search,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.SEARCH_SETTINGS) },
-                )
-            }
-            item {
-                RuleListRow(
-                    title = "Стартовая страница",
-                    detail = "Фон, плашка и виджеты",
-                    leadingIcon = Icons.Outlined.Home,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.HOME_SETTINGS) },
-                )
-            }
-            item {
-                RuleListRow(
-                    title = "Перевод страниц",
-                    detail = "Отображение плашки перевода",
-                    leadingIcon = Icons.Outlined.Translate,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) },
-                )
+                SubheadTitle("Браузер")
+                MBrowserRuleList {
+                    RuleListRow(
+                        title = "Профили",
+                        detail = state.activeProfile.name,
+                        leadingIcon = MBrowserIcons.User,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.PROFILES) },
+                    )
+                    RuleListRow(
+                        title = "Оформление",
+                        detail = state.customization.theme.label,
+                        leadingIcon = MBrowserIcons.Palette,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.APPEARANCE) },
+                    )
+                    RuleListRow(
+                        title = "Поисковые системы",
+                        detail = state.activeSearchEngine.name,
+                        leadingIcon = MBrowserIcons.Search,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.SEARCH_SETTINGS) },
+                    )
+                    RuleListRow(
+                        title = "Стартовая страница",
+                        detail = "Фон, плашка и виджеты",
+                        leadingIcon = MBrowserIcons.Home,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.HOME_SETTINGS) },
+                    )
+                    RuleListRow(
+                        title = "Перевод страниц",
+                        detail = "Отображение плашки перевода",
+                        leadingIcon = MBrowserIcons.Lang,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) },
+                    )
+                }
             }
 
-            item { SubheadTitle("Данные и ИИ") }
             item {
-                RuleListRow(
-                    title = "Приватность",
-                    detail = "Блокировка, прокси и разрешения",
-                    leadingIcon = Icons.Outlined.Shield,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.PRIVACY) },
-                )
-            }
-            item {
-                RuleListRow(
-                    title = "Память и потоки",
-                    detail = "Кэш, сжатие и пределы",
-                    leadingIcon = Icons.Outlined.Memory,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.STORAGE) },
-                )
-            }
-            item {
-                RuleListRow(
-                    title = "Модели ИИ",
-                    detail = "Модели, ключи и провайдеры (${state.aiModels.size})",
-                    leadingIcon = Icons.Outlined.AutoAwesome,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.MODELS) },
-                )
-            }
-            item {
-                RuleListRow(
-                    title = "Статистика и журнал ИИ",
-                    detail = "Расход, токены и подробности запросов",
-                    leadingIcon = Icons.Outlined.Analytics,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
-                )
-            }
-            item {
-                RuleListRow(
-                    title = "Справка",
-                    detail = "Ответы на вопросы о браузере",
-                    leadingIcon = Icons.Outlined.HelpOutline,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.HELP_FAQ) },
-                )
+                SubheadTitle("Данные и ИИ")
+                MBrowserRuleList {
+                    RuleListRow(
+                        title = "Приватность",
+                        detail = "Блокировка, прокси и разрешения",
+                        leadingIcon = MBrowserIcons.Shield,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.PRIVACY) },
+                    )
+                    RuleListRow(
+                        title = "Память и потоки",
+                        detail = "Кэш, сжатие и пределы",
+                        leadingIcon = MBrowserIcons.Archive,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.STORAGE) },
+                    )
+                    RuleListRow(
+                        title = "Модели ИИ",
+                        detail = "Модели, маршрутизация, ключи и провайдеры",
+                        leadingIcon = MBrowserIcons.Agent,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.MODELS) },
+                    )
+                    RuleListRow(
+                        title = "Статистика и журнал ИИ",
+                        detail = "Расход, токены и подробности запросов",
+                        leadingIcon = MBrowserIcons.History,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
+                    )
+                    RuleListRow(
+                        title = "Справка",
+                        detail = "Ответы на вопросы о браузере",
+                        leadingIcon = MBrowserIcons.Help,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.HELP_FAQ) },
+                    )
+                }
             }
 
-            item { SubheadTitle("Диагностика") }
             item {
-                RuleListRow(
-                    title = "Для разработчиков",
-                    detail = "Журнал, стресс-тест и проверки",
-                    leadingIcon = Icons.Outlined.Build,
-                    showBottomDivider = false,
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.DEVELOPER_HUB) },
-                )
+                SubheadTitle("Диагностика")
+                MBrowserRuleList {
+                    RuleListRow(
+                        title = "Для разработчиков",
+                        detail = "Журнал, стресс-тест и проверки",
+                        leadingIcon = MBrowserIcons.Settings,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.DEVELOPER_HUB) },
+                    )
+                }
             }
         }
     }

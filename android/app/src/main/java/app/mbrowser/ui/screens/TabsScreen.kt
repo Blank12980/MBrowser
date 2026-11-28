@@ -1,12 +1,15 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.mbrowser.ui.screens
 
 import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -15,11 +18,11 @@ import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TabsScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
 ) {
     val c = MBrowserColors
     val regularTabs = remember(state.tabs) { state.tabs.filterNot { it.incognito } }
@@ -27,70 +30,49 @@ fun TabsScreen(
     val showingPrivate = state.activeTabsCollection == 1
 
     var menuTargetTab by remember { mutableStateOf<BrowserTabState?>(null) }
-    var showNewGroupDialog by remember { mutableStateOf(false) }
-    var showCloseUnpinnedConfirm by remember { mutableStateOf(false) }
+    var showNewGroupSheet by remember { mutableStateOf(false) }
+    var showCloseUnpinnedSheet by remember { mutableStateOf(false) }
     var newGroupName by remember { mutableStateOf("") }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        ActionTabRow(
-            tabs = listOf("Обычные (${regularTabs.size})", "Инкогнито (${privateTabs.size})"),
-            selectedIndex = state.activeTabsCollection,
-            onSelect = { viewModel.selectTabsCollection(it) },
-        )
-
-        BoxWithConstraints(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            val isWide = maxWidth >= 840.dp
+    MBrowserSectionScaffold(
+        onBack = onBack,
+        wideSplit = true,
+    ) { hPad ->
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val isWide = maxWidth >= 770.dp
             Row(modifier = Modifier.fillMaxSize()) {
                 LazyColumn(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
-                        .padding(horizontal = 16.dp),
-                    contentPadding = PaddingValues(vertical = 14.dp, horizontal = 0.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                        .padding(horizontal = hPad),
+                    contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
                 ) {
+                    item { SectionIntroHeader(title = "Вкладки") }
+
                     item {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Button(
+                        ActionTabRow(
+                            tabs = listOf("Обычные · ${regularTabs.size}", "Инкогнито · ${privateTabs.size}"),
+                            selectedIndex = state.activeTabsCollection,
+                            onSelect = { viewModel.selectTabsCollection(it) },
+                        )
+                    }
+
+                    item {
+                        MBrowserActionsRow {
+                            MBrowserPrimaryButton(
+                                label = "Новая вкладка",
+                                icon = MBrowserIcons.Plus,
                                 onClick = { viewModel.createTab(incognito = showingPrivate) },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) {
-                                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text(if (showingPrivate) "Приватная вкладка" else "Новая вкладка")
-                            }
-                            if (!showingPrivate) {
-                                OutlinedButton(
-                                    onClick = { showNewGroupDialog = true },
-                                    shape = MBrowserTokens.ControlShape,
-                                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                                ) { Text("Группа") }
-                                if (regularTabs.any { !it.pinned }) {
-                                    TextButton(
-                                        onClick = { showCloseUnpinnedConfirm = true },
-                                        modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                                    ) { Text("Закрыть лишние", color = c.error) }
-                                }
-                            }
+                            )
                         }
                     }
 
                     if (showingPrivate) {
-                        item {
-                            StatusBox(
-                                title = "Отдельная приватная коллекция",
-                                detail = "Cookies, история и чаты инкогнито удаляются при закрытии вкладок.",
-                                tone = SemanticTone.PRIVATE,
-                            )
-                        }
                         if (privateTabs.isEmpty()) {
                             item {
                                 EmptyStateView(
-                                    icon = Icons.Outlined.VisibilityOff,
+                                    icon = MBrowserIcons.Private,
                                     title = "Приватных вкладок нет",
                                     detail = "Откройте вкладку инкогнито с отдельным маршрутом прокси.",
                                     actionLabel = "Открыть инкогнито",
@@ -98,6 +80,7 @@ fun TabsScreen(
                                 )
                             }
                         } else {
+                            item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                             items(privateTabs, key = { it.id }) { tab ->
                                 TabRuleRow(
                                     tab = tab,
@@ -108,89 +91,112 @@ fun TabsScreen(
                             }
                         }
                     } else {
-                        state.tabGroups.forEach { group ->
-                            val groupTabs = regularTabs.filter { it.groupId == group.id }
-                            if (groupTabs.isNotEmpty()) {
-                                item(key = "grp-${group.id}") {
-                                    RuleListRow(
-                                        title = group.name,
-                                        detail = "Группа · вкладок: ${groupTabs.size}",
-                                        leadingIcon = if (group.collapsed) Icons.Outlined.ChevronRight else Icons.Outlined.ExpandMore,
-                                        onClick = { viewModel.toggleGroupCollapse(group.id) },
+                        if (regularTabs.isEmpty()) {
+                            item {
+                                EmptyStateView(
+                                    icon = MBrowserIcons.Globe,
+                                    title = "Нет открытых вкладок",
+                                    detail = "Создайте вкладку для нового поиска.",
+                                )
+                            }
+                        } else {
+                            val ungrouped = regularTabs.filter { it.groupId == null }
+                            if (ungrouped.isNotEmpty()) {
+                                item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
+                                items(ungrouped, key = { it.id }) { tab ->
+                                    TabRuleRow(
+                                        tab = tab,
+                                        isActive = tab.id == state.activeTabId,
+                                        onOpen = { viewModel.selectTab(tab.id) },
+                                        onMenu = { menuTargetTab = tab },
                                     )
                                 }
-                                if (!group.collapsed) {
-                                    items(groupTabs, key = { it.id }) { tab ->
-                                        TabRuleRow(
-                                            tab = tab,
-                                            isActive = tab.id == state.activeTabId,
-                                            onOpen = { viewModel.selectTab(tab.id) },
-                                            onMenu = { menuTargetTab = tab },
-                                        )
+                            }
+                        }
+
+                        // Tab groups as collapsible disclosures (prototype.js lines 341-342)
+                        items(state.tabGroups, key = { "grp-${it.id}" }) { group ->
+                            val groupTabs = regularTabs.filter { it.groupId == group.id }
+                            MBrowserControlledDisclosure(
+                                title = group.name,
+                                subtitle = "Вкладок в группе: ${groupTabs.size}",
+                                expanded = !group.collapsed,
+                                onToggle = { viewModel.toggleGroupCollapse(group.id) },
+                            ) {
+                                if (groupTabs.isEmpty()) {
+                                    Text(
+                                        text = "Вкладок в группе пока нет.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.inkSecondary,
+                                    )
+                                } else {
+                                    MBrowserRuleList {
+                                        groupTabs.forEach { tab ->
+                                            TabRuleRow(
+                                                tab = tab,
+                                                isActive = tab.id == state.activeTabId,
+                                                onOpen = { viewModel.selectTab(tab.id) },
+                                                onMenu = { menuTargetTab = tab },
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        val ungrouped = regularTabs.filter { it.groupId == null }
-                        if (ungrouped.isNotEmpty()) {
-                            if (state.tabGroups.any { grp -> regularTabs.any { it.groupId == grp.id } }) {
-                                item { SubheadTitle("Без группы") }
-                            }
-                            items(ungrouped, key = { it.id }) { tab ->
-                                TabRuleRow(
-                                    tab = tab,
-                                    isActive = tab.id == state.activeTabId,
-                                    onOpen = { viewModel.selectTab(tab.id) },
-                                    onMenu = { menuTargetTab = tab },
+                        item {
+                            MBrowserActionsRow {
+                                MBrowserTextButton(
+                                    label = "Новая группа",
+                                    icon = MBrowserIcons.Plus,
+                                    onClick = { showNewGroupSheet = true },
                                 )
+                                if (regularTabs.any { !it.pinned }) {
+                                    MBrowserTextButton(
+                                        label = "Закрыть незакреплённые",
+                                        onClick = { showCloseUnpinnedSheet = true },
+                                    )
+                                }
                             }
                         }
 
-                        if (!isWide && state.closedTabs.isNotEmpty()) {
+                        if (state.closedTabs.isNotEmpty()) {
                             item {
-                                SubheadTitle("Недавно закрытые")
-                                RuleListRow(
-                                    title = "Восстановить «${state.closedTabs.first().tab.title}»",
-                                    detail = "Закрытых вкладок: ${state.closedTabs.size}",
-                                    leadingIcon = Icons.Outlined.Restore,
-                                    showBottomDivider = false,
-                                    onClick = { viewModel.restoreLastClosedTab() },
-                                )
+                                MBrowserDisclosure(title = "Недавно закрытые") {
+                                    val last = state.closedTabs.first().tab
+                                    MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
+                                        MBrowserTextButton(
+                                            label = "Вернуть ${last.title}",
+                                            onClick = { viewModel.restoreLastClosedTab() },
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // Split Detail Pane on >= 840dp Tablets
+                // Split-detail pane >= 770dp (prototype.css line 443)
                 if (isWide) {
                     VerticalDivider(thickness = 1.dp, color = c.divider)
                     Column(
                         modifier = Modifier
-                            .width(300.dp)
+                            .width(290.dp)
                             .fillMaxHeight()
-                            .padding(16.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
-                        SubheadTitle("Группы и недавние")
-                        state.tabGroups.forEach { g ->
-                            val count = regularTabs.count { it.groupId == g.id }
-                            RuleListRow(
-                                title = g.name,
-                                detail = "Вкладок: $count",
-                                leadingIcon = Icons.Outlined.FolderOpen,
-                                onClick = { viewModel.toggleGroupCollapse(g.id) },
-                            )
+                        SubheadTitle("Выбранная вкладка")
+                        val active = state.activeTab
+                        val host = remember(active.url) {
+                            runCatching { Uri.parse(active.url).host.orEmpty() }.getOrDefault("").ifBlank { active.url }
                         }
-                        if (state.closedTabs.isNotEmpty()) {
-                            SubheadTitle("Закрытые")
-                            state.closedTabs.take(5).forEach { rec ->
-                                RuleListRow(
-                                    title = rec.tab.title,
-                                    detail = rec.tab.url,
-                                    leadingIcon = Icons.Outlined.Restore,
-                                    onClick = { viewModel.restoreLastClosedTab() },
-                                )
-                            }
+                        MBrowserRuleList {
+                            RuleListRow(
+                                title = active.title.ifBlank { "Новая вкладка" },
+                                detail = host,
+                                leadingIcon = if (active.incognito) MBrowserIcons.Private else MBrowserIcons.Globe,
+                                onClick = { viewModel.selectTab(active.id) },
+                            )
                         }
                     }
                 }
@@ -198,109 +204,106 @@ fun TabsScreen(
         }
     }
 
-    // Per-row Tab Overflow Sheet ("tab-menu")
+    // Tab Overflow Sheet ("tab-menu")
     menuTargetTab?.let { target ->
-        ModalBottomSheet(
-            onDismissRequest = { menuTargetTab = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-            scrimColor = c.scrim,
-            shape = MBrowserTokens.SheetTopShape,
-            dragHandle = null,
+        val groupOptions = listOf("Без группы") + state.tabGroups.map { it.name }
+        val currentGroupName = state.tabGroups.firstOrNull { it.id == target.groupId }?.name ?: "Без группы"
+
+        MBrowserBottomSheet(
+            title = "Действия вкладки",
+            onDismiss = { menuTargetTab = null },
         ) {
-            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp)) {
-                SheetHeaderBar(title = "Действия вкладки", onClose = { menuTargetTab = null })
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(target.title, style = MaterialTheme.typography.titleMedium, color = c.ink)
-                    if (!target.incognito) {
-                        SubheadTitle("Переместить в группу")
-                        RuleListRow(
-                            title = "Без группы",
-                            active = target.groupId == null,
-                            onClick = { viewModel.assignTabToGroup(target.id, null); menuTargetTab = null },
-                        )
-                        state.tabGroups.forEach { grp ->
-                            RuleListRow(
-                                title = grp.name,
-                                active = target.groupId == grp.id,
-                                onClick = { viewModel.assignTabToGroup(target.id, grp.id); menuTargetTab = null },
-                            )
-                        }
-                        RuleListRow(
-                            title = if (target.pinned) "Открепить вкладку" else "Закрепить вкладку",
-                            leadingIcon = Icons.Outlined.PushPin,
-                            onClick = { viewModel.togglePinTab(target.id); menuTargetTab = null },
-                        )
-                        RuleListRow(
-                            title = if (target.sleeping) "Пробудить вкладку" else "Приостановить (сон)",
-                            leadingIcon = Icons.Outlined.Bedtime,
-                            onClick = { viewModel.toggleSleepTab(target.id); menuTargetTab = null },
-                        )
-                    }
-                    if (!target.pinned) {
-                        Spacer(Modifier.height(6.dp))
-                        Button(
-                            onClick = { viewModel.closeTab(target.id); menuTargetTab = null },
-                            colors = ButtonDefaults.buttonColors(containerColor = c.error, contentColor = c.canvas),
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Закрыть вкладку") }
-                    } else {
-                        Text("Закреплённая вкладка не закрывается.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
-                    }
-                    Spacer(Modifier.height(8.dp))
+            Text(
+                text = target.title.ifBlank { "Новая вкладка" },
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
+            if (!target.incognito) {
+                MBrowserSelectField(
+                    label = "Переместить в группу",
+                    options = groupOptions,
+                    selected = currentGroupName,
+                    onSelect = { chosen ->
+                        val grpId = state.tabGroups.firstOrNull { it.name == chosen }?.id
+                        viewModel.assignTabToGroup(target.id, grpId)
+                        menuTargetTab = null
+                    },
+                )
+            }
+            MBrowserActionsRow {
+                if (!target.incognito) {
+                    MBrowserTextButton(
+                        label = if (target.pinned) "Открепить" else "Закрепить",
+                        onClick = { viewModel.togglePinTab(target.id); menuTargetTab = null },
+                    )
+                    MBrowserTextButton(
+                        label = if (target.sleeping) "Возобновить" else "Приостановить",
+                        onClick = { viewModel.toggleSleepTab(target.id); menuTargetTab = null },
+                    )
                 }
+                if (!target.pinned) {
+                    MBrowserDangerButton(
+                        label = "Закрыть вкладку",
+                        onClick = { viewModel.closeTab(target.id); menuTargetTab = null },
+                    )
+                }
+            }
+            if (target.pinned) {
+                Text(
+                    text = "Закреплённая вкладка защищена от закрытия.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.inkSecondary,
+                )
             }
         }
     }
 
-    if (showNewGroupDialog) {
-        AlertDialog(
-            onDismissRequest = { showNewGroupDialog = false },
-            title = { Text("Новая группа") },
-            text = {
-                OutlinedTextField(
-                    value = newGroupName,
-                    onValueChange = { newGroupName = it },
-                    label = { Text("Название группы") },
-                    singleLine = true,
-                    shape = MBrowserTokens.ControlShape,
-                )
-            },
-            confirmButton = {
-                Button(
+    if (showNewGroupSheet) {
+        MBrowserBottomSheet(
+            title = "Новая группа",
+            onDismiss = { showNewGroupSheet = false },
+        ) {
+            MBrowserTextField(
+                label = "Название группы",
+                value = newGroupName,
+                onValueChange = { newGroupName = it },
+                placeholder = "Например, Поездка",
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Создать",
                     enabled = newGroupName.isNotBlank(),
                     onClick = {
                         viewModel.createTabGroup(newGroupName)
                         newGroupName = ""
-                        showNewGroupDialog = false
+                        showNewGroupSheet = false
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Создать") }
-            },
-            dismissButton = { TextButton(onClick = { showNewGroupDialog = false }) { Text("Отмена") } },
-        )
+                )
+            }
+        }
     }
 
-    if (showCloseUnpinnedConfirm) {
-        AlertDialog(
-            onDismissRequest = { showCloseUnpinnedConfirm = false },
-            title = { Text("Закрыть незакреплённые вкладки?") },
-            text = {
-                StatusBox(
-                    title = "Закреплённые и приватные вкладки останутся открыты.",
-                    tone = SemanticTone.WARNING,
+    if (showCloseUnpinnedSheet) {
+        MBrowserBottomSheet(
+            title = "Закрыть несколько вкладок",
+            onDismiss = { showCloseUnpinnedSheet = false },
+        ) {
+            StatusBox(
+                title = "Закрыть незакреплённые обычные вкладки?",
+                detail = "Закреплённые и приватные вкладки останутся открыты.",
+                tone = SemanticTone.WARNING,
+            )
+            MBrowserActionsRow {
+                MBrowserDangerButton(
+                    label = "Закрыть вкладки",
+                    onClick = { viewModel.closeUnpinnedTabs(); showCloseUnpinnedSheet = false },
                 )
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.closeUnpinnedTabs(); showCloseUnpinnedConfirm = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = c.error, contentColor = c.canvas),
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Закрыть вкладки") }
-            },
-            dismissButton = { TextButton(onClick = { showCloseUnpinnedConfirm = false }) { Text("Отмена") } },
-        )
+                MBrowserTextButton(
+                    label = "Отмена",
+                    onClick = { showCloseUnpinnedSheet = false },
+                )
+            }
+        }
     }
 }
 
@@ -311,33 +314,30 @@ private fun TabRuleRow(
     onOpen: () -> Unit,
     onMenu: () -> Unit,
 ) {
-    val c = MBrowserColors
     val host = remember(tab.url) { runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("").ifBlank { tab.url } }
-    val statusBadge = when {
-        tab.frozen -> "Заморожена" to SemanticTone.WARNING
-        tab.sleeping -> "Спит" to SemanticTone.NEUTRAL
-        tab.pinned -> "Закреплена" to SemanticTone.POSITIVE
+    val statusPrefix = when {
+        tab.frozen -> "Заморожена"
+        tab.sleeping -> "Спит"
+        tab.pinned -> "Закреплена"
+        isActive && !tab.incognito -> "Активная"
+        tab.incognito -> "Приватная вкладка"
         else -> null
     }
+    val detail = listOfNotNull(statusPrefix, host.takeIf { it.isNotBlank() && !tab.incognito }).joinToString(" · ")
+
     RuleListRow(
         title = tab.title.ifBlank { "Новая вкладка" },
-        detail = host,
-        leadingIcon = if (tab.incognito) Icons.Outlined.VisibilityOff else Icons.Outlined.Tab,
+        detail = detail.ifBlank { null },
         active = isActive,
         privateHighlight = tab.incognito,
         onClick = onOpen,
+        showChevron = false,
         trailing = {
-            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                statusBadge?.let { (label, tone) ->
-                    StatusPill(label, tone)
-                }
-                IconButton(
-                    onClick = onMenu,
-                    modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                ) {
-                    Icon(Icons.Outlined.MoreVert, contentDescription = "Действия с вкладкой", tint = c.inkSecondary)
-                }
-            }
+            MBrowserIconButton(
+                icon = MBrowserIcons.More,
+                contentDescription = "Действия вкладки «${tab.title}»",
+                onClick = onMenu,
+            )
         }
     )
 }

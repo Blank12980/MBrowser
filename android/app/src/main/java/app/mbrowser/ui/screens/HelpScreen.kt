@@ -1,17 +1,12 @@
 package app.mbrowser.ui.screens
 
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.ExpandLess
-import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.HelpOutline
-import androidx.compose.material3.*
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.mbrowser.ui.theme.*
@@ -23,29 +18,31 @@ private data class FaqEntry(
 )
 
 private val faqEntries = listOf(
-    FaqEntry("Вкладки", "Как открыть приватную вкладку?", "Нажмите на счётчик вкладок в нижней панели, выберите «Инкогнито» и создайте новую вкладку. Приватный режим отмечен фиолетовым цветом и не сохраняет историю, cookies и чаты после закрытия."),
-    FaqEntry("Вкладки", "Можно ли вернуть закрытую вкладку?", "Нажмите «Вернуть» в нижней панели сразу после закрытия обычной вкладки. Список недавно закрытых вкладок также доступен в разделе «Вкладки»."),
-    FaqEntry("Вкладки", "Как перенести вкладку в группу?", "Нажмите на три точки в строке вкладки и выберите группу или создайте новую."),
-    FaqEntry("Вкладки", "Где поменять поисковую систему?", "Откройте «Меню → Настройки → Поисковые системы». Для адресной строки и стартовой страницы можно выбрать отдельные поисковики или добавить свой URL."),
-    FaqEntry("Офлайн", "Как сохранить страницу без интернета?", "Откройте меню браузера на нужной странице и нажмите «Сохранить офлайн» (HTML) или «Скачать архив сайта» (ZIP с изображениями)."),
-    FaqEntry("Офлайн", "Где искать сохранённые копии?", "Откройте «Библиотека → Офлайн» или «Библиотека → Загрузки». У каждой копии указаны источник, время сохранения и размер."),
-    FaqEntry("Офлайн", "Почему копия может не открываться?", "Если локальный файл был удалён или повреждён, браузер покажет путь восстановления и предложит открыть оригинал в сети."),
-    FaqEntry("Приватность", "Как узнать, какой прокси выбран для сайта?", "Нажмите на иконку слева в адресной строке («О сайте»). Там показаны состояние соединения и применённый маршрут прокси."),
-    FaqEntry("Приватность", "Как настроить прокси только для одного сайта?", "Откройте меню на странице и выберите «Проксировать этот сайт» — поддерживаются профили SOCKS5, HTTP или прямая маршрутизация с охватом всех подресурсов."),
-    FaqEntry("Приватность", "Как проверить работу прокси?", "Откройте «Настройки → Приватность → Прокси», нажмите на профиль и выберите «Проверить»."),
-    FaqEntry("ИИ", "Как подключить модели ИИ?", "Модели настраиваются по цепочке: 1) Провайдер (Base URL) → 2) API-ключ (в Keystore AES-256) → 3) Модель (с ролью LLM / ImageGen / Decision / ASR / TTS и опциональным подпровайдером)."),
-    FaqEntry("ИИ", "Что получит провайдер при переводе страницы?", "Перед запуском перевода под выбором режима указано, отправляется только текст страницы или также изображения (в режиме «Текст и изображения»)."),
-    FaqEntry("ИИ", "Как показать оригинал после перевода?", "В нижней панели переведённой страницы нажмите «Оригинал». Если вы свернули плашку перевода, её можно вернуть в «Настройки → Перевод страниц»."),
-    FaqEntry("ИИ", "Где посмотреть расход токенов и детали запросов?", "Откройте «Настройки → Статистика и журнал ИИ». Карточка запроса содержит токены, стадии, промпты, изображения и ответы инструментов."),
+    FaqEntry("Вкладки", "Как открыть приватную вкладку?", "Откройте счётчик вкладок, выберите «Инкогнито» и нажмите «Новая вкладка». Приватный режим обозначен текстом в панели."),
+    FaqEntry("Вкладки", "Можно ли вернуть закрытую вкладку?", "Нажмите «Вернуть» после закрытия обычной вкладки. Недавно закрытые обычные вкладки доступны в списке вкладок."),
+    FaqEntry("Вкладки", "Как перенести вкладку в группу?", "Откройте меню строки вкладки и выберите группу. Создать группу можно из списка вкладок."),
+    FaqEntry("Вкладки", "Где поменять поисковик?", "Откройте «Настройки», затем «Поисковые системы». Для адресной строки и стартовой можно выбрать разные поисковики."),
+    FaqEntry("Офлайн", "Как сохранить страницу без интернета?", "Пока страница доступна, откройте меню и нажмите «Сохранить офлайн». Дождитесь готовности копии в библиотеке."),
+    FaqEntry("Офлайн", "Где искать сохранённую копию?", "Откройте «Библиотека → Офлайн». У копии показаны источник, время сохранения, размер и состояние файла."),
+    FaqEntry("Офлайн", "Почему копия не открывается?", "Локальный файл мог быть перемещён или удалён. Откройте оригинал и сохраните копию ещё раз."),
+    FaqEntry("Приватность", "Как узнать, какой прокси выбран для сайта?", "Нажмите значок «О сайте» в адресной строке. В сведениях о странице отображается применённое правило и его состояние."),
+    FaqEntry("Приватность", "Где проверить прокси?", "Откройте «Настройки → Приватность → Прокси», выберите профиль и нажмите «Проверить»."),
+    FaqEntry("Приватность", "Как сбросить разрешение сайта?", "В разделе «Разрешения сайтов» выберите нужный сайт и измените параметры доступа."),
+    FaqEntry("ИИ", "Что получит поставщик перевода?", "Перед запуском проверьте источник и режим. Режим «Текст и изображения» добавляет изображения к данным, которые отправляются провайдеру."),
+    FaqEntry("ИИ", "Как убрать цитату из запроса?", "В листе ассистента нажмите «Убрать» у цитаты. Перед отправкой можно проверить остальные вложения."),
+    FaqEntry("ИИ", "Как показать оригинал после перевода?", "Нажмите «Оригинал» в нижней панели на переведённой странице. Кнопка «Перевод» вернёт готовый текст."),
+    FaqEntry("ИИ", "Где посмотреть расход токенов?", "Откройте «Настройки → Статистика и журнал ИИ». Детали выбранного события показывают токены, длительность и оценку стоимости."),
 )
 
 @Composable
-fun HelpScreen() {
+fun HelpScreen(onBack: () -> Unit) {
+    val c = MBrowserColors
     var query by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("Все") }
+    var selectedCategoryIdx by remember { mutableIntStateOf(0) }
     var expandedIdx by remember { mutableStateOf<Int?>(0) }
 
     val categories = remember { listOf("Все") + faqEntries.map { it.category }.distinct() }
+    val selectedCategory = categories.getOrElse(selectedCategoryIdx) { "Все" }
     val filtered = remember(query, selectedCategory) {
         val q = query.trim().lowercase()
         faqEntries.filter { entry ->
@@ -55,58 +52,55 @@ fun HelpScreen() {
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .widthIn(max = 640.dp)
-                .align(Alignment.TopCenter)
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(vertical = 14.dp),
+                .padding(horizontal = hPad),
+            contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
+            item { SectionIntroHeader("Справка") }
             item {
-                OutlinedTextField(
+                MBrowserTextField(
+                    label = "Поиск по вопросам и ответам",
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = { Text("Поиск по вопросам и ответам") },
-                    singleLine = true,
-                    shape = MBrowserTokens.ControlShape,
-                    modifier = Modifier.fillMaxWidth(),
+                    placeholder = "Например, прокси, вкладка или перевод",
                 )
             }
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    categories.forEach { cat ->
-                        FilterChip(
-                            selected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat; expandedIdx = null },
-                            label = { Text(cat) },
-                        )
-                    }
-                }
+                ActionTabRow(
+                    tabs = categories,
+                    selectedIndex = selectedCategoryIdx,
+                    onSelect = { selectedCategoryIdx = it; expandedIdx = null },
+                )
             }
 
             if (filtered.isEmpty()) {
                 item {
                     EmptyStateView(
-                        icon = Icons.Outlined.HelpOutline,
+                        icon = MBrowserIcons.Help,
                         title = "Совпадений нет",
-                        detail = "Измените поисковый запрос или выберите категорию «Все».",
+                        detail = "Измените запрос или выберите «Все».",
+                        actionLabel = "Сбросить фильтр",
+                        onAction = { query = ""; selectedCategoryIdx = 0 },
                     )
                 }
             } else {
+                item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                 itemsIndexed(filtered) { idx, entry ->
-                    val expanded = expandedIdx == idx
-                    RuleListRow(
+                    MBrowserControlledDisclosure(
                         title = entry.question,
-                        detail = if (expanded) entry.answer else entry.category,
-                        leadingIcon = if (expanded) Icons.Outlined.ExpandLess else Icons.Outlined.ExpandMore,
-                        onClick = { expandedIdx = if (expanded) null else idx },
-                    )
+                        expanded = expandedIdx == idx,
+                        onToggle = { expandedIdx = if (expandedIdx == idx) null else idx },
+                    ) {
+                        Text(
+                            text = entry.answer,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.inkSecondary,
+                        )
+                    }
                 }
             }
         }

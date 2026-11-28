@@ -1,15 +1,25 @@
+@file:OptIn(ExperimentalLayoutApi::class)
+
 package app.mbrowser.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.*
-import androidx.compose.material3.*
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -18,6 +28,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.BookmarkEntry
 import app.mbrowser.data.DownloadTaskEntry
+import app.mbrowser.data.HistoryEntry
+import app.mbrowser.data.consecutiveVisits
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.LibrarySubTab
@@ -25,17 +37,29 @@ import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.io.File
 import java.text.SimpleDateFormat
+import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LibraryScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    onBack: () -> Unit,
 ) {
     val context = LocalContext.current
     val tabs = LibrarySubTab.entries
     val selectedIdx = tabs.indexOf(state.activeLibraryTab).coerceAtLeast(0)
+
+    val tabState = rememberSaveableStateHolder()
+    var selectedHistoryIds by remember(state.activeLibraryTab) { mutableStateOf(emptySet<String>()) }
+    val historySelection = state.activeLibraryTab == LibrarySubTab.HISTORY && selectedHistoryIds.isNotEmpty()
+    BackHandler(enabled = historySelection) { selectedHistoryIds = emptySet() }
+
+    var showBookmarksMenu by remember { mutableStateOf(false) }
+    var showClearHistorySheet by remember { mutableStateOf(false) }
+    var showAddPasswordSheet by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/html")
@@ -55,47 +79,121 @@ fun LibraryScreen(
         }
     }
 
-    Column(modifier = Modifier.fillMaxSize()) {
-        ActionTabRow(
-            tabs = tabs.map { it.label },
-            selectedIndex = selectedIdx,
-            onSelect = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
-        )
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            when (state.activeLibraryTab) {
-                LibrarySubTab.BOOKMARKS -> BookmarksSection(
-                    state = state,
-                    viewModel = viewModel,
-                    onExport = { exportLauncher.launch("mbrowser-bookmarks.html") },
-                    onImport = { importLauncher.launch(arrayOf("text/html", "*/*")) },
+    MBrowserSectionScaffold(
+        onBack = { if (historySelection) selectedHistoryIds = emptySet() else onBack() },
+        wideSplit = state.activeLibraryTab == LibrarySubTab.BOOKMARKS,
+        trailingAction = {
+            if (!historySelection) {
+                MBrowserIconButton(
+                    icon = MBrowserIcons.Refresh,
+                    contentDescription = "Обновить библиотеку",
+                    onClick = viewModel::refreshLibraryTab,
                 )
-                LibrarySubTab.READING_LIST -> ReadingListSection(state = state, viewModel = viewModel)
-                LibrarySubTab.HISTORY -> HistorySection(state = state, viewModel = viewModel)
-                LibrarySubTab.DOWNLOADS -> DownloadsSection(state = state, viewModel = viewModel)
-                LibrarySubTab.PASSWORDS -> PasswordsSection(state = state, viewModel = viewModel)
+            }
+            when (state.activeLibraryTab) {
+                LibrarySubTab.BOOKMARKS -> MBrowserIconButton(
+                    icon = MBrowserIcons.More,
+                    contentDescription = "Управление закладками",
+                    onClick = { showBookmarksMenu = true },
+                )
+                LibrarySubTab.HISTORY -> if (!historySelection) {
+                    MBrowserIconButton(
+                        icon = MBrowserIcons.More,
+                        contentDescription = "Очистить историю",
+                        onClick = { showClearHistorySheet = true },
+                    )
+                }
+                LibrarySubTab.PASSWORDS -> MBrowserIconButton(
+                    icon = MBrowserIcons.Plus,
+                    contentDescription = "Новый пароль",
+                    onClick = { showAddPasswordSheet = true },
+                )
+                else -> Unit
+            }
+        },
+    ) { hPad ->
+        PullToRefreshBox(
+            isRefreshing = state.refreshingLibraryTab == state.activeLibraryTab,
+            onRefresh = viewModel::refreshLibraryTab,
+            modifier = Modifier.fillMaxSize(),
+        ) {
+            tabState.SaveableStateProvider(state.activeLibraryTab.name) {
+                when (state.activeLibraryTab) {
+                    LibrarySubTab.BOOKMARKS -> BookmarksSection(
+                        state = state,
+                        viewModel = viewModel,
+                        hPad = hPad,
+                        tabs = tabs.map { it.label },
+                        selectedTabIdx = selectedIdx,
+                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        showBookmarksMenu = showBookmarksMenu,
+                        onDismissBookmarksMenu = { showBookmarksMenu = false },
+                        onExport = { exportLauncher.launch("mbrowser-bookmarks.html") },
+                        onImport = { importLauncher.launch(arrayOf("text/html", "*/*")) },
+                    )
+                    LibrarySubTab.READING_LIST -> ReadingListSection(
+                        state = state,
+                        viewModel = viewModel,
+                        hPad = hPad,
+                        tabs = tabs.map { it.label },
+                        selectedTabIdx = selectedIdx,
+                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                    )
+                    LibrarySubTab.HISTORY -> HistorySection(
+                        state = state,
+                        viewModel = viewModel,
+                        hPad = hPad,
+                        tabs = tabs.map { it.label },
+                        selectedTabIdx = selectedIdx,
+                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        selectedIds = selectedHistoryIds,
+                        onSelectionChanged = { selectedHistoryIds = it },
+                        showClearSheet = showClearHistorySheet,
+                        onDismissClearSheet = { showClearHistorySheet = false },
+                    )
+                    LibrarySubTab.DOWNLOADS -> DownloadsSection(
+                        state = state,
+                        viewModel = viewModel,
+                        hPad = hPad,
+                        tabs = tabs.map { it.label },
+                        selectedTabIdx = selectedIdx,
+                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                    )
+                    LibrarySubTab.PASSWORDS -> PasswordsSection(
+                        state = state,
+                        viewModel = viewModel,
+                        hPad = hPad,
+                        tabs = tabs.map { it.label },
+                        selectedTabIdx = selectedIdx,
+                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        showAddSheet = showAddPasswordSheet,
+                        onDismissAddSheet = { showAddPasswordSheet = false },
+                    )
+                }
             }
         }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BookmarksSection(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    hPad: androidx.compose.ui.unit.Dp,
+    tabs: List<String>,
+    selectedTabIdx: Int,
+    onSelectTab: (Int) -> Unit,
+    showBookmarksMenu: Boolean,
+    onDismissBookmarksMenu: () -> Unit,
     onExport: () -> Unit,
     onImport: () -> Unit,
 ) {
     val c = MBrowserColors
     var search by remember { mutableStateOf("") }
     var selectedFolder by remember { mutableStateOf<String?>(null) }
-    var multiSelectMode by remember { mutableStateOf(false) }
-    var selectedIds by remember { mutableStateOf(setOf<String>()) }
-    var showBookmarksMenu by remember { mutableStateOf(false) }
+    var showMultiSelectSheet by remember { mutableStateOf(false) }
     var showAddEdit by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<BookmarkEntry?>(null) }
-    var moveFolderInput by remember { mutableStateOf("") }
 
     val folders = remember(state.bookmarks) { state.bookmarks.map { it.folder }.distinct().sorted() }
     val filtered = remember(state.bookmarks, search, selectedFolder) {
@@ -112,124 +210,65 @@ private fun BookmarksSection(
     }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val isWide = maxWidth >= 840.dp
+        val isWide = maxWidth >= 770.dp
         Row(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
-                modifier = Modifier.weight(1f).fillMaxHeight().padding(horizontal = 16.dp),
-                contentPadding = PaddingValues(vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .padding(horizontal = hPad),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
             ) {
+                item { SectionIntroHeader("Библиотека") }
+                item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
                 item {
-                    OutlinedTextField(
+                    Spacer(Modifier.height(12.dp))
+                    MBrowserTextField(
+                        label = "Поиск по закладкам",
                         value = search,
                         onValueChange = { search = it },
-                        placeholder = { Text("Поиск по закладкам") },
-                        singleLine = true,
-                        shape = MBrowserTokens.ControlShape,
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = "Название, адрес, тег или заметка",
                     )
-                }
-                item {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Button(
+                    MBrowserActionsRow {
+                        MBrowserPrimaryButton(
+                            label = "Новая закладка",
+                            icon = MBrowserIcons.Plus,
                             onClick = { editTarget = null; showAddEdit = true },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                        ) {
-                            Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(6.dp))
-                            Text("Новая закладка")
-                        }
-                        OutlinedButton(
-                            onClick = { showBookmarksMenu = true },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Управление") }
-                    }
-                }
-
-                if (multiSelectMode) {
-                    item {
-                        StatusBox(
-                            title = "Выбрано: ${selectedIds.size}",
-                            detail = "Отметьте закладки ниже для переноса или удаления.",
-                            tone = SemanticTone.NEUTRAL,
                         )
-                        Spacer(Modifier.height(6.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                            OutlinedTextField(
-                                value = moveFolderInput,
-                                onValueChange = { moveFolderInput = it },
-                                placeholder = { Text("Папка") },
-                                singleLine = true,
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.weight(1f),
-                            )
-                            OutlinedButton(
-                                enabled = selectedIds.isNotEmpty() && moveFolderInput.isNotBlank(),
-                                onClick = {
-                                    viewModel.moveBookmarksToFolder(selectedIds, moveFolderInput)
-                                    selectedIds = emptySet()
-                                    multiSelectMode = false
-                                    moveFolderInput = ""
-                                },
-                                shape = MBrowserTokens.ControlShape,
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Перенести") }
-                            TextButton(
-                                enabled = selectedIds.isNotEmpty(),
-                                onClick = {
-                                    viewModel.deleteBookmarks(selectedIds)
-                                    selectedIds = emptySet()
-                                    multiSelectMode = false
-                                },
-                                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                            ) { Text("Удалить", color = c.error) }
-                        }
                     }
                 }
 
                 if (filtered.isEmpty()) {
                     item {
                         EmptyStateView(
-                            icon = Icons.Outlined.BookmarkBorder,
-                            title = "Закладок пока нет",
-                            detail = "Добавьте ссылку, чтобы быстро открыть её позже.",
+                            icon = MBrowserIcons.Bookmark,
+                            title = if (state.bookmarks.isEmpty()) "Закладок пока нет" else "Совпадений нет",
+                            detail = if (state.bookmarks.isEmpty()) {
+                                "Добавьте ссылку, чтобы быстро открыть её позже."
+                            } else {
+                                "Попробуйте другое слово или сбросьте поиск."
+                            },
+                            actionLabel = if (search.isNotEmpty() || selectedFolder != null) "Сбросить поиск" else null,
+                            onAction = if (search.isNotEmpty() || selectedFolder != null) {
+                                { search = ""; selectedFolder = null }
+                            } else null,
                         )
                     }
                 } else {
+                    item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                     items(filtered, key = { it.id }) { bm ->
                         val domain = remember(bm.url) { runCatching { Uri.parse(bm.url).host.orEmpty() }.getOrDefault("").ifBlank { bm.url } }
-                        val checked = bm.id in selectedIds
                         RuleListRow(
                             title = bm.title,
                             detail = "$domain · ${bm.folder}",
-                            leadingIcon = Icons.Outlined.BookmarkBorder,
-                            onClick = {
-                                if (multiSelectMode) {
-                                    selectedIds = if (checked) selectedIds - bm.id else selectedIds + bm.id
-                                } else {
-                                    viewModel.navigateToInput(bm.url)
-                                }
-                            },
+                            onClick = { viewModel.navigateToInput(bm.url) },
+                            showChevron = false,
                             trailing = {
-                                if (multiSelectMode) {
-                                    Checkbox(
-                                        checked = checked,
-                                        onCheckedChange = { v -> selectedIds = if (v) selectedIds + bm.id else selectedIds - bm.id },
-                                    )
-                                } else {
-                                    IconButton(
-                                        onClick = { editTarget = bm; showAddEdit = true },
-                                        modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                                    ) {
-                                        Icon(Icons.Outlined.MoreVert, contentDescription = "Редактировать «${bm.title}»", tint = c.inkSecondary)
-                                    }
-                                }
+                                MBrowserIconButton(
+                                    icon = MBrowserIcons.More,
+                                    contentDescription = "Редактировать «${bm.title}»",
+                                    onClick = { editTarget = bm; showAddEdit = true },
+                                )
                             }
                         )
                     }
@@ -240,21 +279,24 @@ private fun BookmarksSection(
                 VerticalDivider(thickness = 1.dp, color = c.divider)
                 Column(modifier = Modifier.width(260.dp).fillMaxHeight().padding(16.dp)) {
                     SubheadTitle("Папки")
-                    RuleListRow(
-                        title = "Все папки",
-                        detail = "${state.bookmarks.size}",
-                        active = selectedFolder == null,
-                        onClick = { selectedFolder = null },
-                    )
-                    folders.forEach { folder ->
-                        val cnt = state.bookmarks.count { it.folder == folder }
+                    MBrowserRuleList {
                         RuleListRow(
-                            title = folder,
-                            detail = "$cnt",
-                            leadingIcon = Icons.Outlined.FolderOpen,
-                            active = selectedFolder == folder,
-                            onClick = { selectedFolder = folder },
+                            title = "Все папки",
+                            detail = "${state.bookmarks.size}",
+                            leadingIcon = MBrowserIcons.Bookmark,
+                            active = selectedFolder == null,
+                            onClick = { selectedFolder = null },
                         )
+                        folders.forEach { folder ->
+                            val cnt = state.bookmarks.count { it.folder == folder }
+                            RuleListRow(
+                                title = folder,
+                                detail = "$cnt",
+                                leadingIcon = MBrowserIcons.Bookmark,
+                                active = selectedFolder == folder,
+                                onClick = { selectedFolder = folder },
+                            )
+                        }
                     }
                 }
             }
@@ -262,34 +304,78 @@ private fun BookmarksSection(
     }
 
     if (showBookmarksMenu) {
-        ModalBottomSheet(
-            onDismissRequest = { showBookmarksMenu = false },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-            scrimColor = c.scrim,
-            shape = MBrowserTokens.SheetTopShape,
-            dragHandle = null,
+        MBrowserBottomSheet(
+            title = "Управление закладками",
+            onDismiss = onDismissBookmarksMenu,
         ) {
-            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp)) {
-                SheetHeaderBar(title = "Управление закладками", onClose = { showBookmarksMenu = false })
-                Column(modifier = Modifier.padding(16.dp)) {
-                    RuleListRow(
-                        title = if (multiSelectMode) "Выйти из выбора" else "Выбрать несколько",
-                        leadingIcon = Icons.Outlined.Checklist,
-                        onClick = { multiSelectMode = !multiSelectMode; showBookmarksMenu = false },
-                    )
-                    RuleListRow(
-                        title = "Импортировать HTML",
-                        leadingIcon = Icons.Outlined.FileOpen,
-                        onClick = { showBookmarksMenu = false; onImport() },
-                    )
-                    RuleListRow(
-                        title = "Экспортировать HTML",
-                        leadingIcon = Icons.Outlined.Download,
-                        showBottomDivider = false,
-                        onClick = { showBookmarksMenu = false; onExport() },
-                    )
-                }
+            MBrowserRuleList {
+                RuleListRow(
+                    title = "Выбрать несколько",
+                    leadingIcon = MBrowserIcons.Check,
+                    onClick = { onDismissBookmarksMenu(); showMultiSelectSheet = true },
+                )
+                RuleListRow(
+                    title = "Импортировать HTML",
+                    leadingIcon = MBrowserIcons.File,
+                    onClick = { onDismissBookmarksMenu(); onImport() },
+                )
+                RuleListRow(
+                    title = "Экспортировать HTML",
+                    leadingIcon = MBrowserIcons.Download,
+                    showBottomDivider = false,
+                    onClick = { onDismissBookmarksMenu(); onExport() },
+                )
+            }
+        }
+    }
+
+    if (showMultiSelectSheet) {
+        var selectedIds by remember { mutableStateOf(setOf<String>()) }
+        val folderChoices = (folders + listOf("Общее", "Маршруты", "Разработка", "Справочники")).distinct()
+        var targetFolder by remember { mutableStateOf(folderChoices.firstOrNull() ?: "Общее") }
+
+        MBrowserBottomSheet(
+            title = "Выбор закладок",
+            onDismiss = { showMultiSelectSheet = false },
+        ) {
+            state.bookmarks.forEach { bm ->
+                val checked = bm.id in selectedIds
+                RuleListRow(
+                    title = bm.title,
+                    detail = bm.folder,
+                    showChevron = false,
+                    onClick = { selectedIds = if (checked) selectedIds - bm.id else selectedIds + bm.id },
+                    trailing = {
+                        Checkbox(
+                            checked = checked,
+                            onCheckedChange = { v -> selectedIds = if (v) selectedIds + bm.id else selectedIds - bm.id },
+                        )
+                    }
+                )
+            }
+            MBrowserSelectField(
+                label = "Целевая папка",
+                options = folderChoices,
+                selected = targetFolder,
+                onSelect = { targetFolder = it },
+            )
+            MBrowserActionsRow {
+                MBrowserSecondaryButton(
+                    label = "Переместить",
+                    enabled = selectedIds.isNotEmpty(),
+                    onClick = {
+                        viewModel.moveBookmarksToFolder(selectedIds, targetFolder)
+                        showMultiSelectSheet = false
+                    },
+                )
+                MBrowserDangerButton(
+                    label = "Удалить выбранные",
+                    enabled = selectedIds.isNotEmpty(),
+                    onClick = {
+                        viewModel.deleteBookmarks(selectedIds)
+                        showMultiSelectSheet = false
+                    },
+                )
             }
         }
     }
@@ -302,83 +388,106 @@ private fun BookmarksSection(
         var note by remember { mutableStateOf(editTarget?.note ?: "") }
         var pinNewTab by remember { mutableStateOf(editTarget?.pinnedOnNewTab ?: false) }
 
-        AlertDialog(
-            onDismissRequest = { showAddEdit = false },
-            title = { Text(if (editTarget == null) "Новая закладка" else "Редактор закладки") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Название") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = url, onValueChange = { url = it }, label = { Text("Адрес") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = folder, onValueChange = { folder = it }, label = { Text("Папка") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = tags, onValueChange = { tags = it }, label = { Text("Теги через запятую") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Заметка") }, shape = MBrowserTokens.ControlShape)
-                    MinimalToggleRow("Закрепить на стартовой", checked = pinNewTab) { pinNewTab = it }
-                }
-            },
-            confirmButton = {
-                Button(
+        MBrowserBottomSheet(
+            title = "Редактор закладки",
+            onDismiss = { showAddEdit = false },
+        ) {
+            MBrowserTextField(label = "Название", value = title, onValueChange = { title = it })
+            MBrowserTextField(label = "Адрес", value = url, onValueChange = { url = it })
+            MBrowserTextField(label = "Папка", value = folder, onValueChange = { folder = it })
+            MBrowserTextField(label = "Теги через запятую", value = tags, onValueChange = { tags = it })
+            MBrowserTextField(
+                label = "Заметка",
+                value = note,
+                onValueChange = { note = it },
+                singleLine = false,
+                minLines = 2,
+                maxLines = 4,
+            )
+            MBrowserToggleRow(
+                title = "Закрепить на стартовой",
+                checked = pinNewTab,
+                onCheckedChange = { pinNewTab = it },
+                showBottomDivider = false,
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Сохранить",
+                    enabled = title.isNotBlank() && url.isNotBlank(),
                     onClick = {
                         viewModel.addOrUpdateBookmark(title, url, folder, tags, note, pinNewTab, editTarget?.id)
                         showAddEdit = false
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Сохранить") }
-            },
-            dismissButton = { TextButton(onClick = { showAddEdit = false }) { Text("Отмена") } }
-        )
+                )
+            }
+        }
     }
 }
 
 @Composable
-private fun ReadingListSection(state: MBrowserUiState, viewModel: MBrowserViewModel) {
+private fun ReadingListSection(
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    hPad: androidx.compose.ui.unit.Dp,
+    tabs: List<String>,
+    selectedTabIdx: Int,
+    onSelectTab: (Int) -> Unit,
+) {
     val c = MBrowserColors
-    val dateFmt = remember { SimpleDateFormat("dd.MM · HH:mm", Locale.US) }
+    val dateFmt = remember { SimpleDateFormat("d MMMM", Locale("ru")) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = hPad),
+        contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
     ) {
+        item { SectionIntroHeader("Библиотека") }
+        item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
         item {
-            Button(
-                onClick = { viewModel.saveActivePageToReadingList() },
-                shape = MBrowserTokens.ControlShape,
-                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-            ) {
-                Icon(Icons.Outlined.Archive, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Сохранить текущую страницу")
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Сохранить текущую страницу",
+                    icon = MBrowserIcons.Archive,
+                    onClick = { viewModel.saveActivePageToReadingList() },
+                )
             }
         }
         if (state.readingList.isEmpty()) {
             item {
                 EmptyStateView(
-                    icon = Icons.Outlined.Archive,
+                    icon = MBrowserIcons.Archive,
                     title = "Офлайн-копий пока нет",
                     detail = "Откройте страницу и сохраните её из меню.",
                 )
             }
         } else {
+            item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
             items(state.readingList, key = { it.id }) { item ->
-                val exists = remember(item.offlineHtmlPath) { item.offlineHtmlPath.isNotBlank() && File(item.offlineHtmlPath).exists() }
+                val exists = remember(item.offlineHtmlPath, state.libraryRefreshVersion) { item.offlineHtmlPath.isNotBlank() && File(item.offlineHtmlPath).exists() }
                 val domain = remember(item.url) { runCatching { Uri.parse(item.url).host.orEmpty() }.getOrDefault("").ifBlank { item.url } }
+                val detail = if (exists) {
+                    "$domain · ${item.offlineSizeKb} КБ · прочитано ${item.savedScrollPct}%"
+                } else {
+                    "$domain · ${dateFmt.format(Date(item.savedAtMs))}"
+                }
                 RuleListRow(
                     title = item.title,
-                    detail = "$domain · ${dateFmt.format(Date(item.savedAtMs))} · ${item.offlineSizeKb} КБ",
-                    leadingIcon = Icons.Outlined.Archive,
+                    detail = detail,
+                    leadingIcon = if (exists) MBrowserIcons.Archive else MBrowserIcons.Book,
                     onClick = { viewModel.openOfflineReadingItemInBrowser(item) },
                     trailing = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            StatusPill(
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            StatusTag(
                                 text = if (exists) "Готово" else "Файл недоступен",
                                 tone = if (exists) SemanticTone.POSITIVE else SemanticTone.WARNING,
                             )
-                            IconButton(
-                                onClick = { viewModel.removeReadingItem(item.id) },
-                                modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                            ) {
-                                Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить", tint = c.inkSecondary)
-                            }
+                            androidx.compose.material3.Icon(
+                                imageVector = MBrowserIcons.Next,
+                                contentDescription = null,
+                                tint = c.inkSecondary,
+                                modifier = Modifier.size(21.dp),
+                            )
                         }
                     }
                 )
@@ -388,138 +497,197 @@ private fun ReadingListSection(state: MBrowserUiState, viewModel: MBrowserViewMo
 }
 
 @Composable
-private fun HistorySection(state: MBrowserUiState, viewModel: MBrowserViewModel) {
+private fun HistorySection(
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    hPad: androidx.compose.ui.unit.Dp,
+    tabs: List<String>,
+    selectedTabIdx: Int,
+    onSelectTab: (Int) -> Unit,
+    selectedIds: Set<String>,
+    onSelectionChanged: (Set<String>) -> Unit,
+    showClearSheet: Boolean,
+    onDismissClearSheet: () -> Unit,
+) {
     val c = MBrowserColors
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
-    var filter by remember { mutableStateOf("") }
-    var showClearDialog by remember { mutableStateOf(false) }
+    val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US) }
+    var filter by rememberSaveable { mutableStateOf("") }
     var period by remember { mutableStateOf("Сегодня") }
+    var showDeleteSelection by remember { mutableStateOf(false) }
 
-    val filtered = remember(state.history, filter) {
-        val q = filter.trim().lowercase()
-        if (q.isEmpty()) state.history
-        else state.history.filter { it.title.lowercase().contains(q) || it.url.lowercase().contains(q) }
+    val groups = remember(state.history, filter) {
+        val query = filter.trim()
+        state.history.consecutiveVisits().filter { group ->
+            group.any { it.title.contains(query, ignoreCase = true) || it.url.contains(query, ignoreCase = true) }
+        }
+    }
+    val startOfToday = remember(state.libraryRefreshVersion, state.history) {
+        Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
+
+    fun toggle(group: List<HistoryEntry>) {
+        val ids = group.map { it.id }.toSet()
+        onSelectionChanged(if (ids.all { it in selectedIds }) selectedIds - ids else selectedIds + ids)
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = hPad),
+        contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
     ) {
+        item { SectionIntroHeader("Библиотека") }
+        item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = filter,
-                    onValueChange = { filter = it },
-                    placeholder = { Text("Поиск по истории") },
-                    singleLine = true,
-                    shape = MBrowserTokens.ControlShape,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedButton(
-                    onClick = { showClearDialog = true },
-                    shape = MBrowserTokens.ControlShape,
-                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                ) { Text("Очистить") }
+            Spacer(Modifier.height(12.dp))
+            MBrowserTextField(
+                label = "Поиск по истории",
+                value = filter,
+                onValueChange = { filter = it },
+                placeholder = "Название или домен",
+            )
+        }
+        if (selectedIds.isNotEmpty()) {
+            item {
+                SubheadTitle("Выбрано ссылок · ${state.history.filter { it.id in selectedIds }.distinctBy { it.url }.size}")
+                MBrowserActionsRow {
+                    MBrowserTextButton(label = "Поделиться", icon = MBrowserIcons.Share, onClick = {
+                        viewModel.shareHistoryItems(selectedIds)
+                    })
+                    MBrowserTextButton(label = "Удалить", onClick = { showDeleteSelection = true })
+                    MBrowserTextButton(label = "Отмена", onClick = { onSelectionChanged(emptySet()) })
+                }
             }
         }
-        if (filtered.isEmpty()) {
+        if (groups.isEmpty()) {
             item {
                 EmptyStateView(
-                    icon = Icons.Outlined.History,
-                    title = "История пуста",
-                    detail = "Здесь появятся посещённые сайты обычных вкладок.",
+                    icon = MBrowserIcons.History,
+                    title = if (state.history.isEmpty()) "История пуста" else "Совпадений нет",
+                    detail = if (state.history.isEmpty()) "Здесь появятся посещённые сайты обычных вкладок." else "Попробуйте другое слово.",
                 )
             }
         } else {
-            items(filtered, key = { it.id }) { h ->
-                RuleListRow(
-                    title = h.title,
-                    detail = "${h.host} · ${timeFmt.format(Date(h.visitedAtMs))}",
-                    leadingIcon = Icons.Outlined.History,
-                    onClick = { viewModel.navigateToInput(h.url) },
-                    trailing = {
-                        IconButton(
-                            onClick = { viewModel.deleteHistoryItem(h.id) },
-                            modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                        ) {
-                            Icon(Icons.Outlined.DeleteOutline, contentDescription = "Удалить запись", tint = c.inkSecondary)
-                        }
+            val (today, earlier) = groups.partition { it.first().visitedAtMs >= startOfToday }
+            listOf("Сегодня" to today, "Ранее" to earlier).forEach { (label, entries) ->
+                if (entries.isNotEmpty()) {
+                    item {
+                        SubheadTitle(label)
+                        HorizontalDivider(thickness = 1.dp, color = c.divider)
                     }
-                )
+                    items(entries, key = { it.first().id }) { group ->
+                        val newest = group.first()
+                        val oldest = group.last()
+                        val useDate = newest.visitedAtMs < startOfToday || oldest.visitedAtMs < startOfToday
+                        val formatter = if (useDate) dateFmt else timeFmt
+                        val latest = formatter.format(Date(newest.visitedAtMs))
+                        val time = if (group.size == 1) latest else "${formatter.format(Date(oldest.visitedAtMs))}–$latest"
+                        val selected = group.all { it.id in selectedIds }
+                        RuleListRow(
+                            title = newest.title,
+                            detail = "${newest.host} · $time",
+                            leadingIcon = if (selected) MBrowserIcons.Check else MBrowserIcons.History,
+                            active = selected,
+                            showChevron = selectedIds.isEmpty() && group.size == 1,
+                            onClick = { if (selectedIds.isEmpty()) viewModel.navigateToInput(newest.url) else toggle(group) },
+                            onLongClick = { toggle(group) },
+                            trailing = if (group.size > 1) {
+                                { StatusTag(text = "x${group.size}", tone = SemanticTone.NEUTRAL) }
+                            } else null,
+                        )
+                    }
+                }
             }
         }
     }
 
-    if (showClearDialog) {
-        AlertDialog(
-            onDismissRequest = { showClearDialog = false },
-            title = { Text("Очистка истории") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Период", style = MaterialTheme.typography.titleMedium)
-                    listOf("Последний час", "Сегодня", "Всё время").forEach { p ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            RadioButton(selected = period == p, onClick = { period = p })
-                            Text(p, style = MaterialTheme.typography.bodyMedium)
-                        }
-                    }
-                    StatusBox(
-                        title = "Удаление необратимо",
-                        detail = "Закладки и загруженные файлы сохранятся.",
-                        tone = SemanticTone.WARNING,
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = { viewModel.clearHistoryByPeriod(period); showClearDialog = false },
-                    colors = ButtonDefaults.buttonColors(containerColor = c.error, contentColor = c.canvas),
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Очистить историю") }
-            },
-            dismissButton = { TextButton(onClick = { showClearDialog = false }) { Text("Отмена") } }
-        )
+    if (showDeleteSelection) {
+        MBrowserBottomSheet(title = "Удалить выбранные посещения?", onDismiss = { showDeleteSelection = false }) {
+            MBrowserActionsRow {
+                MBrowserDangerButton(label = "Удалить", onClick = {
+                    viewModel.deleteHistoryItems(selectedIds)
+                    onSelectionChanged(emptySet())
+                    showDeleteSelection = false
+                })
+                MBrowserTextButton(label = "Отмена", onClick = { showDeleteSelection = false })
+            }
+        }
+    }
+
+    if (showClearSheet) {
+        MBrowserBottomSheet(
+            title = "Очистка истории",
+            onDismiss = onDismissClearSheet,
+        ) {
+            MBrowserSelectField(
+                label = "Период",
+                options = listOf("Последний час", "Сегодня", "Всё время"),
+                selected = period,
+                onSelect = { period = it },
+            )
+            StatusBox(
+                title = "Удаление необратимо",
+                detail = "Закладки и загруженные файлы сохранятся.",
+                tone = SemanticTone.WARNING,
+            )
+            MBrowserActionsRow {
+                MBrowserDangerButton(
+                    label = "Очистить историю",
+                    onClick = { viewModel.clearHistoryByPeriod(period); onDismissClearSheet() },
+                )
+                MBrowserTextButton(label = "Отмена", onClick = onDismissClearSheet)
+            }
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun DownloadsSection(state: MBrowserUiState, viewModel: MBrowserViewModel) {
+private fun DownloadsSection(
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    hPad: androidx.compose.ui.unit.Dp,
+    tabs: List<String>,
+    selectedTabIdx: Int,
+    onSelectTab: (Int) -> Unit,
+) {
     val c = MBrowserColors
     var showAddDownload by remember { mutableStateOf(false) }
     var downloadUrl by remember { mutableStateOf("") }
     var selectedItem by remember { mutableStateOf<DownloadTaskEntry?>(null) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = hPad),
+        contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
     ) {
+        item { SectionIntroHeader("Библиотека") }
+        item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
         item {
-            Button(
-                onClick = { showAddDownload = true },
-                shape = MBrowserTokens.ControlShape,
-                modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-            ) {
-                Icon(Icons.Outlined.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(Modifier.width(6.dp))
-                Text("Добавить ссылку")
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Добавить ссылку",
+                    icon = MBrowserIcons.Plus,
+                    onClick = { showAddDownload = true },
+                )
             }
         }
         if (state.downloads.isEmpty()) {
             item {
                 EmptyStateView(
-                    icon = Icons.Outlined.Download,
+                    icon = MBrowserIcons.Download,
                     title = "Загрузок пока нет",
                     detail = "Сохранённые архивы и файлы появятся здесь.",
                 )
             }
         } else {
+            item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
             items(state.downloads, key = { it.id }) { item ->
                 val pct = if (item.totalBytes > 0) (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f) else if (item.completed) 1f else 0f
                 val sizeLabel = if (item.totalBytes > 0) "${item.totalBytes / 1024} КБ" else ""
@@ -530,22 +698,31 @@ private fun DownloadsSection(state: MBrowserUiState, viewModel: MBrowserViewMode
                             item.failedMessage ?: if (item.completed) "Готово" else if (item.paused) "Приостановлено" else "${(pct * 100).toInt()}%",
                             sizeLabel.takeIf { it.isNotBlank() },
                         ).joinToString(" · "),
-                        leadingIcon = if (item.failedMessage != null) Icons.Outlined.WarningAmber else if (item.kind == "archive") Icons.Outlined.Archive else Icons.Outlined.Download,
+                        leadingIcon = if (item.failedMessage != null) MBrowserIcons.Warning else if (item.kind == "archive") MBrowserIcons.Archive else MBrowserIcons.Download,
+                        showBottomDivider = item.completed || item.failedMessage != null,
                         onClick = { selectedItem = item },
                         trailing = {
-                            StatusPill(
-                                text = when {
-                                    item.failedMessage != null -> "Ошибка"
-                                    item.completed -> "Готово"
-                                    item.paused -> "Пауза"
-                                    else -> "${(pct * 100).toInt()}%"
-                                },
-                                tone = when {
-                                    item.failedMessage != null -> SemanticTone.ERROR
-                                    item.completed -> SemanticTone.POSITIVE
-                                    else -> SemanticTone.NEUTRAL
-                                },
-                            )
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                StatusTag(
+                                    text = when {
+                                        item.failedMessage != null -> "Ошибка"
+                                        item.completed -> "Готово"
+                                        item.paused -> "Пауза"
+                                        else -> "${(pct * 100).toInt()}%"
+                                    },
+                                    tone = when {
+                                        item.failedMessage != null -> SemanticTone.ERROR
+                                        item.completed -> SemanticTone.POSITIVE
+                                        else -> SemanticTone.NEUTRAL
+                                    },
+                                )
+                                androidx.compose.material3.Icon(
+                                    imageVector = MBrowserIcons.Next,
+                                    contentDescription = null,
+                                    tint = c.inkSecondary,
+                                    modifier = Modifier.size(21.dp),
+                                )
+                            }
                         }
                     )
                     if (!item.completed && item.failedMessage == null) {
@@ -553,8 +730,9 @@ private fun DownloadsSection(state: MBrowserUiState, viewModel: MBrowserViewMode
                             progress = { pct },
                             modifier = Modifier.fillMaxWidth().height(4.dp),
                             color = c.accent,
-                            trackColor = c.divider,
+                            trackColor = c.surfaceQuiet,
                         )
+                        HorizontalDivider(thickness = 1.dp, color = c.divider)
                     }
                 }
             }
@@ -562,114 +740,124 @@ private fun DownloadsSection(state: MBrowserUiState, viewModel: MBrowserViewMode
     }
 
     selectedItem?.let { item ->
-        ModalBottomSheet(
-            onDismissRequest = { selectedItem = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-            scrimColor = c.scrim,
-            shape = MBrowserTokens.SheetTopShape,
-            dragHandle = null,
+        MBrowserBottomSheet(
+            title = "Действия с файлом",
+            onDismiss = { selectedItem = null },
         ) {
-            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp)) {
-                SheetHeaderBar(title = "Действия с файлом", onClose = { selectedItem = null })
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(item.filename, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                    item.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary) }
-                    if (!item.completed && item.resumable) {
-                        OutlinedButton(
-                            onClick = { viewModel.toggleDownloadPause(item); selectedItem = null },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text(if (item.paused) "Продолжить" else "Приостановить") }
-                    }
-                    if (item.completed) {
-                        Button(
-                            onClick = { viewModel.openDownloadedArchiveInBrowser(item); selectedItem = null },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Открыть файл") }
-                        OutlinedButton(
-                            onClick = { viewModel.sendDownloadFileToAgent(item); selectedItem = null },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.fillMaxWidth().heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Вложить в чат") }
-                    }
+            Text(item.filename, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+            item.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary) }
+            item.failedMessage?.let { err ->
+                StatusBox(
+                    title = "Ошибка загрузки",
+                    detail = err,
+                    tone = SemanticTone.ERROR,
+                )
+            }
+            MBrowserActionsRow {
+                if (item.failedMessage != null) {
+                    MBrowserPrimaryButton(
+                        label = "Повторить",
+                        icon = MBrowserIcons.Refresh,
+                        onClick = { viewModel.retryDownload(item); selectedItem = null },
+                    )
+                } else if (!item.completed && item.resumable) {
+                    MBrowserSecondaryButton(
+                        label = if (item.paused) "Продолжить" else "Приостановить",
+                        onClick = { viewModel.toggleDownloadPause(item); selectedItem = null },
+                    )
                 }
+                if (item.completed) {
+                    MBrowserSecondaryButton(
+                        label = "Открыть файл",
+                        onClick = { viewModel.openDownloadedArchiveInBrowser(item); selectedItem = null },
+                    )
+                    MBrowserTextButton(
+                        label = "Вложить в чат",
+                        icon = MBrowserIcons.Agent,
+                        onClick = { viewModel.sendDownloadFileToAgent(item); selectedItem = null },
+                    )
+                }
+                MBrowserDangerButton(
+                    label = "Удалить",
+                    onClick = { viewModel.removeDownload(item.id); selectedItem = null },
+                )
             }
         }
     }
 
     if (showAddDownload) {
-        AlertDialog(
-            onDismissRequest = { showAddDownload = false },
-            title = { Text("Новая загрузка") },
-            text = {
-                OutlinedTextField(
-                    value = downloadUrl,
-                    onValueChange = { downloadUrl = it },
-                    label = { Text("Адрес файла") },
-                    placeholder = { Text("https://example.com/file.pdf") },
-                    singleLine = true,
-                    shape = MBrowserTokens.ControlShape,
-                )
-            },
-            confirmButton = {
-                Button(
+        MBrowserBottomSheet(
+            title = "Новая загрузка",
+            onDismiss = { showAddDownload = false },
+        ) {
+            MBrowserTextField(
+                label = "Адрес файла",
+                value = downloadUrl,
+                onValueChange = { downloadUrl = it },
+                placeholder = "https://atlas.example/map.pdf",
+            )
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Начать загрузку",
                     enabled = downloadUrl.isNotBlank(),
                     onClick = {
                         viewModel.startDownload(downloadUrl)
                         downloadUrl = ""
                         showAddDownload = false
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Начать загрузку") }
-            },
-            dismissButton = { TextButton(onClick = { showAddDownload = false }) { Text("Отмена") } }
-        )
+                )
+            }
+        }
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun PasswordsSection(state: MBrowserUiState, viewModel: MBrowserViewModel) {
+private fun PasswordsSection(
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    hPad: androidx.compose.ui.unit.Dp,
+    tabs: List<String>,
+    selectedTabIdx: Int,
+    onSelectTab: (Int) -> Unit,
+    showAddSheet: Boolean,
+    onDismissAddSheet: () -> Unit,
+) {
     val c = MBrowserColors
-    var showAdd by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<PasswordVaultEntry?>(null) }
     var detailTarget by remember { mutableStateOf<PasswordVaultEntry?>(null) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = hPad),
+        contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
     ) {
+        item { SectionIntroHeader("Библиотека") }
+        item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("Записи текущего профиля · AES-256", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
-                Button(
-                    onClick = { editTarget = null; showAdd = true },
-                    shape = MBrowserTokens.ControlShape,
-                    modifier = Modifier.heightIn(min = MBrowserTokens.TouchTarget),
-                ) { Text("Добавить") }
-            }
+            Spacer(Modifier.height(10.dp))
+            Text(
+                text = "Записи текущего профиля · Keystore AES-256",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
+            Spacer(Modifier.height(10.dp))
         }
         if (state.passwords.isEmpty()) {
             item {
                 EmptyStateView(
-                    icon = Icons.Outlined.Key,
+                    icon = MBrowserIcons.Key,
                     title = "Паролей пока нет",
                     detail = "Добавьте запись вручную для подстановки на сайтах.",
                 )
             }
         } else {
+            item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
             items(state.passwords, key = { it.id }) { pwd ->
                 RuleListRow(
                     title = pwd.domain,
-                    detail = pwd.username,
-                    leadingIcon = Icons.Outlined.Key,
+                    detail = pwd.username.ifBlank { "Сохранённый логин" },
+                    leadingIcon = MBrowserIcons.Key,
                     onClick = { detailTarget = pwd },
                 )
             }
@@ -678,94 +866,78 @@ private fun PasswordsSection(state: MBrowserUiState, viewModel: MBrowserViewMode
 
     detailTarget?.let { pwd ->
         var revealPassword by remember(pwd.id) { mutableStateOf(false) }
-        ModalBottomSheet(
-            onDismissRequest = { detailTarget = null },
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-            scrimColor = c.scrim,
-            shape = MBrowserTokens.SheetTopShape,
-            dragHandle = null,
+        MBrowserBottomSheet(
+            title = "Действия с паролем",
+            onDismiss = { detailTarget = null },
         ) {
-            Column(modifier = Modifier.fillMaxWidth().widthIn(max = 480.dp)) {
-                SheetHeaderBar(title = "Действия с паролем", onClose = { detailTarget = null })
-                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(pwd.domain, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-                    Text("Логин: ${pwd.username}", style = MaterialTheme.typography.bodyMedium)
-                    OutlinedTextField(
-                        value = pwd.password,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Пароль") },
-                        visualTransformation = if (revealPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { revealPassword = !revealPassword },
-                                modifier = Modifier.size(MBrowserTokens.TouchTarget),
-                            ) {
-                                Icon(
-                                    imageVector = if (revealPassword) Icons.Outlined.VisibilityOff else Icons.Outlined.Visibility,
-                                    contentDescription = if (revealPassword) "Скрыть пароль" else "Показать пароль",
-                                )
-                            }
-                        },
-                        shape = MBrowserTokens.ControlShape,
-                        modifier = Modifier.fillMaxWidth(),
+            Text(pwd.domain, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+            if (pwd.username.isNotBlank()) {
+                Text("Логин: ${pwd.username}", style = MaterialTheme.typography.bodyMedium, color = c.ink)
+            }
+            MBrowserTextField(
+                label = "Пароль",
+                value = pwd.password,
+                onValueChange = {},
+                readOnly = true,
+                visualTransformation = if (revealPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                trailing = {
+                    MBrowserTextButton(
+                        label = if (revealPassword) "Скрыть" else "Показать",
+                        onClick = { revealPassword = !revealPassword },
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { viewModel.autofillPassword(pwd); detailTarget = null },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.weight(1f).heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Подставить") }
-                        OutlinedButton(
-                            onClick = { viewModel.geckoEngine.copyToClipboard("Пароль", pwd.password) },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.weight(1f).heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Копировать") }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedButton(
-                            onClick = { editTarget = pwd; detailTarget = null; showAdd = true },
-                            shape = MBrowserTokens.ControlShape,
-                            modifier = Modifier.weight(1f).heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Редактировать") }
-                        TextButton(
-                            onClick = { viewModel.deletePassword(pwd.id); detailTarget = null },
-                            modifier = Modifier.weight(1f).heightIn(min = MBrowserTokens.TouchTarget),
-                        ) { Text("Удалить", color = c.error) }
-                    }
-                }
+                },
+            )
+            MBrowserActionsRow {
+                MBrowserSecondaryButton(
+                    label = "Подставить",
+                    onClick = { viewModel.autofillPassword(pwd); detailTarget = null },
+                )
+                MBrowserTextButton(
+                    label = "Копировать",
+                    onClick = { viewModel.geckoEngine.copyToClipboard("Пароль", pwd.password) },
+                )
+                MBrowserTextButton(
+                    label = "Редактировать",
+                    onClick = { editTarget = pwd; detailTarget = null },
+                )
+                MBrowserDangerButton(
+                    label = "Удалить",
+                    onClick = { viewModel.deletePassword(pwd.id); detailTarget = null },
+                )
             }
         }
     }
 
-    if (showAdd) {
-        var domain by remember { mutableStateOf(editTarget?.domain ?: "") }
-        var user by remember { mutableStateOf(editTarget?.username ?: "") }
-        var pass by remember { mutableStateOf(editTarget?.password ?: "") }
-        var note by remember { mutableStateOf(editTarget?.note ?: "") }
-        AlertDialog(
-            onDismissRequest = { showAdd = false },
-            title = { Text("Запись пароля") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = domain, onValueChange = { domain = it }, label = { Text("Домен") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = user, onValueChange = { user = it }, label = { Text("Логин") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = pass, onValueChange = { pass = it }, label = { Text("Пароль") }, singleLine = true, visualTransformation = PasswordVisualTransformation(), shape = MBrowserTokens.ControlShape)
-                    OutlinedTextField(value = note, onValueChange = { note = it }, label = { Text("Заметка") }, singleLine = true, shape = MBrowserTokens.ControlShape)
-                }
-            },
-            confirmButton = {
-                Button(
+    if (showAddSheet || editTarget != null) {
+        var domain by remember(editTarget) { mutableStateOf(editTarget?.domain ?: "") }
+        var user by remember(editTarget) { mutableStateOf(editTarget?.username ?: "") }
+        var pass by remember(editTarget) { mutableStateOf(editTarget?.password ?: "") }
+        var note by remember(editTarget) { mutableStateOf(editTarget?.note ?: "") }
+
+        MBrowserBottomSheet(
+            title = "Запись пароля",
+            onDismiss = { editTarget = null; onDismissAddSheet() },
+        ) {
+            MBrowserTextField(label = "Домен", value = domain, onValueChange = { domain = it })
+            MBrowserTextField(label = "Логин", value = user, onValueChange = { user = it })
+            MBrowserTextField(
+                label = "Пароль",
+                value = pass,
+                onValueChange = { pass = it },
+                visualTransformation = PasswordVisualTransformation(),
+            )
+            MBrowserTextField(label = "Заметка", value = note, onValueChange = { note = it })
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Сохранить",
                     enabled = domain.isNotBlank() && pass.isNotBlank(),
                     onClick = {
                         viewModel.savePassword(domain, user, pass, note, editTarget?.id)
-                        showAdd = false
+                        editTarget = null
+                        onDismissAddSheet()
                     },
-                    shape = MBrowserTokens.ControlShape,
-                ) { Text("Сохранить") }
-            },
-            dismissButton = { TextButton(onClick = { showAdd = false }) { Text("Отмена") } }
-        )
+                )
+            }
+        }
     }
 }
