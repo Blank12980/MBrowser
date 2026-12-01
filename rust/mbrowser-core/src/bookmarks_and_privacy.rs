@@ -1,7 +1,11 @@
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+fn default_true_bool() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct FingerprintPolicy {
     pub custom_user_agent: String,
     pub accept_language: String,
@@ -17,6 +21,18 @@ pub struct FingerprintPolicy {
     pub send_dnt: bool,
     pub send_gpc: bool,
     pub block_third_party_cookies: bool,
+    pub timezone_override: String,
+    pub screen_width_override: u32,
+    pub screen_height_override: u32,
+    pub device_pixel_ratio_override: f64,
+    pub spoof_fonts: bool,
+    pub platform_override: String,
+    #[serde(default = "default_true_bool")]
+    pub spoof_webgl2: bool,
+    #[serde(default = "default_true_bool")]
+    pub spoof_canvas_readback: bool,
+    pub desktop_mode: bool,
+    pub block_clipboard_read: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -165,6 +181,22 @@ pub fn import_netscape_bookmarks(html: &str) -> Vec<NativeBookmark> {
     results
 }
 
+fn timezone_offset_minutes(tz: &str) -> i32 {
+    match tz.trim() {
+        "UTC" | "Etc/UTC" | "GMT" | "Europe/London" => 0,
+        "Europe/Berlin" | "Europe/Paris" => -60,
+        "Europe/Kyiv" | "Europe/Helsinki" => -120,
+        "Europe/Moscow" | "Europe/Istanbul" => -180,
+        "Asia/Dubai" => -240,
+        "Asia/Tokyo" | "Asia/Seoul" => -540,
+        "Asia/Shanghai" | "Asia/Singapore" => -480,
+        "America/New_York" => 300,
+        "America/Chicago" => 360,
+        "America/Los_Angeles" => 480,
+        _ => 0,
+    }
+}
+
 /// Generates hardened anti-fingerprinting JS injected into GeckoView before document scripts execute.
 pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: bool) -> String {
     let hw = if is_incognito {
@@ -187,11 +219,42 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
         .next()
         .unwrap_or("ru-RU")
         .replace('\'', "");
-    let ua = policy.custom_user_agent.replace('\'', "\\'");
+    let ua = if policy.desktop_mode {
+        String::new()
+    } else {
+        policy.custom_user_agent.replace('\'', "\\'")
+    };
+    let platform = if !policy.platform_override.trim().is_empty() {
+        policy.platform_override.trim().replace('\'', "\\'")
+    } else if policy.desktop_mode {
+        "Win32".into()
+    } else {
+        String::new()
+    };
+    let tz = if !policy.timezone_override.trim().is_empty() {
+        policy.timezone_override.trim().replace('\'', "\\'")
+    } else if is_incognito {
+        "UTC".into()
+    } else {
+        String::new()
+    };
+    let tz_offset = timezone_offset_minutes(&tz);
+    let sw = policy.screen_width_override;
+    let sh = policy.screen_height_override;
+    let dpr = if policy.device_pixel_ratio_override > 0.0 {
+        policy.device_pixel_ratio_override
+    } else {
+        0.0
+    };
     let canvas = policy.canvas_noise || is_incognito;
+    let canvas_readback = canvas && policy.spoof_canvas_readback;
     let audio = policy.audio_context_noise || is_incognito;
     let webgl = policy.webgl_spoof || is_incognito;
+    let webgl2 = webgl && policy.spoof_webgl2;
+    let spoof_fonts = policy.spoof_fonts || is_incognito;
     let disable_webrtc = policy.webrtc_policy == "disable_non_proxied" || is_incognito;
+    let block_clipboard = policy.block_clipboard_read;
+    let harden_surfaces = is_incognito || canvas || webgl;
     let dnt = if policy.send_dnt || is_incognito {
         "'1'"
     } else {
@@ -213,20 +276,51 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
     if ('{ua}') {{
       Object.defineProperty(navigator, 'userAgent', {{ get: () => '{ua}' }});
     }}
+    if ('{platform}') {{
+      Object.defineProperty(navigator, 'platform', {{ get: () => '{platform}' }});
+    }}
+    if ({harden_surfaces}) {{
+      Object.defineProperty(navigator, 'plugins', {{ get: () => [] }});
+      if ('getBattery' in navigator) {{
+        navigator.getBattery = () => Promise.reject(new DOMException('Disabled', 'NotAllowedError'));
+      }}
+    }}
   }} catch (e) {{}}
   if ({canvas}) {{
     try {{
-      const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
-      HTMLCanvasElement.prototype.toDataURL = function() {{
-        const ctx = this.getContext('2d');
+      const nudgeCanvas = (canvasEl) => {{
+        const ctx = canvasEl.getContext && canvasEl.getContext('2d');
         if (ctx) {{
           ctx.save();
           ctx.fillStyle = 'rgba(1,2,3,0.003)';
           ctx.fillRect(0, 0, 1, 1);
           ctx.restore();
         }}
+      }};
+      const origToDataURL = HTMLCanvasElement.prototype.toDataURL;
+      HTMLCanvasElement.prototype.toDataURL = function() {{
+        nudgeCanvas(this);
         return origToDataURL.apply(this, arguments);
       }};
+      if ({canvas_readback}) {{
+        const origToBlob = HTMLCanvasElement.prototype.toBlob;
+        if (origToBlob) {{
+          HTMLCanvasElement.prototype.toBlob = function() {{
+            nudgeCanvas(this);
+            return origToBlob.apply(this, arguments);
+          }};
+        }}
+        const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+        if (origGetImageData) {{
+          CanvasRenderingContext2D.prototype.getImageData = function() {{
+            const img = origGetImageData.apply(this, arguments);
+            if (img && img.data && img.data.length >= 4) {{
+              img.data[0] = img.data[0] ^ 1;
+            }}
+            return img;
+          }};
+        }}
+      }}
     }} catch (e) {{}}
   }}
   if ({audio}) {{
@@ -246,6 +340,58 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
         if (p === 37445 || p === 37446) return '{vendor}';
         return origGetParam.apply(this, arguments);
       }};
+      if ({webgl2} && typeof WebGL2RenderingContext !== 'undefined') {{
+        const origGetParam2 = WebGL2RenderingContext.prototype.getParameter;
+        WebGL2RenderingContext.prototype.getParameter = function(p) {{
+          if (p === 37445 || p === 37446) return '{vendor}';
+          return origGetParam2.apply(this, arguments);
+        }};
+      }}
+    }} catch (e) {{}}
+  }}
+  if ('{tz}') {{
+    try {{
+      const origResolved = Intl.DateTimeFormat.prototype.resolvedOptions;
+      Intl.DateTimeFormat.prototype.resolvedOptions = function() {{
+        const opts = origResolved.apply(this, arguments);
+        opts.timeZone = '{tz}';
+        return opts;
+      }};
+      Date.prototype.getTimezoneOffset = function() {{ return {tz_offset}; }};
+    }} catch (e) {{}}
+  }}
+  if ({sw} > 0 && {sh} > 0) {{
+    try {{
+      Object.defineProperty(screen, 'width', {{ get: () => {sw} }});
+      Object.defineProperty(screen, 'height', {{ get: () => {sh} }});
+      Object.defineProperty(screen, 'availWidth', {{ get: () => {sw} }});
+      Object.defineProperty(screen, 'availHeight', {{ get: () => {sh} }});
+    }} catch (e) {{}}
+  }}
+  if ({dpr} > 0) {{
+    try {{
+      Object.defineProperty(window, 'devicePixelRatio', {{ get: () => {dpr} }});
+    }} catch (e) {{}}
+  }}
+  if ({spoof_fonts}) {{
+    try {{
+      if (document.fonts && document.fonts.check) {{
+        const allowed = /^(sans-serif|serif|monospace|system-ui|roboto|arial|times|courier)/i;
+        const origCheck = document.fonts.check.bind(document.fonts);
+        document.fonts.check = function(font) {{
+          return allowed.test(String(font || '')) ? origCheck.apply(document.fonts, arguments) : false;
+        }};
+      }}
+    }} catch (e) {{}}
+  }}
+  if ({block_clipboard}) {{
+    try {{
+      if (navigator.clipboard) {{
+        navigator.clipboard.readText = () => Promise.reject(new DOMException('Clipboard read blocked', 'NotAllowedError'));
+        if (navigator.clipboard.read) {{
+          navigator.clipboard.read = () => Promise.reject(new DOMException('Clipboard read blocked', 'NotAllowedError'));
+        }}
+      }}
     }} catch (e) {{}}
   }}
   if ({disable_webrtc}) {{
@@ -263,10 +409,21 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
         dnt = dnt,
         gpc = gpc,
         ua = ua,
+        platform = platform,
+        harden_surfaces = harden_surfaces,
         canvas = canvas,
+        canvas_readback = canvas_readback,
         audio = audio,
         webgl = webgl,
+        webgl2 = webgl2,
         vendor = vendor,
+        tz = tz,
+        tz_offset = tz_offset,
+        sw = sw,
+        sh = sh,
+        dpr = dpr,
+        spoof_fonts = spoof_fonts,
+        block_clipboard = block_clipboard,
         disable_webrtc = disable_webrtc,
     )
 }

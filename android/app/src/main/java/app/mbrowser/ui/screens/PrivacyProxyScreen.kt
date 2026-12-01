@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
@@ -13,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.ProxyProfile
 import app.mbrowser.data.ProxyProtocol
@@ -40,6 +42,8 @@ fun PrivacyProxyScreen(
     val activeHost = remember(state.activeTab.url) {
         runCatching { Uri.parse(state.activeTab.url).host.orEmpty() }.getOrDefault("google.com").ifBlank { "google.com" }
     }
+    var selectedPermissionHost by remember(activeHost) { mutableStateOf(activeHost) }
+    var customHostDraft by remember { mutableStateOf("") }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
@@ -217,11 +221,28 @@ fun PrivacyProxyScreen(
                 2 -> {
                     item {
                         val fp = state.fingerprintConfig
+                        var hwDraft by remember(fp.hardwareConcurrency) { mutableStateOf(fp.hardwareConcurrency.toString()) }
+                        var memDraft by remember(fp.deviceMemoryGb) { mutableStateOf(fp.deviceMemoryGb.toString()) }
+                        var screenWDraft by remember(fp.screenWidthOverride) {
+                            mutableStateOf(if (fp.screenWidthOverride > 0) fp.screenWidthOverride.toString() else "")
+                        }
+                        var screenHDraft by remember(fp.screenHeightOverride) {
+                            mutableStateOf(if (fp.screenHeightOverride > 0) fp.screenHeightOverride.toString() else "")
+                        }
+                        var dprDraft by remember(fp.devicePixelRatioOverride) {
+                            mutableStateOf(if (fp.devicePixelRatioOverride > 0.0) fp.devicePixelRatioOverride.toString() else "")
+                        }
+
                         HorizontalDivider(thickness = 1.dp, color = c.divider)
                         MBrowserToggleRow(
                             title = "Защита Canvas",
                             checked = fp.canvasNoise,
                             onCheckedChange = { v -> viewModel.updateFingerprint { copy(canvasNoise = v) } },
+                        )
+                        MBrowserToggleRow(
+                            title = "Защита Canvas getImageData/toBlob",
+                            checked = fp.spoofCanvasReadback,
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(spoofCanvasReadback = v) } },
                         )
                         MBrowserToggleRow(
                             title = "Защита AudioContext",
@@ -232,6 +253,16 @@ fun PrivacyProxyScreen(
                             title = "Защита WebGL",
                             checked = fp.webglSpoof,
                             onCheckedChange = { v -> viewModel.updateFingerprint { copy(webglSpoof = v) } },
+                        )
+                        MBrowserToggleRow(
+                            title = "Защита WebGL2",
+                            checked = fp.spoofWebgl2,
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(spoofWebgl2 = v) } },
+                        )
+                        MBrowserToggleRow(
+                            title = "Ограничить перебор шрифтов",
+                            checked = fp.spoofFonts,
+                            onCheckedChange = { v -> viewModel.updateFingerprint { copy(spoofFonts = v) } },
                         )
                         MBrowserToggleRow(
                             title = "Ограничить WebRTC",
@@ -255,6 +286,23 @@ fun PrivacyProxyScreen(
                             onCheckedChange = { v -> viewModel.updateFingerprint { copy(blockThirdPartyCookies = v) } },
                         )
                         SubheadTitle("Заголовки и данные устройства")
+                        val uaPresetOptions = listOf(
+                            "По умолчанию" to "default",
+                            "Chrome Mobile" to "chrome_mobile",
+                            "Desktop Linux" to "desktop_linux",
+                            "Свой" to "custom",
+                        )
+                        val selectedUaPreset = uaPresetOptions.firstOrNull { it.second == fp.userAgentPreset }?.first ?: "По умолчанию"
+                        MBrowserSelectField(
+                            label = "Профиль User-Agent",
+                            options = uaPresetOptions.map { it.first },
+                            selected = selectedUaPreset,
+                            onSelect = { chosen ->
+                                val preset = uaPresetOptions.firstOrNull { it.first == chosen }?.second ?: "default"
+                                viewModel.updateFingerprint { copy(userAgentPreset = preset) }
+                            },
+                        )
+                        Spacer(Modifier.height(10.dp))
                         val langOptions = listOf(
                             "Как в системе" to "ru-RU,ru;q=0.9,en-US;q=0.7",
                             "Русский" to "ru-RU,ru;q=0.9",
@@ -271,6 +319,19 @@ fun PrivacyProxyScreen(
                             },
                         )
                         Spacer(Modifier.height(10.dp))
+                        val refPolicies = listOf(
+                            "strict-origin",
+                            "no-referrer",
+                            "same-origin",
+                            "strict-origin-when-cross-origin",
+                        )
+                        MBrowserSelectField(
+                            label = "Политика Referrer",
+                            options = refPolicies,
+                            selected = fp.referrerPolicy.takeIf { it in refPolicies } ?: "strict-origin",
+                            onSelect = { policy -> viewModel.updateFingerprint { copy(referrerPolicy = policy) } },
+                        )
+                        Spacer(Modifier.height(10.dp))
                         MBrowserTextField(
                             label = "User-Agent",
                             value = fp.customUserAgent,
@@ -280,19 +341,167 @@ fun PrivacyProxyScreen(
                             minLines = 2,
                             maxLines = 4,
                         )
+                        Spacer(Modifier.height(10.dp))
+                        MBrowserTextField(
+                            label = "WebGL Vendor / Renderer",
+                            value = fp.webglVendor,
+                            onValueChange = { v -> viewModel.updateFingerprint { copy(webglVendor = v) } },
+                            placeholder = "ARM Mali-G715 (Normalized)",
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        MBrowserTextField(
+                            label = "Платформа (navigator.platform)",
+                            value = fp.platformOverride,
+                            onValueChange = { v -> viewModel.updateFingerprint { copy(platformOverride = v) } },
+                            placeholder = "Например, Linux armv81 или Win32",
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        MBrowserTextField(
+                            label = "Часовой пояс",
+                            value = fp.timezoneOverride,
+                            onValueChange = { v -> viewModel.updateFingerprint { copy(timezoneOverride = v) } },
+                            placeholder = "Например, UTC или Europe/Moscow",
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(Modifier.weight(1f)) {
+                                MBrowserTextField(
+                                    label = "Ядра CPU",
+                                    value = hwDraft,
+                                    onValueChange = { raw ->
+                                        val clean = raw.filter(Char::isDigit)
+                                        hwDraft = clean
+                                        clean.toIntOrNull()?.takeIf { it > 0 }?.let { n ->
+                                            viewModel.updateFingerprint { copy(hardwareConcurrency = n.coerceIn(1, 128)) }
+                                        }
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                )
+                            }
+                            Box(Modifier.weight(1f)) {
+                                MBrowserTextField(
+                                    label = "ОЗУ (ГБ)",
+                                    value = memDraft,
+                                    onValueChange = { raw ->
+                                        val clean = raw.filter(Char::isDigit)
+                                        memDraft = clean
+                                        clean.toIntOrNull()?.takeIf { it > 0 }?.let { gb ->
+                                            viewModel.updateFingerprint { copy(deviceMemoryGb = gb.coerceIn(1, 256)) }
+                                        }
+                                    },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Box(Modifier.weight(1f)) {
+                                MBrowserTextField(
+                                    label = "Ширина экрана (px)",
+                                    value = screenWDraft,
+                                    onValueChange = { raw ->
+                                        val clean = raw.filter(Char::isDigit)
+                                        screenWDraft = clean
+                                        val valInt = if (clean.isBlank()) 0 else (clean.toIntOrNull() ?: fp.screenWidthOverride)
+                                        viewModel.updateFingerprint { copy(screenWidthOverride = valInt.coerceAtLeast(0)) }
+                                    },
+                                    placeholder = "Авто",
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                )
+                            }
+                            Box(Modifier.weight(1f)) {
+                                MBrowserTextField(
+                                    label = "Высота экрана (px)",
+                                    value = screenHDraft,
+                                    onValueChange = { raw ->
+                                        val clean = raw.filter(Char::isDigit)
+                                        screenHDraft = clean
+                                        val valInt = if (clean.isBlank()) 0 else (clean.toIntOrNull() ?: fp.screenHeightOverride)
+                                        viewModel.updateFingerprint { copy(screenHeightOverride = valInt.coerceAtLeast(0)) }
+                                    },
+                                    placeholder = "Авто",
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                )
+                            }
+                        }
+                        Spacer(Modifier.height(10.dp))
+                        MBrowserTextField(
+                            label = "Масштаб пикселей (DPR, 0 = авто)",
+                            value = dprDraft,
+                            onValueChange = { raw ->
+                                val clean = raw.replace(',', '.').filter { it.isDigit() || it == '.' }
+                                dprDraft = clean
+                                val valDouble = if (clean.isBlank()) 0.0 else clean.toDoubleOrNull()
+                                if (valDouble != null && valDouble >= 0.0) {
+                                    viewModel.updateFingerprint { copy(devicePixelRatioOverride = valDouble) }
+                                }
+                            },
+                            placeholder = "Авто",
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        )
+                        Spacer(Modifier.height(10.dp))
+                        MBrowserTextField(
+                            label = "Дополнительные HTTP-заголовки (JSON)",
+                            value = fp.customHeadersJson,
+                            onValueChange = { v -> viewModel.updateFingerprint { copy(customHeadersJson = v) } },
+                            placeholder = "{\"X-Example\":\"1\"}",
+                            singleLine = false,
+                            minLines = 2,
+                            maxLines = 4,
+                        )
                     }
                 }
 
                 else -> {
                     item {
-                        val currentPerm = state.sitePermissions.firstOrNull { it.host == activeHost } ?: SitePermissionEntry(host = activeHost)
-                        SubheadTitle("Разрешения: $activeHost")
+                        SubheadTitle("Выбор сайта для настройки")
+                        MBrowserTextField(
+                            label = "Домен сайта",
+                            value = customHostDraft,
+                            onValueChange = { customHostDraft = it },
+                            placeholder = "example.com (текущий: $activeHost)",
+                        )
+                        MBrowserActionsRow {
+                            MBrowserPrimaryButton(
+                                label = "Выбрать",
+                                enabled = customHostDraft.isNotBlank(),
+                                onClick = {
+                                    val normalized = customHostDraft.trim()
+                                        .removePrefix("https://")
+                                        .removePrefix("http://")
+                                        .substringBefore('/')
+                                        .substringBefore(':')
+                                        .lowercase()
+                                    if (normalized.isNotBlank()) {
+                                        selectedPermissionHost = normalized
+                                        customHostDraft = ""
+                                    }
+                                },
+                            )
+                            if (selectedPermissionHost != activeHost) {
+                                MBrowserTextButton(
+                                    label = "Текущий ($activeHost)",
+                                    onClick = { selectedPermissionHost = activeHost },
+                                )
+                            }
+                        }
+                    }
+                    item {
+                        val currentPerm = state.sitePermissions.firstOrNull { it.host == selectedPermissionHost }
+                            ?: SitePermissionEntry(host = selectedPermissionHost)
+                        SubheadTitle("Разрешения: $selectedPermissionHost")
                         HorizontalDivider(thickness = 1.dp, color = c.divider)
-                        MBrowserToggleRow("Камера", checked = currentPerm.camera, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(camera = v) } })
-                        MBrowserToggleRow("Микрофон", checked = currentPerm.microphone, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(microphone = v) } })
-                        MBrowserToggleRow("Геолокация", checked = currentPerm.geolocation, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(geolocation = v) } })
-                        MBrowserToggleRow("Уведомления", checked = currentPerm.notifications, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(notifications = v) } })
-                        MBrowserToggleRow("Буфер обмена", checked = currentPerm.clipboard, onCheckedChange = { v -> viewModel.setSitePermission(activeHost) { copy(clipboard = v) } })
+                        MBrowserToggleRow("Камера", checked = currentPerm.camera, onCheckedChange = { v -> viewModel.setSitePermission(selectedPermissionHost) { copy(camera = v) } })
+                        MBrowserToggleRow("Микрофон", checked = currentPerm.microphone, onCheckedChange = { v -> viewModel.setSitePermission(selectedPermissionHost) { copy(microphone = v) } })
+                        MBrowserToggleRow("Геолокация", checked = currentPerm.geolocation, onCheckedChange = { v -> viewModel.setSitePermission(selectedPermissionHost) { copy(geolocation = v) } })
+                        MBrowserToggleRow("Уведомления", checked = currentPerm.notifications, onCheckedChange = { v -> viewModel.setSitePermission(selectedPermissionHost) { copy(notifications = v) } })
+                        MBrowserToggleRow("Буфер обмена", checked = currentPerm.clipboard, onCheckedChange = { v -> viewModel.setSitePermission(selectedPermissionHost) { copy(clipboard = v) } })
+                        MBrowserActionsRow {
+                            MBrowserDangerButton(
+                                label = "Сбросить разрешения",
+                                onClick = { viewModel.resetSitePermissions(selectedPermissionHost) },
+                            )
+                        }
                     }
                     if (state.sitePermissions.isNotEmpty()) {
                         item {
@@ -300,11 +509,14 @@ fun PrivacyProxyScreen(
                             HorizontalDivider(thickness = 1.dp, color = c.divider)
                         }
                         items(state.sitePermissions, key = { it.host }) { perm ->
+                            val yn = { b: Boolean -> if (b) "да" else "нет" }
                             RuleListRow(
                                 title = perm.host,
-                                detail = "Уведомления: ${if (perm.notifications) "да" else "запрашивать"} · Камера: ${if (perm.camera) "да" else "нет"}",
+                                detail = "Камера: ${yn(perm.camera)} · Микрофон: ${yn(perm.microphone)} · Гео: ${yn(perm.geolocation)} · Увед.: ${if (perm.notifications) "да" else "запрос"} · Буфер: ${yn(perm.clipboard)}",
                                 leadingIcon = MBrowserIcons.Globe,
-                                onClick = onOpenSiteInfo,
+                                active = perm.host == selectedPermissionHost,
+                                showChevron = false,
+                                onClick = { selectedPermissionHost = perm.host },
                             )
                         }
                     }

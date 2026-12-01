@@ -1,0 +1,141 @@
+package app.mbrowser.engine.ocr
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.util.LruCache
+import app.mbrowser.data.OcrSettings
+import app.mbrowser.rust.RustBridge
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import java.net.Proxy
+import java.io.File
+
+/**
+ * Coordinates multi-engine OCR (PaddleOCR ONNX, Tesseract 5, and Xiaomi-OCR-0 / Vision AI fallback)
+ * with an in-memory LRU cache keyed by source cacheKey + requested engine/markdown mode.
+ */
+class OcrEngineManager(context: Context) {
+    val store = OcrModelStore(context.applicationContext)
+    val tesseract = TesseractOcrEngine(store)
+    val paddle = PaddleOnnxOcrEngine(store)
+    val xiaomi = XiaomiOcrEngine()
+
+    private val recognitionMutex = Mutex()
+    private val cache = object : LruCache<String, OcrResult>(32) {}
+    private val translationDictionaries by lazy {
+        context.applicationContext.assets.open("translation-ocr-dictionaries.json").bufferedReader().use {
+            RustBridge.json.decodeFromString<Map<String, List<String>>>(it.readText())
+        }
+    }
+
+    internal suspend fun recognizeTranslationPaddle(bitmap: Bitmap, detector: File, recognizer: File): Result<OcrResult> =
+        recognitionMutex.withLock {
+            val dictionary = translationDictionaries.getValue(recognizer.parentFile!!.name)
+            paddle.recognize(bitmap, File(detector, "inference.onnx"), File(recognizer, "inference.onnx"), dictionary)
+        }
+
+    fun clearCache() {
+        cache.evictAll()
+    }
+
+    fun resolvedEngine(settings: OcrSettings): OcrEngineKind {
+        val preferred = OcrEngineKind.fromWire(settings.preferredEngine)
+        if (preferred != OcrEngineKind.AUTO) return preferred
+        if (store.paddleStatus().ready) return OcrEngineKind.PADDLE_OCR
+        if (store.isTesseractReady(settings.languages)) return OcrEngineKind.TESSERACT_5
+        return OcrEngineKind.XIAOMI_OCR_0
+    }
+
+    fun availabilitySummary(settings: OcrSettings, hasVisionFallback: Boolean): String {
+        val paddleReady = store.paddleStatus().ready
+        val tessReady = store.isTesseractReady(settings.languages)
+        val xiaomiReady = settings.xiaomiBaseUrl.isNotBlank() || (settings.allowVisionFallback && hasVisionFallback)
+        return when {
+            paddleReady -> "PaddleOCR (офлайн)"
+            tessReady -> "Tesseract 5 (${store.resolveTesseractLanguageSpec(settings.languages)})"
+            xiaomiReady -> "Xiaomi-OCR-0 / Vision AI"
+            else -> "Модели не установлены"
+        }
+    }
+
+    suspend fun recognize(
+        cacheKey: String,
+        bitmap: Bitmap,
+        settings: OcrSettings,
+        forceEngine: OcrEngineKind? = null,
+        markdownMode: Boolean = false,
+        visionFallbackEndpoint: XiaomiOcrEngine.EndpointConfig? = null,
+        proxy: Proxy = Proxy.NO_PROXY,
+        cacheResult: Boolean = true,
+    ): Result<OcrResult> {
+        val target = forceEngine ?: OcrEngineKind.fromWire(settings.preferredEngine)
+        val fullKey = "$cacheKey|${target.wire}|$markdownMode|${settings.languages.joinToString(",")}"
+        if (cacheResult) cache.get(fullKey)?.let { cached -> return Result.success(cached) }
+
+        return recognitionMutex.withLock {
+            if (cacheResult) cache.get(fullKey)?.let { cached -> return@withLock Result.success(cached) }
+            val result = when {
+                markdownMode || target == OcrEngineKind.XIAOMI_OCR_0 ->
+                    runXiaomiOrFallback(bitmap, settings, markdownMode, visionFallbackEndpoint, proxy)
+                target == OcrEngineKind.PADDLE_OCR ->
+                    paddle.recognize(bitmap)
+                target == OcrEngineKind.TESSERACT_5 ->
+                    tesseract.recognize(bitmap, settings.languages)
+                else -> {
+                    // AUTO order: PaddleOCR -> Tesseract 5 -> Xiaomi-OCR-0 / Vision fallback
+                    when {
+                        store.paddleStatus().ready -> {
+                            val p = paddle.recognize(bitmap)
+                            if (p.isSuccess && !p.getOrNull()?.fullText.isNullOrBlank()) p
+                            else if (store.isTesseractReady(settings.languages)) tesseract.recognize(bitmap, settings.languages)
+                            else if (settings.xiaomiBaseUrl.isNotBlank() || (settings.allowVisionFallback && visionFallbackEndpoint != null)) {
+                                runXiaomiOrFallback(bitmap, settings, false, visionFallbackEndpoint, proxy)
+                            } else p
+                        }
+                        store.isTesseractReady(settings.languages) ->
+                            tesseract.recognize(bitmap, settings.languages)
+                        settings.xiaomiBaseUrl.isNotBlank() || (settings.allowVisionFallback && visionFallbackEndpoint != null) ->
+                            runXiaomiOrFallback(bitmap, settings, false, visionFallbackEndpoint, proxy)
+                        else -> Result.failure(
+                            IllegalStateException(
+                                "Ни один OCR-движок не настроен. Скачайте PaddleOCR / Tesseract 5 или укажите сервер Xiaomi-OCR-0."
+                            )
+                        )
+                    }
+                }
+            }
+            if (cacheResult) result.onSuccess { res -> cache.put(fullKey, res) }
+            result
+        }
+    }
+
+    private suspend fun runXiaomiOrFallback(
+        bitmap: Bitmap,
+        settings: OcrSettings,
+        markdownMode: Boolean,
+        visionFallbackEndpoint: XiaomiOcrEngine.EndpointConfig?,
+        proxy: Proxy,
+    ): Result<OcrResult> {
+        val dedicatedUrl = settings.xiaomiBaseUrl.trim()
+        if (dedicatedUrl.isNotBlank()) {
+            val dedicatedCfg = XiaomiOcrEngine.EndpointConfig(
+                baseUrl = dedicatedUrl,
+                modelName = settings.xiaomiModel.ifBlank { "xiaomi-ocr-0" },
+                apiKey = settings.xiaomiApiKey,
+                proxy = proxy,
+            )
+            val res = xiaomi.recognize(bitmap, dedicatedCfg, markdownMode)
+            if (res.isSuccess || !settings.allowVisionFallback || visionFallbackEndpoint == null) {
+                return res
+            }
+        }
+        if (settings.allowVisionFallback && visionFallbackEndpoint != null) {
+            return xiaomi.recognize(bitmap, visionFallbackEndpoint.copy(proxy = proxy), markdownMode)
+        }
+        return Result.failure(
+            IllegalStateException(
+                "Настройте URL сервера Xiaomi-OCR-0 (vLLM/Ollama) или добавьте Vision-модель ИИ для резервного распознавания."
+            )
+        )
+    }
+}

@@ -4,6 +4,7 @@ import app.mbrowser.rust.ImageOverlayBlockDto
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.TextBlockInputDto
 import app.mbrowser.rust.TranslatedBlockResultDto
+import app.mbrowser.engine.translation.CachedImageText
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.security.MessageDigest
@@ -132,6 +133,26 @@ internal class PageTranslationCache(
     fun lookupRedraw(page: PageKey, key: String): String? =
         read(page, "redraw:$key")?.decodeToString()?.takeIf { it.startsWith("data:image/") }
 
+    fun lookupBatch(scope: PageKey, identity: String): List<String>? =
+        read(scope, "batch-v1:${sha256(identity)}")?.let { bytes ->
+            runCatching { RustBridge.json.decodeFromString<List<String>>(bytes.decodeToString()) }.getOrNull()
+        }
+
+    fun storeBatch(scope: PageKey, identity: String, texts: List<String>) {
+        write(scope, "batch-v1:${sha256(identity)}", RustBridge.json.encodeToString(texts).encodeToByteArray())
+    }
+
+    fun lookupOcr(scope: PageKey, identity: String): List<CachedImageText>? =
+        read(scope, "ocr-v1:${sha256(identity)}")?.let { bytes ->
+            runCatching { RustBridge.json.decodeFromString<List<CachedImageText>>(bytes.decodeToString()) }.getOrNull()
+        }
+
+    fun storeOcr(scope: PageKey, identity: String, regions: List<CachedImageText>) =
+        write(scope, "ocr-v1:${sha256(identity)}", RustBridge.json.encodeToString(regions).encodeToByteArray())
+
+    fun renderKey(original: ByteArray, composition: String): String =
+        sha256("translation-render-v1", sha256(content = original), composition)
+
     fun storeRedraw(page: PageKey, key: String, dataUrl: String) {
         if (dataUrl.startsWith("data:image/")) write(page, "redraw:$key", dataUrl.encodeToByteArray())
     }
@@ -182,8 +203,8 @@ internal class PageTranslationCache(
 
     private companion object {
         const val IMAGE_HOST = "image-translations"
-        const val MAX_ENTRY_BYTES = 8 * 1024 * 1024
-        const val MAX_PRIVATE_BYTES = 16 * 1024 * 1024
+        const val MAX_ENTRY_BYTES = 16 * 1024 * 1024
+        const val MAX_PRIVATE_BYTES = 24 * 1024 * 1024
         const val MAX_PRIVATE_ENTRIES = 64
 
         fun sha256(vararg fields: String, content: ByteArray? = null): String {

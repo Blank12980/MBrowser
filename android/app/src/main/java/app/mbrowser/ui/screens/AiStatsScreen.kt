@@ -5,26 +5,41 @@ package app.mbrowser.ui.screens
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import app.mbrowser.data.AiLogVisibilityConfig
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.PromptImageRefDto
@@ -260,11 +275,13 @@ fun AiStatsScreen(
                             if (vis.showProviderAndProxy && log.provider.isNotBlank()) log.provider else null,
                             if (vis.showModel && log.modelName.isNotBlank()) log.modelName else null,
                         ).joinToString(" · ")
+                        val totalImages = (if (vis.showPromptImages) log.promptImages.size else 0) +
+                            (if (vis.showResponseImages) log.responseImages.size else 0)
                         val metricParts = listOfNotNull(
                             if (vis.showTokens && vis.showTotalTokens) "${log.totalTokens} ток." else null,
                             if (vis.showCost) String.format(Locale("ru"), "%.5f $", log.costUsd) else null,
                             if (vis.showDuration && log.totalDurationMs > 0) "${log.totalDurationMs} мс" else null,
-                            if (vis.showResponseImages && log.responseImages.isNotEmpty()) "изобр.: ${log.responseImages.size}" else null,
+                            if (totalImages > 0) "изобр.: $totalImages" else null,
                         ).joinToString(" · ")
 
                         RuleListRow(
@@ -360,15 +377,22 @@ fun AiRequestDetailScreen(
         }
 
         val isErr = log.status.equals("error", true) || log.status == "Ошибка"
-        var showStages by remember { mutableStateOf(true) }
-        var showTexts by remember { mutableStateOf(false) }
-        var showImages by remember { mutableStateOf(false) }
-        var showProvidedTools by remember { mutableStateOf(false) }
-        var showResponse by remember { mutableStateOf(false) }
+        var showStages by remember(log.id) { mutableStateOf(true) }
+        var showTexts by remember(log.id) { mutableStateOf(false) }
+        var showImages by remember(log.id) { mutableStateOf(log.promptImages.isNotEmpty()) }
+        var showProvidedTools by remember(log.id) { mutableStateOf(false) }
+        var showResponse by remember(log.id) { mutableStateOf(false) }
         var showResponseImages by remember(log.id) { mutableStateOf(log.responseImages.isNotEmpty()) }
-        var showReasoning by remember { mutableStateOf(false) }
-        var showCalledTools by remember { mutableStateOf(false) }
-        var inspectedImage by remember { mutableStateOf<PromptImageRefDto?>(null) }
+        var showReasoning by remember(log.id) { mutableStateOf(false) }
+        var showCalledTools by remember(log.id) { mutableStateOf(false) }
+        val allLogImages = remember(log.id, log.redacted, vis.showPromptImages, vis.showResponseImages) {
+            if (log.redacted) emptyList()
+            else buildList {
+                if (vis.showPromptImages) addAll(log.promptImages)
+                if (vis.showResponseImages) addAll(log.responseImages)
+            }
+        }
+        var inspectedImageIndex by remember(log.id) { mutableStateOf<Int?>(null) }
 
         val visibleMetrics = buildList {
             if (vis.showProviderAndProxy) add("Провайдер" to log.provider.ifBlank { "—" })
@@ -520,10 +544,12 @@ fun AiRequestDetailScreen(
                         if (log.promptImages.isEmpty()) {
                             Text("Изображений в этом запросе не было.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
                         } else {
-                            log.promptImages.forEach { imgRef ->
+                            log.promptImages.forEachIndexed { idx, imgRef ->
+                                val viewerIdx = allLogImages.indexOfFirst { it === imgRef }.takeIf { it >= 0 } ?: idx
                                 LogImagePreviewItem(
                                     imgRef = imgRef,
-                                    onInspect = { inspectedImage = imgRef },
+                                    onInspect = { inspectedImageIndex = viewerIdx },
+                                    onDownload = { viewModel.saveDataUrlImageToDownloadsAndGallery(imgRef.label, imgRef.dataUrl) },
                                 )
                             }
                         }
@@ -577,7 +603,7 @@ fun AiRequestDetailScreen(
                 }
             }
 
-            if (vis.showResponseImages && (log.responseImages.isNotEmpty() || log.role == "image_generate")) {
+            if (!log.redacted && vis.showResponseImages && (log.responseImages.isNotEmpty() || log.role == "image_generate")) {
                 item {
                     MBrowserControlledDisclosure(
                         title = "Полученные изображения" + if (log.responseImages.isNotEmpty()) " · ${log.responseImages.size}" else "",
@@ -587,10 +613,13 @@ fun AiRequestDetailScreen(
                         if (log.responseImages.isEmpty()) {
                             Text("Модель не вернула изображение.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
                         } else {
-                            log.responseImages.forEach { imgRef ->
+                            log.responseImages.forEachIndexed { idx, imgRef ->
+                                val baseOffset = if (vis.showPromptImages) log.promptImages.size else 0
+                                val viewerIdx = (baseOffset + idx).coerceIn(0, (allLogImages.size - 1).coerceAtLeast(0))
                                 LogImagePreviewItem(
                                     imgRef = imgRef,
-                                    onInspect = { inspectedImage = imgRef },
+                                    onInspect = { inspectedImageIndex = viewerIdx },
+                                    onDownload = { viewModel.saveDataUrlImageToDownloadsAndGallery(imgRef.label, imgRef.dataUrl) },
                                 )
                             }
                         }
@@ -648,55 +677,75 @@ fun AiRequestDetailScreen(
             }
         }
 
-        inspectedImage?.let { imgRef ->
-            val bmp by produceState<Bitmap?>(null, imgRef.dataUrl) {
-                value = decodeLogBitmap(imgRef.dataUrl, maxDim = 2048)
-            }
-            MBrowserBottomSheet(
-                title = imgRef.label.ifBlank { "Изображение" },
-                onDismiss = { inspectedImage = null },
-            ) {
-                Text(
-                    text = String.format(Locale("ru"), "Размер: %.1f КБ", imgRef.compressedKb),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.inkSecondary,
+        inspectedImageIndex?.let { startIdx ->
+            if (allLogImages.isNotEmpty()) {
+                AiLogImageFullscreenViewer(
+                    images = allLogImages,
+                    currentIndex = startIdx.coerceIn(0, allLogImages.lastIndex),
+                    onSelectIndex = { inspectedImageIndex = it },
+                    onDownload = { imgRef -> viewModel.saveDataUrlImageToDownloadsAndGallery(imgRef.label, imgRef.dataUrl) },
+                    onShare = { imgRef -> viewModel.shareDataUrlImage(imgRef.label, imgRef.dataUrl) },
+                    onDecodeBytes = { imgRef -> viewModel.decodeImageDataUrlOrBase64(imgRef.dataUrl) },
+                    onEditAndOcr = { imgRef ->
+                        val decoded = viewModel.decodeImageDataUrlOrBase64(imgRef.dataUrl)
+                        if (decoded != null) {
+                            inspectedImageIndex = null
+                            viewModel.openLocalMedia(
+                                app.mbrowser.engine.LocalMediaSource(
+                                    title = imgRef.label.ifBlank { "Изображение ИИ" },
+                                    bytes = decoded.first,
+                                    mimeType = decoded.second,
+                                )
+                            )
+                        }
+                    },
+                    onDismiss = { inspectedImageIndex = null },
                 )
-                bmp?.let { image ->
-                    Image(
-                        bitmap = image.asImageBitmap(),
-                        contentDescription = imgRef.label,
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 460.dp)
-                            .clip(RoundedCornerShape(12.dp)),
-                    )
-                } ?: Text(
-                    text = "Не удалось декодировать изображение.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.inkSecondary,
-                )
-                MBrowserActionsRow {
-                    MBrowserPrimaryButton(label = "Закрыть", onClick = { inspectedImage = null })
-                }
             }
         }
     }
 }
 
-private suspend fun decodeLogBitmap(dataUrl: String, maxDim: Int = 1024): Bitmap? =
+private data class DecodedLogBitmap(
+    val bitmap: Bitmap,
+    val originalWidth: Int,
+    val originalHeight: Int,
+    val mimeType: String,
+)
+
+private suspend fun decodeLogBitmap(dataUrl: String, maxShortSide: Int = 1024): DecodedLogBitmap? =
     withContext(Dispatchers.Default) {
         runCatching {
-            val b64 = dataUrl.substringAfter("base64,", "")
+            val trimmed = dataUrl.trim()
+            val header = trimmed.substringBefore("base64,", "")
+            val b64 = if (trimmed.contains("base64,")) trimmed.substringAfter("base64,") else trimmed
             if (b64.isBlank()) return@runCatching null
-            val bytes = Base64.decode(b64, Base64.DEFAULT)
+            val bytes = Base64.decode(b64.trim(), Base64.DEFAULT)
             val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            val w = options.outWidth
+            val h = options.outHeight
+            if (w <= 0 || h <= 0) return@runCatching null
+            val mime = header.removePrefix("data:").substringBefore(';').trim()
+                .takeIf { it.startsWith("image/") } ?: options.outMimeType ?: "image/png"
+            val longSide = maxOf(w, h)
+            val shortSide = minOf(w, h).coerceAtLeast(1)
+            val aspect = longSide.toFloat() / shortSide.toFloat()
             var sample = 1
-            while (maxOf(options.outWidth, options.outHeight) / sample > maxDim) sample *= 2
+            if (aspect > 2.2f) {
+                while (shortSide / sample > maxShortSide.coerceAtMost(1600) && (w / sample) * (h / sample) > 4_000_000) {
+                    sample *= 2
+                }
+                while ((w / sample) * (h / sample) > 8_000_000) {
+                    sample *= 2
+                }
+            } else {
+                while (longSide / sample > maxShortSide) sample *= 2
+            }
             options.inJustDecodeBounds = false
             options.inSampleSize = sample
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return@runCatching null
+            DecodedLogBitmap(bmp, w, h, mime)
         }.getOrNull()
     }
 
@@ -704,33 +753,312 @@ private suspend fun decodeLogBitmap(dataUrl: String, maxDim: Int = 1024): Bitmap
 private fun LogImagePreviewItem(
     imgRef: PromptImageRefDto,
     onInspect: () -> Unit,
+    onDownload: () -> Unit,
 ) {
     val c = MBrowserColors
-    val bmp by produceState<Bitmap?>(null, imgRef.dataUrl) {
-        value = decodeLogBitmap(imgRef.dataUrl, maxDim = 1024)
+    val state by produceState<Result<DecodedLogBitmap>?>(null, imgRef.dataUrl) {
+        value = null
+        val decoded = decodeLogBitmap(imgRef.dataUrl, maxShortSide = 1024)
+        value = if (decoded != null) Result.success(decoded) else Result.failure(IllegalStateException("decode failed"))
     }
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp),
+            .padding(vertical = 4.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.surfaceQuiet)
+            .border(1.dp, c.divider, RoundedCornerShape(12.dp))
+            .clickable(onClick = onInspect)
+            .padding(10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Text(
-            text = String.format(Locale("ru"), "%s · %.1f КБ", imgRef.label, imgRef.compressedKb),
-            style = MaterialTheme.typography.bodySmall,
-            color = c.inkSecondary,
-        )
-        bmp?.let { image ->
-            Image(
-                bitmap = image.asImageBitmap(),
-                contentDescription = imgRef.label,
-                contentScale = ContentScale.Fit,
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            val info = state?.getOrNull()
+            val meta = if (info != null) {
+                val fmt = info.mimeType.substringAfter('/').uppercase(Locale.US)
+                "${info.originalWidth}×${info.originalHeight} · $fmt · " + String.format(Locale("ru"), "%.1f КБ", imgRef.compressedKb)
+            } else {
+                String.format(Locale("ru"), "%.1f КБ", imgRef.compressedKb)
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = imgRef.label.ifBlank { "Изображение" },
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                )
+                Text(
+                    text = meta,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.inkSecondary,
+                )
+            }
+            MBrowserIconButton(
+                icon = MBrowserIcons.Download,
+                contentDescription = "Скачать изображение",
+                onClick = onDownload,
+            )
+        }
+        when {
+            state == null -> {
+                LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent)
+            }
+            state?.isSuccess == true -> {
+                val decoded = state!!.getOrThrow()
+                Image(
+                    bitmap = decoded.bitmap.asImageBitmap(),
+                    contentDescription = imgRef.label,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 96.dp, max = 220.dp)
+                        .clip(RoundedCornerShape(10.dp)),
+                )
+            }
+            else -> {
+                Text(
+                    text = "Предпросмотр недоступен (нажмите для открытия или скачивания)",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.inkSecondary,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AiLogImageFullscreenViewer(
+    images: List<PromptImageRefDto>,
+    currentIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    onDownload: (PromptImageRefDto) -> Unit,
+    onShare: (PromptImageRefDto) -> Unit,
+    onDecodeBytes: (PromptImageRefDto) -> Pair<ByteArray, String>?,
+    onEditAndOcr: (PromptImageRefDto) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val c = MBrowserColors
+    val context = LocalContext.current
+    val imgRef = images[currentIndex]
+    val decodedState by produceState<Result<DecodedLogBitmap>?>(null, imgRef.dataUrl) {
+        value = null
+        val decoded = decodeLogBitmap(imgRef.dataUrl, maxShortSide = 2048)
+        value = if (decoded != null) Result.success(decoded) else Result.failure(IllegalStateException("decode failed"))
+    }
+
+    var scale by remember(currentIndex) { mutableFloatStateOf(1f) }
+    var panOffset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
+    var saveStatus by remember(currentIndex) { mutableStateOf<String?>(null) }
+
+    val decodedInfo = decodedState?.getOrNull()
+    val mimeGuess = decodedInfo?.mimeType ?: "image/png"
+    val extGuess = when {
+        mimeGuess.contains("jpeg", true) || mimeGuess.contains("jpg", true) -> "jpg"
+        mimeGuess.contains("webp", true) -> "webp"
+        else -> "png"
+    }
+    val saveAsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mimeGuess)) { uri ->
+        if (uri != null) {
+            val pair = onDecodeBytes(imgRef)
+            if (pair != null) {
+                val ok = runCatching {
+                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(pair.first) }
+                }.isSuccess
+                saveStatus = if (ok) "Файл сохранён" else "Ошибка сохранения файла"
+            } else {
+                saveStatus = "Не удалось декодировать изображение"
+            }
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.canvas)
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            MBrowserCompactTopBar(
+                title = imgRef.label.ifBlank { "Изображение" },
+                onBack = onDismiss,
+                trailing = {
+                    if (images.size > 1) {
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.Back,
+                            contentDescription = "Предыдущее изображение",
+                            enabled = currentIndex > 0,
+                            onClick = { onSelectIndex(currentIndex - 1) },
+                        )
+                        Text(
+                            text = "${currentIndex + 1}/${images.size}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.inkSecondary,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.Next,
+                            contentDescription = "Следующее изображение",
+                            enabled = currentIndex + 1 < images.size,
+                            onClick = { onSelectIndex(currentIndex + 1) },
+                        )
+                    }
+                },
+            )
+            if (decodedInfo != null) {
+                val fmt = decodedInfo.mimeType.substringAfter('/').uppercase(Locale.US)
+                Text(
+                    text = "${decodedInfo.originalWidth}×${decodedInfo.originalHeight} · $fmt · " +
+                        String.format(Locale("ru"), "%.1f КБ", imgRef.compressedKb),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.inkSecondary,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .background(c.surfaceQuiet)
+                    .pointerInput(currentIndex) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                if (scale > 1.1f) {
+                                    scale = 1f
+                                    panOffset = Offset.Zero
+                                } else {
+                                    scale = 2.4f
+                                }
+                            }
+                        )
+                    }
+                    .pointerInput(currentIndex) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val nextScale = (scale * zoom).coerceIn(1f, 6f)
+                            scale = nextScale
+                            panOffset = if (nextScale <= 1.01f) Offset.Zero else panOffset + pan
+                        }
+                    },
+                contentAlignment = Alignment.Center,
+            ) {
+                when {
+                    decodedState == null -> {
+                        LinearProgressIndicator(
+                            modifier = Modifier.fillMaxWidth().padding(horizontal = 32.dp),
+                            color = c.accent,
+                        )
+                    }
+                    decodedInfo != null -> {
+                        val isTall = decodedInfo.originalHeight > decodedInfo.originalWidth * 2
+                        val modifierZoom = Modifier
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                                translationX = panOffset.x
+                                translationY = panOffset.y
+                            }
+                        if (isTall && scale <= 1.05f) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                Image(
+                                    bitmap = decodedInfo.bitmap.asImageBitmap(),
+                                    contentDescription = imgRef.label,
+                                    contentScale = ContentScale.FillWidth,
+                                    modifier = Modifier.fillMaxWidth(),
+                                )
+                            }
+                        } else {
+                            Image(
+                                bitmap = decodedInfo.bitmap.asImageBitmap(),
+                                contentDescription = imgRef.label,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(12.dp)
+                                    .then(modifierZoom),
+                            )
+                        }
+                    }
+                    else -> {
+                        Text(
+                            text = "Не удалось декодировать изображение.",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.error,
+                        )
+                    }
+                }
+                if (scale > 1.05f) {
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(12.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(c.surface.copy(alpha = 0.92f))
+                            .border(1.dp, c.divider, RoundedCornerShape(16.dp))
+                            .padding(horizontal = 8.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        MBrowserTextButton("${(scale * 100).toInt()}%", onClick = {
+                            scale = 1f
+                            panOffset = Offset.Zero
+                        })
+                    }
+                }
+            }
+            saveStatus?.let {
+                Text(
+                    text = it,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.accent,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+            }
+            HorizontalDivider(thickness = 1.dp, color = c.divider)
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 96.dp, max = 200.dp)
-                    .clip(RoundedCornerShape(10.dp))
-                    .clickable(onClick = onInspect),
-            )
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                MBrowserPrimaryButton(
+                    label = "Скачать",
+                    icon = MBrowserIcons.Download,
+                    onClick = { onDownload(imgRef) },
+                )
+                MBrowserSecondaryButton(
+                    label = "Редактор / OCR",
+                    icon = MBrowserIcons.TextScan,
+                    onClick = { onEditAndOcr(imgRef) },
+                )
+                MBrowserSecondaryButton(
+                    label = "Сохранить как…",
+                    onClick = {
+                        val clean = imgRef.label.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").take(32).ifBlank { "ai_image" }
+                        saveAsLauncher.launch("$clean.$extGuess")
+                    },
+                )
+                MBrowserTextButton(
+                    label = "Поделиться",
+                    onClick = { onShare(imgRef) },
+                )
+                MBrowserTextButton(
+                    label = "Закрыть",
+                    onClick = onDismiss,
+                )
+            }
         }
     }
 }

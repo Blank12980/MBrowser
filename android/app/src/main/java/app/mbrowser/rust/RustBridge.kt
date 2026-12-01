@@ -1,8 +1,11 @@
 package app.mbrowser.rust
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlin.coroutines.resume
 
 @Serializable
 data class AdBlockDecisionDto(
@@ -181,6 +184,12 @@ data class TextBlockInputDto(
 )
 
 @Serializable
+internal data class ComicPageDto(val index: Int, val name: String)
+
+@Serializable
+internal data class ComicPagesDto(val pages: List<ComicPageDto> = emptyList(), val error: String? = null)
+
+@Serializable
 data class TranslatedBlockResultDto(
     val id: String,
     val translatedText: String,
@@ -191,6 +200,7 @@ data class TextTranslationBatchResponseDto(
     val blocks: List<TranslatedBlockResultDto> = emptyList(),
     val logs: List<AiRequestTelemetryDto> = emptyList(),
     val skippedByDecision: Boolean = false,
+    val error: String? = null,
 )
 
 @Serializable
@@ -254,14 +264,35 @@ data class AgentSourceItemDto(
 )
 
 @Serializable
+data class AgentToolEventDto(
+    val kind: String = "tool",
+    val id: String = "",
+    val name: String = "",
+    val state: String = "",
+    val text: String = "",
+)
+
+@androidx.annotation.Keep
+fun interface AgentEventCallback {
+    @androidx.annotation.Keep
+    fun invokeEvent(event: String): String?
+}
+
+@Serializable
 data class AgentTurnResponseDto(
     val answerText: String = "",
     val decisionSummary: String = "",
     val sources: List<AgentSourceItemDto> = emptyList(),
     val domPatchCss: String? = null,
     val domPatchBanner: String? = null,
+    val domOpsJson: String? = null,
+    val domPatchJs: String? = null,
     val generatedImageDataUrl: String? = null,
     val logs: List<AiRequestTelemetryDto> = emptyList(),
+    val reasoningTokens: Long? = null,
+    val reasoningText: String = "",
+    val toolEvents: List<AgentToolEventDto> = emptyList(),
+    val error: String? = null,
 )
 
 object RustBridge {
@@ -281,6 +312,9 @@ object RustBridge {
     var kernelHandle: Long = 0L
         private set
 
+    @Volatile
+    private var currentCacheDir: String? = null
+
     @Synchronized
     fun initKernel(
         adguardRules: List<String>,
@@ -294,9 +328,15 @@ object RustBridge {
         if (!isNativeLoaded) return 0L
         if (kernelHandle != 0L) {
             reloadAdblockRules(adguardRules, ublockRules, adguardEnabled, ublockEnabled)
-            updateCacheBudgets(maxCacheBytes, perSiteQuotaBytes)
+            if (cacheDir != currentCacheDir) {
+                currentCacheDir = cacheDir
+                nativeSwitchCacheDir(kernelHandle, cacheDir.orEmpty(), maxCacheBytes, perSiteQuotaBytes)
+            } else {
+                updateCacheBudgets(maxCacheBytes, perSiteQuotaBytes)
+            }
             return kernelHandle
         }
+        currentCacheDir = cacheDir
         val payload = json.encodeToString(
             mapOf(
                 "adguardRules" to json.encodeToJsonElement(kotlinx.serialization.serializer(), adguardRules),
@@ -371,6 +411,21 @@ object RustBridge {
         }.getOrDefault(CompressedImageResultDto())
     }
 
+    fun compressImageWithOptions(
+        rawBytes: ByteArray,
+        maxDim: Int,
+        quality: Int,
+        compressionEnabled: Boolean,
+        formatPref: String,
+    ): CompressedImageResultDto {
+        if (!isNativeLoaded) return CompressedImageResultDto()
+        return runCatching {
+            json.decodeFromString<CompressedImageResultDto>(
+                nativeCompressImageWithOptions(rawBytes, maxDim, quality, compressionEnabled, formatPref)
+            )
+        }.getOrDefault(CompressedImageResultDto())
+    }
+
     fun archivePageZip(archiveJson: String): ByteArray {
         if (!isNativeLoaded) return ByteArray(0)
         return nativeArchivePageZip(archiveJson)
@@ -381,9 +436,19 @@ object RustBridge {
         nativeCachePut(kernelHandle, host, key, kind, payload)
     }
 
-    fun cacheGet(host: String, key: String): ByteArray {
+    fun cacheGet(host: String, key: String, maxAgeMs: Long = 0L): ByteArray {
         if (!isNativeLoaded || kernelHandle == 0L) return ByteArray(0)
-        return nativeCacheGet(kernelHandle, host, key)
+        return if (maxAgeMs > 0L) {
+            nativeCacheGetWithTtl(kernelHandle, host, key, maxAgeMs)
+        } else {
+            nativeCacheGet(kernelHandle, host, key)
+        }
+    }
+
+    fun switchCacheDir(cacheDir: String?, maxBytes: Long, perSiteBytes: Long) {
+        if (!isNativeLoaded || kernelHandle == 0L) return
+        currentCacheDir = cacheDir
+        nativeSwitchCacheDir(kernelHandle, cacheDir.orEmpty(), maxBytes, perSiteBytes)
     }
 
     fun cacheStats(): CacheStatsDto {
@@ -436,12 +501,63 @@ object RustBridge {
         return kotlinBenchmarkFallback(modelName, role)
     }
 
+    fun fetchBenchmarksOnline(
+        modelName: String,
+        role: String,
+        baseUrl: String = "",
+        proxyUri: String? = null,
+    ): ModelBenchmarkDto {
+        if (isNativeLoaded) {
+            runCatching {
+                return json.decodeFromString<ModelBenchmarkDto>(
+                    nativeFetchBenchmarksOnline(modelName, role, baseUrl, proxyUri.orEmpty())
+                )
+            }
+        }
+        return kotlinBenchmarkFallback(modelName, role)
+    }
+
     fun translateChunks(payloadJson: String): TextTranslationBatchResponseDto {
         if (!isNativeLoaded) return TextTranslationBatchResponseDto()
         return runCatching {
             json.decodeFromString<TextTranslationBatchResponseDto>(nativeTranslateChunks(payloadJson))
         }.getOrDefault(TextTranslationBatchResponseDto())
     }
+
+    suspend fun translateBatch(payloadJson: String): TextTranslationBatchResponseDto {
+        val unavailable = TextTranslationBatchResponseDto(error = "Ядро перевода недоступно")
+        if (!isNativeLoaded) return unavailable
+        return suspendCancellableCoroutine { continuation ->
+            val id = runCatching { nativeStartTranslation() }.getOrElse {
+                continuation.resume(unavailable)
+                return@suspendCancellableCoroutine
+            }
+            continuation.invokeOnCancellation { nativeStopTranslation(id) }
+            Dispatchers.IO.dispatch(continuation.context, Runnable {
+                val result = try {
+                    if (!continuation.isActive) return@Runnable
+                    json.decodeFromString<TextTranslationBatchResponseDto>(nativeTranslateBatch(id, payloadJson))
+                } catch (_: Exception) {
+                    unavailable
+                } finally {
+                    nativeStopTranslation(id)
+                }
+                continuation.resume(result)
+            })
+        }
+    }
+
+    internal fun tokenizeSentencePiece(path: String, text: String): List<String> =
+        json.decodeFromString<List<String>>(nativeSentencePiece(path, text, false))
+
+    internal fun decodeSentencePiece(path: String, pieces: List<String>): String =
+        json.decodeFromString<String>(nativeSentencePiece(path, json.encodeToString(pieces), true))
+
+    internal fun comicPages(path: String, cbr: Boolean): ComicPagesDto =
+        json.decodeFromString<ComicPagesDto>(nativeComicPages(path, cbr))
+
+    internal fun comicImage(path: String, cbr: Boolean, index: Int): ByteArray =
+        nativeComicImage(path, cbr, index)
 
     fun translateImageBlocks(payloadJson: String): ImageOverlayBatchResponseDto {
         if (!isNativeLoaded) return ImageOverlayBatchResponseDto()
@@ -479,11 +595,11 @@ object RustBridge {
         }.getOrDefault(TtsResponseDto())
     }
 
-    fun runAgent(payloadJson: String): AgentTurnResponseDto {
-        if (!isNativeLoaded) return AgentTurnResponseDto()
+    fun runAgent(payloadJson: String, callback: AgentEventCallback): AgentTurnResponseDto {
+        if (!isNativeLoaded) return AgentTurnResponseDto(error = "Модуль ассистента недоступен")
         return runCatching {
-            json.decodeFromString<AgentTurnResponseDto>(nativeRunAgent(payloadJson))
-        }.getOrDefault(AgentTurnResponseDto())
+            json.decodeFromString<AgentTurnResponseDto>(nativeRunAgent(payloadJson, callback))
+        }.getOrElse { AgentTurnResponseDto(error = "Не удалось прочитать ответ ассистента") }
     }
 
     internal fun kotlinCleanUrlFallback(rawUrl: String): CleanUrlResultDto {
@@ -541,9 +657,18 @@ object RustBridge {
     private external fun nativeTestProxy(proxyUri: String): String
     private external fun nativeCleanUrl(rawUrl: String): String
     private external fun nativeCompressImage(rawBytes: ByteArray, maxDim: Int, quality: Int): String
+    private external fun nativeCompressImageWithOptions(
+        rawBytes: ByteArray,
+        maxDim: Int,
+        quality: Int,
+        compressionEnabled: Boolean,
+        formatPref: String,
+    ): String
     private external fun nativeArchivePageZip(archiveJson: String): ByteArray
     private external fun nativeCachePut(handle: Long, host: String, key: String, kind: String, payload: ByteArray)
     private external fun nativeCacheGet(handle: Long, host: String, key: String): ByteArray
+    private external fun nativeCacheGetWithTtl(handle: Long, host: String, key: String, maxAgeMs: Long): ByteArray
+    private external fun nativeSwitchCacheDir(handle: Long, cacheDir: String, maxBytes: Long, perSiteBytes: Long)
     private external fun nativeCacheStats(handle: Long): String
     private external fun nativeCacheClearSite(handle: Long, host: String)
     private external fun nativeCacheClearAll(handle: Long)
@@ -552,8 +677,28 @@ object RustBridge {
     private external fun nativeImportBookmarks(html: String): String
     private external fun nativeBuildAntiFingerprintJs(policyJson: String, isIncognito: Boolean): String
     private external fun nativeLookupBenchmarks(modelName: String, role: String): String
+    private external fun nativeFetchBenchmarksOnline(
+        modelName: String,
+        role: String,
+        baseUrl: String,
+        proxyUri: String,
+    ): String
     private external fun nativeChunkText(blocksJson: String, minChars: Int, maxChars: Int): String
     private external fun nativeTranslateChunks(payloadJson: String): String
+    private external fun nativeStartTranslation(): Long
+    internal fun partitionTranslationWindow(costs: LongArray, budget: Long, maxItems: Int): IntArray =
+        checkNotNull(nativePartitionTranslationWindow(costs, budget, maxItems)) { "Некорректный размер батча перевода" }
+
+    private external fun nativePartitionTranslationWindow(costs: LongArray, budget: Long, maxItems: Int): IntArray?
+    internal fun planTranslationDocument(document: String, budget: Long, maxItems: Int): IntArray =
+        checkNotNull(nativePlanTranslationDocument(document, budget, maxItems)) { "Некорректная привязка блоков к источнику перевода" }
+
+    private external fun nativePlanTranslationDocument(document: String, budget: Long, maxItems: Int): IntArray?
+    private external fun nativeStopTranslation(id: Long)
+    private external fun nativeTranslateBatch(id: Long, payloadJson: String): String
+    private external fun nativeSentencePiece(path: String, input: String, decode: Boolean): String
+    private external fun nativeComicPages(path: String, cbr: Boolean): String
+    private external fun nativeComicImage(path: String, cbr: Boolean, index: Int): ByteArray
     private external fun nativeTranslateImageBlocks(payloadJson: String): String
     private external fun nativeTranslateImageRedraw(handle: Long, payloadJson: String): String
     private external fun nativeTranscribeAudio(
@@ -564,5 +709,5 @@ object RustBridge {
         maxRetries: Int,
     ): String
     private external fun nativeSynthesizeSpeech(text: String, modelJson: String): String
-    private external fun nativeRunAgent(payloadJson: String): String
+    private external fun nativeRunAgent(payloadJson: String, callback: AgentEventCallback): String
 }

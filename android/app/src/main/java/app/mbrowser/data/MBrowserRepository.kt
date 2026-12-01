@@ -225,23 +225,35 @@ class MBrowserRepository(private val context: Context) {
     private fun getApiKeySecret(keyId: String): String =
         encryptedPrefs.getString("api_key_secret_$keyId", "") ?: ""
 
-    fun loadPasswords(): List<PasswordVaultEntry> {
-        val raw = encryptedPrefs.getString("passwords_vault_json", null) ?: return emptyList()
+    fun loadPasswords(profileId: String = "profile-personal"): List<PasswordVaultEntry> {
+        val scopedKey = "passwords_vault_json_$profileId"
+        val raw = encryptedPrefs.getString(scopedKey, null) ?: run {
+            if (profileId == "profile-personal") {
+                encryptedPrefs.getString("passwords_vault_json", null)?.also { legacy ->
+                    encryptedPrefs.edit().putString(scopedKey, legacy).apply()
+                }
+            } else {
+                null
+            }
+        } ?: return emptyList()
         return runCatching {
             json.decodeFromString<List<PasswordVaultEntry>>(raw)
         }.getOrDefault(emptyList())
     }
 
     @Synchronized
-    fun updatePasswords(edit: (List<PasswordVaultEntry>) -> List<PasswordVaultEntry>): List<PasswordVaultEntry> {
-        val entries = edit(loadPasswords())
-        savePasswords(entries)
+    fun updatePasswords(
+        profileId: String = "profile-personal",
+        edit: (List<PasswordVaultEntry>) -> List<PasswordVaultEntry>,
+    ): List<PasswordVaultEntry> {
+        val entries = edit(loadPasswords(profileId))
+        savePasswords(profileId, entries)
         return entries
     }
 
-    private fun savePasswords(entries: List<PasswordVaultEntry>) {
+    private fun savePasswords(profileId: String, entries: List<PasswordVaultEntry>) {
         encryptedPrefs.edit()
-            .putString("passwords_vault_json", json.encodeToString(entries))
+            .putString("passwords_vault_json_$profileId", json.encodeToString(entries))
             .apply()
     }
 
@@ -282,10 +294,20 @@ class MBrowserRepository(private val context: Context) {
         }.getOrNull()
     }
 
-    fun cacheDirectoryPath(): String {
-        val dir = File(context.cacheDir, "mbrowser_rust_cache")
+    fun cacheDirectoryPath(profileId: String = "profile-personal"): String {
+        val safeId = profileId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+        val dir = File(context.cacheDir, "mbrowser_rust_cache/$safeId")
         if (!dir.exists()) dir.mkdirs()
         return dir.absolutePath
+    }
+
+    fun deleteProfileFiles(profileId: String) {
+        runCatching { File(context.filesDir, "profiles/$profileId").deleteRecursively() }
+        runCatching {
+            val safeId = profileId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+            File(context.cacheDir, "mbrowser_rust_cache/$safeId").deleteRecursively()
+        }
+        runCatching { encryptedPrefs.edit().remove("passwords_vault_json_$profileId").apply() }
     }
 
     fun archivesDirectory(): File {

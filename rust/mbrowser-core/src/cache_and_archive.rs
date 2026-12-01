@@ -1,5 +1,7 @@
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use image::codecs::jpeg::JpegEncoder;
-use image::{ImageEncoder, ImageFormat};
+use image::imageops::FilterType;
+use image::{DynamicImage, GenericImageView, ImageEncoder, ImageFormat, RgbaImage};
 use lru::LruCache;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -21,10 +23,30 @@ pub struct CompressedImageResult {
     pub compressed_bytes: u64,
 }
 
+fn de_bytes_b64_or_seq<'de, D>(deserializer: D) -> Result<Vec<u8>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let val = serde_json::Value::deserialize(deserializer)?;
+    match val {
+        serde_json::Value::String(s) => B64.decode(s.trim()).map_err(serde::de::Error::custom),
+        serde_json::Value::Array(arr) => arr
+            .into_iter()
+            .map(|v| {
+                v.as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .ok_or_else(|| serde::de::Error::custom("invalid byte"))
+            })
+            .collect(),
+        _ => Ok(Vec::new()),
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveAsset {
     pub filename: String,
+    #[serde(alias = "dataBase64", deserialize_with = "de_bytes_b64_or_seq")]
     pub data: Vec<u8>,
 }
 
@@ -34,10 +56,15 @@ pub struct PageArchiveInput {
     pub url: String,
     pub title: String,
     pub html_snapshot: String,
+    #[serde(default)]
     pub inline_css: String,
+    #[serde(default)]
     pub state_json: String,
+    #[serde(default)]
     pub images: Vec<ArchiveAsset>,
+    #[serde(default)]
     pub max_image_dim: u32,
+    #[serde(default)]
     pub webp_quality: u8,
 }
 
@@ -60,45 +87,45 @@ struct PersistedCacheEntry {
     created_at_ms: i64,
 }
 
-/// Intermediate image compression used before sending images to AI models,
-/// after receiving generated translated images, for caching, and for page archives.
-/// Decodes PNG/JPEG/WebP, caps dimensions, encodes both WebP and quality-bounded JPEG,
-/// and picks the more compact representation.
-pub fn compress_intermediate_image(
-    raw_image: &[u8],
-    max_dimension: u32,
-    quality: u8,
-) -> CompressedImageResult {
-    let original_bytes = raw_image.len() as u64;
-    let Ok(decoded) = image::load_from_memory(raw_image) else {
-        return CompressedImageResult {
-            bytes: raw_image.to_vec(),
-            mime_type: "application/octet-stream".into(),
-            width: 0,
-            height: 0,
-            original_bytes,
-            compressed_bytes: original_bytes,
-        };
-    };
+#[derive(Debug, Clone)]
+pub struct ImageTile {
+    pub y_start: u32,
+    pub height: u32,
+    pub full_width: u32,
+    pub full_height: u32,
+    pub bytes: Vec<u8>,
+    pub mime_type: String,
+}
 
-    let clamped_dim = max_dimension.clamp(256, 2048);
-    let clamped_q = quality.clamp(30, 95);
-    let resized = if decoded.width() > clamped_dim || decoded.height() > clamped_dim {
-        decoded.thumbnail(clamped_dim, clamped_dim)
+fn sniff_image_mime(raw: &[u8]) -> &'static str {
+    if raw.len() >= 8 && raw.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if raw.len() >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF {
+        "image/jpeg"
+    } else if raw.len() >= 12 && &raw[0..4] == b"RIFF" && &raw[8..12] == b"WEBP" {
+        "image/webp"
+    } else if raw.len() >= 6 && (raw.starts_with(b"GIF87a") || raw.starts_with(b"GIF89a")) {
+        "image/gif"
     } else {
-        decoded
-    };
-    let width = resized.width();
-    let height = resized.height();
+        "image/png"
+    }
+}
 
-    let mut webp_buf = Cursor::new(Vec::new());
-    let webp_ok = resized.write_to(&mut webp_buf, ImageFormat::WebP).is_ok();
-    let webp_bytes = webp_buf.into_inner();
+pub fn encode_dynamic_image_with_prefs(
+    img: &DynamicImage,
+    quality: u8,
+    format_pref: &str,
+) -> (Vec<u8>, String) {
+    let clamped_q = quality.clamp(30, 95);
+    let w = img.width();
+    let h = img.height();
+    let webp_allowed = w <= 16_380 && h <= 16_380;
+    let pref = format_pref.trim().to_ascii_lowercase();
 
-    let rgb = resized.to_rgb8();
-    let mut jpeg_bytes = Vec::new();
-    let jpeg_ok = {
-        let encoder = JpegEncoder::new_with_quality(&mut jpeg_bytes, clamped_q);
+    let encode_jpeg = || -> Option<Vec<u8>> {
+        let rgb = img.to_rgb8();
+        let mut buf = Vec::new();
+        let encoder = JpegEncoder::new_with_quality(&mut buf, clamped_q);
         encoder
             .write_image(
                 rgb.as_raw(),
@@ -106,26 +133,155 @@ pub fn compress_intermediate_image(
                 rgb.height(),
                 image::ExtendedColorType::Rgb8,
             )
-            .is_ok()
+            .ok()
+            .map(|_| buf)
+    };
+    let encode_webp = || -> Option<Vec<u8>> {
+        if !webp_allowed {
+            return None;
+        }
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, ImageFormat::WebP)
+            .ok()
+            .map(|_| buf.into_inner())
+    };
+    let encode_png = || -> Option<Vec<u8>> {
+        let mut buf = Cursor::new(Vec::new());
+        img.write_to(&mut buf, ImageFormat::Png)
+            .ok()
+            .map(|_| buf.into_inner())
     };
 
-    let (best_bytes, mime) = match (webp_ok, jpeg_ok) {
-        (true, true) => {
-            if webp_bytes.len() <= jpeg_bytes.len() || webp_bytes.len() <= (raw_image.len() / 2) {
-                (webp_bytes, "image/webp".to_string())
+    if pref == "png" {
+        if let Some(bytes) = encode_png() {
+            return (bytes, "image/png".into());
+        }
+    } else if pref == "jpeg" || pref == "jpg" || !webp_allowed {
+        if let Some(bytes) = encode_jpeg() {
+            return (bytes, "image/jpeg".into());
+        }
+    } else if pref == "webp" {
+        // For tall strips or large bitmaps, lossless WebP can be huge; only force WebP if reasonable, else compare
+        if let (Some(w_bytes), Some(j_bytes)) = (encode_webp(), encode_jpeg()) {
+            if w_bytes.len() <= j_bytes.len() * 2 {
+                return (w_bytes, "image/webp".into());
+            }
+            return (j_bytes, "image/jpeg".into());
+        }
+    }
+
+    match (encode_webp(), encode_jpeg()) {
+        (Some(wb), Some(jb)) => {
+            if wb.len() < jb.len() {
+                (wb, "image/webp".into())
             } else {
-                (jpeg_bytes, "image/jpeg".to_string())
+                (jb, "image/jpeg".into())
             }
         }
-        (true, false) => (webp_bytes, "image/webp".to_string()),
-        (false, true) => (jpeg_bytes, "image/jpeg".to_string()),
-        (false, false) => (raw_image.to_vec(), "application/octet-stream".to_string()),
+        (Some(wb), None) => (wb, "image/webp".into()),
+        (None, Some(jb)) => (jb, "image/jpeg".into()),
+        (None, None) => {
+            if let Some(pb) = encode_png() {
+                (pb, "image/png".into())
+            } else {
+                (Vec::new(), "application/octet-stream".into())
+            }
+        }
+    }
+}
+
+pub fn compute_aspect_aware_dimensions(
+    width: u32,
+    height: u32,
+    max_dimension: u32,
+    compression_enabled: bool,
+) -> (u32, u32) {
+    if width == 0 || height == 0 {
+        return (width, height);
+    }
+    let long_side = width.max(height) as f64;
+    let short_side = width.min(height).max(1) as f64;
+    let aspect = long_side / short_side;
+    let target_max = max_dimension.clamp(256, 4096) as f64;
+
+    let mut scale = if !compression_enabled {
+        1.0
+    } else if aspect <= 2.2 {
+        (target_max / long_side).min(1.0)
+    } else {
+        // Tall manga/webtoon strips (1:4, 1:6, 1:12) or wide panoramas:
+        // preserve short side (width on webtoons) so text never collapses into illegible pixels.
+        let short_cap = (max_dimension.clamp(768, 1600)) as f64;
+        (short_cap / short_side).min(1.0)
     };
 
-    let compressed_bytes = best_bytes.len() as u64;
+    let mut tw = (width as f64 * scale).round().max(1.0);
+    let mut th = (height as f64 * scale).round().max(1.0);
+
+    let max_axis = if compression_enabled { 32_768.0 } else { 65_000.0 };
+    if tw.max(th) > max_axis {
+        let axis_scale = max_axis / tw.max(th);
+        scale *= axis_scale;
+        tw = (width as f64 * scale).round().max(1.0);
+        th = (height as f64 * scale).round().max(1.0);
+    }
+
+    let pixel_budget = if compression_enabled {
+        16_000_000.0
+    } else {
+        20_000_000.0
+    };
+    if tw * th > pixel_budget {
+        let area_scale = (pixel_budget / (tw * th)).sqrt();
+        tw = (tw * area_scale).round().max(1.0);
+        th = (th * area_scale).round().max(1.0);
+    }
+
+    (tw as u32, th as u32)
+}
+
+/// Intermediate image compression used before sending images to AI models,
+/// after receiving generated translated images, for caching, and for page archives.
+pub fn compress_intermediate_image_with_options(
+    raw_image: &[u8],
+    max_dimension: u32,
+    quality: u8,
+    compression_enabled: bool,
+    format_pref: &str,
+) -> CompressedImageResult {
+    let original_bytes = raw_image.len() as u64;
+    let Ok(decoded) = image::load_from_memory(raw_image) else {
+        return CompressedImageResult {
+            bytes: raw_image.to_vec(),
+            mime_type: sniff_image_mime(raw_image).into(),
+            width: 0,
+            height: 0,
+            original_bytes,
+            compressed_bytes: original_bytes,
+        };
+    };
+
+    let (target_w, target_h) =
+        compute_aspect_aware_dimensions(decoded.width(), decoded.height(), max_dimension, compression_enabled);
+    let resized = if target_w != decoded.width() || target_h != decoded.height() {
+        decoded.resize_exact(target_w, target_h, FilterType::Lanczos3)
+    } else {
+        decoded
+    };
+    let width = resized.width();
+    let height = resized.height();
+
+    let (best_bytes, mime) = encode_dynamic_image_with_prefs(&resized, quality, format_pref);
+    let (final_bytes, final_mime) = if best_bytes.is_empty() {
+        (raw_image.to_vec(), sniff_image_mime(raw_image).into())
+    } else {
+        (best_bytes, mime)
+    };
+
+    let compressed_bytes = final_bytes.len() as u64;
     CompressedImageResult {
-        bytes: best_bytes,
-        mime_type: mime,
+        bytes: final_bytes,
+        mime_type: final_mime,
         width,
         height,
         original_bytes,
@@ -133,41 +289,254 @@ pub fn compress_intermediate_image(
     }
 }
 
-/// Saves full web page (HTML + styles + live state JSON + pre-compressed images) into a ZIP archive.
+pub fn compress_intermediate_image(
+    raw_image: &[u8],
+    max_dimension: u32,
+    quality: u8,
+) -> CompressedImageResult {
+    compress_intermediate_image_with_options(raw_image, max_dimension, quality, true, "auto")
+}
+
+/// Lossless image compression for offline page archives: encodes lossless WebP and PNG
+/// without resizing or lossy quantization, keeping the original bytes if already smaller.
+pub fn compress_image_lossless(raw_image: &[u8]) -> CompressedImageResult {
+    let original_bytes = raw_image.len() as u64;
+    let orig_mime = sniff_image_mime(raw_image);
+    // Keep animated GIFs or undecodable bytes untouched so animation/content is never lost.
+    if orig_mime == "image/gif" {
+        return CompressedImageResult {
+            bytes: raw_image.to_vec(),
+            mime_type: orig_mime.into(),
+            width: 0,
+            height: 0,
+            original_bytes,
+            compressed_bytes: original_bytes,
+        };
+    }
+    let Ok(decoded) = image::load_from_memory(raw_image) else {
+        return CompressedImageResult {
+            bytes: raw_image.to_vec(),
+            mime_type: orig_mime.into(),
+            width: 0,
+            height: 0,
+            original_bytes,
+            compressed_bytes: original_bytes,
+        };
+    };
+    let width = decoded.width();
+    let height = decoded.height();
+    let webp_allowed = width <= 16_380 && height <= 16_380;
+
+    let mut best_bytes = raw_image.to_vec();
+    let mut best_mime = orig_mime.to_string();
+
+    if webp_allowed {
+        let mut buf = Cursor::new(Vec::new());
+        if decoded.write_to(&mut buf, ImageFormat::WebP).is_ok() {
+            let webp = buf.into_inner();
+            if !webp.is_empty() && webp.len() < best_bytes.len() {
+                best_bytes = webp;
+                best_mime = "image/webp".into();
+            }
+        }
+    }
+
+    if orig_mime == "image/png" || (width * height) <= 4_000_000 {
+        let mut buf = Cursor::new(Vec::new());
+        if decoded.write_to(&mut buf, ImageFormat::Png).is_ok() {
+            let png = buf.into_inner();
+            if !png.is_empty() && png.len() < best_bytes.len() {
+                best_bytes = png;
+                best_mime = "image/png".into();
+            }
+        }
+    }
+
+    let compressed_bytes = best_bytes.len() as u64;
+    CompressedImageResult {
+        bytes: best_bytes,
+        mime_type: best_mime,
+        width,
+        height,
+        original_bytes,
+        compressed_bytes,
+    }
+}
+
+/// Splits tall manga/webtoon strips (aspect > 2.2, height > 1600) along blank/low-variance gutter rows
+/// so speech bubbles and panels are not sliced mid-sentence.
+pub fn slice_tall_image_for_translation(
+    decoded: &DynamicImage,
+    max_dimension: u32,
+    quality: u8,
+    format_pref: &str,
+) -> Vec<ImageTile> {
+    let (w, h) = decoded.dimensions();
+    if w == 0 || h == 0 {
+        return Vec::new();
+    }
+    let (scaled_w, scaled_h) = compute_aspect_aware_dimensions(w, h, max_dimension, true);
+    let working = if scaled_w != w || scaled_h != h {
+        decoded.resize_exact(scaled_w, scaled_h, FilterType::Lanczos3)
+    } else {
+        decoded.clone()
+    };
+    let (ww, wh) = working.dimensions();
+    let target_tile_h = ((ww as f32 * 1.65).clamp(960.0, 2200.0)) as u32;
+    if (wh as f32 / ww.max(1) as f32) <= 2.2 || wh <= target_tile_h + 240 {
+        let (bytes, mime_type) = encode_dynamic_image_with_prefs(&working, quality, format_pref);
+        return vec![ImageTile {
+            y_start: 0,
+            height: wh,
+            full_width: ww,
+            full_height: wh,
+            bytes,
+            mime_type,
+        }];
+    }
+
+    let luma = working.to_luma8();
+    let row_energy = |y: u32| -> f64 {
+        let sample_step = (ww / 64).max(1);
+        let mut sum = 0.0f64;
+        let mut sum_sq = 0.0f64;
+        let mut count = 0.0f64;
+        let mut diff_sum = 0.0f64;
+        let prev_y = y.saturating_sub(1);
+        let mut x = 0u32;
+        while x < ww {
+            let v = luma.get_pixel(x, y)[0] as f64;
+            let pv = luma.get_pixel(x, prev_y)[0] as f64;
+            sum += v;
+            sum_sq += v * v;
+            diff_sum += (v - pv).abs();
+            count += 1.0;
+            x += sample_step;
+        }
+        if count == 0.0 {
+            return 0.0;
+        }
+        let mean = sum / count;
+        let variance = (sum_sq / count - mean * mean).max(0.0);
+        variance + (diff_sum / count) * 4.0
+    };
+
+    let mut tiles = Vec::new();
+    let mut y_cursor = 0u32;
+    let search_half = (target_tile_h as f32 * 0.18) as u32;
+    while y_cursor < wh {
+        let remaining = wh - y_cursor;
+        if remaining <= (target_tile_h as f32 * 1.25) as u32 {
+            let sub = working.crop_imm(0, y_cursor, ww, remaining);
+            let (bytes, mime_type) = encode_dynamic_image_with_prefs(&sub, quality, format_pref);
+            tiles.push(ImageTile {
+                y_start: y_cursor,
+                height: remaining,
+                full_width: ww,
+                full_height: wh,
+                bytes,
+                mime_type,
+            });
+            break;
+        }
+
+        let target_cut = y_cursor + target_tile_h;
+        let min_cut = target_cut.saturating_sub(search_half).max(y_cursor + 320);
+        let max_cut = (target_cut + search_half).min(wh.saturating_sub(320));
+        let mut best_cut = target_cut.clamp(min_cut, max_cut.max(min_cut));
+        let mut best_score = f64::MAX;
+        for cand in (min_cut..=max_cut).step_by(2) {
+            let score = row_energy(cand);
+            if score < best_score {
+                best_score = score;
+                best_cut = cand;
+                if score < 0.5 {
+                    break;
+                }
+            }
+        }
+        let tile_h = best_cut.saturating_sub(y_cursor).max(1);
+        let sub = working.crop_imm(0, y_cursor, ww, tile_h);
+        let (bytes, mime_type) = encode_dynamic_image_with_prefs(&sub, quality, format_pref);
+        tiles.push(ImageTile {
+            y_start: y_cursor,
+            height: tile_h,
+            full_width: ww,
+            full_height: wh,
+            bytes,
+            mime_type,
+        });
+        y_cursor += tile_h;
+    }
+
+    tiles
+}
+
+pub fn stitch_vertical_tiles(
+    tiles: &[(u32, u32, DynamicImage)],
+    target_width: u32,
+    full_height: u32,
+) -> DynamicImage {
+    let mut canvas = RgbaImage::new(target_width.max(1), full_height.max(1));
+    for (y_start, expected_h, tile_img) in tiles {
+        let resized = if tile_img.width() != target_width || tile_img.height() != *expected_h {
+            tile_img.resize_exact(target_width.max(1), (*expected_h).max(1), FilterType::Lanczos3)
+        } else {
+            tile_img.clone()
+        };
+        let rgba = resized.to_rgba8();
+        for (dy, row) in rgba.rows().enumerate() {
+            let dst_y = y_start + dy as u32;
+            if dst_y >= full_height {
+                break;
+            }
+            for (dx, px) in row.enumerate() {
+                if (dx as u32) < target_width {
+                    canvas.put_pixel(dx as u32, dst_y, *px);
+                }
+            }
+        }
+    }
+    DynamicImage::ImageRgba8(canvas)
+}
+
+/// Saves full web page (HTML + styles + live state JSON + losslessly pre-compressed images) into a ZIP archive.
 pub fn archive_page_to_zip(input: PageArchiveInput) -> Vec<u8> {
     let mut buffer = Cursor::new(Vec::new());
-    {
+    let mut html_out = input.html_snapshot;
+    let write_res: zip::result::ZipResult<()> = (|| {
         let mut zip = ZipWriter::new(&mut buffer);
         let options =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
-        let _ = zip.start_file("index.html", options);
-        let _ = zip.write_all(input.html_snapshot.as_bytes());
-
-        let _ = zip.start_file("styles.css", options);
-        let _ = zip.write_all(input.inline_css.as_bytes());
-
-        let _ = zip.start_file("state.json", options);
-        let _ = zip.write_all(input.state_json.as_bytes());
-
         let mut asset_entries = Vec::new();
         for asset in input.images {
-            let compressed =
-                compress_intermediate_image(&asset.data, input.max_image_dim, input.webp_quality);
-            let ext = if compressed.mime_type == "image/jpeg" {
-                "jpg"
-            } else {
-                "webp"
+            let compressed = compress_image_lossless(&asset.data);
+            let ext = match compressed.mime_type.as_str() {
+                "image/webp" => "webp",
+                "image/png" => "png",
+                "image/jpeg" => "jpg",
+                "image/gif" => "gif",
+                _ => "bin",
             };
             let safe_name = asset
                 .filename
                 .replace("..", "")
                 .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
             let entry_path = format!("assets/{safe_name}.{ext}");
-            let _ = zip.start_file(&entry_path, options);
-            let _ = zip.write_all(&compressed.bytes);
+            let token_placeholder = format!("assets/{safe_name}.asset");
+            if html_out.contains(&token_placeholder) {
+                html_out = html_out.replace(&token_placeholder, &entry_path);
+            }
+            let quoted_placeholder = format!("assets/{safe_name}\"");
+            if html_out.contains(&quoted_placeholder) {
+                html_out = html_out.replace(&quoted_placeholder, &format!("{entry_path}\""));
+            }
+            zip.start_file(&entry_path, options)?;
+            zip.write_all(&compressed.bytes)?;
             asset_entries.push(serde_json::json!({
                 "path": entry_path,
+                "mimeType": compressed.mime_type,
                 "originalBytes": compressed.original_bytes,
                 "compressedBytes": compressed.compressed_bytes,
                 "width": compressed.width,
@@ -175,18 +544,31 @@ pub fn archive_page_to_zip(input: PageArchiveInput) -> Vec<u8> {
             }));
         }
 
+        zip.start_file("index.html", options)?;
+        zip.write_all(html_out.as_bytes())?;
+
+        zip.start_file("styles.css", options)?;
+        zip.write_all(input.inline_css.as_bytes())?;
+
+        zip.start_file("state.json", options)?;
+        zip.write_all(input.state_json.as_bytes())?;
+
         let manifest = serde_json::json!({
             "url": input.url,
             "title": input.title,
             "archivedAt": chrono::Utc::now().to_rfc3339(),
             "assetCount": asset_entries.len(),
             "assets": asset_entries,
-            "compression": "intermediate-webp-jpeg"
+            "compression": "lossless-webp-png"
         });
-        let _ = zip.start_file("manifest.json", options);
-        let _ = zip.write_all(manifest.to_string().as_bytes());
+        zip.start_file("manifest.json", options)?;
+        zip.write_all(manifest.to_string().as_bytes())?;
 
-        let _ = zip.finish();
+        zip.finish()?;
+        Ok(())
+    })();
+    if write_res.is_err() {
+        return Vec::new();
     }
     buffer.into_inner()
 }
@@ -555,5 +937,120 @@ mod tests {
         assert_eq!(cache.entry_count(), 2);
         assert_eq!(cache.get("a.example", "second", None).unwrap()[0], 2);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn manga_tall_image_compression_preserves_width_for_extreme_aspect_ratios() {
+        for (w, h) in [(800u32, 9600u32), (800, 4800), (800, 3200)] {
+            let img = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(w, h, image::Rgb([240, 240, 240])));
+            let mut png = Cursor::new(Vec::new());
+            img.write_to(&mut png, ImageFormat::Png).unwrap();
+            let res = compress_intermediate_image(&png.into_inner(), 1280, 78);
+            assert_eq!(res.width, 800, "width must not collapse for {w}x{h}");
+            assert_eq!(res.height, h, "height should stay full for {w}x{h} within pixel budget");
+        }
+    }
+
+    #[test]
+    fn gutter_aware_slicer_cuts_on_blank_row_and_stitches_exact_dimensions() {
+        let mut rgb = image::RgbImage::from_pixel(800, 3600, image::Rgb([255, 255, 255]));
+        // Draw dark noisy content everywhere EXCEPT a clean blank white gutter band at y = 1320..1360
+        for y in 0..3600u32 {
+            if !(1320..1360).contains(&y) {
+                for x in (0..800u32).step_by(8) {
+                    let shade = ((x + y) % 180) as u8;
+                    rgb.put_pixel(x, y, image::Rgb([shade, shade, shade]));
+                }
+            }
+        }
+        let src = DynamicImage::ImageRgb8(rgb);
+        let tiles = slice_tall_image_for_translation(&src, 1280, 80, "jpeg");
+        assert!(tiles.len() >= 2);
+        let first_cut = tiles[0].height;
+        assert!(
+            (1320..=1360).contains(&first_cut),
+            "expected cut inside blank gutter 1320..1360, got {first_cut}"
+        );
+
+        let decoded_tiles: Vec<(u32, u32, DynamicImage)> = tiles
+            .iter()
+            .map(|t| (t.y_start, t.height, image::load_from_memory(&t.bytes).unwrap()))
+            .collect();
+        let stitched = stitch_vertical_tiles(&decoded_tiles, 800, 3600);
+        assert_eq!(stitched.width(), 800);
+        assert_eq!(stitched.height(), 3600);
+    }
+
+    #[test]
+    fn lossless_image_compression_preserves_pixels_and_never_bloats() {
+        let mut rgb = image::RgbImage::new(64, 64);
+        for (x, y, px) in rgb.enumerate_pixels_mut() {
+            *px = image::Rgb([((x * 3) % 255) as u8, ((y * 5) % 255) as u8, ((x + y) % 255) as u8]);
+        }
+        let mut png_buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(rgb.clone())
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .unwrap();
+        let raw = png_buf.into_inner();
+        let compressed = compress_image_lossless(&raw);
+        assert!(compressed.bytes.len() <= raw.len());
+        let decoded = image::load_from_memory(&compressed.bytes).unwrap().to_rgb8();
+        assert_eq!(decoded.dimensions(), rgb.dimensions());
+        assert_eq!(decoded.as_raw(), rgb.as_raw());
+    }
+
+    #[test]
+    fn archive_page_to_zip_rewrites_assets_and_packs_valid_zip() {
+        let mut png_buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(image::RgbImage::from_pixel(16, 16, image::Rgb([12, 34, 56])))
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .unwrap();
+        let zip_bytes = archive_page_to_zip(PageArchiveInput {
+            url: "https://example.org/post".into(),
+            title: "Sample Post".into(),
+            html_snapshot: "<html><body><img src=\"assets/hero.asset\"></body></html>".into(),
+            images: vec![ArchiveAsset {
+                filename: "hero".into(),
+                data: png_buf.into_inner(),
+            }],
+            inline_css: "body { color: #111; }".into(),
+            state_json: "{\"scrollY\": 120}".into(),
+            max_image_dim: 1280,
+            webp_quality: 80,
+        });
+        let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        assert!(archive.by_name("manifest.json").is_ok());
+        let mut html = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("index.html").unwrap(), &mut html).unwrap();
+        assert!(!html.contains("assets/hero.asset"));
+        assert!(html.contains("assets/hero."));
+    }
+
+    #[test]
+    fn site_cache_ttl_expiry_and_switch_cache_dir_isolate_entries() {
+        let mut cache = SitePartitionedCache::new(1024 * 1024, 512 * 1024, None);
+        cache.put("a.example", "k1", "img", b"payload".to_vec());
+        assert_eq!(cache.get("a.example", "k1", Some(60_000)).unwrap(), b"payload");
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        assert!(cache.get("a.example", "k1", Some(0)).is_none());
+
+        let d1 = std::env::temp_dir().join(format!("mb_p1_{}", std::process::id()));
+        let d2 = std::env::temp_dir().join(format!("mb_p2_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d1);
+        let _ = std::fs::remove_dir_all(&d2);
+        let kernel = crate::MBrowserKernel::new(
+            Vec::new(),
+            Vec::new(),
+            false,
+            false,
+            1024 * 1024,
+            512 * 1024,
+            Some(d1.clone()),
+        );
+        kernel.put_site_cache("site.test", "k", "img", b"profile1".to_vec());
+        kernel.switch_cache_dir(Some(d2.clone()), 1024 * 1024, 512 * 1024);
+        assert!(kernel.get_site_cache("site.test", "k", None).is_none());
+        let _ = std::fs::remove_dir_all(&d1);
+        let _ = std::fs::remove_dir_all(&d2);
     }
 }

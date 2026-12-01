@@ -17,10 +17,24 @@ internal suspend fun loadSampledBitmap(
 
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     decode(bounds)
-    val dimension = maxOf(bounds.outWidth, bounds.outHeight)
-    if (dimension <= 0) return@withContext null
+    val w = bounds.outWidth
+    val h = bounds.outHeight
+    if (w <= 0 || h <= 0) return@withContext null
+    val longSide = maxOf(w, h)
+    val shortSide = minOf(w, h).coerceAtLeast(1)
+    val aspect = longSide.toFloat() / shortSide.toFloat()
     var sample = 1
     val target = maxDimension.coerceAtLeast(1)
-    while (dimension / sample / 2 >= target) sample *= 2
+    if (aspect > 2.2f) {
+        val shortTarget = target.coerceAtMost(1600)
+        while (shortSide / sample / 2 >= shortTarget && (w / sample) * (h / sample) > 12_000_000) {
+            sample *= 2
+        }
+        while ((w / sample) * (h / sample) > 16_000_000) {
+            sample *= 2
+        }
+    } else {
+        while (longSide / sample / 2 >= target) sample *= 2
+    }
     decode(BitmapFactory.Options().apply { inSampleSize = sample })
 }

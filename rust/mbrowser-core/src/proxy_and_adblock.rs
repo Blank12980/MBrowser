@@ -491,7 +491,7 @@ pub fn test_proxy_connectivity(proxy_uri: &str) -> ProxyTestResult {
 
     let addr_str = format!("{}:{}", parsed.host, parsed.port);
     let started = Instant::now();
-    let addrs: Vec<SocketAddr> = match addr_str.to_socket_addrs() {
+    let mut addrs: Vec<SocketAddr> = match addr_str.to_socket_addrs() {
         Ok(it) => it.collect(),
         Err(e) => {
             return ProxyTestResult {
@@ -502,24 +502,34 @@ pub fn test_proxy_connectivity(proxy_uri: &str) -> ProxyTestResult {
         }
     };
 
-    if let Some(first) = addrs.first() {
-        match TcpStream::connect_timeout(first, Duration::from_secs(4)) {
-            Ok(_) => ProxyTestResult {
-                reachable: true,
-                latency_ms: started.elapsed().as_millis().max(1) as u64,
-                error: None,
-            },
-            Err(e) => ProxyTestResult {
-                reachable: false,
-                latency_ms: started.elapsed().as_millis() as u64,
-                error: Some(e.to_string()),
-            },
-        }
-    } else {
-        ProxyTestResult {
+    // Prefer IPv4 addresses first so unreachable IPv6 dual-stack records don't fail immediately
+    addrs.sort_by_key(|a| if a.is_ipv4() { 0u8 } else { 1u8 });
+
+    if addrs.is_empty() {
+        return ProxyTestResult {
             reachable: false,
             latency_ms: 0,
             error: Some("No socket addresses resolved".into()),
+        };
+    }
+
+    let mut last_err = None;
+    for addr in addrs.iter().take(4) {
+        match TcpStream::connect_timeout(addr, Duration::from_secs(3)) {
+            Ok(_) => {
+                return ProxyTestResult {
+                    reachable: true,
+                    latency_ms: started.elapsed().as_millis().max(1) as u64,
+                    error: None,
+                };
+            }
+            Err(e) => last_err = Some(e.to_string()),
         }
+    }
+
+    ProxyTestResult {
+        reachable: false,
+        latency_ms: started.elapsed().as_millis() as u64,
+        error: last_err,
     }
 }

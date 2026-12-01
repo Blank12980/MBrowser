@@ -1,5 +1,7 @@
 package app.mbrowser.data
 
+import app.mbrowser.engine.translation.TranslationSettings
+
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.ModelBenchmarkDto
 import kotlinx.serialization.Serializable
@@ -153,8 +155,8 @@ enum class AiRoutingFeature(
     ),
     IMAGE_GENERATION(
         wire = "image_generation",
-        title = "Перевод изображений",
-        description = "Режим «Текст и изображения» и точечный перевод фото",
+        title = "Генерация и перевод изображений",
+        description = "Ассистент, режим «Текст и изображения» и точечный перевод фото",
         defaultRole = AiModelRole.IMAGE_GENERATE,
     ),
     AGENT(
@@ -193,8 +195,18 @@ data class AiModelRouteResolution(
     val configuredModelDisabled: Boolean,
 )
 
+fun isDecisionOnlySlug(modelId: String): Boolean {
+    val slug = modelId.trim().lowercase()
+    return slug.contains("pplx-decider") ||
+        slug.startsWith("typesafe/jev") ||
+        slug.startsWith("cloudflare/clef") ||
+        slug.contains("-decider") ||
+        slug.contains("/decider")
+}
+
 fun isModelSelectableForFeature(feature: AiRoutingFeature, model: AiModelConfig): Boolean {
     if (!model.enabled) return false
+    if (isDecisionOnlySlug(model.modelId)) return feature == AiRoutingFeature.DECISION_GATE
     return when (feature) {
         AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> model.role == AiModelRole.LLM && model.supportsVision
         AiRoutingFeature.DECISION_GATE -> model.role == AiModelRole.DECISION || model.role == AiModelRole.LLM
@@ -235,7 +247,7 @@ fun resolveFeatureModelConfigs(
 
     val autoPool = when (feature) {
         AiRoutingFeature.DECISION_GATE -> enabledResolvable
-            .filter { it.role == AiModelRole.DECISION }
+            .filter { it.role == AiModelRole.DECISION || isDecisionOnlySlug(it.modelId) }
             .sortedBy { it.priority }
         AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> selectable.ifEmpty {
             enabledResolvable.filter { it.role == AiModelRole.LLM }.sortedBy { it.priority }
@@ -245,8 +257,7 @@ fun resolveFeatureModelConfigs(
 
     val routedId = routing[feature.wire]
     val overrideModel = explicitOverrideModelId?.let { id ->
-        enabledResolvable.firstOrNull { it.id == id && it.role == feature.defaultRole }
-            ?: enabledResolvable.firstOrNull { it.id == id }
+        selectable.firstOrNull { it.id == id }
     }
     val routedModel = routedId?.let { id -> selectable.firstOrNull { it.id == id } }
     val configuredModelDisabled = overrideModel == null &&
@@ -294,6 +305,7 @@ data class BrowserProfile(
     val homepageUrl: String = "https://www.google.com",
     val themePreference: ThemePreference = ThemePreference.SYSTEM,
     val defaultProxyId: String = "direct",
+    val avatarPath: String? = null,
 )
 
 @Serializable
@@ -322,6 +334,7 @@ data class BrowserTabState(
     val translationMode: TranslationMode = TranslationMode.OFF,
     val targetLanguage: String = "ru",
     val translationShowingOriginal: Boolean = false,
+    val translationUsesGoogle: Boolean = false,
     val lastLoadError: String? = null,
     val lastErrorIsProxy: Boolean = false,
     val insecureConnectionWarning: String? = null,
@@ -332,6 +345,7 @@ data class BrowserTabState(
     val offlineSourceUrl: String? = null,
     val canGoBack: Boolean = false,
     val canGoForward: Boolean = false,
+    val isPdfPage: Boolean = false,
     val customAgentCss: String? = null,
     val customAgentBanner: String? = null,
     val lastActiveAtMs: Long = System.currentTimeMillis(),
@@ -367,6 +381,7 @@ data class ReadingListEntry(
     val offlineHtmlPath: String = "",
     val offlineText: String = "",
     val savedScrollPct: Int = 0,
+    val savedScrollY: Int = 0,
     val offlineSizeKb: Int = 0,
     val completed: Boolean = false,
     val savedAtMs: Long = System.currentTimeMillis(),
@@ -405,6 +420,7 @@ data class DownloadTaskEntry(
     val completed: Boolean = false,
     val failedMessage: String? = null,
     val summary: String? = null,
+    val notificationPrivate: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -496,6 +512,15 @@ data class FingerprintConfig(
     val sendDnt: Boolean = true,
     val sendGpc: Boolean = true,
     val blockThirdPartyCookies: Boolean = true,
+    val timezoneOverride: String = "",
+    val screenWidthOverride: Int = 0,
+    val screenHeightOverride: Int = 0,
+    val devicePixelRatioOverride: Double = 0.0,
+    val spoofFonts: Boolean = false,
+    val platformOverride: String = "",
+    val customHeadersJson: String = "",
+    val spoofWebgl2: Boolean = true,
+    val spoofCanvasReadback: Boolean = true,
 ) {
     companion object {
         const val LEGACY_CHROME_UA =
@@ -612,6 +637,11 @@ data class CustomizationConfig(
     val showShieldStatsOnNewTab: Boolean = false,
     val translationBarHidden: Boolean = false,
     val bannerDurationSeconds: Int = 5,
+    val autoHideChrome: Boolean = true,
+    val chromePinned: Boolean = false,
+    val keyboardOverlaysContent: Boolean = false,
+    val openHomepageUrlOnHomeButton: Boolean = false,
+    val cacheSiteImagesByDefault: Boolean = true,
 )
 
 @Serializable
@@ -660,7 +690,13 @@ data class AgentChatMessage(
     val sources: List<AgentSourceLink> = emptyList(),
     val domPatchCss: String? = null,
     val domPatchBanner: String? = null,
+    val domOpsJson: String? = null,
+    val domPatchJs: String? = null,
     val domPatchApplied: Boolean = false,
+    val patchPageUrl: String? = null,
+    val reasoningText: String = "",
+    val reasoningTokens: Long? = null,
+    val toolEvents: List<app.mbrowser.rust.AgentToolEventDto> = emptyList(),
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
@@ -736,6 +772,36 @@ data class PointTextTranslationState(
     val translatedText: String? = null,
     val showingTranslated: Boolean = false,
     val cached: Boolean = false,
+    val targetLanguage: String = "ru",
+    val loading: Boolean = false,
+    val errorMessage: String? = null,
+    val inPageId: String? = null,
+    val appliedInPage: Boolean = false,
+)
+
+data class CleanLinkPreviewState(
+    val originalUrl: String,
+    val cleanUrl: String,
+    val removedParams: List<String> = emptyList(),
+    val title: String = "",
+)
+
+data class ContentPermissionPromptState(
+    val id: String,
+    val host: String,
+    val permissionType: Int,
+    val title: String,
+    val detail: String,
+)
+
+data class DeviceStorageBreakdown(
+    val deviceTotalBytes: Long = 0L,
+    val deviceFreeBytes: Long = 0L,
+    val rustCacheBytes: Long = 0L,
+    val geckoBytes: Long = 0L,
+    val archivesBytes: Long = 0L,
+    val downloadsBytes: Long = 0L,
+    val ocrModelsBytes: Long = 0L,
 )
 
 @Serializable
@@ -783,6 +849,17 @@ data class DiagnosticCheckItem(
     val detail: String,
 )
 
+@Serializable
+data class OcrSettings(
+    val preferredEngine: String = "AUTO",
+    val languages: List<String> = listOf("rus", "eng"),
+    val xiaomiBaseUrl: String = "http://127.0.0.1:8000/v1",
+    val xiaomiModel: String = "xiaomi-ocr-0",
+    val xiaomiApiKey: String = "",
+    val allowVisionFallback: Boolean = true,
+)
+
+@Serializable
 data class UndoBannerState(
     val message: String,
     val undoLabel: String? = null,
@@ -815,6 +892,8 @@ data class PersistedProfileState(
     val logVisibility: AiLogVisibilityConfig = AiLogVisibilityConfig(),
     val readerPreferences: ReaderPreferences = ReaderPreferences(),
     val customization: CustomizationConfig = CustomizationConfig(),
+    val ocrSettings: OcrSettings = OcrSettings(),
+    val translationSettings: TranslationSettings = TranslationSettings(),
     val agentMessages: List<AgentChatMessage> = emptyList(),
     val agentConversations: List<AgentConversation> = emptyList(),
     val activeConversationId: String? = null,

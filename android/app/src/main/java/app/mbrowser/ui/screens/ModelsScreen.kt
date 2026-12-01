@@ -117,6 +117,20 @@ fun ModelsScreen(
                         item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                         items(state.aiModels, key = { it.id }) { m ->
                             val assignedFeatures = AiRoutingFeature.entries.filter { state.aiFeatureRouting[it.wire] == m.id }
+                            val b = m.benchmark
+                            val benchParts = buildList {
+                                b.arenaElo?.let { add("Arena ${it.toInt()}") }
+                                b.mmluPro?.let { add("MMLU ${String.format(java.util.Locale.US, "%.1f", it)}%") }
+                                b.liveBench?.let { add("LiveBench ${String.format(java.util.Locale.US, "%.1f", it)}") }
+                                b.mmmuVision?.let { add("MMMU ${String.format(java.util.Locale.US, "%.1f", it)}%") }
+                                b.genEval?.let { add("GenEval ${String.format(java.util.Locale.US, "%.2f", it)}") }
+                                b.werPercent?.let { add("WER ${String.format(java.util.Locale.US, "%.1f", it)}%") }
+                                b.mosScore?.let { add("MOS ${String.format(java.util.Locale.US, "%.2f", it)}") }
+                                if (b.contextWindow.isNotBlank()) add("Ctx ${b.contextWindow}")
+                                if (b.inputCostPer1m > 0.0 || b.outputCostPer1m > 0.0) {
+                                    add("$${String.format(java.util.Locale.US, "%.2f", b.inputCostPer1m)}/$${String.format(java.util.Locale.US, "%.2f", b.outputCostPer1m)} /1M")
+                                }
+                            }
                             val detail = buildString {
                                 append(m.role.label)
                                 append(" · ")
@@ -124,6 +138,10 @@ fun ModelsScreen(
                                 if (assignedFeatures.isNotEmpty()) {
                                     append(" · ")
                                     append(assignedFeatures.joinToString(", ") { it.title })
+                                }
+                                if (benchParts.isNotEmpty()) {
+                                    append("\n")
+                                    append(benchParts.joinToString(" · "))
                                 }
                             }
                             RuleListRow(
@@ -559,6 +577,28 @@ fun ModelsScreen(
                 onCheckedChange = { supportsVision = it },
                 showBottomDivider = false,
             )
+            editingModel?.let { edited ->
+                val latestModel = state.aiModels.firstOrNull { it.id == edited.id } ?: edited
+                val b = latestModel.benchmark
+                val benchSummary = buildString {
+                    appendLine("Источник: ${b.source} · Провайдер: ${b.provider} · Контекст: ${b.contextWindow}")
+                    val scoreLines = buildList {
+                        b.arenaElo?.let { add("Arena ELO: ${it.toInt()}") }
+                        b.mmluPro?.let { add("MMLU-Pro: ${String.format(java.util.Locale.US, "%.1f", it)}%") }
+                        b.liveBench?.let { add("LiveBench: ${String.format(java.util.Locale.US, "%.1f", it)}") }
+                        b.mmmuVision?.let { add("MMMU: ${String.format(java.util.Locale.US, "%.1f", it)}%") }
+                        b.genEval?.let { add("GenEval: ${String.format(java.util.Locale.US, "%.2f", it)}") }
+                        b.werPercent?.let { add("WER: ${String.format(java.util.Locale.US, "%.1f", it)}%") }
+                        b.mosScore?.let { add("MOS: ${String.format(java.util.Locale.US, "%.2f", it)}") }
+                    }
+                    if (scoreLines.isNotEmpty()) appendLine(scoreLines.joinToString(" · "))
+                    append("Цены /1M: вх $${String.format(java.util.Locale.US, "%.2f", b.inputCostPer1m)}, исх $${String.format(java.util.Locale.US, "%.2f", b.outputCostPer1m)}, кэш $${String.format(java.util.Locale.US, "%.3f", b.cachedCostPer1m)} · TTFT ${b.medianTtftMs} мс · ${b.medianTps.toInt()} т/с")
+                }
+                StatusBox(
+                    title = "Бенчмарки и цены",
+                    detail = benchSummary,
+                )
+            }
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
                     label = "Сохранить",
@@ -580,6 +620,12 @@ fun ModelsScreen(
                         showModelDialog = false
                     },
                 )
+                editingModel?.let { edited ->
+                    MBrowserSecondaryButton(
+                        label = "Обновить бенчмарки",
+                        onClick = { viewModel.refreshModelBenchmarks(edited.id) },
+                    )
+                }
             }
         }
     }

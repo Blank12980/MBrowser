@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -42,6 +43,11 @@ fun ProfilesSubScreen(
 ) {
     val c = MBrowserColors
     var showNewProfile by remember { mutableStateOf(false) }
+    var showAvatarSheet by remember { mutableStateOf(false) }
+    var deletingProfile by remember { mutableStateOf<app.mbrowser.data.BrowserProfile?>(null) }
+    val avatarPicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { it?.let(viewModel::setProfileAvatarFromUri) }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
@@ -59,24 +65,40 @@ fun ProfilesSubScreen(
             item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
             items(state.profiles, key = { it.id }) { prof ->
                 val isActive = prof.id == state.activeProfileId
-                RuleListRow(
-                    title = prof.name,
-                    detail = if (isActive) "Активный профиль" else "Свои вкладки и настройки",
-                    leadingIcon = MBrowserIcons.User,
-                    active = isActive,
-                    showChevron = false,
-                    onClick = { viewModel.switchProfile(prof.id) },
-                    trailing = {
-                        if (isActive) {
-                            StatusTag("Активен", SemanticTone.POSITIVE)
-                        } else {
-                            MBrowserTextButton(
-                                label = "Выбрать",
-                                onClick = { viewModel.switchProfile(prof.id) },
-                            )
+                val bitmap by produceState<android.graphics.Bitmap?>(null, prof.avatarPath) {
+                    value = loadSampledBitmap(144, path = prof.avatarPath)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(start = 4.dp)) {
+                    val image = bitmap
+                    if (image == null) {
+                        Box(Modifier.size(40.dp).clip(androidx.compose.foundation.shape.CircleShape).background(c.accentQuiet),
+                            contentAlignment = Alignment.Center) {
+                            Text(prof.initials, style = MaterialTheme.typography.labelLarge, color = c.ink)
                         }
+                    } else {
+                        androidx.compose.foundation.Image(
+                            image.asImageBitmap(), "Аватар профиля ${prof.name}",
+                            Modifier.size(40.dp).clip(androidx.compose.foundation.shape.CircleShape),
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                        )
                     }
-                )
+                    Column(Modifier.weight(1f)) {
+                        RuleListRow(
+                            title = prof.name,
+                            detail = if (isActive) "Активный профиль" else prof.homepageUrl,
+                            active = isActive,
+                            showChevron = !isActive,
+                            onClick = if (isActive) null else ({ viewModel.switchProfile(prof.id) }),
+                        )
+                    }
+                    if (state.profiles.size > 1) {
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.Trash,
+                            contentDescription = "Удалить профиль ${prof.name}",
+                            onClick = { deletingProfile = prof },
+                        )
+                    }
+                }
             }
             item {
                 MBrowserActionsRow {
@@ -84,6 +106,80 @@ fun ProfilesSubScreen(
                         label = "Новый профиль",
                         icon = MBrowserIcons.Plus,
                         onClick = { showNewProfile = true },
+                    )
+                    MBrowserSecondaryButton("Настроить аватар", onClick = { showAvatarSheet = true })
+                }
+            }
+        }
+    }
+
+    if (showAvatarSheet) {
+        val presets = listOf(
+            Color(0xFF155B5D) to Color(0xFFFFFFFF),
+            Color(0xFF365F3D) to Color(0xFFF7F6F1),
+            Color(0xFF54436E) to Color(0xFFF3F2E9),
+            Color(0xFF825313) to Color(0xFFFDFCF8),
+            Color(0xFF20251F) to Color(0xFFA2DDD4),
+            Color(0xFF922E2C) to Color(0xFFFDFCF8),
+        )
+        MBrowserBottomSheet(
+            title = "Аватар профиля",
+            onDismiss = { showAvatarSheet = false },
+        ) {
+            Text(
+                "Готовые монограммы",
+                style = MaterialTheme.typography.labelLarge,
+                color = c.ink,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                presets.forEachIndexed { idx, (bg, fg) ->
+                    Box(
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(androidx.compose.foundation.shape.CircleShape)
+                            .background(bg)
+                            .border(1.dp, c.controlOutline, androidx.compose.foundation.shape.CircleShape)
+                            .clickable {
+                                showAvatarSheet = false
+                                viewModel.setProfilePresetAvatar(idx)
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = state.activeProfile.initials,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = fg,
+                        )
+                    }
+                }
+            }
+            MBrowserActionsRow {
+                MBrowserSecondaryButton(
+                    label = "Выбрать с устройства",
+                    onClick = {
+                        showAvatarSheet = false
+                        avatarPicker.launch(arrayOf("image/*"))
+                    },
+                )
+                if (!state.activeTab.incognito) {
+                    MBrowserTextButton(
+                        label = "Создать с ассистентом",
+                        onClick = {
+                            showAvatarSheet = false
+                            viewModel.openAvatarAgent()
+                        },
+                    )
+                }
+                if (!state.activeProfile.avatarPath.isNullOrBlank()) {
+                    MBrowserTextButton(
+                        label = "Сбросить",
+                        onClick = {
+                            showAvatarSheet = false
+                            viewModel.clearProfileAvatar()
+                        },
                     )
                 }
             }
@@ -107,10 +203,33 @@ fun ProfilesSubScreen(
                     label = "Создать",
                     enabled = name.isNotBlank(),
                     onClick = {
-                        viewModel.createProfile(name, "https://duckduckgo.com", ThemePreference.SYSTEM)
+                        viewModel.createProfile(name, "https://www.google.com", ThemePreference.SYSTEM)
                         showNewProfile = false
                     },
                 )
+            }
+        }
+    }
+
+    deletingProfile?.let { targetProf ->
+        MBrowserBottomSheet(
+            title = "Удалить профиль?",
+            onDismiss = { deletingProfile = null },
+        ) {
+            StatusBox(
+                title = targetProf.name,
+                detail = "Будут удалены вкладки, история, закладки, пароли и кэш этого профиля.",
+                tone = SemanticTone.WARNING,
+            )
+            MBrowserActionsRow {
+                MBrowserDangerButton(
+                    label = "Удалить профиль",
+                    onClick = {
+                        viewModel.deleteProfile(targetProf.id)
+                        deletingProfile = null
+                    },
+                )
+                MBrowserTextButton(label = "Отмена", onClick = { deletingProfile = null })
             }
         }
     }
@@ -163,6 +282,28 @@ fun AppearanceSubScreen(
                 )
             }
 
+            item {
+                MBrowserRuleList {
+                    MBrowserToggleRow(
+                        title = "Автоматически скрывать шапку",
+                        subtitle = "При прокрутке вниз или касании страницы",
+                        checked = cust.autoHideChrome,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateCustomization { copy(autoHideChrome = enabled) }
+                            if (!enabled) viewModel.restoreChrome()
+                        },
+                    )
+                    MBrowserToggleRow(
+                        title = "Клавиатура поверх интерфейса",
+                        subtitle = "В выключенном режиме экран поднимается над клавиатурой",
+                        checked = cust.keyboardOverlaysContent,
+                        showBottomDivider = false,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateCustomization { copy(keyboardOverlaysContent = enabled) }
+                        },
+                    )
+                }
+            }
             item {
                 MBrowserSelectField(
                     label = "Тема интерфейса",
@@ -443,6 +584,7 @@ fun HomeSettingsSubScreen(
     val c = MBrowserColors
     val cust = state.customization
     var customBgHex by remember(cust.homeBackgroundColorHex) { mutableStateOf(cust.homeBackgroundColorHex) }
+    var homepageDraft by remember(cust.homepageUrl) { mutableStateOf(cust.homepageUrl) }
 
     var showBgPicker by remember { mutableStateOf(false) }
 
@@ -455,6 +597,29 @@ fun HomeSettingsSubScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { SectionIntroHeader("Настроить стартовую") }
+
+            item {
+                SubheadTitle("Домашняя страница")
+                MBrowserTextField(
+                    label = "Адрес домашней страницы",
+                    value = homepageDraft,
+                    onValueChange = { homepageDraft = it },
+                    placeholder = "https://www.google.com",
+                )
+                MBrowserActionsRow {
+                    MBrowserPrimaryButton(
+                        label = "Сохранить адрес",
+                        enabled = homepageDraft.isNotBlank(),
+                        onClick = { viewModel.updateHomepageUrl(homepageDraft) },
+                    )
+                }
+                MBrowserToggleRow(
+                    title = "Открывать сайт по кнопке «Домой»",
+                    subtitle = "Иначе открывается стартовая страница MBrowser",
+                    checked = cust.openHomepageUrlOnHomeButton,
+                    onCheckedChange = { v -> viewModel.updateCustomization { copy(openHomepageUrlOnHomeButton = v) } },
+                )
+            }
 
             item {
                 SubheadTitle("Фон стартовой")
@@ -703,6 +868,7 @@ fun TranslationSettingsSubScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = hPad, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -719,6 +885,7 @@ fun TranslationSettingsSubScreen(
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
+            TranslationModelSettings(state.translationSettings, viewModel)
         }
     }
 }

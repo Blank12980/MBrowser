@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
@@ -40,8 +43,10 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.SlowScriptResponse
 import org.mozilla.geckoview.StorageController
 import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtensionController
 import org.mozilla.geckoview.WebRequestError
 import org.mozilla.geckoview.WebResponse
 import java.io.File
@@ -49,6 +54,41 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+
+internal data class ParsedAdBlockRule(
+    val domain: String,
+    val pathPrefix: String = "",
+    val thirdParty: Boolean = false,
+    val raw: String,
+)
+
+internal fun parseAdBlockRuleForExtension(rule: String): ParsedAdBlockRule? {
+    val trimmed = rule.trim()
+    if (trimmed.isEmpty() || trimmed.startsWith("##") || trimmed.startsWith("!") || trimmed.startsWith("@@")) {
+        return null
+    }
+    val beforeOptions = trimmed.substringBefore("$")
+    val optionsPart = trimmed.substringAfter("$", "").lowercase()
+    val thirdParty = optionsPart.split(',').any { it.trim() == "third-party" }
+    val withoutPrefix = beforeOptions.removePrefix("||").trim()
+    val domain = withoutPrefix.substringBefore("^").substringBefore("/").trim().lowercase()
+    if (domain.length < 3 || '.' !in domain) return null
+    val slashIdx = withoutPrefix.indexOf('/')
+    val pathPrefix = if (slashIdx >= 0) {
+        withoutPrefix.substring(slashIdx).substringBefore("^").trim()
+    } else ""
+    return ParsedAdBlockRule(domain = domain, pathPrefix = pathPrefix, thirdParty = thirdParty, raw = trimmed)
+}
+
+internal fun domainMatchesPatternApex(host: String, pattern: String): Boolean {
+    val cleanHost = host.trim().lowercase().removePrefix("*.")
+    val cleanPattern = pattern.trim().lowercase().removePrefix("*.")
+    if (cleanHost.isEmpty() || cleanPattern.isEmpty()) return false
+    if (cleanHost == cleanPattern || cleanHost.endsWith(".$cleanPattern")) return true
+    val bareHost = cleanHost.removePrefix("www.")
+    val barePattern = cleanPattern.removePrefix("www.")
+    return bareHost == barePattern || bareHost.endsWith(".$barePattern")
+}
 
 /**
  * Zero-telemetry Mozilla GeckoView rendering engine with:
@@ -79,11 +119,25 @@ class MBrowserGeckoEngine(
         val onDecision: (Boolean) -> Unit,
     )
 
+    data class ContentPermissionRequest(
+        val id: String,
+        val host: String,
+        val permissionType: Int,
+        val title: String,
+        val detail: String,
+        val onDecision: (Boolean) -> Unit,
+    )
+
     companion object {
         private const val TAG = "MBrowserGecko"
         private const val EXT_ID = "mbrowser-core@mbrowser.app"
         private const val EXT_URI = "resource://android/assets/extensions/mbrowser_ext/"
         private const val NATIVE_APP = "mbrowser_ext"
+        const val EXTRA_SHORTCUT_PROFILE_ID = "app.mbrowser.EXTRA_SHORTCUT_PROFILE_ID"
+        const val EXTRA_SHORTCUT_INCOGNITO = "app.mbrowser.EXTRA_SHORTCUT_INCOGNITO"
+        private const val PROXY_READY_TIMEOUT_MS = 4000L
+        private const val LOAD_WATCHDOG_MS = 18_000L
+        private const val MAX_AUTO_LOAD_RETRIES = 2
         private var processRuntime: GeckoRuntime? = null
     }
 
@@ -95,12 +149,17 @@ class MBrowserGeckoEngine(
     var onProgressChanged: ((tabId: String, progress: Int) -> Unit)? = null
     var onSecurityChanged: ((tabId: String, isSecure: Boolean, isException: Boolean, host: String?) -> Unit)? = null
     var onInsecureFallback: ((tabId: String, fromUrl: String, toUrl: String, reason: String) -> Unit)? = null
+    var onLoadRetryAttempt: ((tabId: String, uri: String, attempt: Int, maxAttempts: Int, reason: String) -> Unit)? = null
     var onLongPressImage: ((tabId: String, image: PointImageContextState) -> Unit)? = null
     var onLongPressLink: ((tabId: String, link: PointLinkContextState) -> Unit)? = null
     var onLongPressAudio: ((audioUrl: String, title: String) -> Unit)? = null
     var onTextSelectionChanged: ((ActiveTextSelection?) -> Unit)? = null
     var onRequestAndroidPermissions: ((permissions: Array<String>, callback: GeckoSession.PermissionDelegate.Callback) -> Unit)? = null
     var onMediaPermissionRequest: ((MediaPermissionRequest) -> Unit)? = null
+    var onContentPermissionRequest: ((ContentPermissionRequest) -> Unit)? = null
+    var onCredentialsSubmitted: ((host: String, username: String, password: String) -> Unit)? = null
+    var onOfflineScroll: ((tabId: String, scrollPct: Int, scrollY: Int) -> Unit)? = null
+    var onArchiveProgress: ((tabId: String, operationId: String, completed: Int, total: Int) -> Unit)? = null
     var onPageScrollDirection: ((tabId: String, direction: String, scrollY: Int) -> Unit)? = null
     var onLoadError: ((tabId: String, uri: String?, errorMessage: String, isProxyError: Boolean) -> Unit)? = null
     var onHistoryStateChanged: ((tabId: String, canGoBack: Boolean?, canGoForward: Boolean?) -> Unit)? = null
@@ -111,9 +170,12 @@ class MBrowserGeckoEngine(
     var onFilePromptRequest: ((WebFilePromptRequest) -> Unit)? = null
     var onPageImagesObserved: ((tabId: String, documentId: String, documentUrl: String, images: List<Pair<String, String>>) -> Unit)? = null
     var onLookupCachedImages: ((tabId: String, documentId: String, documentUrl: String, images: List<Pair<String, String>>) -> Unit)? = null
+    var onPageImagesDiscovered: ((tabId: String, documentId: String, documentUrl: String, reportId: String, images: List<JSONObject>) -> Unit)? = null
+    var onPageTextDiscovered: ((tabId: String, documentId: String, documentUrl: String, reportId: String, blocks: List<JSONObject>) -> Unit)? = null
     var onSessionStateSaved: ((tabId: String, serialized: String?) -> Unit)? = null
     var onSessionRecreated: ((tabId: String) -> Unit)? = null
     var onPageLoadCancelled: ((tabId: String) -> Unit)? = null
+    var onPdfPageDetected: ((tabId: String, isPdf: Boolean) -> Unit)? = null
     var loadPersistedSessionState: ((tabId: String) -> String?)? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -131,12 +193,17 @@ class MBrowserGeckoEngine(
     private val portWaiters = ConcurrentHashMap<String, CompletableDeferred<WebExtension.Port>>()
     private val savedSessionStates = ConcurrentHashMap<String, GeckoSession.SessionState>()
     private val httpsFallbackAttempted = ConcurrentHashMap<Pair<String, String>, Long>()
+    private val loadRetryCounts = ConcurrentHashMap<Pair<String, String>, Int>()
+    private val loadWatchdogs = ConcurrentHashMap<String, Runnable>()
     private val offlineTabHtml = ConcurrentHashMap<String, ByteArray>()
     private val pendingTabCommands = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
     private val imageDocumentPorts = ConcurrentHashMap<Pair<String, String>, WebExtension.Port>()
     private data class RecentImageContext(val tabId: String, val uri: String, val time: Long)
     private var lastContentContextImage: RecentImageContext? = null
     private var lastContentContextLink: RecentImageContext? = null
+    private var lastContentContextAudio: RecentImageContext? = null
+    @Volatile
+    private var cachedImagesDefaultPref = true
     @Volatile
     private var activeSelection: GeckoSession.SelectionActionDelegate.Selection? = null
     private var nativePort: WebExtension.Port? = null
@@ -146,6 +213,31 @@ class MBrowserGeckoEngine(
     private var appliedConfigRevision = -1
     @Volatile
     private var hasActiveProxyConfig = false
+    @Volatile
+    private var appInForeground = true
+    @Volatile
+    private var networkEpoch = 1
+    @Volatile
+    private var lastGlobalCosmeticCss = ""
+    @Volatile
+    private var fastBlockedHosts: Set<String> = emptySet()
+    @Volatile
+    private var hasComplexCustomAdblock = false
+    @Volatile
+    private var lastAntiFpSource: FingerprintConfig? = null
+    @Volatile
+    private var cachedAntiFpJs = ""
+    @Volatile
+    private var cachedIncognitoAntiFpJs = ""
+    @Volatile
+    private var lastSyncedGlobalProxy: ProxyProfile? = null
+    @Volatile
+    private var lastSyncedIncogProxy: ProxyProfile? = null
+    @Volatile
+    private var lastSyncedSiteRules: List<SiteProxyRule> = emptyList()
+    @Volatile
+    private var lastSyncedProxyProfiles: List<ProxyProfile> = emptyList()
+    private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private var visibleTabId: String? = null
     private var disposed = false
 
@@ -164,20 +256,82 @@ class MBrowserGeckoEngine(
 
     private var preferredColorScheme = GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
 
+    private fun writeGeckoConfigFile(): File {
+        val file = File(context.applicationContext.filesDir, "mbrowser-gecko-config.yaml")
+        val yaml = """
+            prefs:
+              network.http.connection-timeout: 15
+              network.http.response.timeout: 30
+              network.http.tls-handshake-timeout: 15
+              network.http.keep-alive.timeout: 30
+              network.http.tcp_keepalive.short_lived_connections: true
+              network.http.tcp_keepalive.long_lived_connections: true
+              network.http.tcp_keepalive.long_lived_idle_time: 30
+              network.http.http3.enable: false
+              network.dns.disablePrefetch: true
+              network.predictor.enabled: false
+              network.http.speculative-parallel-limit: 0
+              privacy.donottrackheader.enabled: false
+              privacy.globalprivacycontrol.enabled: false
+        """.trimIndent()
+        runCatching {
+            if (!file.exists() || file.readText() != yaml) {
+                file.writeText(yaml)
+            }
+        }
+        return file
+    }
+
+    private fun registerNetworkObserver() {
+        if (connectivityCallback != null) return
+        val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val cb = object : ConnectivityManager.NetworkCallback() {
+            private var lastNetworkKey: String? = null
+            override fun onAvailable(network: Network) {
+                val key = network.toString()
+                if (lastNetworkKey != null && lastNetworkKey != key) {
+                    bumpNetworkEpoch("network-available")
+                }
+                lastNetworkKey = key
+            }
+
+            override fun onLost(network: Network) {
+                bumpNetworkEpoch("network-lost")
+            }
+
+            override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
+                val hasVpn = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                val key = "${network}_${hasVpn}"
+                if (lastNetworkKey != null && lastNetworkKey != key) {
+                    bumpNetworkEpoch("network-caps-changed")
+                }
+                lastNetworkKey = key
+            }
+        }
+        if (runCatching { cm.registerDefaultNetworkCallback(cb) }.isSuccess) {
+            connectivityCallback = cb
+        }
+    }
+
     val runtime: GeckoRuntime by lazy {
         val cookieBehavior = resolveCookieBehavior(blockThirdPartyCookiesPref)
+        val configFile = writeGeckoConfigFile()
         val settings = GeckoRuntimeSettings.Builder()
             .contentBlocking(
                 ContentBlocking.Settings.Builder()
                     .antiTracking(ContentBlocking.AntiTracking.DEFAULT)
                     .cookieBehavior(cookieBehavior)
-                    .cookieBehaviorPrivateMode(cookieBehavior)
+                    .cookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_NONE)
                     .strictSocialTrackingProtection(false)
                     .build()
             )
-            .fissionEnabled(true)
-            .largeKeepaliveFactor(10)
+            .configFilePath(configFile.absolutePath)
+            .fissionEnabled(false)
+            .largeKeepaliveFactor(1)
             .glMsaaLevel(0)
+            .extensionsProcessEnabled(true)
+            .extensionsProcessCrashThreshold(5)
+            .extensionsProcessCrashTimeframe(60_000L)
             .preferredColorScheme(preferredColorScheme)
             .allowInsecureConnections(GeckoRuntimeSettings.ALLOW_ALL)
             .enterpriseRootsEnabled(true)
@@ -186,8 +340,49 @@ class MBrowserGeckoEngine(
             .consoleOutput(false)
             .build()
         val instance = processRuntime ?: GeckoRuntime.create(context.applicationContext, settings).also { processRuntime = it }
+        instance.delegate = GeckoRuntime.Delegate {
+            processRuntime = null
+        }
+        instance.webExtensionController.setExtensionProcessDelegate(
+            object : WebExtensionController.ExtensionProcessDelegate {
+                override fun onDisabledProcessSpawning() {
+                    Log.w(TAG, "WebExtension process spawning disabled; re-enabling")
+                    runOnMain {
+                        runCatching { instance.webExtensionController.enableExtensionProcessSpawning() }
+                        installedExtension?.let { attachExtension(it) } ?: installBuiltInExtension(instance)
+                    }
+                }
+            }
+        )
+        registerNetworkObserver()
         installBuiltInExtension(instance)
         instance
+    }
+
+    fun warmupRuntime() = runOnMain {
+        if (!disposed) {
+            runtime
+        }
+    }
+
+    fun setAppForeground(inForeground: Boolean) {
+        appInForeground = inForeground
+    }
+
+    fun bumpNetworkEpoch(reason: String) {
+        networkEpoch += 1
+        runOnMain {
+            if (disposed) return@runOnMain
+            val cur = extensionConfig ?: return@runOnMain
+            val cfg = cur.optJSONObject("config") ?: return@runOnMain
+            val proxy = cfg.optJSONObject("proxy") ?: return@runOnMain
+            proxy.put("networkEpoch", networkEpoch)
+            cur.put("revision", ++configRevision)
+            Log.d(TAG, "Bumped networkEpoch=$networkEpoch ($reason)")
+            nativePort?.let { port ->
+                runCatching { port.postMessage(cur) }
+            }
+        }
     }
 
     fun setPreferredColorScheme(isDark: Boolean?) {
@@ -206,11 +401,18 @@ class MBrowserGeckoEngine(
 
     fun dispose() = runOnMain {
         disposed = true
+        connectivityCallback?.let { cb ->
+            val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            runCatching { cm?.unregisterNetworkCallback(cb) }
+        }
+        connectivityCallback = null
         uploadStagingExecutor.shutdownNow()
         nativePort?.disconnect()
         nativePort = null
         mainHandler.removeCallbacksAndMessages(null)
         pendingLoads.clear()
+        loadWatchdogs.clear()
+        loadRetryCounts.clear()
         portWaiters.values.forEach { it.cancel() }
         portWaiters.clear()
         deadSessions.clear()
@@ -385,6 +587,24 @@ class MBrowserGeckoEngine(
                     onPageImagesObserved?.invoke(tabId, docId, docUrl, list)
                 }
             }
+            "pageImagesDiscovered", "pageTextDiscovered" -> {
+                if (tabId == null) return
+                val docId = json.optString("documentId")
+                val docUrl = json.optString("documentUrl")
+                val text = json.optString("type") == "pageTextDiscovered"
+                val arr = json.optJSONArray(if (text) "blocks" else "images") ?: return
+                if (docId.isBlank() || docUrl.isBlank() || arr.length() == 0) return
+                val list = buildList {
+                    for (i in 0 until minOf(arr.length(), 60)) {
+                        arr.optJSONObject(i)?.let(::add)
+                    }
+                }
+                if (list.isNotEmpty()) {
+                    val report = json.optString("reportId")
+                    if (text) onPageTextDiscovered?.invoke(tabId, docId, docUrl, report, list)
+                    else onPageImagesDiscovered?.invoke(tabId, docId, docUrl, report, list)
+                }
+            }
             "tabCommandResult" -> {
                 val reqId = json.optString("requestId")
                 if (reqId.isNotBlank()) {
@@ -393,10 +613,33 @@ class MBrowserGeckoEngine(
                 }
             }
             "contextAudio" -> {
-                if (tabId != visibleTabId) return
+                if (tabId == null || tabId != visibleTabId) return
+                val audioUrl = json.optString("audioUrl")
+                if (audioUrl.isBlank()) return
+                lastContentContextAudio = RecentImageContext(tabId, audioUrl, SystemClock.elapsedRealtime())
                 onLongPressAudio?.invoke(
-                    json.optString("audioUrl"),
+                    audioUrl,
                     json.optString("title", "Audio")
+                )
+            }
+            "credentialsSubmitted" -> {
+                if (tabId == null) return
+                val host = json.optString("host").trim().lowercase()
+                val username = json.optString("username").trim()
+                val password = json.optString("password")
+                if (host.isNotBlank() && password.isNotEmpty()) {
+                    onCredentialsSubmitted?.invoke(host, username, password)
+                }
+            }
+            "offlineScroll" -> {
+                if (tabId == null) return
+                val pct = json.optInt("scrollPct", 0).coerceIn(0, 100)
+                val scrollY = json.optInt("scrollY", 0).coerceAtLeast(0)
+                onOfflineScroll?.invoke(tabId, pct, scrollY)
+            }
+            "archiveProgress" -> {
+                if (tabId != null) onArchiveProgress?.invoke(
+                    tabId, json.optString("operationId"), json.optInt("completed"), json.optInt("total"),
                 )
             }
             "pageScroll" -> {
@@ -419,9 +662,15 @@ class MBrowserGeckoEngine(
         tabs: List<BrowserTabState>,
         fingerprint: FingerprintConfig,
         siteCachedImageHosts: List<String> = emptyList(),
+        cachedImagesDefault: Boolean = cachedImagesDefaultPref,
     ) {
+        cachedImagesDefaultPref = cachedImagesDefault
         val globalProxy = proxyProfiles.firstOrNull { it.id == globalProxyId }
         val incogProxy = proxyProfiles.firstOrNull { it.id == incognitoDefaultProxyId }
+        lastSyncedGlobalProxy = globalProxy
+        lastSyncedIncogProxy = incogProxy
+        lastSyncedSiteRules = siteRules
+        lastSyncedProxyProfiles = proxyProfiles
 
         fun proxyJson(p: ProxyProfile?): JSONObject? {
             if (p == null || p.protocol.name == "DIRECT") return null
@@ -446,22 +695,39 @@ class MBrowserGeckoEngine(
             }
         }
 
-        val adGuardDomains = JSONArray(
-            (DefaultData.defaultAdGuardRules + adBlock.customRules).mapNotNull { rule ->
-                val t = rule.trim()
-                if (!t.startsWith("##")) {
-                    t.removePrefix("||").substringBefore("^").substringBefore("/").substringBefore("$").trim().takeIf { it.length >= 3 }
-                } else null
-            }.distinct()
-        )
-        val uBlockDomains = JSONArray(
-            DefaultData.defaultUBlockRules.mapNotNull { rule ->
-                val t = rule.trim()
-                if (!t.startsWith("##")) {
-                    t.removePrefix("||").substringBefore("^").substringBefore("/").substringBefore("$").trim().takeIf { it.length >= 3 }
-                } else null
-            }.distinct()
-        )
+        val parsedAdGuardRules = (DefaultData.defaultAdGuardRules + adBlock.customRules)
+            .mapNotNull(::parseAdBlockRuleForExtension)
+            .distinctBy { Triple(it.domain, it.pathPrefix, it.thirdParty) }
+        val parsedUBlockRules = DefaultData.defaultUBlockRules
+            .mapNotNull(::parseAdBlockRuleForExtension)
+            .distinctBy { Triple(it.domain, it.pathPrefix, it.thirdParty) }
+
+        fun toRuleJsonArray(rules: List<ParsedAdBlockRule>): JSONArray = JSONArray().apply {
+            rules.forEach { r ->
+                put(JSONObject().apply {
+                    put("domain", r.domain)
+                    put("pathPrefix", r.pathPrefix)
+                    put("thirdParty", r.thirdParty)
+                    put("raw", r.raw)
+                })
+            }
+        }
+
+        val fastHosts = HashSet<String>()
+        if (adBlock.adGuardEnabled) {
+            parsedAdGuardRules.filter { !it.thirdParty && it.pathPrefix.isEmpty() }.forEach { fastHosts.add(it.domain) }
+        }
+        if (adBlock.uBlockEnabled) {
+            parsedUBlockRules.filter { !it.thirdParty && it.pathPrefix.isEmpty() }.forEach { fastHosts.add(it.domain) }
+        }
+        fastBlockedHosts = fastHosts
+        hasComplexCustomAdblock = adBlock.customRules.any { rule ->
+            val t = rule.trim()
+            t.isNotEmpty() && !t.startsWith("##") && parseAdBlockRuleForExtension(t) == null
+        }
+
+        val adGuardDomains = JSONArray(parsedAdGuardRules.filter { !it.thirdParty && it.pathPrefix.isEmpty() }.map { it.domain }.distinct())
+        val uBlockDomains = JSONArray(parsedUBlockRules.filter { !it.thirdParty && it.pathPrefix.isEmpty() }.map { it.domain }.distinct())
         val cosmeticSelectors = buildList {
             if (adBlock.adGuardEnabled) addAll(DefaultData.defaultAdGuardRules + adBlock.customRules)
             if (adBlock.uBlockEnabled) addAll(DefaultData.defaultUBlockRules)
@@ -472,7 +738,11 @@ class MBrowserGeckoEngine(
         val cosmeticCss = if (cosmeticSelectors.isNotEmpty()) {
             "${cosmeticSelectors.joinToString(", ")} { display: none !important; }"
         } else ""
+        lastGlobalCosmeticCss = cosmeticCss
         val hasIncognitoProxyTabs = tabs.any { it.incognito && it.incognitoProxyEnabled }
+        val activeIncognitoTab = visibleTabId?.let { vid -> tabs.firstOrNull { it.id == vid && it.incognito } }
+            ?: tabs.firstOrNull { it.incognito }
+        val incognitoActiveProxyEnabled = activeIncognitoTab?.incognitoProxyEnabled ?: hasIncognitoProxyTabs
         val hasProxy = (globalProxy != null && globalProxy.protocol.name != "DIRECT") ||
             (hasIncognitoProxyTabs && incogProxy != null && incogProxy.protocol.name != "DIRECT") ||
             siteRules.any { rule ->
@@ -480,10 +750,27 @@ class MBrowserGeckoEngine(
             }
         hasActiveProxyConfig = hasProxy
 
-        val fpJson = RustBridge.json.encodeToString(FingerprintConfig.serializer(), fingerprint)
-        val antiFpJs = RustBridge.buildAntiFingerprintJs(fpJson, false)
-        val incognitoAntiFpJs = RustBridge.buildAntiFingerprintJs(fpJson, true)
+        val activeVisibleTab = visibleTabId?.let { vid -> tabs.firstOrNull { it.id == vid } }
+        val activeDesktopMode = activeVisibleTab?.desktopMode == true
+        val blockClipboardRead = visibleTabId?.let { vid ->
+            lastKnownTabs[vid]?.url?.let { runCatching { Uri.parse(it).host?.lowercase() }.getOrNull() }
+        }?.let { host -> latestSitePermissions[host]?.clipboard == false } ?: false
+        val fpJsonObj = JSONObject(RustBridge.json.encodeToString(FingerprintConfig.serializer(), fingerprint)).apply {
+            put("desktopMode", activeDesktopMode)
+            put("blockClipboardRead", blockClipboardRead)
+        }
+        val fpJson = fpJsonObj.toString()
+        val regular = RustBridge.buildAntiFingerprintJs(fpJson, false)
+        val privateJs = RustBridge.buildAntiFingerprintJs(fpJson, true)
+        lastAntiFpSource = fingerprint
+        cachedAntiFpJs = regular
+        cachedIncognitoAntiFpJs = privateJs
+        val (antiFpJs, incognitoAntiFpJs) = regular to privateJs
         blockThirdPartyCookiesPref = fingerprint.blockThirdPartyCookies
+        val customHeadersObj = runCatching {
+            val raw = fingerprint.customHeadersJson.trim()
+            if (raw.startsWith("{")) JSONObject(raw) else JSONObject()
+        }.getOrElse { JSONObject() }
 
         val payload = JSONObject().apply {
             put("type", "updateConfig")
@@ -491,6 +778,8 @@ class MBrowserGeckoEngine(
                 put("adblock", JSONObject().apply {
                     put("adGuardEnabled", adBlock.adGuardEnabled)
                     put("uBlockEnabled", adBlock.uBlockEnabled)
+                    put("adGuardRules", toRuleJsonArray(parsedAdGuardRules))
+                    put("uBlockRules", toRuleJsonArray(parsedUBlockRules))
                     put("adGuardDomains", adGuardDomains)
                     put("uBlockDomains", uBlockDomains)
                     put("cosmeticCss", cosmeticCss)
@@ -499,27 +788,43 @@ class MBrowserGeckoEngine(
                     put("globalProxy", proxyJson(globalProxy) ?: JSONObject.NULL)
                     put("incognitoDefaultProxy", proxyJson(incogProxy) ?: JSONObject.NULL)
                     put("hasIncognitoTabs", hasIncognitoProxyTabs)
+                    put("incognitoActiveProxyEnabled", incognitoActiveProxyEnabled)
+                    put("networkEpoch", networkEpoch)
                     put("siteRules", siteRulesArr)
                 })
                 put("fingerprint", JSONObject().apply {
                     put("customUserAgent", fingerprint.customUserAgent)
+                    put("desktopMode", activeDesktopMode)
                     put("acceptLanguage", fingerprint.acceptLanguage)
                     put("sendClientHints", fingerprint.sendClientHints)
                     put("referrerPolicy", fingerprint.referrerPolicy)
                     put("sendDnt", fingerprint.sendDnt)
                     put("sendGpc", fingerprint.sendGpc)
                     put("blockThirdPartyCookies", fingerprint.blockThirdPartyCookies)
+                    put("customHeaders", customHeadersObj)
                     put("antiFingerprintJs", antiFpJs)
                     put("incognitoAntiFingerprintJs", incognitoAntiFpJs)
                 })
                 put("cachedImageHosts", JSONArray(siteCachedImageHosts))
+                put("cachedImagesDefault", cachedImagesDefault)
             })
         }
         runOnMain {
+            if (hasProxy && processRuntime == null && !disposed) {
+                runtime
+            }
             processRuntime?.settings?.contentBlocking?.let { cb ->
                 val behavior = resolveCookieBehavior(fingerprint.blockThirdPartyCookies)
                 cb.setCookieBehavior(behavior)
-                cb.setCookieBehaviorPrivateMode(behavior)
+                cb.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_NONE)
+            }
+            sessions.forEach { (tid, session) ->
+                val tabDesktop = tabs.firstOrNull { it.id == tid }?.desktopMode == true
+                session.settings.userAgentOverride = if (!tabDesktop && fingerprint.customUserAgent.isNotBlank()) {
+                    fingerprint.customUserAgent
+                } else {
+                    null
+                }
             }
             if (extensionConfig?.optJSONObject("config")?.toString() != payload.optJSONObject("config")?.toString()) {
                 payload.put("revision", ++configRevision)
@@ -614,16 +919,13 @@ class MBrowserGeckoEngine(
         var recreated = false
         runOnMain {
             if (disposed) return@runOnMain
-            if (installedExtension == null) {
-                installBuiltInExtension(runtime)
-            } else if (nativePort == null) {
-                attachExtension(installedExtension!!)
-            }
+            ensureExtensionAttached()
             val existing = sessions[tab.id]
             if (existing == null || !existing.isOpen || tab.id in deadSessions) {
                 sessions.remove(tab.id)?.let { stale -> runCatching { stale.close() } }
                 deadSessions.remove(tab.id)
                 pendingLoads.remove(tab.id)
+                cancelLoadWatchdog(tab.id)
                 portWaiters.remove(tab.id)?.cancel()
                 contentPorts.remove(tab.id)
                 imageDocumentPorts.keys.removeAll { it.first == tab.id }
@@ -632,6 +934,7 @@ class MBrowserGeckoEngine(
                 recreated = true
             } else {
                 runCatching {
+                    existing.setPriorityHint(GeckoSession.PRIORITY_HIGH)
                     existing.setActive(true)
                     existing.setFocused(true)
                 }
@@ -642,10 +945,119 @@ class MBrowserGeckoEngine(
         return recreated
     }
 
+    private fun ensureExtensionAttached() {
+        runCatching { runtime.webExtensionController.enableExtensionProcessSpawning() }
+        if (installedExtension == null) {
+            installBuiltInExtension(runtime)
+        } else if (nativePort == null) {
+            attachExtension(installedExtension!!)
+        }
+    }
+
+    private fun isMandatoryProxyFor(url: String?, incognito: Boolean, incognitoProxyEnabled: Boolean = true): Boolean {
+        val host = url?.let { runCatching { Uri.parse(it).host.orEmpty().lowercase() }.getOrDefault("") }.orEmpty()
+        if (host.isNotBlank()) {
+            val matchedRule = lastSyncedSiteRules.firstOrNull { rule ->
+                rule.enabled && domainMatchesPatternApex(host, rule.domainPattern)
+            }
+            if (matchedRule != null) {
+                val prof = lastSyncedProxyProfiles.firstOrNull { it.id == matchedRule.proxyProfileId }
+                return prof != null && prof.protocol.name != "DIRECT" && prof.host.isNotBlank() && prof.port > 0
+            }
+        }
+        if (incognito && incognitoProxyEnabled) {
+            val inc = lastSyncedIncogProxy
+            if (inc != null && inc.protocol.name != "DIRECT" && inc.host.isNotBlank() && inc.port > 0) return true
+        }
+        val gl = lastSyncedGlobalProxy
+        return gl != null && gl.protocol.name != "DIRECT" && gl.host.isNotBlank() && gl.port > 0
+    }
+
+    private fun runWhenProxyReady(
+        tabId: String,
+        urlHint: String?,
+        incognito: Boolean,
+        incognitoProxyEnabled: Boolean = true,
+        action: () -> Unit,
+    ) {
+        val task = Runnable { action() }
+        val needsGate = hasActiveProxyConfig && appliedConfigRevision != configRevision
+        if (!needsGate) {
+            task.run()
+            return
+        }
+        pendingLoads[tabId] = task
+        ensureExtensionAttached()
+        extensionConfig?.let { cfg -> runCatching { nativePort?.postMessage(cfg) } }
+        mainHandler.postDelayed({
+            if (pendingLoads[tabId] !== task) return@postDelayed
+            if (appliedConfigRevision == configRevision) {
+                pendingLoads.remove(tabId)
+                task.run()
+                return@postDelayed
+            }
+            if (!isMandatoryProxyFor(urlHint, incognito, incognitoProxyEnabled)) {
+                pendingLoads.remove(tabId)
+                task.run()
+                return@postDelayed
+            }
+            // Retry extension spawning/attach once before failing closed so mandatory VPN/proxy never leaks direct
+            ensureExtensionAttached()
+            extensionConfig?.let { cfg -> runCatching { nativePort?.postMessage(cfg) } }
+            mainHandler.postDelayed({
+                if (pendingLoads[tabId] !== task) return@postDelayed
+                pendingLoads.remove(tabId)
+                if (appliedConfigRevision == configRevision) {
+                    task.run()
+                } else {
+                    Log.w(TAG, "Blocked unproxied load for $tabId ($urlHint): proxy config not applied")
+                    onLoadError?.invoke(
+                        tabId,
+                        urlHint,
+                        "Маршрут прокси ещё не инициализирован. Повторите загрузку.",
+                        true,
+                    )
+                }
+            }, 1200L)
+        }, PROXY_READY_TIMEOUT_MS)
+    }
+
+    private fun cancelLoadWatchdog(tabId: String) {
+        loadWatchdogs.remove(tabId)?.let { mainHandler.removeCallbacks(it) }
+    }
+
+    private fun scheduleLoadWatchdog(tabId: String, url: String) {
+        cancelLoadWatchdog(tabId)
+        val seq = sessionLoadSeq[tabId] ?: 0L
+        val watchdog = Runnable {
+            loadWatchdogs.remove(tabId)
+            if (disposed || !appInForeground) return@Runnable
+            if ((sessionLoadSeq[tabId] ?: 0L) != seq) return@Runnable
+            val key = tabId to url
+            val attempt = loadRetryCounts[key] ?: 0
+            if (attempt < MAX_AUTO_LOAD_RETRIES) {
+                loadRetryCounts[key] = attempt + 1
+                Log.w(TAG, "Load watchdog triggered for $tabId ($url), attempt=${attempt + 1}")
+                bumpNetworkEpoch("load-watchdog")
+                onLoadRetryAttempt?.invoke(tabId, url, attempt + 1, MAX_AUTO_LOAD_RETRIES, "Таймаут ответа сервера")
+                loadUrl(
+                    tabId = tabId,
+                    url = url,
+                    replaceHistory = true,
+                    bypassCache = true,
+                    forceRecycleSession = attempt >= 1,
+                )
+            }
+        }
+        loadWatchdogs[tabId] = watchdog
+        mainHandler.postDelayed(watchdog, LOAD_WATCHDOG_MS)
+    }
+
     private fun handleSessionDeath(tab: BrowserTabState, deadSession: GeckoSession, reason: String) {
         Log.w(TAG, "Session ${tab.id} died ($reason)")
         deadSessions.add(tab.id)
         pendingLoads.remove(tab.id)
+        cancelLoadWatchdog(tab.id)
         portWaiters.remove(tab.id)?.cancel()
         contentPorts.remove(tab.id)
         imageDocumentPorts.keys.removeAll { it.first == tab.id }
@@ -653,9 +1065,10 @@ class MBrowserGeckoEngine(
             sessions.remove(tab.id)
         }
         runCatching { deadSession.close() }
-        if (visibleTabId == tab.id && !disposed) {
+        // Never spin up replacement sessions/processes while app is backgrounded (Telegram, Doze)
+        if (appInForeground && visibleTabId == tab.id && !disposed) {
             mainHandler.post {
-                if (disposed || visibleTabId != tab.id) return@post
+                if (disposed || !appInForeground || visibleTabId != tab.id) return@post
                 val curTab = lastKnownTabs[tab.id] ?: tab
                 if (sessions[tab.id] == null) {
                     deadSessions.remove(tab.id)
@@ -678,9 +1091,18 @@ class MBrowserGeckoEngine(
 
         val sessionSettings = GeckoSessionSettings.Builder()
             .usePrivateMode(tab.incognito)
+            .apply {
+                if (!tab.incognito && tab.profileId.isNotBlank()) {
+                    contextId(tab.profileId)
+                }
+            }
             .userAgentMode(
                 if (tab.desktopMode) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+            )
+            .viewportMode(
+                if (tab.desktopMode) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
             )
             .apply {
                 if (!tab.desktopMode && fingerprint.customUserAgent.isNotBlank()) {
@@ -707,22 +1129,49 @@ class MBrowserGeckoEngine(
                     val localUri = Uri.fromFile(copyFile).toString()
                     if (reqUri.substringBefore('#') != localUri) return GeckoResult.fromValue(AllowOrDeny.DENY)
                 }
-                val decision = RustBridge.checkAdblock(reqUri, lastDocumentUrl, "document")
-                if (decision.blocked) {
-                    val event = BlockedTrackerEvent(
-                        id = "blk-${SystemClock.elapsedRealtimeNanos()}",
-                        domain = Uri.parse(reqUri).host.orEmpty(),
-                        url = reqUri,
-                        rule = decision.matchedRule.orEmpty(),
-                        engine = decision.engine,
-                    )
-                    onAdsBlocked?.invoke(listOf(event), 1)
-                    return GeckoResult.fromValue(AllowOrDeny.DENY)
+                val isHttpUrl = reqUri.startsWith("http://", true) || reqUri.startsWith("https://", true)
+                if (isHttpUrl) {
+                    val host = runCatching { Uri.parse(reqUri).host.orEmpty().lowercase() }.getOrDefault("")
+                    var matchedFastHost: String? = null
+                    var candidate = host
+                    while (candidate.isNotEmpty()) {
+                        if (candidate in fastBlockedHosts) {
+                            matchedFastHost = candidate
+                            break
+                        }
+                        val dot = candidate.indexOf('.')
+                        candidate = if (dot >= 0) candidate.substring(dot + 1) else ""
+                    }
+                    if (matchedFastHost != null) {
+                        val event = BlockedTrackerEvent(
+                            id = "blk-${SystemClock.elapsedRealtimeNanos()}",
+                            domain = host,
+                            url = reqUri,
+                            rule = "||$matchedFastHost^",
+                            engine = "AdGuard",
+                        )
+                        onAdsBlocked?.invoke(listOf(event), 1)
+                        return GeckoResult.fromValue(AllowOrDeny.DENY)
+                    }
+                    if (hasComplexCustomAdblock) {
+                        val decision = RustBridge.checkAdblock(reqUri, lastDocumentUrl, "document")
+                        if (decision.blocked) {
+                            val event = BlockedTrackerEvent(
+                                id = "blk-${SystemClock.elapsedRealtimeNanos()}",
+                                domain = host,
+                                url = reqUri,
+                                rule = decision.matchedRule.orEmpty(),
+                                engine = decision.engine,
+                            )
+                            onAdsBlocked?.invoke(listOf(event), 1)
+                            return GeckoResult.fromValue(AllowOrDeny.DENY)
+                        }
+                    }
                 }
                 if (request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW &&
                     !request.isRedirect &&
                     reqUri.substringBefore('#') != lastDocumentUrl.substringBefore('#') &&
-                    (reqUri.startsWith("http://", true) || reqUri.startsWith("https://", true))
+                    isHttpUrl
                 ) {
                     onPageStarted?.invoke(tab.id, reqUri)
                 }
@@ -737,11 +1186,14 @@ class MBrowserGeckoEngine(
             ) {
                 if (url?.startsWith("http", ignoreCase = true) == true) {
                     lastDocumentUrl = url
+                    lastKnownTabs[tab.id] = (lastKnownTabs[tab.id] ?: tab).copy(url = url)
                     onPageNavigated?.invoke(tab.id, url, null)
-                    uploadStagingExecutor.execute {
-                        val css = RustBridge.cosmeticCssForUrl(url)
-                        if (css.isNotBlank()) {
-                            sendTabCommand("applyCosmeticCss", tab.id) { put("css", css) }
+                    if (hasComplexCustomAdblock) {
+                        uploadStagingExecutor.execute {
+                            val css = RustBridge.cosmeticCssForUrl(url)
+                            if (css.isNotBlank() && css != lastGlobalCosmeticCss) {
+                                sendTabCommand("applyCosmeticCss", tab.id) { put("css", css) }
+                            }
                         }
                     }
                 }
@@ -765,12 +1217,64 @@ class MBrowserGeckoEngine(
                 uri: String?,
                 error: WebRequestError,
             ): GeckoResult<String>? {
+                cancelLoadWatchdog(tab.id)
+                val isHttp = uri?.startsWith("http", ignoreCase = true) == true
+                val isTransient = isHttp && when (error.code) {
+                    WebRequestError.ERROR_NET_RESET,
+                    WebRequestError.ERROR_NET_INTERRUPT,
+                    WebRequestError.ERROR_NET_TIMEOUT,
+                    WebRequestError.ERROR_CONNECTION_REFUSED,
+                    WebRequestError.ERROR_UNKNOWN_HOST,
+                    WebRequestError.ERROR_PROXY_CONNECTION_REFUSED,
+                    WebRequestError.ERROR_UNKNOWN_PROXY_HOST,
+                    WebRequestError.ERROR_CONTENT_CRASHED,
+                    WebRequestError.ERROR_SECURITY_SSL -> true
+                    else -> false
+                }
+                if (isTransient && uri != null && appInForeground) {
+                    val key = tab.id to uri
+                    val attempt = loadRetryCounts[key] ?: 0
+                    if (attempt < MAX_AUTO_LOAD_RETRIES) {
+                        val nextAttempt = attempt + 1
+                        loadRetryCounts[key] = nextAttempt
+                        val delayMs = if (nextAttempt == 1) 350L else 900L
+                        val recycle = nextAttempt >= 2 && (
+                            error.category == WebRequestError.ERROR_CATEGORY_PROXY ||
+                            error.code == WebRequestError.ERROR_CONTENT_CRASHED ||
+                            error.code == WebRequestError.ERROR_NET_TIMEOUT
+                        )
+                        val reason = when (error.code) {
+                            WebRequestError.ERROR_SECURITY_SSL -> "сбой рукопожатия TLS"
+                            WebRequestError.ERROR_UNKNOWN_HOST -> "ожидание DNS"
+                            WebRequestError.ERROR_NET_TIMEOUT -> "таймаут соединения"
+                            else -> "обрыв соединения (${error.code})"
+                        }
+                        mainHandler.postDelayed({
+                            if (disposed || sessions[tab.id] !== session) return@postDelayed
+                            bumpNetworkEpoch("auto-retry-$nextAttempt")
+                            onLoadRetryAttempt?.invoke(tab.id, uri, nextAttempt, MAX_AUTO_LOAD_RETRIES, reason)
+                            loadUrl(
+                                tabId = tab.id,
+                                url = uri,
+                                replaceHistory = true,
+                                bypassCache = true,
+                                forceRecycleSession = recycle,
+                            )
+                        }, delayMs)
+                        return GeckoResult.fromValue(null)
+                    }
+                }
+
                 val isSecurityErr = error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
                     error.code == WebRequestError.ERROR_SECURITY_SSL ||
                     error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
-                    error.code == WebRequestError.ERROR_HTTPS_ONLY ||
-                    error.code == WebRequestError.ERROR_BAD_HSTS_CERT
-                if (isSecurityErr && uri != null && uri.startsWith("https://", ignoreCase = true)) {
+                    error.code == WebRequestError.ERROR_HTTPS_ONLY
+                // Never downgrade HSTS errors or first-attempt TLS resets; only fallback after retries exhausted
+                if (isSecurityErr &&
+                    error.code != WebRequestError.ERROR_BAD_HSTS_CERT &&
+                    uri != null &&
+                    uri.startsWith("https://", ignoreCase = true)
+                ) {
                     val now = SystemClock.elapsedRealtime()
                     val key = tab.id to uri
                     val prevAttempt = httpsFallbackAttempted[key]
@@ -778,8 +1282,7 @@ class MBrowserGeckoEngine(
                         httpsFallbackAttempted[key] = now
                         val httpUrl = "http://" + uri.substring(8)
                         val reason = when (error.code) {
-                            WebRequestError.ERROR_SECURITY_BAD_CERT,
-                            WebRequestError.ERROR_BAD_HSTS_CERT -> "неверный сертификат"
+                            WebRequestError.ERROR_SECURITY_BAD_CERT -> "неверный сертификат"
                             WebRequestError.ERROR_HTTPS_ONLY -> "HTTPS недоступен"
                             else -> "ошибка TLS"
                         }
@@ -805,7 +1308,7 @@ class MBrowserGeckoEngine(
                         "Ошибка защищённого соединения TLS (${error.code})"
                     else -> "Не удалось открыть страницу (${error.code})"
                 }
-                if (uri?.startsWith("http", ignoreCase = true) == true) {
+                if (isHttp) {
                     onLoadError?.invoke(tab.id, uri, msg, isProxy)
                 }
                 return GeckoResult.fromValue(null)
@@ -815,25 +1318,39 @@ class MBrowserGeckoEngine(
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 sessionStartedSeq[tab.id] = sessionLoadSeq[tab.id] ?: 0L
+                onPdfPageDetected?.invoke(tab.id, false)
                 if (url.startsWith("http", ignoreCase = true)) {
                     onPageStarted?.invoke(tab.id, url)
                 }
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
+                cancelLoadWatchdog(tab.id)
+                val curSeq = sessionLoadSeq[tab.id] ?: 0L
+                val startedSeq = sessionStartedSeq[tab.id] ?: 0L
                 if (success) {
+                    loadRetryCounts.keys.removeAll { it.first == tab.id }
                     onPageLoaded?.invoke(tab.id)
-                } else {
-                    val curSeq = sessionLoadSeq[tab.id] ?: 0L
-                    val startedSeq = sessionStartedSeq[tab.id] ?: 0L
-                    if (startedSeq == curSeq) {
-                        onPageLoadCancelled?.invoke(tab.id)
+                    onProgressChanged?.invoke(tab.id, 100)
+                    runCatching {
+                        session.isPdfJs().accept(
+                            { isPdf -> mainHandler.post { onPdfPageDetected?.invoke(tab.id, isPdf == true) } },
+                            { _ -> mainHandler.post { onPdfPageDetected?.invoke(tab.id, false) } },
+                        )
                     }
+                } else if (startedSeq == curSeq) {
+                    onPageLoadCancelled?.invoke(tab.id)
+                    onProgressChanged?.invoke(tab.id, 100)
                 }
-                onProgressChanged?.invoke(tab.id, 100)
             }
 
             override fun onProgressChange(session: GeckoSession, progress: Int) {
+                if (progress in 1..99 && loadWatchdogs.containsKey(tab.id)) {
+                    val url = lastKnownTabs[tab.id]?.url
+                    if (url != null && url.startsWith("http", true)) {
+                        scheduleLoadWatchdog(tab.id, url)
+                    }
+                }
                 onProgressChanged?.invoke(tab.id, progress)
             }
 
@@ -848,6 +1365,8 @@ class MBrowserGeckoEngine(
                 session: GeckoSession,
                 sessionState: GeckoSession.SessionState,
             ) {
+                // Keep in-memory session state for all tabs (including incognito across brief backgrounding),
+                // but persist to disk ONLY for non-incognito tabs.
                 savedSessionStates[tab.id] = sessionState
                 if (!tab.incognito) {
                     onSessionStateSaved?.invoke(tab.id, sessionState.toString())
@@ -868,7 +1387,14 @@ class MBrowserGeckoEngine(
                 handleSessionDeath(tab, session, "onCrash")
             }
 
+            override fun onSlowScript(session: GeckoSession, scriptFileName: String): GeckoResult<SlowScriptResponse> {
+                Log.w(TAG, "Stopping slow script in ${tab.id}: $scriptFileName")
+                return GeckoResult.fromValue(SlowScriptResponse.STOP)
+            }
+
             override fun onFirstContentfulPaint(session: GeckoSession) {
+                cancelLoadWatchdog(tab.id)
+                loadRetryCounts.keys.removeAll { it.first == tab.id }
                 onFirstPaint?.invoke(tab.id)
             }
 
@@ -910,7 +1436,15 @@ class MBrowserGeckoEngine(
                     GeckoSession.ContentDelegate.ContextElement.TYPE_AUDIO,
                     GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO -> {
                         if (src != null) {
-                            onLongPressAudio?.invoke(src, element.title ?: "Аудио на странице")
+                            val eventTime = SystemClock.elapsedRealtime()
+                            mainHandler.postDelayed({
+                                if (visibleTabId != tab.id) return@postDelayed
+                                val recent = lastContentContextAudio
+                                if (recent?.tabId == tab.id && recent.uri == src && recent.time >= eventTime - 500L) {
+                                    return@postDelayed
+                                }
+                                onLongPressAudio?.invoke(src, element.title ?: "Аудио на странице")
+                            }, 180L)
                         }
                     }
                     else -> {
@@ -973,15 +1507,48 @@ class MBrowserGeckoEngine(
             ): GeckoResult<Int> {
                 val host = runCatching { Uri.parse(perm.uri).host.orEmpty().lowercase() }.getOrDefault("")
                 val policy = latestSitePermissions[host]
-                val allowed = when (perm.permission) {
-                    GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> policy?.geolocation == true
-                    GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> policy?.notifications == true
+                val explicitDecision = when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> policy?.geolocation
+                    GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> policy?.notifications
                     else -> false
                 }
-                return GeckoResult.fromValue(
-                    if (allowed) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
-                    else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
-                )
+                if (explicitDecision == true) {
+                    return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
+                }
+                if (explicitDecision == false) {
+                    return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                }
+                val handler = onContentPermissionRequest
+                    ?: return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                val result = GeckoResult<Int>()
+                val decided = AtomicBoolean(false)
+                val (title, detail) = when (perm.permission) {
+                    GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION ->
+                        "Доступ к геолокации" to "Сайт $host запрашивает ваше местоположение"
+                    else ->
+                        "Уведомления сайта" to "Сайт $host запрашивает разрешение на отправку уведомлений"
+                }
+                mainHandler.post {
+                    handler(
+                        ContentPermissionRequest(
+                            id = "perm-${UUID.randomUUID()}",
+                            host = host.ifBlank { perm.uri },
+                            permissionType = perm.permission,
+                            title = title,
+                            detail = detail,
+                            onDecision = { allowed ->
+                                if (!decided.compareAndSet(false, true)) return@ContentPermissionRequest
+                                runOnMain {
+                                    result.complete(
+                                        if (allowed) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                                        else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY
+                                    )
+                                }
+                            },
+                        )
+                    )
+                }
+                return result
             }
 
             override fun onMediaPermissionRequest(
@@ -1137,7 +1704,14 @@ class MBrowserGeckoEngine(
                     offlineFile != null -> session.loadUri(Uri.fromFile(offlineFile).toString())
                     offlineHtml != null -> session.load(GeckoSession.Loader().data(offlineHtml, "text/html"))
                     tab.sleeping || tab.frozen -> session.setActive(false)
-                    restoredState != null -> session.restoreState(restoredState)
+                    restoredState != null -> {
+                        val restoreUrl = tab.url.takeIf { it.startsWith("http", true) }
+                        runWhenProxyReady(tab.id, restoreUrl, tab.incognito, tab.incognitoProxyEnabled) {
+                            if (sessions[tab.id] === session && session.isOpen) {
+                                session.restoreState(restoredState)
+                            }
+                        }
+                    }
                     tab.url.startsWith("http", ignoreCase = true) -> loadUrl(tab.id, tab.url)
                 }
             }
@@ -1147,9 +1721,17 @@ class MBrowserGeckoEngine(
     }
 
     private fun markVisible(tabId: String, session: GeckoSession) {
+        if (session.isOpen) {
+            runCatching { session.setPriorityHint(GeckoSession.PRIORITY_HIGH) }
+        }
         if (visibleTabId != tabId && session.isOpen) {
             visibleTabId?.let { prevId ->
-                sessions[prevId]?.takeIf { it.isOpen }?.let { runCatching { it.setActive(false) } }
+                sessions[prevId]?.takeIf { it.isOpen }?.let {
+                    runCatching {
+                        it.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+                        it.setActive(false)
+                    }
+                }
             }
             visibleTabId = tabId
             runCatching { runtime.webExtensionController.setTabActive(session, true) }
@@ -1200,10 +1782,20 @@ class MBrowserGeckoEngine(
         replaceHistory: Boolean = false,
         tabHint: BrowserTabState? = null,
         fingerprintHint: FingerprintConfig? = null,
+        bypassCache: Boolean = false,
+        forceRecycleSession: Boolean = false,
     ) = runOnMain {
         if (disposed) return@runOnMain
         if (tabHint != null) lastKnownTabs[tabId] = tabHint
         if (fingerprintHint != null) lastKnownFingerprint = fingerprintHint
+        if (forceRecycleSession) {
+            sessions.remove(tabId)?.let { stale -> runCatching { stale.close() } }
+            deadSessions.remove(tabId)
+            portWaiters.remove(tabId)?.cancel()
+            contentPorts.remove(tabId)
+            imageDocumentPorts.keys.removeAll { it.first == tabId }
+            bumpNetworkEpoch("recycle-session")
+        }
         var session = sessions[tabId]
         if (session == null || !session.isOpen || tabId in deadSessions) {
             sessions.remove(tabId)?.let { stale -> runCatching { stale.close() } }
@@ -1222,30 +1814,31 @@ class MBrowserGeckoEngine(
         offlineTabFiles.remove(tabId)
         offlineTabHtml.remove(tabId)
         pendingLoads.remove(tabId)
+        cancelLoadWatchdog(tabId)
         val nextSeq = (sessionLoadSeq[tabId] ?: 0L) + 1L
         sessionLoadSeq[tabId] = nextSeq
-        val load = Runnable {
+        val effectiveTab = tabHint ?: lastKnownTabs[tabId]
+        val isHttp = url.startsWith("http://", true) || url.startsWith("https://", true)
+        runWhenProxyReady(
+            tabId = tabId,
+            urlHint = url,
+            incognito = effectiveTab?.incognito ?: false,
+            incognitoProxyEnabled = effectiveTab?.incognitoProxyEnabled ?: true,
+        ) {
             val current = sessions[tabId]
             if (current == activeSession && current.isOpen) {
                 current.stop()
+                current.setPriorityHint(GeckoSession.PRIORITY_HIGH)
                 current.setActive(true)
                 current.setFocused(true)
                 val loader = GeckoSession.Loader().uri(url)
-                if (replaceHistory) loader.flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY or GeckoSession.LOAD_FLAGS_BYPASS_CACHE)
+                var flags = 0
+                if (replaceHistory) flags = flags or GeckoSession.LOAD_FLAGS_REPLACE_HISTORY
+                if (bypassCache || replaceHistory) flags = flags or GeckoSession.LOAD_FLAGS_BYPASS_CACHE
+                if (flags != 0) loader.flags(flags)
+                if (isHttp) scheduleLoadWatchdog(tabId, url)
                 current.load(loader)
             }
-        }
-        if (appliedConfigRevision == configRevision || !hasActiveProxyConfig) {
-            load.run()
-        } else {
-            pendingLoads[tabId] = load
-            extensionConfig?.let { runCatching { nativePort?.postMessage(it) } }
-            mainHandler.postDelayed({
-                if (pendingLoads[tabId] == load) {
-                    pendingLoads.remove(tabId)
-                    load.run()
-                }
-            }, 400L)
         }
     }
 
@@ -1253,6 +1846,7 @@ class MBrowserGeckoEngine(
     fun goForward(tabId: String) = runOnMain { sessions[tabId]?.goForward() }
     fun stopLoading(tabId: String) = runOnMain {
         pendingLoads.remove(tabId)
+        cancelLoadWatchdog(tabId)
         sessions[tabId]?.stop()
     }
 
@@ -1265,11 +1859,22 @@ class MBrowserGeckoEngine(
 
     fun setDesktopMode(tabId: String, desktop: Boolean) {
         runOnMain {
+            lastKnownTabs[tabId]?.let { lastKnownTabs[tabId] = it.copy(desktopMode = desktop) }
             sessions[tabId]?.let { s ->
                 s.settings.userAgentMode = if (desktop) {
                     GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 } else {
                     GeckoSessionSettings.USER_AGENT_MODE_MOBILE
+                }
+                s.settings.viewportMode = if (desktop) {
+                    GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
+                } else {
+                    GeckoSessionSettings.VIEWPORT_MODE_MOBILE
+                }
+                s.settings.userAgentOverride = if (!desktop && lastKnownFingerprint.customUserAgent.isNotBlank()) {
+                    lastKnownFingerprint.customUserAgent
+                } else {
+                    null
                 }
                 s.reload()
             }
@@ -1312,10 +1917,32 @@ class MBrowserGeckoEngine(
             offlineTabFiles.remove(tabId)
             offlineTabHtml.remove(tabId)
             sessions.remove(tabId)?.close()
-            if (isIncognito) {
-                runCatching {
-                    runtime.storageController.clearData(StorageController.ClearFlags.SITE_DATA)
+        }
+    }
+
+    fun closeAllSessions() {
+        runOnMain {
+            val allIds = sessions.keys.toList()
+            allIds.forEach { id ->
+                pendingLoads.remove(id)
+                portWaiters.remove(id)?.cancel()
+                contentPorts.remove(id)
+                imageDocumentPorts.keys.removeAll { it.first == id }
+                sessions.remove(id)?.let { s ->
+                    runCatching {
+                        if (s.isOpen) s.setActive(false)
+                        s.close()
+                    }
                 }
+            }
+        }
+    }
+
+    fun clearProfileSessionContext(profileId: String) {
+        if (profileId.isBlank()) return
+        runOnMain {
+            runCatching {
+                runtime.storageController.clearDataForSessionContext(profileId)
             }
         }
     }
@@ -1323,6 +1950,41 @@ class MBrowserGeckoEngine(
     fun clearSiteStorage(host: String) {
         runCatching {
             runtime.storageController.clearDataFromHost(host, StorageController.ClearFlags.ALL)
+        }
+    }
+
+    fun clearSiteCacheOnly(host: String) {
+        runCatching {
+            runtime.storageController.clearDataFromHost(host, StorageController.ClearFlags.ALL_CACHES)
+        }
+    }
+
+    fun clearSiteDataOnly(host: String) {
+        runCatching {
+            runtime.storageController.clearDataFromHost(host, StorageController.ClearFlags.SITE_DATA)
+        }
+    }
+
+    fun clearAllGeckoCaches() {
+        runCatching {
+            runtime.storageController.clearData(StorageController.ClearFlags.ALL_CACHES)
+        }
+    }
+
+    fun shareLocalFile(file: File, mimeType: String, title: String = file.name) {
+        if (!file.exists()) return
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = mimeType.ifBlank { "*/*" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, title)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        runCatching {
+            context.startActivity(
+                Intent.createChooser(sendIntent, "Отправить файл")
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            )
         }
     }
 
@@ -1359,9 +2021,12 @@ class MBrowserGeckoEngine(
         }
     }
 
-    fun addHomeScreenShortcut(title: String, url: String) {
+    fun addHomeScreenShortcut(title: String, url: String, profileId: String? = null, incognito: Boolean = false) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+            setClassName(context.packageName, "app.mbrowser.MainActivity")
             setPackage(context.packageName)
+            if (!profileId.isNullOrBlank()) putExtra(EXTRA_SHORTCUT_PROFILE_ID, profileId)
+            putExtra(EXTRA_SHORTCUT_INCOGNITO, incognito)
         }
         val shortcut = ShortcutInfoCompat.Builder(context, "mb-${url.hashCode()}")
             .setShortLabel(title.take(24).ifBlank { "MBrowser" })
@@ -1446,5 +2111,53 @@ class MBrowserGeckoEngine(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(intent) }
+    }
+
+    fun saveActivePdfToFile(
+        tabId: String,
+        outFile: File,
+        onComplete: (Result<File>) -> Unit,
+    ) {
+        val session = sessions[tabId]
+        if (session == null) {
+            onComplete(Result.failure(IllegalStateException("Активная вкладка не найдена")))
+            return
+        }
+        runCatching {
+            session.pdfFileSaver.save().accept(
+                { response ->
+                    uploadStagingExecutor.execute {
+                        val res = runCatching {
+                            val stream = response?.body ?: error("PDF-поток пуст")
+                            outFile.parentFile?.mkdirs()
+                            stream.use { input ->
+                                outFile.outputStream().use { output -> input.copyTo(output) }
+                            }
+                            check(outFile.isFile && outFile.length() > 0L) { "PDF не сохранён" }
+                            outFile
+                        }
+                        mainHandler.post { onComplete(res) }
+                    }
+                },
+                { err ->
+                    mainHandler.post {
+                        onComplete(Result.failure(err ?: IllegalStateException("Не удалось экспортировать PDF из вкладки")))
+                    }
+                },
+            )
+        }.onFailure { err ->
+            onComplete(Result.failure(err))
+        }
+    }
+
+    fun findInPage(tabId: String, query: String, backward: Boolean = false) {
+        val session = sessions[tabId] ?: return
+        val flags = if (backward) GeckoSession.FINDER_FIND_BACKWARDS else 0
+        runCatching { session.finder.find(query, flags) }
+    }
+
+    fun clearFindInPage(tabId: String) {
+        val session = sessions[tabId] ?: return
+        runCatching { session.finder.clear() }
     }
 }

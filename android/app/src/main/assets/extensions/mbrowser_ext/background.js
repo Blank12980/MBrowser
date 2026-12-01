@@ -3,41 +3,16 @@
 // header/fingerprint enforcement, and native Kotlin <-> content.js command routing.
 
 const NATIVE_APP = "mbrowser_ext";
+const STORAGE_CONFIG_KEY = "mbrowser_ext_config_v2";
 
 let state = {
   adblock: {
     adGuardEnabled: true,
     uBlockEnabled: true,
-    adGuardDomains: [
-      "doubleclick.net",
-      "googlesyndication.com",
-      "googleadservices.com",
-      "adservice.google.com",
-      "adservice.google.ru",
-      "mc.yandex.ru",
-      "an.yandex.ru",
-      "adfox.yandex.ru",
-      "bs.yandex.ru",
-      "yabs.yandex.ru",
-      "ads.vk.com",
-      "ad.mail.ru",
-      "rs.mail.ru",
-      "criteo.com",
-      "outbrain.com",
-      "taboola.com"
-    ],
-    uBlockDomains: [
-      "google-analytics.com",
-      "googletagmanager.com",
-      "connect.facebook.net",
-      "pixel.facebook.com",
-      "hotjar.com",
-      "cdn.segment.com",
-      "api.segment.io",
-      "mixpanel.com",
-      "amplitude.com",
-      "clarity.ms"
-    ],
+    adGuardRules: [],
+    uBlockRules: [],
+    adGuardDomains: [],
+    uBlockDomains: [],
     cosmeticCss: "",
     blockedDomains: []
   },
@@ -45,36 +20,88 @@ let state = {
     globalProxy: null,
     incognitoDefaultProxy: null,
     hasIncognitoTabs: false,
+    incognitoActiveProxyEnabled: true,
+    networkEpoch: 1,
     siteRules: [],
     incognitoTabPolicies: {}
   },
   fingerprint: {
     customUserAgent: "",
+    desktopMode: false,
     acceptLanguage: "ru-RU,ru;q=0.9,en-US;q=0.7",
     sendClientHints: false,
     referrerPolicy: "strict-origin",
     sendDnt: true,
     sendGpc: true,
     blockThirdPartyCookies: true,
+    customHeaders: {},
     antiFingerprintJs: "",
     incognitoAntiFingerprintJs: ""
   },
-  cachedImageHosts: []
+  cachedImageHosts: [],
+  cachedImagesDefault: true
 };
 
+let nativeConfigApplied = false;
+let storageHydrated = false;
+let resolveConfigReady = null;
+const configReadyPromise = new Promise((resolve) => {
+  resolveConfigReady = resolve;
+});
+// Safety timeout so boot never deadlocks permanently if native fails to start
+setTimeout(() => {
+  if (resolveConfigReady) {
+    resolveConfigReady();
+    resolveConfigReady = null;
+  }
+}, 3500);
+
+function markConfigReady() {
+  if (resolveConfigReady) {
+    resolveConfigReady();
+    resolveConfigReady = null;
+  }
+}
+
+// Hydrate last persisted config immediately on extension startup before nativePort finishes connecting
+browser.storage.local.get(STORAGE_CONFIG_KEY).then((res) => {
+  const saved = res && res[STORAGE_CONFIG_KEY];
+  if (!nativeConfigApplied && saved && typeof saved === "object") {
+    applyConfigObject(saved);
+    storageHydrated = true;
+    markConfigReady();
+  }
+}).catch(() => {});
+
 let nativePort = null;
+let connectRetryMs = 150;
+let connectTimer = null;
+
+function scheduleConnectNative() {
+  if (connectTimer) return;
+  const delay = connectRetryMs;
+  connectRetryMs = Math.min(1000, connectRetryMs * 2);
+  connectTimer = setTimeout(() => {
+    connectTimer = null;
+    connectNative();
+  }, delay);
+}
+
 function connectNative() {
+  if (nativePort) return;
   try {
-    nativePort = browser.runtime.connectNative(NATIVE_APP);
-    nativePort.onMessage.addListener((msg) => {
+    const port = browser.runtime.connectNative(NATIVE_APP);
+    nativePort = port;
+    connectRetryMs = 150;
+    port.onMessage.addListener((msg) => {
       handleNativeMessage(msg);
     });
-    nativePort.onDisconnect.addListener(() => {
-      nativePort = null;
-      setTimeout(connectNative, 1500);
+    port.onDisconnect.addListener(() => {
+      if (nativePort === port) nativePort = null;
+      scheduleConnectNative();
     });
   } catch (e) {
-    setTimeout(connectNative, 1500);
+    scheduleConnectNative();
   }
 }
 
@@ -88,52 +115,96 @@ function postToNative(payload) {
   } catch (_) {}
 }
 
-function handleNativeMessage(msg) {
-  if (msg?.type !== "updateConfig" || !msg.config) return;
-  if (msg.config.adblock) state.adblock = msg.config.adblock;
-  if (msg.config.proxy) state.proxy = msg.config.proxy;
-  if (msg.config.fingerprint) state.fingerprint = msg.config.fingerprint;
-  if (Array.isArray(msg.config.cachedImageHosts)) {
-    state.cachedImageHosts = msg.config.cachedImageHosts
+function applyConfigObject(cfg) {
+  if (!cfg) return;
+  if (cfg.adblock) state.adblock = cfg.adblock;
+  if (cfg.proxy) state.proxy = cfg.proxy;
+  if (cfg.fingerprint) state.fingerprint = cfg.fingerprint;
+  if (typeof cfg.cachedImagesDefault === "boolean") {
+    state.cachedImagesDefault = cfg.cachedImagesDefault;
+  }
+  if (Array.isArray(cfg.cachedImageHosts)) {
+    state.cachedImageHosts = cfg.cachedImageHosts
       .map(h => String(h || "").toLowerCase().trim())
       .filter(Boolean);
   }
   prepareRequestFilters();
+}
+
+function handleNativeMessage(msg) {
+  if (msg?.type !== "updateConfig" || !msg.config) return;
+  nativeConfigApplied = true;
+  applyConfigObject(msg.config);
+  markConfigReady();
+  // Persist proxy/adblock config (without giant inline JS if needed, though small here) for instant next cold start
+  try {
+    browser.storage.local.set({
+      [STORAGE_CONFIG_KEY]: {
+        adblock: msg.config.adblock,
+        proxy: msg.config.proxy,
+        fingerprint: msg.config.fingerprint,
+        cachedImageHosts: msg.config.cachedImageHosts
+      }
+    }).catch(() => {});
+  } catch (_) {}
   postToNative({ type: "configApplied", revision: msg.revision });
 }
 
-function getHostname(urlStr) {
+function parseUrlSafe(urlStr) {
   try {
-    return new URL(urlStr).hostname.toLowerCase();
+    return new URL(urlStr);
   } catch (_) {
-    return "";
+    return null;
   }
 }
 
+function getHostname(urlStr) {
+  const u = parseUrlSafe(urlStr);
+  return u ? u.hostname.toLowerCase() : "";
+}
+
 function normalizedDomain(pattern) {
-  return pattern.toLowerCase().trim().replace(/^\*\./, "");
+  return String(pattern || "").toLowerCase().trim().replace(/^\*\./, "");
+}
+
+function stripWww(host) {
+  return host.startsWith("www.") ? host.slice(4) : host;
 }
 
 function hostMatchesDomain(host, domain) {
-  return domain && (host === domain || host.endsWith("." + domain));
+  if (!host || !domain) return false;
+  if (host === domain || host.endsWith("." + domain)) return true;
+  const bareHost = stripWww(host);
+  const bareDomain = stripWww(domain);
+  return Boolean(bareDomain) && (bareHost === bareDomain || bareHost.endsWith("." + bareDomain));
 }
 
 function isCachedImageHost(host) {
   const clean = String(host || "").toLowerCase().trim();
-  if (!clean || !Array.isArray(state.cachedImageHosts)) return false;
-  return state.cachedImageHosts.some(pattern => hostMatchesDomain(clean, pattern));
+  if (!clean) return false;
+  const list = Array.isArray(state.cachedImageHosts) ? state.cachedImageHosts : [];
+  const optedOut = list.some(pattern => pattern.startsWith("!") && hostMatchesDomain(clean, pattern.slice(1)));
+  if (optedOut) return false;
+  const optedIn = list.some(pattern => !pattern.startsWith("!") && hostMatchesDomain(clean, pattern));
+  if (optedIn) return true;
+  return Boolean(state.cachedImagesDefault);
 }
 
 function toGeckoProxyInfo(proxyCfg) {
+  const epoch = Number(state.proxy?.networkEpoch) || 1;
   if (!proxyCfg || !proxyCfg.host || proxyCfg.protocol === "direct") {
-    return { type: "direct" };
+    return {
+      type: "direct",
+      connectionIsolationKey: "mb-direct-" + epoch
+    };
   }
   if (proxyCfg.protocol === "socks" || proxyCfg.protocol === "socks5") {
     const info = {
       type: "socks",
       host: proxyCfg.host,
       port: Number(proxyCfg.port) || 1080,
-      proxyDNS: true
+      proxyDNS: true,
+      connectionIsolationKey: "mb-socks-" + epoch + "-" + (proxyCfg.username || "anon")
     };
     if (proxyCfg.username) info.username = proxyCfg.username;
     if (proxyCfg.password) info.password = proxyCfg.password;
@@ -142,24 +213,50 @@ function toGeckoProxyInfo(proxyCfg) {
   const info = {
     type: "http",
     host: proxyCfg.host,
-    port: Number(proxyCfg.port) || 8080
+    port: Number(proxyCfg.port) || 8080,
+    connectionIsolationKey: "mb-http-" + epoch + "-" + (proxyCfg.username || "anon")
   };
   if (proxyCfg.username) {
     const credentials = new TextEncoder().encode(proxyCfg.username + ":" + (proxyCfg.password || ""));
     info.proxyAuthorizationHeader = "Basic " + btoa(String.fromCharCode(...credentials));
-    info.connectionIsolationKey = info.proxyAuthorizationHeader;
+    info.connectionIsolationKey = "mb-http-" + epoch + "-" + info.proxyAuthorizationHeader;
   }
   return info;
 }
 
-const directRoute = { raw: null, info: { type: "direct" } };
+let directRoute = { raw: null, info: { type: "direct", connectionIsolationKey: "mb-direct-1" } };
 let globalRoute = directRoute;
 let privateRoute = directRoute;
 let siteRoutes = [];
-let blockedHosts = new Map();
+let blockedDomainRules = new Map(); // domain -> Array<{ domain, pathPrefix, thirdParty, engine, rawRule }>
 let requestHeaderOverrides = new Map();
 
+function addRuleEntry(domain, pathPrefix, thirdParty, engine, rawRule) {
+  if (!domain) return;
+  let arr = blockedDomainRules.get(domain);
+  if (!arr) {
+    arr = [];
+    blockedDomainRules.set(domain, arr);
+  }
+  arr.push({ domain, pathPrefix: pathPrefix || "", thirdParty: Boolean(thirdParty), engine, rawRule });
+}
+
+function parseRuleItem(item, engine) {
+  if (!item) return;
+  if (typeof item === "string") {
+    const d = normalizedDomain(item);
+    if (d) addRuleEntry(d, "", false, engine, "||" + d + "^");
+    return;
+  }
+  const d = normalizedDomain(item.domain);
+  if (d) {
+    addRuleEntry(d, item.pathPrefix || "", Boolean(item.thirdParty), engine, item.raw || ("||" + d + "^"));
+  }
+}
+
 function prepareRequestFilters() {
+  const epoch = Number(state.proxy?.networkEpoch) || 1;
+  directRoute = { raw: null, info: { type: "direct", connectionIsolationKey: "mb-direct-" + epoch } };
   const route = raw => raw ? { raw, info: toGeckoProxyInfo(raw) } : directRoute;
   globalRoute = route(state.proxy.globalProxy);
   privateRoute = route(state.proxy.incognitoDefaultProxy);
@@ -168,34 +265,60 @@ function prepareRequestFilters() {
     allResources: rule.proxyAllSubresources,
     route: route(rule.proxy)
   }));
-  blockedHosts = new Map();
+
+  blockedDomainRules = new Map();
   if (state.adblock.adGuardEnabled) {
-    for (const pattern of state.adblock.adGuardDomains || []) {
-      const domain = normalizedDomain(pattern);
-      if (domain) blockedHosts.set(domain, "AdGuard");
+    const structured = state.adblock.adGuardRules;
+    if (Array.isArray(structured) && structured.length) {
+      for (const item of structured) parseRuleItem(item, "AdGuard");
+    } else {
+      for (const pattern of state.adblock.adGuardDomains || []) parseRuleItem(pattern, "AdGuard");
     }
   }
   if (state.adblock.uBlockEnabled) {
-    for (const pattern of state.adblock.uBlockDomains || []) {
-      const domain = normalizedDomain(pattern);
-      if (domain && !blockedHosts.has(domain)) blockedHosts.set(domain, "uBlock Origin");
+    const structured = state.adblock.uBlockRules;
+    if (Array.isArray(structured) && structured.length) {
+      for (const item of structured) parseRuleItem(item, "uBlock Origin");
+    } else {
+      for (const pattern of state.adblock.uBlockDomains || []) parseRuleItem(pattern, "uBlock Origin");
     }
   }
-  if (!blockedHosts.size && Array.isArray(state.adblock.blockedDomains)) {
+  if (!blockedDomainRules.size && Array.isArray(state.adblock.blockedDomains)) {
     for (const pattern of state.adblock.blockedDomains) {
       const domain = normalizedDomain(pattern);
       const isUBlock = /analytics|facebook|hotjar/.test(domain);
       const enabled = isUBlock ? state.adblock.uBlockEnabled : state.adblock.adGuardEnabled;
-      if (domain && enabled) blockedHosts.set(domain, isUBlock ? "uBlock Origin" : "AdGuard");
+      if (domain && enabled) parseRuleItem(domain, isUBlock ? "uBlock Origin" : "AdGuard");
     }
   }
-  const fp = state.fingerprint;
-  requestHeaderOverrides = new Map([
-    ["User-Agent", fp.customUserAgent],
-    ["Accept-Language", fp.acceptLanguage],
-    ["DNT", fp.sendDnt ? "1" : ""],
-    ["Sec-GPC", fp.sendGpc ? "1" : ""]
-  ].filter(([, value]) => value).map(([name, value]) => [name.toLowerCase(), { name, value }]));
+
+  const fp = state.fingerprint || {};
+  const overridePairs = [];
+  if (!fp.desktopMode && fp.customUserAgent) {
+    overridePairs.push(["User-Agent", fp.customUserAgent]);
+  }
+  if (fp.acceptLanguage) {
+    overridePairs.push(["Accept-Language", fp.acceptLanguage]);
+  }
+  if (fp.sendDnt) {
+    overridePairs.push(["DNT", "1"]);
+  }
+  if (fp.sendGpc) {
+    overridePairs.push(["Sec-GPC", "1"]);
+  }
+  const blockedCustom = new Set(["host", "content-length", "connection", "transfer-encoding", "proxy-authorization"]);
+  if (fp.customHeaders && typeof fp.customHeaders === "object") {
+    for (const [k, v] of Object.entries(fp.customHeaders)) {
+      const cleanKey = String(k || "").trim();
+      const cleanVal = String(v || "").trim();
+      if (cleanKey && cleanVal && !blockedCustom.has(cleanKey.toLowerCase())) {
+        overridePairs.push([cleanKey, cleanVal]);
+      }
+    }
+  }
+  requestHeaderOverrides = new Map(
+    overridePairs.map(([name, value]) => [name.toLowerCase(), { name, value }])
+  );
   syncListeners();
 }
 
@@ -221,13 +344,20 @@ function selectProxy(details) {
       }
     }
   }
-  return details.incognito ? privateRoute : globalRoute;
+  if (details.incognito) {
+    if (state.proxy?.incognitoActiveProxyEnabled === false) return directRoute;
+    return privateRoute;
+  }
+  return globalRoute;
 }
 
 const allRequests = { urls: ["<all_urls>"] };
 const proxyAuthAttempts = new Set();
 
 function handleProxyRequest(details) {
+  if (!nativeConfigApplied && !storageHydrated) {
+    return configReadyPromise.then(() => selectProxy(details).info);
+  }
   return selectProxy(details).info;
 }
 
@@ -257,17 +387,36 @@ function recordBlocked(details, domain, rule, engine) {
       postToNative({ type: "adBlockedBatch", count: pendingBlockedCount, events: blockedSample.reverse() });
       blockedSample = [];
       pendingBlockedCount = 0;
-    }, 120);
+    }, 250);
   }
 }
 
+function isSameSiteHost(a, b) {
+  if (!a || !b) return true;
+  if (a === b) return true;
+  const ba = stripWww(a);
+  const bb = stripWww(b);
+  return ba === bb || ba.endsWith("." + bb) || bb.endsWith("." + ba);
+}
+
 function handleBeforeRequest(details) {
-  const host = getHostname(details.url);
+  const parsed = parseUrlSafe(details.url);
+  if (!parsed) return {};
+  const host = parsed.hostname.toLowerCase();
+  if (!host) return {};
+  const isMainFrame = details.type === "main_frame";
+  const topHost = isMainFrame ? host : getTopLevelHost(details);
+  const isThirdParty = !isMainFrame && !isSameSiteHost(host, topHost);
+
   for (let candidate = host; candidate;) {
-    const engine = blockedHosts.get(candidate);
-    if (engine) {
-      recordBlocked(details, host, "||" + candidate + "^", engine);
-      return { cancel: true };
+    const rules = blockedDomainRules.get(candidate);
+    if (rules) {
+      for (const r of rules) {
+        if (r.thirdParty && (!isThirdParty || isMainFrame)) continue;
+        if (r.pathPrefix && !parsed.pathname.startsWith(r.pathPrefix)) continue;
+        recordBlocked(details, host, r.rawRule, r.engine);
+        return { cancel: true };
+      }
     }
     const dot = candidate.indexOf(".");
     candidate = dot >= 0 ? candidate.slice(dot + 1) : "";
@@ -276,17 +425,49 @@ function handleBeforeRequest(details) {
 }
 
 function handleBeforeSendHeaders(details) {
-  const fp = state.fingerprint;
-  const previous = details.requestHeaders;
+  const fp = state.fingerprint || {};
+  const previous = details.requestHeaders || [];
   const next = [];
   const seenOverrides = new Set();
+  const reqOrigin = parseUrlSafe(details.url)?.origin || "";
   let changed = false;
   for (const header of previous) {
     const name = header.name.toLowerCase();
-    if ((!fp.sendClientHints && name.startsWith("sec-ch-ua")) ||
-        (fp.referrerPolicy === "no-referrer" && name === "referer")) {
+    if (details.incognito && name === "cookie") {
       changed = true;
       continue;
+    }
+    if (!fp.sendClientHints && name.startsWith("sec-ch-ua")) {
+      changed = true;
+      continue;
+    }
+    if (!fp.sendDnt && name === "dnt") {
+      changed = true;
+      continue;
+    }
+    if (!fp.sendGpc && name === "sec-gpc") {
+      changed = true;
+      continue;
+    }
+    if (name === "referer" && header.value) {
+      if (fp.referrerPolicy === "no-referrer") {
+        changed = true;
+        continue;
+      }
+      if (fp.referrerPolicy === "same-origin") {
+        const refOrigin = parseUrlSafe(header.value)?.origin || "";
+        if (refOrigin && reqOrigin && refOrigin !== reqOrigin) {
+          changed = true;
+          continue;
+        }
+      } else if (fp.referrerPolicy === "origin" || fp.referrerPolicy === "strict-origin") {
+        const refOrigin = parseUrlSafe(header.value)?.origin;
+        if (refOrigin && header.value !== refOrigin + "/") {
+          next.push({ name: header.name, value: refOrigin + "/" });
+          changed = true;
+          continue;
+        }
+      }
     }
     const override = requestHeaderOverrides.get(name);
     if (override) {
@@ -308,26 +489,37 @@ function handleBeforeSendHeaders(details) {
   return changed ? { requestHeaders: next } : {};
 }
 
+function handleHeadersReceived(details) {
+  if (!details.incognito || !Array.isArray(details.responseHeaders)) return {};
+  let changed = false;
+  const filtered = details.responseHeaders.filter(h => {
+    if (h.name && h.name.toLowerCase() === "set-cookie") {
+      changed = true;
+      return false;
+    }
+    return true;
+  });
+  return changed ? { responseHeaders: filtered } : {};
+}
+
 let proxyListenerActive = false;
 let authListenerActive = false;
 let adblockListenerActive = false;
 let headerListenerActive = false;
+let responseCookieListenerActive = false;
 
 function routeNeedsHttpAuth(route) {
   return Boolean(route?.raw && route.raw.protocol === "http" && route.raw.username);
 }
 
 function syncListeners() {
-  const needsProxy = globalRoute !== directRoute ||
-    (Boolean(state.proxy.hasIncognitoTabs) && privateRoute !== directRoute) ||
-    siteRoutes.length > 0;
-  if (needsProxy !== proxyListenerActive) {
-    proxyListenerActive = needsProxy;
-    if (needsProxy) browser.proxy.onRequest.addListener(handleProxyRequest, allRequests);
-    else browser.proxy.onRequest.removeListener(handleProxyRequest);
+  // Always keep proxy listener active from boot so no request ever bypasses proxy gating
+  if (!proxyListenerActive) {
+    proxyListenerActive = true;
+    browser.proxy.onRequest.addListener(handleProxyRequest, allRequests);
   }
 
-  const needsAuth = needsProxy && (
+  const needsAuth = (
     routeNeedsHttpAuth(globalRoute) ||
     (Boolean(state.proxy.hasIncognitoTabs) && routeNeedsHttpAuth(privateRoute)) ||
     siteRoutes.some(r => routeNeedsHttpAuth(r.route))
@@ -346,19 +538,34 @@ function syncListeners() {
     }
   }
 
-  const needsAdblock = blockedHosts.size > 0;
+  const needsAdblock = blockedDomainRules.size > 0;
   if (needsAdblock !== adblockListenerActive) {
     adblockListenerActive = needsAdblock;
     if (needsAdblock) browser.webRequest.onBeforeRequest.addListener(handleBeforeRequest, allRequests, ["blocking"]);
     else browser.webRequest.onBeforeRequest.removeListener(handleBeforeRequest);
   }
 
-  const fp = state.fingerprint;
-  const needsHeaders = !fp.sendClientHints || fp.referrerPolicy === "no-referrer" || requestHeaderOverrides.size > 0;
+  const fp = state.fingerprint || {};
+  const needsHeaders = Boolean(state.proxy?.hasIncognitoTabs) ||
+    !fp.sendClientHints ||
+    !fp.sendDnt ||
+    !fp.sendGpc ||
+    Boolean(fp.referrerPolicy && fp.referrerPolicy !== "unsafe-url") ||
+    requestHeaderOverrides.size > 0;
   if (needsHeaders !== headerListenerActive) {
     headerListenerActive = needsHeaders;
     if (needsHeaders) browser.webRequest.onBeforeSendHeaders.addListener(handleBeforeSendHeaders, allRequests, ["blocking", "requestHeaders"]);
     else browser.webRequest.onBeforeSendHeaders.removeListener(handleBeforeSendHeaders);
+  }
+
+  const needsIncognitoCookieStrip = Boolean(state.proxy?.hasIncognitoTabs) || true;
+  if (needsIncognitoCookieStrip !== responseCookieListenerActive) {
+    responseCookieListenerActive = needsIncognitoCookieStrip;
+    if (needsIncognitoCookieStrip) {
+      browser.webRequest.onHeadersReceived.addListener(handleHeadersReceived, allRequests, ["blocking", "responseHeaders"]);
+    } else {
+      browser.webRequest.onHeadersReceived.removeListener(handleHeadersReceived);
+    }
   }
 }
 

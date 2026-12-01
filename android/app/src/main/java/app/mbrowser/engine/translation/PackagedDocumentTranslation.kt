@@ -1,0 +1,157 @@
+package app.mbrowser.engine.translation
+
+import android.content.Context
+import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.readBounded
+import app.mbrowser.rust.TranslatedBlockResultDto
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+import org.w3c.dom.Node
+import org.xml.sax.SAXException
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.Locale
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
+import javax.xml.parsers.DocumentBuilderFactory
+import javax.xml.transform.TransformerFactory
+import javax.xml.transform.dom.DOMSource
+import javax.xml.transform.stream.StreamResult
+
+private const val MAX_ENTRY = 32 * 1024 * 1024
+private const val MAX_TOTAL = 256L * 1024 * 1024
+private const val MAX_FILES = 8192
+private const val WORD_NS = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+private val skippedXhtml = setOf("script", "style", "code", "pre", "math", "svg", "kbd", "samp", "rt", "rp")
+
+internal suspend fun translatePackagedDocument(
+    context: Context,
+    source: LocalDocumentSource,
+    destination: File,
+    translateImage: suspend (String, ByteArray) -> ByteArray? = { _, _ -> null },
+    translate: suspend (List<TranslationBlock>) -> List<TranslatedBlockResultDto>,
+) {
+    val epub = source.extension == "epub"
+    check(epub || source.extension == "docx") { "Формат документа не поддерживается" }
+    val names = mutableSetOf<String>()
+    var total = 0L
+    var count = 0
+    ZipOutputStream(destination.outputStream().buffered()).use { output ->
+        if (epub) writeEpubMime(output)
+        source.open(context).use { stream ->
+            ZipInputStream(stream.buffered()).use { input ->
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val entry = input.nextEntry ?: break
+                    val name = entry.name
+                    check(++count <= MAX_FILES && validZipName(name) && names.add(name)) { "Некорректная структура архива" }
+                    if (entry.isDirectory) continue
+                    val data = input.readBounded(MAX_ENTRY)
+                    total += data.size
+                    check(total <= MAX_TOTAL) { "Документ превышает допустимый объём" }
+                    if (epub && name == "mimetype") continue
+                    val xhtml = epub && name.substringAfterLast('.').lowercase(Locale.ROOT) in setOf("xhtml", "html", "htm")
+                    val word = !epub && name.startsWith("word/") &&
+                        name.substringAfterLast('/').matches(Regex("(document|footnotes|endnotes|header\\d+|footer\\d+)\\.xml"))
+                    output.putNextEntry(ZipEntry(name))
+                    if (xhtml || word) {
+                        val xml = parseXml(data)
+                        val nodes = translatableNodes(xml, epub)
+                        val blocks = nodes.mapIndexed { index, node ->
+                            val id = "part-$index"
+                            val kind = if (epub) TranslationSourceKind.EPUB else TranslationSourceKind.DOCX
+                            TranslationBlock(id, node.nodeValue.trim(), languageOf(node), source =
+                                TranslationSourceRef(source.name, name, kind, id))
+                        }
+                        if (blocks.isEmpty()) {
+                            output.write(data)
+                        } else {
+                            val results = translate(blocks).associateBy { it.id }
+                            for ((index, node) in nodes.withIndex()) {
+                                val original = node.nodeValue
+                                val rendered = results.getValue("part-$index").translatedText
+                                node.nodeValue = original.takeWhile(Char::isWhitespace) + rendered.trim() +
+                                    original.takeLastWhile(Char::isWhitespace)
+                            }
+                            val transformer = TransformerFactory.newInstance().newTransformer()
+                            transformer.transform(DOMSource(xml), StreamResult(output))
+                        }
+                    } else {
+                        val suffix = name.substringAfterLast('.').lowercase(Locale.ROOT)
+                        val translated = if (suffix in setOf("jpg", "jpeg", "png", "webp")) translateImage(suffix, data) else null
+                        output.write(translated ?: data)
+                    }
+                    output.closeEntry()
+                }
+            }
+        }
+    }
+}
+
+private fun validZipName(name: String): Boolean =
+    name.isNotBlank() && !name.startsWith('/') && '\\' !in name && ':' !in name &&
+        name.split('/').none { it == ".." || it == "." }
+
+private fun writeEpubMime(output: ZipOutputStream) {
+    val bytes = "application/epub+zip".encodeToByteArray()
+    val entry = ZipEntry("mimetype").apply {
+        method = ZipEntry.STORED
+        size = bytes.size.toLong()
+        compressedSize = size
+        crc = CRC32().apply { update(bytes) }.value
+    }
+    output.putNextEntry(entry)
+    output.write(bytes)
+    output.closeEntry()
+}
+
+private fun parseXml(data: ByteArray): Document {
+    val xml = data.decodeToString()
+    val declarations = Regex("<!DOCTYPE[^>]*>", RegexOption.IGNORE_CASE).findAll(xml).toList()
+    check(!xml.contains("<!ENTITY", ignoreCase = true) &&
+        declarations.all { it.value.matches(Regex("<!DOCTYPE\\s+html\\s*>", RegexOption.IGNORE_CASE)) }) {
+        "Документ содержит внешние XML-объявления"
+    }
+    val factory = DocumentBuilderFactory.newInstance().apply {
+        isNamespaceAware = true
+        isExpandEntityReferences = false
+    }
+    val builder = factory.newDocumentBuilder()
+    builder.setEntityResolver { _, _ -> throw SAXException("Внешние XML-ресурсы недоступны") }
+    return builder.parse(ByteArrayInputStream(data))
+}
+
+private fun translatableNodes(document: Document, epub: Boolean): List<Node> {
+    val result = mutableListOf<Node>()
+    val pending = ArrayDeque<Node>()
+    pending.add(document.documentElement)
+    while (pending.isNotEmpty()) {
+        val node = pending.removeLast()
+        if (epub && (node.localName?.lowercase(Locale.ROOT) in skippedXhtml ||
+                (node is Element && node.getAttribute("translate") == "no"))) continue
+        if (node.nodeType == Node.TEXT_NODE &&
+            node.nodeValue.any(Char::isLetter) &&
+            (epub || (node.parentNode.localName == "t" && node.parentNode.namespaceURI == WORD_NS))
+        ) {
+            result += node
+        }
+        val children = node.childNodes
+        for (index in children.length - 1 downTo 0) pending.add(children.item(index))
+    }
+    return result
+}
+
+private fun languageOf(node: Node): String {
+    var parent = node.parentNode
+    while (parent is Element) {
+        val language = parent.getAttributeNS("http://www.w3.org/XML/1998/namespace", "lang")
+            .ifBlank { parent.getAttribute("lang") }
+        if (language.isNotBlank()) return language
+        parent = parent.parentNode
+    }
+    return "und"
+}

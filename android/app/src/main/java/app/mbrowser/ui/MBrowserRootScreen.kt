@@ -1,6 +1,17 @@
 package app.mbrowser.ui
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
@@ -16,7 +27,7 @@ import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserViewModel
 import org.mozilla.geckoview.GeckoSession
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
     val state by viewModel.uiState.collectAsState()
@@ -28,6 +39,20 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
     var showSiteInfoSheet by remember { mutableStateOf(false) }
     var showReaderSettings by remember { mutableStateOf(false) }
     var showAiLogOptionsSheet by remember { mutableStateOf(false) }
+
+    val context = LocalContext.current
+    val downloadPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) viewModel.refreshDownloadNotifications()
+    }
+    var downloadPermissionRequested by rememberSaveable { mutableStateOf(false) }
+    val activeDownload = state.downloads.firstOrNull { it.kind == "file" && !it.completed && !it.paused && it.failedMessage == null }
+    LaunchedEffect(activeDownload?.id) {
+        if (Build.VERSION.SDK_INT >= 33 && !downloadPermissionRequested && activeDownload?.notificationPrivate == false &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            downloadPermissionRequested = true
+            downloadPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+    }
 
     val screenState = rememberSaveableStateHolder()
     val onBack: () -> Unit = { viewModel.navigateBack() }
@@ -52,6 +77,8 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
         }
     }
 
+    val applySubScreenImePadding = state.activeScreen != MBrowserScreen.BROWSER &&
+        !state.customization.keyboardOverlaysContent
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -71,8 +98,14 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
             )
         }
 
-        when (state.activeScreen) {
-            MBrowserScreen.BROWSER -> Unit
+        if (state.activeScreen != MBrowserScreen.BROWSER) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(if (applySubScreenImePadding) Modifier.imePadding() else Modifier)
+            ) {
+                when (state.activeScreen) {
+                    MBrowserScreen.BROWSER -> Unit
 
             MBrowserScreen.ADDRESS_EDITOR -> AddressEditorScreen(
                 state = state,
@@ -179,44 +212,24 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
                 onBack = onBack,
             )
 
-            MBrowserScreen.DEVELOPER_DIAGNOSTICS -> DeveloperDiagnosticsScreen(
-                state = state,
-                viewModel = viewModel,
-                onBack = onBack,
-            )
+                    MBrowserScreen.DEVELOPER_DIAGNOSTICS -> DeveloperDiagnosticsScreen(
+                        state = state,
+                        viewModel = viewModel,
+                        onBack = onBack,
+                    )
+                }
+            }
         }
 
-        // Banner above bottom dock (.banner)
-        val bottomClearance = if (state.activeScreen == MBrowserScreen.BROWSER && !state.chromeHidden && !state.activeTab.isOffline && !state.activeTab.readerMode && state.missingOfflineEntry == null) 114.dp else 14.dp
-        val activeUndo = state.undoBanner
-        val activeToast = state.statusBanner
-        if (activeUndo != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, bottom = bottomClearance)
-            ) {
-                MBrowserBanner(
-                    message = activeUndo.message,
-                    undoLabel = activeUndo.undoLabel,
-                    onUndo = { viewModel.performUndo() },
-                    onDismiss = { viewModel.dismissUndoBanner() },
-                )
-            }
-        } else if (activeToast != null) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-                    .padding(start = 12.dp, end = 12.dp, bottom = bottomClearance)
-            ) {
-                MBrowserBanner(
-                    message = activeToast,
-                    onDismiss = { viewModel.dismissBanner() },
-                )
-            }
-        }
+        RootBottomStatusOverlay(
+            state = state,
+            activeDownload = activeDownload,
+            onOpenDownloads = viewModel::openDownloadsFromNotification,
+            onUndo = viewModel::performUndo,
+            onDismissUndo = viewModel::dismissUndoBanner,
+            onDismissBanner = viewModel::dismissBanner,
+            modifier = Modifier.align(Alignment.BottomCenter),
+        )
     }
 
     if (showMenuSheet) {
@@ -232,24 +245,17 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
     }
 
     if (state.showAgentSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { viewModel.closeAgentSheet() },
-            modifier = Modifier
-                .statusBarsPadding()
-                .padding(top = 12.dp),
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-            scrimColor = c.scrim,
-            shape = MBrowserTokens.SheetTopShape,
-            dragHandle = null,
+        MBrowserModalSheet(
+            onDismiss = viewModel::closeAgentSheet,
+            overlayKeyboard = state.customization.keyboardOverlaysContent,
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 480.dp)
                     .fillMaxHeight(0.92f)
-                    .navigationBarsPadding()
-                    .imePadding()
+                    .then(if (state.customization.keyboardOverlaysContent) Modifier else Modifier.imePadding())
+                    .navBarBottomUnlessIme(state.customization.keyboardOverlaysContent)
             ) {
                 AgentScreen(
                     state = state,
@@ -258,6 +264,60 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
                 )
             }
         }
+    }
+
+    state.localDocument?.let { document ->
+        LocalDocumentScreen(
+            source = document,
+            overlayKeyboard = state.customization.keyboardOverlaysContent,
+            state = state,
+            viewModel = viewModel,
+            onClose = viewModel::closeLocalDocument,
+        )
+    }
+
+    state.localMedia?.let { media ->
+        PhotoEditorScreen(
+            source = media,
+            ocrManager = viewModel.ocrManager,
+            ocrSettings = state.ocrSettings,
+            ocrProxy = remember(state.globalProxyId, state.proxyProfiles, state.activeTab.incognito) {
+                viewModel.resolveOcrJavaProxy()
+            },
+            visionFallback = remember(state.aiModels, state.aiProviders, state.aiApiKeys, state.aiFeatureRouting) {
+                viewModel.resolveOcrVisionFallback()
+            },
+            onSaveToGalleryAndDownloads = viewModel::saveEditedPhotoBytesToGalleryAndDownloads,
+            onTranslateSnippet = viewModel::translateSnippetQuick,
+            onTranslateImage = viewModel::translatePhoto,
+            translationUsesGoogle = state.translationSettings.engine(true) ==
+                app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT,
+            onAskAi = viewModel::openAgentWithSnippet,
+            onOpenOcrSettings = viewModel::openOcrSettings,
+            onNotify = viewModel::notifyStatus,
+            onClose = viewModel::closeLocalMedia,
+        )
+    }
+
+    if (state.showOcrSettingsSheet) {
+        OcrSettingsSheet(
+            settings = state.ocrSettings,
+            ocrManager = viewModel.ocrManager,
+            proxy = remember(state.globalProxyId, state.proxyProfiles, state.activeTab.incognito) {
+                viewModel.resolveOcrJavaProxy()
+            },
+            hasVisionFallback = remember(state.aiModels, state.aiProviders, state.aiApiKeys, state.aiFeatureRouting) {
+                viewModel.resolveOcrVisionFallback() != null
+            },
+            onUpdate = viewModel::updateOcrSettings,
+            onDismiss = viewModel::closeOcrSettings,
+        )
+    }
+
+    state.agentConfirmation?.let { request ->
+        AgentActionDialog(request.title, request.detail,
+            onDismiss = { viewModel.decideAgentAction(request.id, false) },
+            onConfirm = { viewModel.decideAgentAction(request.id, true) })
     }
 
     if (showProxySiteDialog) {
@@ -313,6 +373,10 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
         PointTextDialog(textState = txt, viewModel = viewModel)
     }
 
+    state.cleanLinkPreview?.let { preview ->
+        CleanLinkPreviewDialog(preview = preview, viewModel = viewModel)
+    }
+
     state.audioTranscriptState?.let { audio ->
         AudioTranscriptDialog(audioState = audio, viewModel = viewModel)
     }
@@ -333,6 +397,25 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
             initialFrontCamera = wantsFront,
             mimeTypes = req.mimeTypes,
             recentDownloads = state.downloads,
+            onEditPhoto = { srcUri, memBytes, onResult ->
+                val editTitle = srcUri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Редактирование"
+                viewModel.openLocalMedia(
+                    app.mbrowser.engine.LocalMediaSource(
+                        title = editTitle,
+                        uri = if (memBytes == null) srcUri else null,
+                        bytes = memBytes,
+                        openInEditMode = true,
+                        onApplyEditedFile = { file ->
+                            val outUri = androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file,
+                            )
+                            onResult(outUri)
+                        },
+                    )
+                )
+            },
             onConfirmItems = { items -> viewModel.completeWebFilePrompt(items.map { it.uri }) },
             onDismiss = { viewModel.completeWebFilePrompt(null) },
         )
@@ -380,6 +463,89 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
+        }
+    }
+
+    state.pendingContentPermission?.let { req ->
+        MBrowserBottomSheet(
+            title = req.title.ifBlank { "Разрешение сайта" },
+            onDismiss = { viewModel.respondToContentPermission(false) },
+            footer = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    MBrowserSecondaryButton(
+                        label = "Запретить",
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.respondToContentPermission(false) },
+                    )
+                    MBrowserPrimaryButton(
+                        label = "Разрешить",
+                        modifier = Modifier.weight(1f),
+                        onClick = { viewModel.respondToContentPermission(true) },
+                    )
+                }
+            },
+        ) {
+            Text(
+                text = req.detail.ifBlank { "Сайт ${req.host} запрашивает разрешение." },
+                style = MaterialTheme.typography.bodyMedium,
+                color = c.ink,
+            )
+            Text(
+                text = "Выбор сохранится в разрешениях сайта.",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RootBottomStatusOverlay(
+    state: app.mbrowser.viewmodel.MBrowserUiState,
+    activeDownload: app.mbrowser.data.DownloadTaskEntry?,
+    onOpenDownloads: () -> Unit,
+    onUndo: () -> Unit,
+    onDismissUndo: () -> Unit,
+    onDismissBanner: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val targetBottomClearance = if (state.activeScreen == MBrowserScreen.BROWSER && !state.chromeHidden &&
+        !state.activeTab.isOffline && !state.activeTab.readerMode && state.missingOfflineEntry == null
+    ) 114.dp else 14.dp
+    val bottomClearance by animateDpAsState(
+        targetValue = targetBottomClearance,
+        animationSpec = tween(
+            durationMillis = if (LocalReducedMotion.current) 0 else 200,
+            easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f),
+        ),
+        label = "bottom-clearance",
+    )
+    val archiveProgress = state.archiveProgress.values.lastOrNull { it.profileId == state.activeProfileId }
+    val shownDownload = activeDownload?.takeIf { !it.notificationPrivate || state.activeTab.incognito }
+    Column(
+        modifier = modifier
+            .navBarBottomUnlessIme(state.customization.keyboardOverlaysContent)
+            .padding(start = 12.dp, end = 12.dp, bottom = bottomClearance),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (state.activeScreen != MBrowserScreen.ADDRESS_EDITOR) {
+            TransferProgress(archiveProgress, shownDownload, onDownloads = onOpenDownloads)
+        }
+        val activeUndo = state.undoBanner
+        val activeToast = state.statusBanner
+        if (activeUndo != null) {
+            MBrowserBanner(
+                message = activeUndo.message,
+                undoLabel = activeUndo.undoLabel,
+                onUndo = onUndo,
+                onDismiss = onDismissUndo,
+            )
+        } else if (activeToast != null) {
+            MBrowserBanner(message = activeToast, onDismiss = onDismissBanner)
         }
     }
 }

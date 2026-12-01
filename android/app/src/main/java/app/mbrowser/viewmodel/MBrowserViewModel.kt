@@ -1,11 +1,15 @@
 package app.mbrowser.viewmodel
 
 import android.app.Application
+import android.app.ActivityManager
+import android.content.ContentValues
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Environment
 import android.os.SystemClock
+import android.provider.MediaStore
 import android.util.Base64
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -14,9 +18,49 @@ import androidx.work.WorkManager
 import app.mbrowser.data.*
 import app.mbrowser.engine.ArchiveWorkInput
 import app.mbrowser.engine.DownloadManagerEngine
+import app.mbrowser.engine.DownloadNotifications
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.OfflinePageFiles
 import app.mbrowser.engine.PageArchiveWorker
+import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.LocalMediaSource
+import app.mbrowser.engine.PdfTextExtractor
+import app.mbrowser.engine.PdfPageTextLayer
+import app.mbrowser.engine.isSupportedImageFilename
+import app.mbrowser.engine.isSupportedImageMime
+import app.mbrowser.engine.ocr.OcrEngineManager
+import app.mbrowser.engine.ocr.OcrEngineKind
+import app.mbrowser.engine.translation.TranslationBlock
+import app.mbrowser.engine.translation.TranslationComposition
+import app.mbrowser.engine.translation.TranslationEngine
+import app.mbrowser.engine.translation.TranslationEngineKind
+import app.mbrowser.engine.translation.TranslationModelStore
+import app.mbrowser.engine.translation.TranslationOcr
+import app.mbrowser.engine.translation.TranslationRetouch
+import app.mbrowser.engine.translation.TranslationSettings
+import app.mbrowser.engine.translation.CachedImageText
+import app.mbrowser.engine.translation.asImageRegions
+import app.mbrowser.engine.translation.bitmapFingerprint
+import app.mbrowser.engine.translation.decodeOriginalTranslationBitmap
+import app.mbrowser.engine.translation.encodeWebTranslationBitmap
+import app.mbrowser.engine.translation.PdfPageTranslation
+import app.mbrowser.engine.translation.nativeTranslationRegions
+import app.mbrowser.engine.translation.attachComicLayout
+import app.mbrowser.engine.translation.comicRecognitionAreas
+import app.mbrowser.engine.translation.detectComicRegions
+import app.mbrowser.engine.translation.withSoundEffects
+import app.mbrowser.engine.translation.TranslationStage
+import app.mbrowser.engine.translation.TranslationSourceKind
+import app.mbrowser.engine.translation.TranslationSourceRef
+import app.mbrowser.engine.translation.translationWindows
+import app.mbrowser.engine.translation.imagePixelBounds
+import app.mbrowser.engine.translation.intersectionFraction
+import app.mbrowser.engine.ocr.NormalizedRect
+import app.mbrowser.engine.ocr.XiaomiOcrEngine
+import app.mbrowser.engine.readLocalDocument
+import app.mbrowser.engine.readBounded
+import app.mbrowser.engine.supportsLocalDocument
+import app.mbrowser.rust.AgentToolEventDto
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.ImageOverlayBlockDto
 import app.mbrowser.rust.ImageOverlayItemResultDto
@@ -28,15 +72,22 @@ import app.mbrowser.rust.SiteStorageUsageDto
 import app.mbrowser.rust.TextBlockInputDto
 import app.mbrowser.rust.TextTranslationBatchResponseDto
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -94,6 +145,39 @@ enum class LibrarySubTab(val label: String) {
     PASSWORDS("Пароли"),
 }
 
+enum class StartupPhase(val label: String, val progress: Float) {
+    PROFILE("Открываем профиль", 0.2f),
+    ENGINE("Настраиваем движок", 0.5f),
+    SESSION("Восстанавливаем вкладку", 0.8f),
+    READY("Готово", 1f),
+}
+
+data class AgentLiveReply(
+    val conversationId: String,
+    val text: String = "",
+    val phase: String = "Подготовка запроса",
+    val model: String = "",
+    val reasoning: String = "",
+    val reasoningTokens: Long? = null,
+    val inputTokens: Int? = null,
+    val outputTokens: Int? = null,
+    val ttftMs: Long? = null,
+    val startedAtMs: Long = System.currentTimeMillis(),
+    val sources: List<AgentSourceLink> = emptyList(),
+    val tools: List<AgentToolEventDto> = emptyList(),
+)
+
+data class ArchiveProgress(
+    val id: String,
+    val tabId: String,
+    val profileId: String,
+    val title: String,
+    val phase: String = "Снимок страницы",
+    val progress: Float = 0.1f,
+)
+
+data class AgentConfirmation(val id: String, val title: String, val detail: String)
+
 data class MBrowserUiState(
     val activeScreen: MBrowserScreen = MBrowserScreen.BROWSER,
     val backStack: List<MBrowserScreen> = emptyList(),
@@ -105,6 +189,7 @@ data class MBrowserUiState(
     val showAgentSheet: Boolean = false,
     val showAgentHistory: Boolean = false,
     val chromeHidden: Boolean = false,
+    val chromeManualHidden: Boolean = false,
     val profiles: List<BrowserProfile> = DefaultData.defaultProfiles,
     val activeProfileId: String = DefaultData.defaultProfiles.first().id,
     val tabs: List<BrowserTabState> = emptyList(),
@@ -141,6 +226,10 @@ data class MBrowserUiState(
     val readerPreferences: ReaderPreferences = ReaderPreferences(),
     val readerArticle: ReaderArticleContent? = null,
     val customization: CustomizationConfig = CustomizationConfig(),
+    val ocrSettings: OcrSettings = OcrSettings(),
+    val translationSettings: TranslationSettings = TranslationSettings(),
+    val translationStage: TranslationStage? = null,
+    val showOcrSettingsSheet: Boolean = false,
     val agentConversations: List<AgentConversation> = emptyList(),
     val privateAgentConversations: List<AgentConversation> = emptyList(),
     val isSavingPrivateConversation: Boolean = false,
@@ -157,14 +246,22 @@ data class MBrowserUiState(
     val translationResultVersion: Int = 0,
     val translationError: String? = null,
     val isAgentBusy: Boolean = false,
-    val isArchiving: Boolean = false,
+    val agentLiveReply: AgentLiveReply? = null,
+    val agentDraftSeed: String? = null,
+    val agentConfirmation: AgentConfirmation? = null,
+    val archiveProgress: Map<String, ArchiveProgress> = emptyMap(),
+    val localDocument: LocalDocumentSource? = null,
+    val localMedia: LocalMediaSource? = null,
     val showNewTabHome: Boolean = true,
     val pointImageContext: PointImageContextState? = null,
     val pointLinkContext: PointLinkContextState? = null,
     val pointTextState: PointTextTranslationState? = null,
     val audioTranscriptState: AudioTranscriptState? = null,
+    val cleanLinkPreview: CleanLinkPreviewState? = null,
     val pendingWebFilePrompt: MBrowserGeckoEngine.WebFilePromptRequest? = null,
     val pendingMediaPermission: MBrowserGeckoEngine.MediaPermissionRequest? = null,
+    val pendingContentPermission: ContentPermissionPromptState? = null,
+    val deviceStorageBreakdown: DeviceStorageBreakdown = DeviceStorageBreakdown(),
     val siteCachedImageHosts: List<String> = emptyList(),
     val activePageLoads: Map<String, PageLoadState> = emptyMap(),
     val sessionVersions: Map<String, Int> = emptyMap(),
@@ -211,6 +308,8 @@ data class MBrowserUiState(
 class MBrowserViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = MBrowserRepository(application.applicationContext)
     val geckoEngine = MBrowserGeckoEngine(application.applicationContext)
+    val ocrManager = OcrEngineManager(application.applicationContext)
+    private val downloadNotifications by lazy { DownloadNotifications(getApplication()) }
     private val downloadManager by lazy { DownloadManagerEngine(
         scope = viewModelScope,
         downloadsDir = repo.downloadsDirectory(),
@@ -220,7 +319,6 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     private val _uiState = MutableStateFlow(MBrowserUiState())
     val uiState: StateFlow<MBrowserUiState> = _uiState.asStateFlow()
 
-    private val pointTextCache = mutableMapOf<String, String>()
     private data class OfflineOrigin(
         val tabId: String,
         val screen: MBrowserScreen,
@@ -236,17 +334,38 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     private val pendingPageSnapshots = mutableMapOf<String, Job>()
     private var appliedAdBlockRules: Triple<List<String>, Boolean, Boolean>? = null
     private var activeAgentJob: Job? = null
+    private var agentApproval: CompletableDeferred<Boolean>? = null
+    private var pendingContentPermCallback: ((Boolean) -> Unit)? = null
+    private var lastUndoSavedPasswordId: String? = null
+    private var lastNonDirectGlobalProxyId: String? = null
+    private var lastPageDoubleTapMs = -1000L
     private val pageTranslationCache = PageTranslationCache()
+    val translationModels = TranslationModelStore(application)
+    private val translationEngine = TranslationEngine(pageTranslationCache, translationModels)
     private val siteImageCacheSemaphore = Semaphore(3)
     private var activeTranslationJob: Job? = null
+    private var discoveredTranslationJob: Job? = null
+    private val discoveredTranslationTasks = mutableSetOf<Job>()
     private var stressJob: Job? = null
     private var debouncedPersistJob: Job? = null
     private val sessionStateSaveJobs = mutableMapOf<String, Job>()
+    private val latestSessionStatePayloads = java.util.concurrent.ConcurrentHashMap<String, Pair<String, String>>()
+    private val firstPaintTabs = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val pendingBlockedEventsBuffer = mutableListOf<BlockedTrackerEvent>()
+    private var pendingBlockedCountBuffer = 0
+    private var adBlockFlushJob: Job? = null
+    private var backgroundedAtMs = 0L
     private var appLogCounter = 0L
 
+    private val _startupPhase = MutableStateFlow(StartupPhase.PROFILE)
+    val startupPhase = _startupPhase.asStateFlow()
     private val _ready = MutableStateFlow(false)
     val ready = _ready.asStateFlow()
     private var pendingStartupUrl: String? = null
+    private var pendingStartupProfileId: String? = null
+    private var pendingStartupIncognito: Boolean? = null
+    private var pendingStartupDocument: Uri? = null
+    private var openDownloadsOnStartup = false
     private var preloadedSession: Pair<String, String?>? = null
 
     init {
@@ -264,12 +383,15 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     )
 
     private suspend fun loadStartupProfile() {
+        // Start GeckoRuntime + built-in proxy WebExtension warmup in parallel with profile disk I/O
+        geckoEngine.warmupRuntime()
         val (profiles, activeProf, profileState, activeTab, offlineFile, sessionState) = withContext(Dispatchers.IO) {
             val profiles = repo.loadProfiles().ifEmpty { DefaultData.defaultProfiles }
             val activeProfId = runCatching { repo.loadActiveProfileId() }.getOrDefault(profiles.first().id)
             val activeProf = profiles.firstOrNull { it.id == activeProfId } ?: profiles.first()
             val profileState = repo.loadProfileState(activeProf)
 
+            _startupPhase.value = StartupPhase.ENGINE
             RustBridge.initKernel(
                 adguardRules = DefaultData.defaultAdGuardRules + profileState.adBlockConfig.customRules,
                 ublockRules = DefaultData.defaultUBlockRules,
@@ -277,9 +399,10 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 ublockEnabled = profileState.adBlockConfig.uBlockEnabled,
                 maxCacheBytes = profileState.concurrencySettings.maxCacheBudgetMb.toLong() * 1024L * 1024L,
                 perSiteQuotaBytes = profileState.concurrencySettings.perSiteQuotaMb.toLong() * 1024L * 1024L,
-                cacheDir = repo.cacheDirectoryPath(),
+                cacheDir = repo.cacheDirectoryPath(activeProf.id),
             )
 
+            _startupPhase.value = StartupPhase.SESSION
             val tab = profileState.tabs.firstOrNull { it.id == profileState.activeTabId }
                 ?: profileState.tabs.first()
             val sessionState = if (!tab.isOffline && tab.title != "Новая вкладка") {
@@ -287,6 +410,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             } else null
             StartupProfile(profiles, activeProf, profileState, tab, restoredOfflineFile(tab, profileState.readingList), sessionState)
         }
+        val initialPasswords = withContext(Dispatchers.IO) { repo.loadPasswords(activeProf.id) }
         if (activeTab.title != "Новая вкладка") preloadedSession = activeTab.id to sessionState
         if (offlineFile != null) geckoEngine.prepareOfflineFile(activeTab.id, offlineFile)
         _uiState.value = MBrowserUiState(
@@ -302,6 +426,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             readingList = profileState.readingList,
             history = profileState.history,
             downloads = profileState.downloads,
+            passwords = initialPasswords,
             proxyProfiles = profileState.proxyProfiles.ifEmpty { DefaultData.defaultProxyProfiles },
             siteProxyRules = profileState.siteProxyRules,
             globalProxyId = profileState.globalProxyId,
@@ -318,6 +443,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             logVisibility = profileState.logVisibility,
             readerPreferences = profileState.readerPreferences,
             customization = profileState.customization,
+            ocrSettings = profileState.ocrSettings,
+            translationSettings = profileState.translationSettings,
             agentConversations = profileState.agentConversations,
             activeAgentConversationId = profileState.activeConversationId,
             siteCachedImageHosts = profileState.siteCachedImageHosts,
@@ -326,10 +453,15 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         appliedAdBlockRules = adBlockRules(_uiState.value.adBlockConfig)
         logAppEvent("Интерфейс", "INFO", "Сессия браузера запущена", mapOf("profile" to activeProf.name))
         syncEngineConfig()
+        _startupPhase.value = StartupPhase.READY
         _ready.value = true
         pendingStartupUrl?.let { url ->
+            val targetProfile = pendingStartupProfileId
+            val targetIncog = pendingStartupIncognito
             pendingStartupUrl = null
-            navigateToInput(url)
+            pendingStartupProfileId = null
+            pendingStartupIncognito = null
+            openExternalUrl(url, profileId = targetProfile, incognito = targetIncog)
         }
         viewModelScope.launch {
             while (isActive) {
@@ -340,6 +472,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch(Dispatchers.IO) {
             repo.pruneTabSessionStates(activeProf.id, profileState.tabs.map { it.id }.toSet())
         }
+        if (openDownloadsOnStartup) openDownloadsFromNotification()
+        pendingStartupDocument?.let { uri ->
+            pendingStartupDocument = null
+            openDocumentFromUri(uri)
+        }
     }
 
     private fun bumpSessionVersion(tabId: String) {
@@ -349,7 +486,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onAppForegrounded() {
+        geckoEngine.setAppForeground(true)
         if (!_ready.value) return
+        if (backgroundedAtMs > 0L && SystemClock.elapsedRealtime() - backgroundedAtMs > 10_000L) {
+            geckoEngine.bumpNetworkEpoch("foreground-resume")
+        }
         val st = _uiState.value
         val tab = st.activeTab
         _uiState.update { it.copy(foregroundResumeCounter = it.foregroundResumeCounter + 1) }
@@ -361,13 +502,18 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 finishPageLoad(tab.id, "SessionRecreated")
             } else {
                 val stalledLoad = st.activePageLoads[tab.id]
-                if (stalledLoad != null && System.currentTimeMillis() - stalledLoad.startedAtMs > 8_000L) {
+                if (stalledLoad != null &&
+                    tab.id !in firstPaintTabs &&
+                    stalledLoad.progress < 90 &&
+                    System.currentTimeMillis() - stalledLoad.startedAtMs > 15_000L
+                ) {
                     geckoEngine.loadUrl(
                         tabId = tab.id,
                         url = stalledLoad.targetUrl,
                         replaceHistory = false,
                         tabHint = tab,
                         fingerprintHint = st.fingerprintConfig,
+                        bypassCache = true,
                     )
                 }
             }
@@ -375,9 +521,25 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onAppBackgrounded() {
+        geckoEngine.setAppForeground(false)
+        backgroundedAtMs = SystemClock.elapsedRealtime()
         if (!_ready.value) return
         debouncedPersistJob?.cancel()
-        persistActiveProfile()
+        flushPendingSessionStates()
+        persistActiveProfile(immediate = true)
+    }
+
+    private fun flushPendingSessionStates() {
+        val pending = latestSessionStatePayloads.entries.toList()
+        if (pending.isEmpty()) return
+        sessionStateSaveJobs.values.forEach { it.cancel() }
+        sessionStateSaveJobs.clear()
+        viewModelScope.launch(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
+            for ((tabId, pair) in pending) {
+                repo.saveTabSessionState(pair.first, tabId, pair.second)
+                latestSessionStatePayloads.remove(tabId, pair)
+            }
+        }
     }
 
     private fun scheduleDebouncedPersist() {
@@ -446,6 +608,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 showNewTabHome = if (isActive) false else st.showNewTabHome,
                 missingOfflineEntry = if (isActive) null else st.missingOfflineEntry,
                 chromeHidden = if (isActive) false else st.chromeHidden,
+                chromeManualHidden = if (isActive) false else st.chromeManualHidden,
                 pageProgress = if (isActive) nextLoad.progress else st.pageProgress,
                 addressInput = if (isActive && st.activeScreen != MBrowserScreen.ADDRESS_EDITOR) url else st.addressInput,
                 activeTextSelection = if (isActive) null else st.activeTextSelection,
@@ -463,28 +626,69 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun flushAdBlockedBuffer() {
+        val (events, count) = synchronized(pendingBlockedEventsBuffer) {
+            if (pendingBlockedCountBuffer == 0) return
+            val ev = pendingBlockedEventsBuffer.toList()
+            val c = pendingBlockedCountBuffer
+            pendingBlockedEventsBuffer.clear()
+            pendingBlockedCountBuffer = 0
+            ev to c
+        }
+        _uiState.update { st ->
+            val curLoad = st.activePageLoads[st.activeTabId]
+            val nextLoads = if (curLoad != null) {
+                val elapsed = (System.currentTimeMillis() - curLoad.startedAtMs).coerceAtLeast(0L)
+                val sampleDomain = events.firstOrNull()?.domain?.takeIf { it.isNotBlank() } ?: "трекер"
+                val log = PageLoadLogEntry(elapsed, "Фильтр", "Заблокировано ($count): $sampleDomain")
+                st.activePageLoads + (st.activeTabId to curLoad.copy(
+                    blockedCount = curLoad.blockedCount + count,
+                    logs = (curLoad.logs + log).takeLast(40),
+                ))
+            } else st.activePageLoads
+            st.copy(
+                adBlockConfig = st.adBlockConfig.copy(totalBlockedCount = st.adBlockConfig.totalBlockedCount + count),
+                blockedEvents = (events + st.blockedEvents).take(80),
+                activePageLoads = nextLoads,
+            )
+        }
+    }
+
     private fun wireEngineCallbacks() {
         geckoEngine.onAdsBlocked = { events, count ->
-            _uiState.update { st ->
-                val curLoad = st.activePageLoads[st.activeTabId]
-                val nextLoads = if (curLoad != null) {
-                    val elapsed = (System.currentTimeMillis() - curLoad.startedAtMs).coerceAtLeast(0L)
-                    val sampleDomain = events.firstOrNull()?.domain?.takeIf { it.isNotBlank() } ?: "трекер"
-                    val log = PageLoadLogEntry(elapsed, "Фильтр", "Заблокировано ($count): $sampleDomain")
-                    st.activePageLoads + (st.activeTabId to curLoad.copy(
-                        blockedCount = curLoad.blockedCount + count,
-                        logs = (curLoad.logs + log).takeLast(40),
-                    ))
-                } else st.activePageLoads
-                st.copy(
-                    adBlockConfig = st.adBlockConfig.copy(totalBlockedCount = st.adBlockConfig.totalBlockedCount + count),
-                    blockedEvents = (events + st.blockedEvents).take(80),
-                    activePageLoads = nextLoads,
-                )
+            synchronized(pendingBlockedEventsBuffer) {
+                pendingBlockedCountBuffer += count
+                for (ev in events) {
+                    if (pendingBlockedEventsBuffer.size >= 80) pendingBlockedEventsBuffer.removeAt(0)
+                    pendingBlockedEventsBuffer.add(ev)
+                }
+            }
+            if (adBlockFlushJob?.isActive != true) {
+                adBlockFlushJob = viewModelScope.launch {
+                    delay(750L)
+                    flushAdBlockedBuffer()
+                }
             }
         }
         geckoEngine.onPageStarted = { tabId, url ->
+            if (_uiState.value.activeTabId == tabId && (activeTranslationJob != null || discoveredTranslationJob != null)) {
+                abortTranslation()
+            }
+            firstPaintTabs.remove(tabId)
             beginOrUpdatePageLoad(tabId, url, "Установка соединения", "Запрос ресурса: $url")
+        }
+        geckoEngine.onLoadRetryAttempt = { tabId, uri, attempt, maxAttempts, reason ->
+            _uiState.update { st ->
+                val curLoad = st.activePageLoads[tabId] ?: return@update st
+                val elapsed = (System.currentTimeMillis() - curLoad.startedAtMs).coerceAtLeast(0L)
+                val label = "Повтор $attempt/$maxAttempts ($reason)"
+                st.copy(
+                    activePageLoads = st.activePageLoads + (tabId to curLoad.copy(
+                        stageLabel = label,
+                        logs = (curLoad.logs + PageLoadLogEntry(elapsed, "Сеть", "$label → $uri", isWarning = true)).takeLast(40),
+                    ))
+                )
+            }
         }
         geckoEngine.onPageNavigated = { tabId, url, title ->
             _uiState.update { st ->
@@ -530,17 +734,30 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     history = history,
                     activePageLoads = nextLoads,
                     chromeHidden = if (active && changed) false else st.chromeHidden,
+                    chromeManualHidden = if (active && changed) false else st.chromeManualHidden,
                     addressInput = if (active && st.activeScreen != MBrowserScreen.ADDRESS_EDITOR && !st.showNewTabHome) nextUrl else st.addressInput,
                 )
             }
             scheduleDebouncedPersist()
         }
         geckoEngine.onFirstPaint = { tabId ->
+            firstPaintTabs.add(tabId)
             finishPageLoad(tabId, "FirstContentfulPaint")
         }
         geckoEngine.onPageLoaded = { tabId ->
+            firstPaintTabs.add(tabId)
+            flushAdBlockedBuffer()
             finishPageLoad(tabId, "PageStop")
             val tab = _uiState.value.tabs.firstOrNull { it.id == tabId }
+            if (tab != null && tab.offlineEntryId != null) {
+                val entry = _uiState.value.readingList.firstOrNull { it.id == tab.offlineEntryId }
+                if (entry != null && (entry.savedScrollPct > 0 || entry.savedScrollY > 0)) {
+                    geckoEngine.sendTabCommand("restoreScroll", tabId) {
+                        put("scrollPct", entry.savedScrollPct)
+                        put("scrollY", entry.savedScrollY)
+                    }
+                }
+            }
             if (tab != null && !tab.incognito && tab.url.startsWith("http", true) &&
                 tab.lastLoadError == null && tabId !in cachedPageTabs
             ) {
@@ -553,6 +770,15 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update { it.copy(history = (listOf(item) + it.history).take(400)) }
                 scheduleDebouncedPersist()
                 if (lastCachedPageUrls[tabId] != tab.url) schedulePageSnapshot(tab)
+            }
+        }
+        geckoEngine.onPdfPageDetected = { tabId, isPdf ->
+            _uiState.update { st ->
+                st.copy(
+                    tabs = st.tabs.map { t ->
+                        if (t.id == tabId && t.isPdfPage != isPdf) t.copy(isPdfPage = isPdf) else t
+                    }
+                )
             }
         }
         geckoEngine.onHistoryStateChanged = { tabId, back, fwd ->
@@ -659,10 +885,12 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 val target = _uiState.value.tabs.firstOrNull { it.id == tabId }
                 if (target != null && !target.incognito) {
                     val profileId = _uiState.value.activeProfileId
+                    latestSessionStatePayloads[tabId] = profileId to serialized
                     sessionStateSaveJobs.remove(tabId)?.cancel()
                     sessionStateSaveJobs[tabId] = viewModelScope.launch(Dispatchers.IO) {
                         delay(350L)
                         repo.saveTabSessionState(profileId, tabId, serialized)
+                        latestSessionStatePayloads.remove(tabId, profileId to serialized)
                     }
                 }
             }
@@ -677,6 +905,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                         activePageLoads = st.activePageLoads - tabId,
                         pageProgress = if (st.activeTabId == tabId) 100 else st.pageProgress,
                         chromeHidden = if (st.activeTabId == tabId) false else st.chromeHidden,
+                        chromeManualHidden = if (st.activeTabId == tabId) false else st.chromeManualHidden,
                         addressInput = if (st.activeTabId == tabId && st.activeScreen != MBrowserScreen.ADDRESS_EDITOR) url else st.addressInput,
                         tabs = st.tabs.map {
                             if (it.id == tabId) it.copy(url = url, lastLoadError = message, lastErrorIsProxy = isProxyError) else it
@@ -691,19 +920,23 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         geckoEngine.onExternalDownload = { url, filenameHint ->
             startDownload(url, filenameHint)
         }
+        geckoEngine.onArchiveProgress = { tabId, operationId, completed, total ->
+            val fraction = if (total > 0) completed.toFloat().div(total).coerceIn(0f, 1f) else 1f
+            _uiState.update { state ->
+                val progress = state.archiveProgress[operationId]
+                if (progress == null || progress.tabId != tabId || progress.progress > 0.75f) state
+                else state.copy(archiveProgress = state.archiveProgress + (operationId to progress.copy(
+                    phase = "Сбор ресурсов · $completed из $total",
+                    progress = 0.20f + 0.55f * fraction,
+                )))
+            }
+        }
         geckoEngine.onPageScrollDirection = { tabId, direction, _ ->
-            _uiState.update { st ->
-                val tab = st.activeTab
-                if (tab.id != tabId) return@update st
-                val canAutoHide = st.activeScreen == MBrowserScreen.BROWSER &&
-                    !st.showNewTabHome && !tab.readerMode && !tab.isOffline && tab.lastLoadError == null &&
-                    !tab.sleeping && !tab.frozen && !st.showAgentSheet && st.activePageLoad == null
-                val hide = canAutoHide && when (direction) {
-                    "down" -> true
-                    "up", "top" -> false
-                    else -> st.chromeHidden
-                }
-                if (hide == st.chromeHidden) st else st.copy(chromeHidden = hide)
+            when (direction) {
+                "down" -> onBrowserVerticalScroll(tabId, scrollingDown = true)
+                "up", "top" -> onBrowserVerticalScroll(tabId, scrollingDown = false)
+                "tap" -> onBrowserPageSingleTap(tabId)
+                "doubleTap" -> restoreChromeFromPageGesture()
             }
         }
         geckoEngine.onProgressChanged = { tabId, progress ->
@@ -808,11 +1041,47 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             }
             _uiState.update { it.copy(pendingMediaPermission = req) }
         }
+        geckoEngine.onContentPermissionRequest = { req ->
+            val previous = _uiState.value.pendingContentPermission
+            if (previous != null && previous.id != req.id) {
+                pendingContentPermCallback?.invoke(false)
+            }
+            pendingContentPermCallback = req.onDecision
+            _uiState.update {
+                it.copy(
+                    pendingContentPermission = ContentPermissionPromptState(
+                        id = req.id,
+                        host = req.host,
+                        permissionType = req.permissionType,
+                        title = req.title,
+                        detail = req.detail,
+                    )
+                )
+            }
+        }
+        geckoEngine.onCredentialsSubmitted = { host, username, password ->
+            handleCapturedCredentials(host, username, password)
+        }
+        geckoEngine.onOfflineScroll = { tabId, pct, scrollY ->
+            val tab = _uiState.value.tabs.firstOrNull { it.id == tabId }
+            val readingId = tab?.offlineEntryId
+            if (!readingId.isNullOrBlank()) {
+                updateReadingProgress(readingId, pct, scrollY = scrollY)
+            }
+        }
         geckoEngine.onLookupCachedImages = { tabId, documentId, documentUrl, images ->
             handleLookupCachedImages(tabId, documentId, documentUrl, images)
         }
         geckoEngine.onPageImagesObserved = { tabId, documentId, documentUrl, images ->
             handlePageImagesObserved(tabId, documentId, documentUrl, images)
+        }
+        geckoEngine.onPageImagesDiscovered = { tabId, documentId, documentUrl, reportId, images ->
+            val job = handleDiscoveredTranslationImages(tabId, documentId, documentUrl, images)
+            acknowledgeTranslationDiscovery(tabId, documentId, documentUrl, reportId, job)
+        }
+        geckoEngine.onPageTextDiscovered = { tabId, documentId, documentUrl, reportId, blocks ->
+            val job = handleDiscoveredTranslationText(tabId, documentId, documentUrl, blocks)
+            acknowledgeTranslationDiscovery(tabId, documentId, documentUrl, reportId, job)
         }
         geckoEngine.onNewTabSession = { parentTabId, uri, incognito ->
             val stNow = _uiState.value
@@ -842,6 +1111,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     backStack = emptyList(),
                     showAgentSheet = false,
                     chromeHidden = false,
+                    chromeManualHidden = false,
                     activeTabsCollection = if (incognito) 1 else 0,
                 )
             }
@@ -857,7 +1127,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     @Synchronized
-    private fun persistActiveProfile() {
+    private fun persistActiveProfile(immediate: Boolean = false) {
         val st = _uiState.value
         val snapshot = PersistedProfileState(
             tabs = st.tabs.filterNot { it.incognito },
@@ -885,11 +1155,14 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             logVisibility = st.logVisibility,
             readerPreferences = st.readerPreferences,
             customization = st.customization,
+            ocrSettings = st.ocrSettings,
+            translationSettings = st.translationSettings,
             agentConversations = st.agentConversations.take(40),
             activeConversationId = st.activeAgentConversationId.takeIf { id -> st.agentConversations.any { it.id == id } },
             siteCachedImageHosts = st.siteCachedImageHosts,
         )
-        profileStateWriter.enqueue(st.activeProfileId, snapshot)
+        if (immediate) profileStateWriter.flushNow(st.activeProfileId, snapshot)
+        else profileStateWriter.enqueue(st.activeProfileId, snapshot)
     }
 
     override fun onCleared() {
@@ -912,6 +1185,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             tabs = st.tabs,
             fingerprint = st.fingerprintConfig,
             siteCachedImageHosts = st.siteCachedImageHosts,
+            cachedImagesDefault = st.customization.cacheSiteImagesByDefault,
         )
         val rules = adBlockRules(st.adBlockConfig)
         if (rules != appliedAdBlockRules) {
@@ -938,6 +1212,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 backStack = nextStack,
                 showAgentSheet = false,
                 chromeHidden = false,
+                chromeManualHidden = false,
             )
         }
         if (screen == MBrowserScreen.STORAGE) refreshCacheStats()
@@ -958,6 +1233,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 activeScreen = prev,
                 backStack = st.backStack.dropLast(1),
                 chromeHidden = false,
+                chromeManualHidden = false,
             )
         }
     }
@@ -969,12 +1245,55 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 backStack = if (st.activeScreen != MBrowserScreen.ADDRESS_EDITOR) (st.backStack + st.activeScreen).takeLast(12) else st.backStack,
                 addressInput = if (st.showNewTabHome) "" else st.activeTab.url,
                 chromeHidden = false,
+                chromeManualHidden = false,
             )
         }
     }
 
     fun restoreChrome() {
-        _uiState.update { it.copy(chromeHidden = false) }
+        _uiState.update {
+            if (!it.chromeHidden && !it.chromeManualHidden) it
+            else it.copy(chromeHidden = false, chromeManualHidden = false)
+        }
+    }
+
+    fun restoreChromeFromPageGesture() {
+        lastPageDoubleTapMs = SystemClock.elapsedRealtime()
+        restoreChrome()
+    }
+
+    private fun MBrowserUiState.canAutoHideChromeForTab(tabId: String): Boolean {
+        val tab = activeTab
+        return tab.id == tabId &&
+            activeScreen == MBrowserScreen.BROWSER &&
+            !showNewTabHome &&
+            !tab.readerMode &&
+            !tab.isOffline &&
+            tab.lastLoadError == null &&
+            !tab.sleeping &&
+            !tab.frozen &&
+            !showAgentSheet &&
+            activePageLoad == null &&
+            !customization.chromePinned
+    }
+
+    fun onBrowserVerticalScroll(tabId: String, scrollingDown: Boolean) {
+        _uiState.update { st ->
+            if (!st.canAutoHideChromeForTab(tabId)) return@update st
+            if (scrollingDown) {
+                if (st.customization.autoHideChrome && !st.chromeHidden) st.copy(chromeHidden = true) else st
+            } else {
+                if (st.chromeHidden && !st.chromeManualHidden) st.copy(chromeHidden = false) else st
+            }
+        }
+    }
+
+    fun onBrowserPageSingleTap(tabId: String) {
+        if (SystemClock.elapsedRealtime() - lastPageDoubleTapMs < 450L) return
+        _uiState.update { st ->
+            if (!st.canAutoHideChromeForTab(tabId)) return@update st
+            if (st.customization.autoHideChrome && !st.chromeHidden) st.copy(chromeHidden = true) else st
+        }
     }
 
     fun selectTabsCollection(collectionIndex: Int) {
@@ -996,10 +1315,25 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun openAgentSheet() {
-        _uiState.update { it.copy(showAgentSheet = true, showAgentHistory = false, chromeHidden = false) }
+        _uiState.update { it.copy(showAgentSheet = true, showAgentHistory = false, chromeHidden = false, chromeManualHidden = false) }
+    }
+
+    fun openAvatarAgent() {
+        if (_uiState.value.isAgentBusy) return
+        startNewAgentConversation()
+        _uiState.update { it.copy(
+            showAgentSheet = true,
+            agentUsePageContext = false,
+            agentDraftSeed = "Создай квадратный аватар профиля. Стиль: ",
+        ) }
+    }
+
+    fun consumeAgentDraftSeed() {
+        _uiState.update { it.copy(agentDraftSeed = null) }
     }
 
     fun closeAgentSheet() {
+        _uiState.value.agentConfirmation?.let { decideAgentAction(it.id, false) }
         _uiState.update { it.copy(showAgentSheet = false, showAgentHistory = false) }
     }
 
@@ -1012,6 +1346,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun startNewAgentConversation() {
+        if (_uiState.value.isAgentBusy) abortAgentTask()
         _uiState.update {
             it.copy(
                 activeAgentConversationId = null,
@@ -1175,7 +1510,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                                 item.copy(completed = true, downloadedBytes = size, totalBytes = size)
                             } else item
                         })
-                        LibrarySubTab.PASSWORDS -> before.copy(passwords = repo.loadPasswords())
+                        LibrarySubTab.PASSWORDS -> before.copy(passwords = repo.loadPasswords(profile.id))
                     }
                 }
                 _uiState.update { now ->
@@ -1201,8 +1536,28 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(addressInput = value) }
     }
 
-    fun openExternalUrl(url: String) {
-        if (_ready.value) navigateToInput(url) else pendingStartupUrl = url
+    fun openExternalUrl(url: String, profileId: String? = null, incognito: Boolean? = null) {
+        if (!_ready.value) {
+            pendingStartupUrl = url
+            pendingStartupProfileId = profileId
+            pendingStartupIncognito = incognito
+            return
+        }
+        if (!profileId.isNullOrBlank() && profileId != _uiState.value.activeProfileId) {
+            switchProfile(profileId)
+        }
+        if (incognito == true && !_uiState.value.activeTab.incognito) {
+            createTab(incognito = true, url = url)
+            geckoEngine.loadUrl(
+                tabId = _uiState.value.activeTabId,
+                url = url,
+                replaceHistory = false,
+                tabHint = _uiState.value.activeTab,
+                fingerprintHint = _uiState.value.fingerprintConfig,
+            )
+            return
+        }
+        navigateToInput(url)
     }
 
     fun navigateToInput(raw: String = _uiState.value.addressInput, searchEngineOverride: SearchEngineEntry? = null) {
@@ -1214,13 +1569,27 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun reloadActivePage() {
         val tab = _uiState.value.activeTab
         if (!tab.isOffline && tab.url.startsWith("http", true)) {
-            navigateToUrl(tab.url, replaceHistory = tab.lastLoadError == null)
+            val hadError = !tab.lastLoadError.isNullOrBlank() || tab.id in _uiState.value.activePageLoads
+            navigateToUrl(
+                url = tab.url,
+                replaceHistory = tab.lastLoadError == null,
+                bypassCache = true,
+                forceRecycleSession = hadError,
+            )
         }
     }
 
-    private fun navigateToUrl(url: String, replaceHistory: Boolean = false) {
+    private fun navigateToUrl(
+        url: String,
+        replaceHistory: Boolean = false,
+        bypassCache: Boolean = false,
+        forceRecycleSession: Boolean = false,
+    ) {
         val state = _uiState.value
         val activeId = state.activeTab.id
+        if (state.activeTab.frozen) {
+            geckoEngine.setTabSuspended(activeId, false)
+        }
         val isHttp = url.startsWith("http://", true)
         val tab = state.activeTab.copy(
             url = url,
@@ -1252,13 +1621,22 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 backStack = emptyList(),
                 showAgentSheet = false,
                 chromeHidden = false,
+                chromeManualHidden = false,
                 pageProgress = 5,
                 activeTextSelection = null,
                 tabs = st.tabs.map { if (it.id == tab.id) tab else it },
             )
         }
         beginOrUpdatePageLoad(activeId, url, "Подготовка перехода", "Старт перехода → $url")
-        geckoEngine.loadUrl(tab.id, url, replaceHistory, tabHint = tab, fingerprintHint = _uiState.value.fingerprintConfig)
+        geckoEngine.loadUrl(
+            tabId = tab.id,
+            url = url,
+            replaceHistory = replaceHistory,
+            tabHint = tab,
+            fingerprintHint = _uiState.value.fingerprintConfig,
+            bypassCache = bypassCache,
+            forceRecycleSession = forceRecycleSession,
+        )
     }
 
     fun stopLoadingActivePage() {
@@ -1313,6 +1691,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 showNewTabHome = origin?.wasHome ?: (previous.title == "Новая вкладка" && previous.url == it.customization.homepageUrl),
                 addressInput = previous.url,
                 chromeHidden = false,
+                chromeManualHidden = false,
                 activeScreen = origin?.screen ?: MBrowserScreen.LIBRARY,
                 backStack = origin?.stack ?: listOf(MBrowserScreen.BROWSER),
                 activeLibraryTab = origin?.libraryTab ?: if (tab.offlineEntryId != null) LibrarySubTab.READING_LIST else LibrarySubTab.DOWNLOADS,
@@ -1330,12 +1709,20 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 backStack = emptyList(),
                 showAgentSheet = false,
                 chromeHidden = false,
+                chromeManualHidden = false,
                 addressInput = "",
             )
         }
     }
 
-    fun goHome() = openNewTabHome()
+    fun goHome() {
+        val cust = _uiState.value.customization
+        if (cust.openHomepageUrlOnHomeButton && cust.homepageUrl.isNotBlank()) {
+            navigateToInput(cust.homepageUrl)
+        } else {
+            openNewTabHome()
+        }
+    }
 
     private fun normalizeUrl(raw: String, engine: SearchEngineEntry): String {
         val trimmed = raw.trim()
@@ -1411,18 +1798,21 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 backStack = emptyList(),
                 showAgentSheet = false,
                 chromeHidden = false,
+                chromeManualHidden = false,
                 activeTabsCollection = if (incognito) 1 else 0,
             )
         }
+        syncEngineConfig()
         if (!isHome && url.startsWith("http", true)) {
             beginOrUpdatePageLoad(next.id, url, "Открытие новой вкладки", "Новая вкладка → $url")
         }
-        syncEngineConfig()
         persistActiveProfile()
     }
 
     fun selectTab(tabId: String) {
         val target = _uiState.value.tabs.firstOrNull { it.id == tabId } ?: return
+        val changed = _uiState.value.activeTabId != tabId
+        if (changed) abortTranslation()
         val woken = if (target.sleeping) target.copy(sleeping = false, lastActiveAtMs = System.currentTimeMillis())
         else target.copy(lastActiveAtMs = System.currentTimeMillis())
         if (target.sleeping) geckoEngine.setTabSuspended(tabId, false)
@@ -1442,12 +1832,26 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 backStack = emptyList(),
                 showAgentSheet = false,
                 chromeHidden = false,
+                chromeManualHidden = false,
             )
+        }
+        if (changed && !woken.translationShowingOriginal && woken.translationMode != TranslationMode.OFF) {
+            val settings = _uiState.value.translationSettings
+            if (settings.engine(false) != TranslationEngineKind.LEGACY) {
+                geckoEngine.sendTabCommand("watchTextTranslation", tabId) { put("enabled", true) }
+            }
+            if (woken.translationMode != TranslationMode.MODE_A_TEXT_CHUNKS) {
+                geckoEngine.sendTabCommand("setActiveImageTranslationWatch", tabId) {
+                    put("enabled", true)
+                    put("visibleOnly", settings.engine(true) != TranslationEngineKind.LEGACY)
+                }
+            }
         }
         persistActiveProfile()
     }
 
     fun closeTab(tabId: String, offerUndo: Boolean = true) {
+        if (_uiState.value.activeTabId == tabId) abortTranslation()
         val st = _uiState.value
         val target = st.tabs.firstOrNull { it.id == tabId } ?: return
         if (target.pinned && offerUndo) return
@@ -1600,9 +2004,79 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun toggleFreezeActiveTab() {
         val tab = _uiState.value.activeTab
         val nextFrozen = !tab.frozen
-        geckoEngine.setTabSuspended(tab.id, nextFrozen)
-        _uiState.update { st -> st.copy(tabs = st.tabs.map { if (it.id == tab.id) it.copy(frozen = nextFrozen) else it }) }
+        geckoEngine.sendTabCommand("setPageFrozen", tab.id) {
+            put("frozen", nextFrozen)
+        }
+        _uiState.update { st ->
+            st.copy(
+                tabs = st.tabs.map { if (it.id == tab.id) it.copy(frozen = nextFrozen) else it },
+                statusBanner = if (nextFrozen) "Страница заморожена · скрипты и таймеры остановлены" else "Страница разморожена",
+            )
+        }
         persistActiveProfile()
+    }
+
+    fun isProxyActiveForCurrentContext(st: MBrowserUiState = _uiState.value): Boolean {
+        val tab = st.activeTab
+        if (tab.incognito) {
+            val incog = st.proxyProfiles.firstOrNull { it.id == st.incognitoDefaultProxyId }
+            return tab.incognitoProxyEnabled && incog != null && incog.protocol != ProxyProtocol.DIRECT
+        }
+        val host = runCatching { Uri.parse(tab.url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        val siteRule = if (host.isNotBlank()) {
+            st.siteProxyRules.firstOrNull { app.mbrowser.engine.domainMatchesPatternApex(host, it.domainPattern) }
+        } else null
+        if (siteRule != null) {
+            val ruleProxy = st.proxyProfiles.firstOrNull { it.id == siteRule.proxyProfileId }
+            return siteRule.enabled && ruleProxy != null && ruleProxy.protocol != ProxyProtocol.DIRECT
+        }
+        val global = st.proxyProfiles.firstOrNull { it.id == st.globalProxyId }
+        return global != null && global.protocol != ProxyProtocol.DIRECT
+    }
+
+    fun toggleQuickProxyForActiveContext(): Boolean {
+        val st = _uiState.value
+        val tab = st.activeTab
+        if (tab.incognito) {
+            toggleIncognitoProxy(tab.id)
+            geckoEngine.bumpNetworkEpoch("incog-proxy-toggle")
+            return true
+        }
+        val host = runCatching { Uri.parse(tab.url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        val siteRule = if (host.isNotBlank() && !st.showNewTabHome) {
+            st.siteProxyRules.firstOrNull { app.mbrowser.engine.domainMatchesPatternApex(host, it.domainPattern) }
+        } else null
+        if (siteRule != null) {
+            val nextEnabled = !siteRule.enabled
+            _uiState.update { cur ->
+                cur.copy(
+                    siteProxyRules = cur.siteProxyRules.map {
+                        if (it.id == siteRule.id) it.copy(enabled = nextEnabled) else it
+                    },
+                    statusBanner = if (nextEnabled) "Прокси для $host включён" else "Прокси для $host отключён",
+                )
+            }
+            syncEngineConfig()
+            geckoEngine.bumpNetworkEpoch("site-proxy-toggle")
+            persistActiveProfile()
+            return true
+        }
+        val currentGlobal = st.proxyProfiles.firstOrNull { it.id == st.globalProxyId }
+        if (currentGlobal != null && currentGlobal.protocol != ProxyProtocol.DIRECT) {
+            lastNonDirectGlobalProxyId = currentGlobal.id
+            setGlobalProxy("direct")
+            _uiState.update { it.copy(statusBanner = "Прокси отключён (прямое соединение)") }
+            return true
+        }
+        val candidate = st.proxyProfiles.firstOrNull { it.id == lastNonDirectGlobalProxyId && it.protocol != ProxyProtocol.DIRECT }
+            ?: st.proxyProfiles.firstOrNull { it.protocol != ProxyProtocol.DIRECT && !it.host.startsWith("127.0.0.1") }
+            ?: st.proxyProfiles.firstOrNull { it.protocol != ProxyProtocol.DIRECT }
+        if (candidate != null) {
+            setGlobalProxy(candidate.id)
+            _uiState.update { it.copy(statusBanner = "Прокси включён · ${candidate.name}") }
+            return true
+        }
+        return false
     }
 
     fun toggleDesktopMode() {
@@ -1681,8 +2155,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 }
                 val conn = URL(current).openConnection(proxy) as HttpURLConnection
                 try {
-                    conn.connectTimeout = if (imageDocumentUrl != null) 5500 else 9000
-                    conn.readTimeout = if (imageDocumentUrl != null) 7000 else 14000
+                    conn.connectTimeout = if (imageDocumentUrl != null) 12_000 else 10_000
+                    conn.readTimeout = if (imageDocumentUrl != null) 20_000 else 16_000
                     conn.instanceFollowRedirects = false
                     if (bypassCache) {
                         conn.useCaches = false
@@ -1788,9 +2262,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         pendingPageSnapshots.remove(tab.id)?.cancel()
         pendingPageSnapshots[tab.id] = viewModelScope.launch {
             try {
-                delay(1500)
+                delay(5000)
+                val st = _uiState.value
+                if (st.activePageLoads.isNotEmpty()) return@launch
                 val host = Uri.parse(tab.url).host.orEmpty()
-                if (host.isBlank() || _uiState.value.tabs.none { it.id == tab.id && it.url == tab.url }) return@launch
+                if (host.isBlank() || st.tabs.none { it.id == tab.id && it.url == tab.url }) return@launch
                 val snap = geckoEngine.requestTabCommand("captureCacheSnapshot", tab.id, timeoutMs = 3500L)
                 if (snap?.optString("url") != tab.url) return@launch
                 val html = snap.optString("htmlSnapshot")
@@ -1880,6 +2356,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 st.copy(
                     readerArticle = ReaderArticleContent(title = title, url = tab.url, blocks = blocks),
                     chromeHidden = false,
+                    chromeManualHidden = false,
                     tabs = st.tabs.map { if (it.id == tab.id) it.copy(readerMode = true) else it }
                 )
             }
@@ -1912,13 +2389,23 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     // Profiles & Customization
     fun switchProfile(profileId: String) {
-        persistActiveProfile()
+        if (_uiState.value.activeProfileId != profileId) abortTranslation()
+        persistActiveProfile(immediate = true)
         val profile = _uiState.value.profiles.firstOrNull { it.id == profileId } ?: return
+        if (_uiState.value.isAgentBusy) abortAgentTask()
+        closeLocalDocument()
         abortTranslation()
+        geckoEngine.closeAllSessions()
         val loaded = loadLatestProfileState(profile)
+        val profilePasswords = repo.loadPasswords(profile.id)
         val tabs = loaded.tabs.ifEmpty { DefaultData.initialProfileState(profile).tabs }
         val activeTab = tabs.firstOrNull { it.id == loaded.activeTabId } ?: tabs.first()
         prepareRestoredOffline(activeTab, loaded.readingList)
+        RustBridge.switchCacheDir(
+            repo.cacheDirectoryPath(profile.id),
+            loaded.concurrencySettings.maxCacheBudgetMb.coerceAtLeast(1).toLong() * 1024L * 1024L,
+            loaded.concurrencySettings.perSiteQuotaMb.coerceAtLeast(1).toLong() * 1024L * 1024L,
+        )
         _uiState.update { st ->
             st.copy(
                 activeProfileId = profile.id,
@@ -1926,11 +2413,13 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 closedTabs = loaded.closedTabs,
                 activeTabId = activeTab.id,
                 tabGroups = loaded.tabGroups,
-                addressInput = activeTab.url,
+                addressInput = if (activeTab.title == "Новая вкладка" && activeTab.url == loaded.customization.homepageUrl) "" else activeTab.url,
+                showNewTabHome = activeTab.title == "Новая вкладка" && activeTab.url == loaded.customization.homepageUrl,
                 bookmarks = loaded.bookmarks,
                 readingList = loaded.readingList,
                 history = loaded.history,
                 downloads = loaded.downloads,
+                passwords = profilePasswords,
                 proxyProfiles = loaded.proxyProfiles.ifEmpty { DefaultData.defaultProxyProfiles },
                 siteProxyRules = loaded.siteProxyRules,
                 globalProxyId = loaded.globalProxyId,
@@ -1947,6 +2436,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 logVisibility = loaded.logVisibility,
                 readerPreferences = loaded.readerPreferences,
                 customization = loaded.customization,
+                ocrSettings = loaded.ocrSettings,
+                translationSettings = loaded.translationSettings,
                 agentConversations = loaded.agentConversations,
                 privateAgentConversations = emptyList(),
                 agentPendingAttachments = emptyList(),
@@ -1959,10 +2450,43 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             )
         }
         syncEngineConfig()
+        geckoEngine.bumpNetworkEpoch("profile-switch")
+        refreshCacheStats()
         repo.saveProfiles(_uiState.value.profiles, profile.id)
         viewModelScope.launch(Dispatchers.IO) {
             repo.pruneTabSessionStates(profile.id, tabs.map { it.id }.toSet())
         }
+    }
+
+    fun deleteProfile(profileId: String) {
+        val st = _uiState.value
+        if (st.profiles.size <= 1) {
+            _uiState.update { it.copy(statusBanner = "Нельзя удалить единственный профиль") }
+            return
+        }
+        val target = st.profiles.firstOrNull { it.id == profileId } ?: return
+        val remaining = st.profiles.filterNot { it.id == profileId }
+        if (st.activeProfileId == profileId) {
+            switchProfile(remaining.first().id)
+        }
+        _uiState.update { cur ->
+            cur.copy(
+                profiles = cur.profiles.filterNot { it.id == profileId },
+                statusBanner = "Профиль «${target.name}» удалён",
+            )
+        }
+        repo.saveProfiles(_uiState.value.profiles, _uiState.value.activeProfileId)
+        geckoEngine.clearProfileSessionContext(profileId)
+        viewModelScope.launch(Dispatchers.IO) {
+            repo.deleteProfileFiles(profileId)
+        }
+    }
+
+    fun updateHomepageUrl(rawUrl: String) {
+        val clean = rawUrl.trim().ifBlank { "https://www.google.com" }
+        val normalized = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) clean else "https://$clean"
+        updateCustomization { copy(homepageUrl = normalized) }
+        _uiState.update { it.copy(statusBanner = "Домашняя страница сохранена") }
     }
 
     fun markHomeConfigured() {
@@ -2000,6 +2524,22 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         switchProfile(profile.id)
     }
 
+    fun hideBrowserChrome() {
+        _uiState.update {
+            if (it.customization.chromePinned || it.showNewTabHome) it
+            else it.copy(
+                chromeHidden = true,
+                chromeManualHidden = true,
+                statusBanner = "Шапка скрыта · двойное касание вернёт панель",
+            )
+        }
+    }
+
+    fun toggleBrowserChromePin() {
+        updateCustomization { copy(chromePinned = !chromePinned) }
+        restoreChrome()
+    }
+
     fun updateCustomization(update: CustomizationConfig.() -> CustomizationConfig) {
         _uiState.update { st ->
             val next = st.customization.update()
@@ -2013,6 +2553,118 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             )
         }
         persistActiveProfile()
+    }
+
+    fun setProfileAvatar(attachment: AgentAttachment) {
+        if (!attachment.isImage || _uiState.value.activeTab.incognito) return
+        setProfileAvatar(LocalDocumentSource(attachment.filename, path = attachment.localPath, bytes = attachment.memoryBytes))
+    }
+
+    fun setProfileAvatarFromUri(uri: Uri) = setProfileAvatar(LocalDocumentSource("Аватар", uri = uri))
+
+    private fun setProfileAvatar(source: LocalDocumentSource) {
+        val profile = _uiState.value.activeProfileId
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) {
+                runCatching {
+                    val app = getApplication<Application>()
+                    val bytes = source.open(app).use { it.readBounded(20 * 1024 * 1024) }
+                    val image = RustBridge.compressImage(bytes, 384, 92)
+                    check(image.dataBase64.isNotBlank()) { "Не удалось обработать изображение" }
+                    val avatar = Base64.decode(image.dataBase64, Base64.DEFAULT)
+                    repo.saveAgentAttachmentFromMemory(AgentAttachment("profile-avatar.webp", "", avatar.size.toLong(),
+                        isImage = true, memoryBytes = avatar)).localPath
+                }.getOrNull()
+            }
+            if (_uiState.value.activeProfileId != profile) return@launch
+            _uiState.update { state ->
+                if (path == null) state.copy(statusBanner = "Не удалось сохранить аватар")
+                else state.copy(profiles = state.profiles.map { if (it.id == profile) it.copy(avatarPath = path) else it },
+                    statusBanner = "Аватар профиля обновлён")
+            }
+            if (path != null) repo.saveProfiles(_uiState.value.profiles, profile)
+        }
+    }
+
+    fun setProfilePresetAvatar(presetIndex: Int) {
+        val state = _uiState.value
+        val profile = state.activeProfile
+        val palette = presetAvatarPalette.getOrElse(presetIndex.coerceAtLeast(0) % presetAvatarPalette.size) { presetAvatarPalette.first() }
+        val initials = profile.initials
+        viewModelScope.launch {
+            val path = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bitmap = android.graphics.Bitmap.createBitmap(384, 384, android.graphics.Bitmap.Config.ARGB_8888)
+                    val canvas = android.graphics.Canvas(bitmap)
+                    val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = palette.first
+                        style = android.graphics.Paint.Style.FILL
+                    }
+                    canvas.drawRect(0f, 0f, 384f, 384f, bgPaint)
+                    val ringPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = palette.second
+                        alpha = 48
+                        style = android.graphics.Paint.Style.STROKE
+                        strokeWidth = 10f
+                    }
+                    canvas.drawCircle(192f, 192f, 146f, ringPaint)
+                    val textPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = palette.second
+                        textSize = if (initials.length <= 1) 168f else 142f
+                        typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+                        textAlign = android.graphics.Paint.Align.CENTER
+                    }
+                    val fm = textPaint.fontMetrics
+                    val baseline = 192f - (fm.ascent + fm.descent) / 2f
+                    canvas.drawText(initials, 192f, baseline, textPaint)
+                    val bytes = java.io.ByteArrayOutputStream().use { out ->
+                        bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out)
+                        bitmap.recycle()
+                        out.toByteArray()
+                    }
+                    repo.saveAgentAttachmentFromMemory(
+                        AgentAttachment(
+                            filename = "profile-preset-$presetIndex.png",
+                            localPath = "",
+                            sizeBytes = bytes.size.toLong(),
+                            isImage = true,
+                            memoryBytes = bytes,
+                        ),
+                    ).localPath
+                }.getOrNull()
+            }
+            if (_uiState.value.activeProfileId != profile.id) return@launch
+            _uiState.update { current ->
+                if (path == null) current.copy(statusBanner = "Не удалось создать аватар")
+                else current.copy(
+                    profiles = current.profiles.map { if (it.id == profile.id) it.copy(avatarPath = path) else it },
+                    statusBanner = "Аватар профиля обновлён",
+                )
+            }
+            if (path != null) repo.saveProfiles(_uiState.value.profiles, profile.id)
+        }
+    }
+
+    fun clearProfileAvatar() {
+        val profile = _uiState.value.activeProfileId
+        _uiState.update { state ->
+            state.copy(
+                profiles = state.profiles.map { if (it.id == profile) it.copy(avatarPath = null) else it },
+                statusBanner = "Аватар сброшен",
+            )
+        }
+        repo.saveProfiles(_uiState.value.profiles, profile)
+    }
+
+    private companion object {
+        val presetAvatarPalette = listOf(
+            0xFF155B5D.toInt() to 0xFFFFFFFF.toInt(),
+            0xFF365F3D.toInt() to 0xFFF7F6F1.toInt(),
+            0xFF54436E.toInt() to 0xFFF3F2E9.toInt(),
+            0xFF825313.toInt() to 0xFFFDFCF8.toInt(),
+            0xFF20251F.toInt() to 0xFFA2DDD4.toInt(),
+            0xFF922E2C.toInt() to 0xFFFDFCF8.toInt(),
+        )
     }
 
     fun setHomeBackgroundImageFromUri(uri: Uri) {
@@ -2222,28 +2874,76 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             val stats = RustBridge.cacheStats()
             _uiState.update { it.copy(cacheTotalBytes = stats.totalBytes, siteStorageUsage = stats.sites) }
         }
+        refreshDeviceStorageBreakdown()
     }
 
-    fun clearSiteCacheAndData(host: String, clearSiteData: Boolean) {
+    fun refreshDeviceStorageBreakdown() {
+        val profileId = _uiState.value.activeProfileId
         viewModelScope.launch(Dispatchers.IO) {
-            pageTranslationCache.clear(host) { RustBridge.cacheClearSite(host) }
-            if (clearSiteData) geckoEngine.clearSiteStorage(host)
+            val ctx = getApplication<Application>()
+            fun dirSize(file: File): Long {
+                if (!file.exists()) return 0L
+                if (file.isFile) return file.length()
+                return file.walkTopDown().filter { it.isFile }.sumOf { it.length() }
+            }
+            val stat = runCatching { android.os.StatFs(ctx.filesDir.absolutePath) }.getOrNull()
+            val total = stat?.totalBytes ?: 0L
+            val free = stat?.availableBytes ?: 0L
+            val rustBytes = dirSize(File(repo.cacheDirectoryPath(profileId)))
+            val geckoBytes = dirSize(File(ctx.filesDir, "mozilla")) + dirSize(File(ctx.cacheDir, "mozilla"))
+            val archivesBytes = dirSize(repo.archivesDirectory())
+            val downloadsBytes = dirSize(repo.downloadsDirectory())
+            val ocrBytes = dirSize(File(ctx.filesDir, "ocr_models")) + dirSize(File(ctx.filesDir, "translation_models"))
+            _uiState.update {
+                it.copy(
+                    deviceStorageBreakdown = DeviceStorageBreakdown(
+                        deviceTotalBytes = total,
+                        deviceFreeBytes = free,
+                        rustCacheBytes = rustBytes,
+                        geckoBytes = geckoBytes,
+                        archivesBytes = archivesBytes,
+                        downloadsBytes = downloadsBytes,
+                        ocrModelsBytes = ocrBytes,
+                    )
+                )
+            }
+        }
+    }
+
+    fun clearSiteCacheAndData(host: String, clearSiteData: Boolean, clearCache: Boolean = true) {
+        viewModelScope.launch(Dispatchers.IO) {
+            if (clearCache) {
+                pageTranslationCache.clear(host) { RustBridge.cacheClearSite(host) }
+                geckoEngine.clearSiteCacheOnly(host)
+            }
+            if (clearSiteData && clearCache) {
+                geckoEngine.clearSiteStorage(host)
+            } else if (clearSiteData) {
+                geckoEngine.clearSiteDataOnly(host)
+            }
             val stats = RustBridge.cacheStats()
             _uiState.update {
                 it.copy(
                     cacheTotalBytes = stats.totalBytes,
                     siteStorageUsage = stats.sites,
-                    statusBanner = if (clearSiteData) "Кэш и данные сайта $host очищены" else "Кэш сайта $host очищен"
+                    statusBanner = when {
+                        clearSiteData && clearCache -> "Кэш и данные сайта $host очищены"
+                        clearSiteData -> "Данные сайта $host (cookie/storage) очищены"
+                        else -> "Кэш сайта $host очищен"
+                    }
                 )
             }
+            refreshDeviceStorageBreakdown()
         }
     }
 
     fun clearAllCache() {
         viewModelScope.launch(Dispatchers.IO) {
             pageTranslationCache.clear { RustBridge.cacheClearAll() }
+            geckoEngine.clearAllGeckoCaches()
             val stats = RustBridge.cacheStats()
             _uiState.update { it.copy(cacheTotalBytes = stats.totalBytes, siteStorageUsage = stats.sites, statusBanner = "Весь кэш очищен") }
+            refreshDeviceStorageBreakdown()
         }
     }
 
@@ -2349,8 +3049,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         existingId: String? = null,
     ) {
         val bench = RustBridge.lookupBenchmarks(modelId, role.wire)
+        val savedId = existingId ?: "model-${System.currentTimeMillis()}"
         val model = AiModelConfig(
-            id = existingId ?: "model-${System.currentTimeMillis()}",
+            id = savedId,
             modelId = modelId.trim(),
             displayName = displayName.ifBlank { modelId }.trim(),
             apiKeyId = apiKeyId,
@@ -2370,10 +3071,42 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             st.copy(
                 aiModels = next,
                 aiFeatureRouting = pruneFeatureRouting(st.aiFeatureRouting, next),
-                statusBanner = "Модель ${model.modelId} сохранена · бенчмарки подтянуты",
+                statusBanner = "Модель ${model.modelId} сохранена · обновляем бенчмарки…",
             )
         }
         persistActiveProfile()
+        refreshModelBenchmarks(savedId, silent = true)
+    }
+
+    fun refreshModelBenchmarks(modelConfigId: String, silent: Boolean = false) {
+        val st = _uiState.value
+        val model = st.aiModels.firstOrNull { it.id == modelConfigId } ?: return
+        val profileId = st.activeProfileId
+        val key = st.aiApiKeys.firstOrNull { it.id == model.apiKeyId }
+        val provider = key?.let { k -> st.aiProviders.firstOrNull { it.id == k.providerId } }
+        val baseUrl = key?.baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider?.baseUrl.orEmpty()
+        val proxyId = model.proxyProfileIdOverride
+            ?: key?.proxyProfileIdOverride
+            ?: provider?.defaultProxyProfileId
+            ?: st.globalProxyId
+        val proxyUri = st.proxyProfiles.firstOrNull { it.id == proxyId }?.toUri()
+        viewModelScope.launch(Dispatchers.IO) {
+            val online = RustBridge.fetchBenchmarksOnline(model.modelId, model.role.wire, baseUrl, proxyUri)
+            withContext(Dispatchers.Main) {
+                if (_uiState.value.activeProfileId != profileId) return@withContext
+                _uiState.update { cur ->
+                    cur.copy(
+                        aiModels = cur.aiModels.map { if (it.id == modelConfigId) it.copy(benchmark = online) else it },
+                        statusBanner = if (silent && online.source.contains("офлайн", true)) {
+                            "Модель ${model.modelId} сохранена · локальные бенчмарки"
+                        } else {
+                            "Бенчмарки ${model.modelId} обновлены (${online.source})"
+                        },
+                    )
+                }
+                persistActiveProfile()
+            }
+        }
     }
 
     fun deleteAiModel(modelId: String) {
@@ -2496,18 +3229,282 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun abortTranslation() {
         activeTranslationJob?.cancel()
         activeTranslationJob = null
-        _uiState.update { it.copy(isTranslating = false, translationError = null) }
+        val pending = synchronized(discoveredTranslationTasks) {
+            discoveredTranslationJob = null
+            discoveredTranslationTasks.toList().also { discoveredTranslationTasks.clear() }
+        }
+        pending.forEach(Job::cancel)
+        val tab = _uiState.value.activeTab
+        if (tab.translationMode != TranslationMode.OFF) {
+            geckoEngine.sendTabCommand("watchTextTranslation", tab.id) { put("enabled", false) }
+            geckoEngine.sendTabCommand("setActiveImageTranslationWatch", tab.id) { put("enabled", false) }
+        }
+        _uiState.update {
+            val stopped = it.isTranslating || it.translationStage == TranslationStage.WAITING || pending.isNotEmpty()
+            it.copy(isTranslating = false, translationError = null,
+                translationStage = if (stopped) TranslationStage.CANCELLED else it.translationStage)
+        }
+    }
+
+    fun updateTranslationSettings(settings: TranslationSettings) {
+        abortTranslation()
+        _uiState.update { it.copy(translationSettings = settings) }
+        persistActiveProfile()
+    }
+
+    internal suspend fun testTranslationApi(settings: TranslationSettings) = withContext(Dispatchers.IO) {
+        val model = checkNotNull(resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first) {
+            "Добавьте LLM в разделе «Модели ИИ»"
+        }
+        val tab = _uiState.value.activeTab
+        val scope = pageTranslationCache.pageKey(tab.profileId, "translation-test", "translation-test", "ru",
+            tab.id.takeIf { tab.incognito })
+        translationEngine.translate(
+            listOf(TranslationBlock("test", "Good morning!", "en")), "ru", TranslationEngineKind.LLM,
+            settings.copy(sourceLanguage = "en"), scope, resolvedToDtoJson(model), useCache = false,
+        ).blocks.single().translatedText
+    }
+
+    private suspend fun <T> translationResult(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(failure)
+    }
+
+    internal suspend fun translatePhoto(bitmap: Bitmap): Result<Bitmap> = translateRaster(bitmap, allowNoText = false)
+
+    internal suspend fun translateComicPage(bitmap: Bitmap): Result<Bitmap> = translateRaster(bitmap, allowNoText = true)
+
+    private suspend fun translateRaster(bitmap: Bitmap, allowNoText: Boolean): Result<Bitmap> = withContext(Dispatchers.IO) {
+        translationResult {
+            val state = _uiState.value
+            val settings = state.translationSettings
+            val tab = state.activeTab
+            val language = tab.targetLanguage
+            val engine = settings.engine(true).let {
+                if (it == TranslationEngineKind.LEGACY) TranslationEngineKind.LLM else it
+            }
+            translateRasterWithEngine(bitmap, tab, language, engine, settings, allowNoText)
+        }
+    }
+
+    private suspend fun translateRasterWithEngine(
+        bitmap: Bitmap,
+        tab: BrowserTabState,
+        language: String,
+        engine: TranslationEngineKind,
+        settings: TranslationSettings,
+        allowNoText: Boolean,
+        useCache: Boolean = true,
+    ): Bitmap {
+        val regions = recognizeTranslationBitmap(bitmap, "photo", tab, settings)
+        if (regions.isEmpty() && allowNoText) return bitmap.copy(Bitmap.Config.ARGB_8888, false)
+        check(regions.isNotEmpty()) { "На изображении не найден текст для перевода" }
+        val scope = pageTranslationCache.imageScope(tab.profileId, language, tab.id.takeIf { tab.incognito })
+        val model = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
+        val result = translationEngine.translate(
+            regions.map { it.block }, language, engine, settings, scope, model?.let(::resolvedToDtoJson),
+            useCache = useCache,
+            onLogs = { saveTranslationLogs(tab, it) },
+        )
+        currentCoroutineContext().ensureActive()
+        check(_uiState.value.activeProfileId == tab.profileId) { "Профиль изменился" }
+        return app.mbrowser.engine.translation.composeTranslationImage(
+            bitmap, regions, result.blocks.associate { it.id to it.translatedText },
+            settings.retouch, translationModels.installedPath("lama"),
+        )
+    }
+
+    internal suspend fun translatePackagedDocument(source: LocalDocumentSource): Result<File> =
+        withContext(Dispatchers.IO) {
+            translationResult {
+                val tab = _uiState.value.activeTab
+                val context = getApplication<Application>()
+                val directory = File(context.cacheDir, "translation-documents").apply { mkdirs() }
+                val destination = File.createTempFile("translated-", ".${source.extension}", directory)
+                var finished = false
+                try {
+                    val settings = _uiState.value.translationSettings
+                    app.mbrowser.engine.translation.translatePackagedDocument(
+                        context, source, destination,
+                        translateImage = { extension, bytes ->
+                            translateDocumentImage(tab, settings, extension, bytes)
+                        },
+                    ) {
+                        translateDocumentBlocks(tab, it)
+                    }
+                    ensureActive()
+                    finished = true
+                    destination
+                } finally {
+                    if (!finished) destination.delete()
+                }
+            }
+        }
+
+    private suspend fun translateDocumentImage(
+        tab: BrowserTabState,
+        settings: TranslationSettings,
+        extension: String,
+        bytes: ByteArray,
+    ): ByteArray? {
+        val engine = settings.engine(true)
+        if (engine == TranslationEngineKind.LEGACY) return null
+        val original = app.mbrowser.engine.translation.decodeOcrBitmap(bytes, 2000) ?: return null
+        val translated = try {
+            translateRasterWithEngine(original, tab, tab.targetLanguage, engine, settings, allowNoText = true)
+        } finally {
+            original.recycle()
+        }
+        try {
+            val format = when (extension) {
+                "jpg", "jpeg" -> Bitmap.CompressFormat.JPEG
+                "webp" -> Bitmap.CompressFormat.WEBP
+                else -> Bitmap.CompressFormat.PNG
+            }
+            return java.io.ByteArrayOutputStream().use { stream ->
+                check(translated.compress(format, 94, stream)) { "Не удалось сохранить иллюстрацию" }
+                stream.toByteArray()
+            }
+        } finally {
+            translated.recycle()
+        }
+    }
+
+    internal suspend fun translatePdfPage(bitmap: Bitmap, layer: PdfPageTextLayer): Result<Bitmap> =
+        withContext(Dispatchers.IO) {
+            translationResult {
+                val state = _uiState.value
+                val translated = translatePdfRegions(state.activeTab, bitmap, layer, state.translationSettings)
+                app.mbrowser.engine.translation.composeTranslationImage(
+                    bitmap, translated.all, translated.texts, state.translationSettings.retouch,
+                    translationModels.installedPath("lama"),
+                )
+            }
+        }
+
+    private suspend fun translatePdfRegions(
+        tab: BrowserTabState,
+        bitmap: Bitmap?,
+        layer: PdfPageTextLayer,
+        settings: TranslationSettings,
+        documentId: String = tab.id,
+    ): PdfPageTranslation {
+        check(_uiState.value.activeProfileId == tab.profileId) { "Профиль изменился" }
+        val native = layer.nativeTranslationRegions(documentId)
+        val imageEngine = settings.engine(true)
+        val raster = if (bitmap != null && (native.isEmpty() || layer.hasRaster)) {
+            val candidates = layer.rasterAreas.ifEmpty { listOf(NormalizedRect(0f, 0f, 1f, 1f)) }
+            val recognized = mutableListOf<app.mbrowser.engine.translation.ImageTextRegion>()
+            for ((index, area) in candidates.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val sampled = imagePixelBounds(bitmap, area)
+                if (sampled.width() < 22 || sampled.height() < 22) continue
+                val tile = Bitmap.createBitmap(bitmap, sampled.left, sampled.top, sampled.width(), sampled.height())
+                try {
+                    val crop = NormalizedRect(sampled.left.toFloat() / bitmap.width, sampled.top.toFloat() / bitmap.height,
+                        sampled.right.toFloat() / bitmap.width, sampled.bottom.toFloat() / bitmap.height)
+                    for (region in recognizeTranslationBitmap(tile, "pdf-raster-$index", tab, settings)) {
+                        val mapped = region.inPage(crop).atSource(documentId, layer.pageIndex.toString(), "image-$index")
+                        if (native.any { intersectionFraction(it.bounds, mapped.bounds) > .65f }) continue
+                        if (recognized.none { it.block.text == mapped.block.text && intersectionFraction(it.bounds, mapped.bounds) > .65f }) {
+                            recognized += mapped
+                        }
+                    }
+                } finally {
+                    if (tile !== bitmap) tile.recycle()
+                }
+            }
+            recognized.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
+        } else emptyList()
+        val nativeTranslations = translateDocumentBlocks(tab, native.map { it.block }, settings)
+        val imageTranslations = if (raster.isNotEmpty()) {
+            val model = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
+            val key = pageTranslationCache.imageScope(tab.profileId, tab.targetLanguage, tab.id.takeIf { tab.incognito })
+            val engine = if (imageEngine == TranslationEngineKind.LEGACY) TranslationEngineKind.LLM else imageEngine
+            translationEngine.translate(raster.map { it.block }, tab.targetLanguage, engine, settings, key,
+                model?.let(::resolvedToDtoJson), onLogs = { saveTranslationLogs(tab, it) }).blocks
+        } else emptyList()
+        return PdfPageTranslation(native, raster, (nativeTranslations + imageTranslations).associate { it.id to it.translatedText })
+    }
+
+    internal suspend fun exportTranslatedPdf(
+        source: LocalDocumentSource,
+        password: String?,
+        raster: Boolean,
+        destination: Uri,
+    ): Result<Unit> = withContext(Dispatchers.IO) {
+        translationResult {
+            val state = _uiState.value
+            val tab = state.activeTab
+            val context = getApplication<Application>()
+            val temp = File.createTempFile("translated-pdf-", ".pdf", context.cacheDir)
+            try {
+                app.mbrowser.engine.translation.exportTranslatedPdf(
+                    context, source, password, temp, raster,
+                    retouch = state.translationSettings.retouch,
+                    lama = translationModels.installedPath("lama"),
+                    translate = { bitmap, layer ->
+                        translatePdfRegions(tab, bitmap, layer, state.translationSettings,
+                            source.path ?: source.uri?.toString() ?: source.name)
+                    },
+                )
+                ensureActive()
+                check(_uiState.value.activeProfileId == tab.profileId) { "Профиль изменился" }
+                checkNotNull(context.contentResolver.openOutputStream(destination)).use { output ->
+                    temp.inputStream().use { input -> input.copyTo(output) }
+                }
+                Unit
+            } finally {
+                temp.delete()
+            }
+        }
+    }
+
+    private suspend fun translateDocumentBlocks(
+        tab: BrowserTabState,
+        blocks: List<TranslationBlock>,
+        settings: TranslationSettings = _uiState.value.translationSettings,
+    ): List<app.mbrowser.rust.TranslatedBlockResultDto> {
+        val state = _uiState.value
+        check(state.activeProfileId == tab.profileId) { "Профиль изменился" }
+        val engine = settings.engine(false).let {
+            if (it == TranslationEngineKind.LEGACY) TranslationEngineKind.LLM else it
+        }
+        val scope = pageTranslationCache.pageKey(
+            tab.profileId, "translation-document", "translation-document", tab.targetLanguage,
+            tab.id.takeIf { tab.incognito },
+        )
+        val model = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
+        return translationEngine.translate(
+            blocks, tab.targetLanguage, engine, settings, scope, model?.let(::resolvedToDtoJson),
+            onLogs = { saveTranslationLogs(tab, it) },
+        ).blocks
     }
 
     fun toggleActiveTabTranslationOriginal() {
         val tab = _uiState.value.activeTab
         val showOriginal = !tab.translationShowingOriginal
+        if (showOriginal && _uiState.value.isTranslating) abortTranslation()
         viewModelScope.launch {
             val result = geckoEngine.requestTabCommand(
                 if (showOriginal) "restoreOriginalText" else "showTranslatedText", tab.id
             )
             if (_uiState.value.activeTabId != tab.id || _uiState.value.activeTab.url != tab.url) return@launch
             if (result?.optBoolean("ok") == true) {
+                if (_uiState.value.translationSettings.engine(false) != TranslationEngineKind.LEGACY) {
+                    geckoEngine.sendTabCommand("watchTextTranslation", tab.id) { put("enabled", !showOriginal) }
+                }
+                if (tab.translationMode == TranslationMode.MODE_B_TEXT_AND_BLOCKS ||
+                    tab.translationMode == TranslationMode.MODE_C_TEXT_AND_IMAGE_GEN
+                ) {
+                    geckoEngine.sendTabCommand("setActiveImageTranslationWatch", tab.id) {
+                        put("enabled", !showOriginal)
+                        put("visibleOnly", _uiState.value.translationSettings.engine(true) != TranslationEngineKind.LEGACY)
+                    }
+                }
                 _uiState.update { st ->
                     st.copy(tabs = st.tabs.map { if (it.id == tab.id) it.copy(translationShowingOriginal = showOriginal) else it })
                 }
@@ -2541,17 +3538,23 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         val state = _uiState.value
         val cfg = state.concurrencySettings
         val offlineSource = tab.offlineSourceUrl ?: state.readingList.firstOrNull { it.id == tab.offlineEntryId }?.url
+        val translationSettings = state.translationSettings
+        val textEngine = translationSettings.engine(false)
+        val imageEngine = translationSettings.engine(true)
 
-        activeTranslationJob?.cancel()
+        abortTranslation()
         _uiState.update { st ->
             st.copy(
                 isTranslating = true,
+                translationStage = TranslationStage.QUEUED,
                 translationError = null,
                 tabs = st.tabs.map {
                     if (it.id == tab.id) it.copy(
                         translationMode = mode,
                         targetLanguage = language,
                         translationShowingOriginal = false,
+                        translationUsesGoogle = textEngine == TranslationEngineKind.ML_KIT ||
+                            (mode != TranslationMode.MODE_A_TEXT_CHUNKS && imageEngine == TranslationEngineKind.ML_KIT),
                     ) else it
                 },
             )
@@ -2559,8 +3562,12 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
         activeTranslationJob = viewModelScope.launch(Dispatchers.IO) {
             try {
+                setPageTranslationStage(tab, TranslationStage.EXTRACTING)
                 val extracted = geckoEngine.requestTabCommand("extractTextBlocks", tab.id) {
                     put("includeImages", mode != TranslationMode.MODE_A_TEXT_CHUNKS)
+                    put("visibleImagesOnly", imageEngine != TranslationEngineKind.LEGACY)
+                    put("includeFrames", textEngine != TranslationEngineKind.LEGACY)
+                    put("visibleTextOnly", textEngine != TranslationEngineKind.LEGACY)
                 }
                 val documentId = extracted?.optString("documentId").orEmpty()
                 val documentUrl = extracted?.optString("url").orEmpty()
@@ -2570,17 +3577,32 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 }
 
                 val blocksJson = extracted?.optJSONArray("blocks")
+                val blockLanguages = mutableMapOf<String, String>()
                 val pageBlocks = buildList {
                     for (i in 0 until (blocksJson?.length() ?: 0)) {
                         val obj = blocksJson?.optJSONObject(i) ?: continue
                         val id = obj.optString("id")
                         val text = obj.optString("text").trim()
-                        if (id.isNotBlank() && text.isNotEmpty()) add(TextBlockInputDto(id, text))
+                        if (id.isNotBlank() && text.isNotEmpty()) {
+                            add(TextBlockInputDto(id, text))
+                            obj.optString("language").takeIf(String::isNotBlank)?.let { blockLanguages[id] = it }
+                        }
                     }
                 }
                 val images = extracted?.optJSONArray("images")
                 if (pageBlocks.isEmpty() && (images?.length() ?: 0) == 0) {
-                    finishPageTranslation(tab, error = "На странице не найдено содержимое для перевода.")
+                    val watchText = textEngine != TranslationEngineKind.LEGACY
+                    val watchImages = mode != TranslationMode.MODE_A_TEXT_CHUNKS
+                    if (watchText || watchImages) {
+                        finishPageTranslation(tab, banner = "Перевод включён · ждём содержимое страницы", stage = TranslationStage.WAITING)
+                        if (watchText) geckoEngine.sendTabCommand("watchTextTranslation", tab.id) {
+                            put("enabled", true)
+                            put("initial", JSONArray())
+                        }
+                        if (watchImages) enablePageImageWatch(tab.id, images, imageEngine != TranslationEngineKind.LEGACY)
+                    } else {
+                        finishPageTranslation(tab, error = "На странице не найдено содержимое для перевода.")
+                    }
                     return@launch
                 }
 
@@ -2589,15 +3611,58 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 val page = pageTranslationCache.pageKey(
                     tab.profileId, host, sourceUrl, language, tab.id.takeIf { tab.incognito },
                 )
+                if (textEngine != TranslationEngineKind.LEGACY) {
+                    val documentLanguage = extracted?.optString("language").orEmpty().ifBlank { "und" }
+                    setPageTranslationStage(tab, TranslationStage.TRANSLATING)
+                    val result = translationEngine.translate(
+                        blocks = pageBlocks.map {
+                            TranslationBlock(it.id, it.text, blockLanguages[it.id] ?: documentLanguage, source =
+                                TranslationSourceRef(documentId, documentId, TranslationSourceKind.DOM, it.id))
+                        },
+                        target = language,
+                        kind = textEngine,
+                        settings = translationSettings,
+                        scope = page,
+                        modelJson = llm?.let(::resolvedToDtoJson),
+                        onBatch = { batch ->
+                            setPageTranslationStage(tab, TranslationStage.COMPOSING)
+                            applyWebTranslation(tab.id, documentId, documentUrl, pageBlocks.associate { it.id to it.text }, batch)
+                            setPageTranslationStage(tab, TranslationStage.TRANSLATING)
+                        },
+                        onLogs = { saveTranslationLogs(tab, it) },
+                    )
+                    geckoEngine.sendTabCommand("watchTextTranslation", tab.id) {
+                        put("enabled", true)
+                        put("initial", blocksJson ?: JSONArray())
+                    }
+                    val imageResult = if (mode != TranslationMode.MODE_A_TEXT_CHUNKS && images != null) {
+                        translatePageImages(
+                            tab, documentId, documentUrl, mode, language, images, cfg,
+                            if (mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) overlayLlm else imgGen,
+                            if (mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) fallbackOverlayLlm else fallbackImg,
+                            decision,
+                        )
+                    } else PageImageTranslation()
+                    ensureActive()
+                    if (mode != TranslationMode.MODE_A_TEXT_CHUNKS) {
+                        enablePageImageWatch(tab.id, images, imageEngine != TranslationEngineKind.LEGACY)
+                    }
+                    val banner = if (result.cacheHits > 0 && result.logs.isEmpty() && imageResult.logs.isEmpty()) {
+                        "Перевод из кэша"
+                    } else "Перевод готов"
+                    finishPageTranslation(tab, imageResult.error, banner, imageResult.logs)
+                    refreshCacheStats()
+                    return@launch
+                }
                 val lookupStart = SystemClock.elapsedRealtime()
                 val plan = pageTranslationCache.lookupText(page, pageBlocks)
                 val missing = plan.missing
                 val lookupMs = SystemClock.elapsedRealtime() - lookupStart
-                var error: String? = null
+                var textError: String? = null
                 val textResult = when {
                     missing.isEmpty() -> TextTranslationBatchResponseDto()
                     llm == null -> {
-                        error = "Добавьте провайдера, API-ключ и LLM в разделе «Модели ИИ», чтобы перевести новые фрагменты."
+                        textError = "Добавьте провайдера, API-ключ и LLM в разделе «Модели ИИ», чтобы перевести новые фрагменты."
                         TextTranslationBatchResponseDto()
                     }
                     else -> RustBridge.translateChunks(
@@ -2639,23 +3704,21 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                             .put("sourceText", originalById.getValue(block.id))
                             .put("translatedText", block.translatedText))
                     }
-                    val applied = geckoEngine.requestTabCommand("applyTextTranslations", tab.id, timeoutMs = 3000L) {
+                    geckoEngine.requestTabCommand("applyTextTranslations", tab.id, timeoutMs = 4500L) {
                         put("documentId", documentId)
                         put("documentUrl", documentUrl)
                         put("items", items)
-                    }?.optInt("appliedCount") ?: 0
-                    if (applied != translated.size) {
-                        error = "Текст страницы изменился во время перевода. Повторите перевод текущей версии."
                     }
                     if (fresh.isNotEmpty()) pageTranslationCache.storeText(page, plan, fresh)
                 }
                 if (!textResult.skippedByDecision && fresh.size < missing.size) {
-                    error = error ?: textResult.logs.firstOrNull {
+                    textError = textError ?: textResult.logs.firstOrNull {
                         it.feature == "translate_text" && it.errorMessage != null
-                    }?.errorMessage ?: "Модель вернула перевод не для всех фрагментов."
+                    }?.errorMessage
                 }
 
-                val imageResult = if (images != null && images.length() > 0 && error == null) {
+                // Always translate images in Mode B/C even if a dynamic text node mutated during text translation
+                val imageResult = if (mode != TranslationMode.MODE_A_TEXT_CHUNKS && images != null && images.length() > 0) {
                     translatePageImages(
                         tab, documentId, documentUrl, mode, language, images, cfg,
                         if (mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) overlayLlm else imgGen,
@@ -2664,7 +3727,10 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     )
                 } else PageImageTranslation()
                 ensureActive()
-                error = error ?: imageResult.error
+                if (mode != TranslationMode.MODE_A_TEXT_CHUNKS) {
+                    enablePageImageWatch(tab.id, images, imageEngine != TranslationEngineKind.LEGACY)
+                }
+                val error = imageResult.error ?: if (imageResult.requested) null else textError
                 val logs = buildList {
                     if (plan.cached.isNotEmpty() || plan.cachedNoOp || imageResult.cachedCount > 0) {
                         add(AiRequestTelemetryDto(
@@ -2697,8 +3763,85 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                finishPageTranslation(tab, error = "Не удалось обработать перевод. Повторите попытку.")
+                ensureActive()
+                val detail = if (textEngine != TranslationEngineKind.LEGACY || imageEngine != TranslationEngineKind.LEGACY) {
+                    e.message
+                } else null
+                finishPageTranslation(tab, error = detail ?: "Не удалось обработать перевод. Повторите попытку.")
             }
+        }
+    }
+
+    private fun enablePageImageWatch(tabId: String, images: JSONArray?, visibleOnly: Boolean) {
+        geckoEngine.sendTabCommand("setActiveImageTranslationWatch", tabId) {
+            put("enabled", true)
+            put("visibleOnly", visibleOnly)
+            if (visibleOnly) {
+                val initial = JSONArray()
+                for (i in 0 until minOf(images?.length() ?: 0, 150)) {
+                    val item = images?.optJSONObject(i) ?: continue
+                    initial.put(JSONObject().put("id", item.optString("id")).put("src", item.optString("src")))
+                }
+                put("initialImages", initial)
+            }
+        }
+    }
+
+    private fun saveTranslationLogs(tab: BrowserTabState, logs: List<AiRequestTelemetryDto>) {
+        if (logs.isEmpty()) return
+        _uiState.update { current ->
+            if (current.activeProfileId != tab.profileId) current else
+                current.copy(aiLogs = (logs.withoutPrivatePayload(tab.incognito) + current.aiLogs).take(250))
+        }
+        if (_uiState.value.activeProfileId == tab.profileId) persistActiveProfile()
+    }
+
+    private suspend fun applyWebTranslation(
+        tabId: String,
+        documentId: String,
+        documentUrl: String,
+        source: Map<String, String>,
+        batch: List<app.mbrowser.rust.TranslatedBlockResultDto>,
+    ) {
+        currentCoroutineContext().ensureActive()
+        val items = JSONArray(batch.map {
+            JSONObject().put("id", it.id).put("sourceText", source.getValue(it.id)).put("translatedText", it.translatedText)
+        })
+        geckoEngine.requestTabCommand("applyTextTranslations", tabId, timeoutMs = 4500L) {
+            put("documentId", documentId)
+            put("documentUrl", documentUrl)
+            put("items", items)
+        }
+    }
+
+    private fun handleDiscoveredTranslationText(tabId: String, documentId: String, documentUrl: String, items: List<JSONObject>): Job? {
+        val state = _uiState.value
+        val tab = state.activeTab
+        val settings = state.translationSettings
+        val kind = settings.engine(false)
+        if (tab.id != tabId || tab.translationShowingOriginal || tab.translationMode == TranslationMode.OFF ||
+            kind == TranslationEngineKind.LEGACY
+        ) return null
+        val blocks = items.mapNotNull {
+            val id = it.optString("id")
+            val text = it.optString("text")
+            if (id.isBlank() || text.isBlank()) null else TranslationBlock(id, text, it.optString("language").ifBlank { "und" },
+                source = TranslationSourceRef(documentId, documentId, TranslationSourceKind.DOM, id))
+        }
+        val pageUrl = tab.offlineSourceUrl ?: documentUrl
+        val page = pageTranslationCache.pageKey(
+            tab.profileId, Uri.parse(pageUrl).host.orEmpty().ifBlank { "offline" }, pageUrl,
+            tab.targetLanguage, tab.id.takeIf { tab.incognito },
+        )
+        val model = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
+        return queueDiscoveredTranslation(tab) {
+            translationEngine.translate(
+                blocks, tab.targetLanguage, kind, settings, page, model?.let(::resolvedToDtoJson),
+                onBatch = { batch ->
+                    applyWebTranslation(tab.id, documentId, documentUrl, blocks.associate { it.id to it.text }, batch)
+                },
+                onLogs = { saveTranslationLogs(tab, it) },
+            )
         }
     }
 
@@ -2707,11 +3850,13 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         error: String? = null,
         banner: String? = null,
         logs: List<AiRequestTelemetryDto> = emptyList(),
+        stage: TranslationStage = TranslationStage.READY,
     ) {
         _uiState.update { st ->
-            if (st.activeProfileId != tab.profileId) return@update st
+            if (st.activeProfileId != tab.profileId || st.activeTabId != tab.id) return@update st
             st.copy(
                 isTranslating = false,
+                translationStage = if (error == null) stage else TranslationStage.FAILED,
                 translationError = error,
                 translationResultVersion = if (error == null) st.translationResultVersion + 1 else st.translationResultVersion,
                 aiLogs = (logs.withoutPrivatePayload(tab.incognito) + st.aiLogs).take(250),
@@ -2719,6 +3864,15 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             )
         }
         if (logs.isNotEmpty() && _uiState.value.activeProfileId == tab.profileId) persistActiveProfile()
+    }
+
+    private suspend fun setPageTranslationStage(tab: BrowserTabState, stage: TranslationStage) {
+        currentCoroutineContext().ensureActive()
+        _uiState.update { state ->
+            if (state.isTranslating && state.activeTabId == tab.id && state.activeProfileId == tab.profileId) {
+                state.copy(translationStage = stage)
+            } else state
+        }
     }
 
     private data class PageImageInput(
@@ -2757,6 +3911,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         .put("webpQuality", cfg.webpQuality)
         .put("maxParallel", cfg.maxParallelAiRequests)
         .put("maxRetries", cfg.maxRetries)
+        .put("imageCompressionEnabled", cfg.imageCompressionEnabled)
+        .put("imageCompressionFormat", cfg.imageCompressionFormat)
 
     private fun redrawPayload(
         images: List<PageImageInput>,
@@ -2767,6 +3923,282 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         cfg: ConcurrencyAndCacheSettings,
     ): JSONObject = imageBatchPayload(images, host, language, fallback, cfg)
         .put("imageModel", JSONObject(resolvedToDtoJson(model)))
+
+    private fun handleDiscoveredTranslationImages(
+        tabId: String,
+        documentId: String,
+        documentUrl: String,
+        images: List<JSONObject>,
+    ): Job? {
+        val st = _uiState.value
+        val tab = st.tabs.firstOrNull { it.id == tabId } ?: return null
+        if (tab.translationMode != TranslationMode.MODE_B_TEXT_AND_BLOCKS &&
+            tab.translationMode != TranslationMode.MODE_C_TEXT_AND_IMAGE_GEN
+        ) return null
+        if (tab.translationShowingOriginal || st.activeTabId != tabId) return null
+        val cfg = st.concurrencySettings
+        val (overlayLlm, fallbackOverlayLlm) = resolveFeatureModels(AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION)
+        val (imgGen, fallbackImg) = resolveFeatureModels(AiRoutingFeature.IMAGE_GENERATION)
+        val (decision, _) = resolveFeatureModels(AiRoutingFeature.DECISION_GATE)
+        val arr = JSONArray(images)
+        return queueDiscoveredTranslation(tab) {
+            val result = translatePageImages(
+                tab = tab,
+                documentId = documentId,
+                documentUrl = documentUrl,
+                mode = tab.translationMode,
+                language = tab.targetLanguage.ifBlank { "ru" },
+                images = arr,
+                cfg = cfg,
+                model = if (tab.translationMode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) overlayLlm else imgGen,
+                fallback = if (tab.translationMode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) fallbackOverlayLlm else fallbackImg,
+                decision = decision,
+            )
+            saveTranslationLogs(tab, result.logs)
+        }
+    }
+
+    private fun acknowledgeTranslationDiscovery(tabId: String, documentId: String, documentUrl: String, reportId: String, job: Job?) {
+        if (reportId.isBlank()) return
+        fun sendAck() = geckoEngine.sendTabCommand("ackTranslationDiscovery", tabId) {
+            put("documentId", documentId)
+            put("documentUrl", documentUrl)
+            put("reportId", reportId)
+        }
+        if (job == null) sendAck() else job.invokeOnCompletion { if (it !is CancellationException) sendAck() }
+    }
+
+    private fun queueDiscoveredTranslation(tab: BrowserTabState, action: suspend () -> Unit): Job {
+        val job = synchronized(discoveredTranslationTasks) {
+            val prior = discoveredTranslationJob
+            viewModelScope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+                prior?.join()
+                val current = _uiState.value
+                if (current.activeTabId != tab.id || current.activeTab.translationShowingOriginal) return@launch
+                translationResult(action).onFailure { failure ->
+                    if (_uiState.value.activeTabId == tab.id) notifyStatus(failure.message ?: "Не удалось продолжить перевод")
+                }
+            }.also {
+                discoveredTranslationJob = it
+                discoveredTranslationTasks.add(it)
+            }
+        }
+        job.invokeOnCompletion {
+            synchronized(discoveredTranslationTasks) {
+                discoveredTranslationTasks.remove(job)
+                if (discoveredTranslationJob === job) discoveredTranslationJob = null
+            }
+        }
+        job.start()
+        return job
+    }
+
+    private suspend fun translatePageImagesWithOcr(
+        tab: BrowserTabState,
+        documentId: String,
+        documentUrl: String,
+        language: String,
+        images: JSONArray,
+        cfg: ConcurrencyAndCacheSettings,
+        settings: TranslationSettings,
+        composeImages: Boolean,
+    ): PageImageTranslation {
+        val kind = settings.engine(true)
+        val llm = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
+        val lama = translationModels.installedPath("lama")
+        val cache = pageTranslationCache.imageScope(tab.profileId, language, tab.id.takeIf { tab.incognito })
+        var recognized = 0
+        var cached = 0
+        val memory = ActivityManager.MemoryInfo().also {
+            getApplication<Application>().getSystemService(ActivityManager::class.java)?.getMemoryInfo(it)
+        }
+        val heap = Runtime.getRuntime()
+        val free = minOf(heap.maxMemory() - heap.totalMemory() + heap.freeMemory(), memory.availMem.takeIf { it > 0 } ?: Long.MAX_VALUE)
+        val pixelBudget = (free / 18L).coerceIn(2_000_000L, 12_000_000L)
+        val sizes = LongArray(minOf(images.length(), 150)) { index ->
+            val item = images.optJSONObject(index)
+            val w = (item?.optLong("width", 1280L) ?: 1280L).coerceIn(1L, 40_000L)
+            val h = (item?.optLong("height", 1024L) ?: 1024L).coerceIn(1L, 40_000L)
+            (w * h).coerceIn(40_000L, pixelBudget)
+        }
+        val maxImages = if (memory.lowMemory || free < 56L * 1024 * 1024) 1 else if (free < 112L * 1024 * 1024) 2 else 4
+        for (range in translationWindows(sizes, pixelBudget, maxImages)) {
+            currentCoroutineContext().ensureActive()
+            check(_uiState.value.activeProfileId == tab.profileId) { "Профиль изменился" }
+            setPageTranslationStage(tab, TranslationStage.OCR)
+            val captures = mutableMapOf<String, CapturedImage>()
+            val replacements = mutableSetOf<String>()
+            val regions = mutableListOf<app.mbrowser.engine.translation.ImageTextRegion>()
+            for (index in range) {
+                val item = images.optJSONObject(index) ?: continue
+                val imageId = item.optString("id").takeIf(String::isNotBlank) ?: continue
+                val imageUrl = item.optString("src").takeIf(String::isNotBlank) ?: continue
+                val capture = captureImage(imageId, imageUrl, tab, documentId, documentUrl) ?: continue
+                val bitmap = app.mbrowser.engine.translation.decodeOcrBitmap(capture.bytes, cfg.maxImageDimensionPx) ?: continue
+                val found = try {
+                    recognizeTranslationBitmap(bitmap, "web:$imageId", tab, settings)
+                } finally {
+                    bitmap.recycle()
+                }
+                captures[imageId] = capture
+                if (item.optString("kind") in setOf("svg", "background")) replacements += imageId
+                regions += found.map { it.atSource(documentId, documentId, imageId) }
+            }
+            if (regions.isEmpty()) continue
+            setPageTranslationStage(tab, TranslationStage.ANALYZING)
+            recognized += regions.size
+            setPageTranslationStage(tab, TranslationStage.TRANSLATING)
+            val reply = translationEngine.translate(
+                blocks = regions.map { it.block },
+                target = language,
+                kind = kind,
+                settings = settings,
+                scope = cache,
+                modelJson = llm?.let(::resolvedToDtoJson),
+                onLogs = { saveTranslationLogs(tab, it) },
+            )
+            setPageTranslationStage(tab, TranslationStage.COMPOSING)
+            cached += reply.cacheHits
+            val translated = reply.blocks.associate { it.id to it.translatedText }
+            val overlays = JSONArray()
+            regions.groupBy { it.block.imageGroup }.forEach { (group, items) ->
+                val imageId = group?.removePrefix("web:") ?: return@forEach
+                val capture = captures[imageId] ?: return@forEach
+                val blocks = items.mapNotNull { item -> translated[item.block.id]?.let(item::overlay) }
+                if (blocks.isEmpty()) return@forEach
+                if (composeImages || imageId in replacements) {
+                    val identity = RustBridge.json.encodeToString(listOf(
+                        "comic-layout-v1", settings.retouch.name, lama?.name.orEmpty(), settings.comicSoundEffects.name,
+                        RustBridge.json.encodeToString(blocks),
+                        RustBridge.json.encodeToString(items.map { CachedImageText(it.block.text, it.bounds, it.block.kind, it.speechBubble, it.angle) }),
+                    ))
+                    val key = pageTranslationCache.renderKey(capture.bytes, identity)
+                    val dataUrl = pageTranslationCache.lookupRedraw(cache, key) ?: run {
+                        decodeOriginalTranslationBitmap(capture.bytes)?.let { bitmap ->
+                            val result = try {
+                                app.mbrowser.engine.translation.composeTranslationImage(bitmap, items, translated, settings.retouch, lama)
+                            } finally {
+                                bitmap.recycle()
+                            }
+                            try { encodeWebTranslationBitmap(result) } finally { result.recycle() }
+                        }?.also { encoded ->
+                            currentCoroutineContext().ensureActive()
+                            pageTranslationCache.storeRedraw(cache, key, encoded)
+                        }
+                    }
+                    if (dataUrl != null) {
+                        currentCoroutineContext().ensureActive()
+                        val swapped = geckoEngine.requestTabCommand("swapImageSrc", tab.id, timeoutMs = 6000L) {
+                            capture.message(this, showTranslated = true)
+                            put("dataUrl", dataUrl)
+                        }
+                        if (swapped?.optBoolean("ok") == true) return@forEach
+                    }
+                }
+                overlays.put(JSONObject()
+                    .put("imageId", capture.imageId)
+                    .put("imageUrl", capture.sourceUrl)
+                    .put("imageVersion", capture.version)
+                    .put("blocks", JSONArray(RustBridge.json.encodeToString(blocks))))
+            }
+            currentCoroutineContext().ensureActive()
+            if (overlays.length() > 0) {
+                geckoEngine.requestTabCommand("applyImageOverlays", tab.id, timeoutMs = 4500L) {
+                    put("documentId", documentId)
+                    put("documentUrl", documentUrl)
+                    put("results", overlays)
+                }
+            }
+        }
+        return PageImageTranslation(cachedCount = cached, requested = recognized > 0 && cached == 0)
+    }
+
+    private suspend fun recognizeTranslationBitmap(
+        bitmap: Bitmap,
+        group: String,
+        tab: BrowserTabState,
+        settings: TranslationSettings,
+    ): List<app.mbrowser.engine.translation.ImageTextRegion> {
+        val ocr = _uiState.value.ocrSettings
+        val pack = when (settings.sourceLanguage.substringBefore('-')) {
+            "ko" -> "paddle-v5-ko"
+            "ru" -> "paddle-v5-cyrillic"
+            else -> "paddle-v6-rec"
+        }
+        val det = translationModels.installedPath("paddle-v6-det")
+        val rec = translationModels.installedPath(pack)
+        val comic = if (settings.comicDetector) checkNotNull(translationModels.installedPath("comic-detector")) {
+            "Скачайте детектор текста и облачков"
+        } else null
+        val fingerprint = bitmapFingerprint(bitmap)
+        val signature = RustBridge.json.encodeToString(
+            listOf("comic-layout-v1", fingerprint, settings.ocr.name, settings.sourceLanguage, ocr.preferredEngine,
+                ocr.languages.joinToString(), det?.name.orEmpty(), rec?.name.orEmpty(),
+                translationModels.installedPath("manga-ocr")?.name.orEmpty(),
+                comic?.name.orEmpty(),
+                settings.comicDetector.toString(), settings.paddleVlEndpoint,
+                ocrManager.store.paddleDetFile.lastModified().toString(),
+                ocrManager.store.paddleRecFile.lastModified().toString()),
+        )
+        val cacheScope = pageTranslationCache.imageScope(tab.profileId, "ocr", tab.id.takeIf { tab.incognito })
+        pageTranslationCache.lookupOcr(cacheScope, signature)?.let {
+            return it.asImageRegions(group, settings.sourceLanguage).withSoundEffects(settings.comicSoundEffects)
+                .map { region -> region.atSource(fingerprint, "image", group) }
+        }
+        val regions = app.mbrowser.engine.translation.recognizeImageRegions(bitmap, group, settings.sourceLanguage) { tile ->
+            val engine = when (val preferred = OcrEngineKind.fromWire(ocr.preferredEngine)) {
+                OcrEngineKind.TESSERACT_5, OcrEngineKind.PADDLE_OCR -> preferred
+                else -> ocrManager.resolvedEngine(ocr)
+            }
+            val comicRegions = comic?.let { detectComicRegions(tile, it) }
+            val lines = when (settings.ocr) {
+                TranslationOcr.ML_KIT -> app.mbrowser.engine.translation.mlKitOcr(tile, settings.sourceLanguage)
+                TranslationOcr.MANGA -> {
+                    val directory = checkNotNull(translationModels.installedPath("manga-ocr")) {
+                        "Скачайте Manga OCR в настройках перевода"
+                    }
+                    val boxes = if (comicRegions != null) {
+                        comicRecognitionAreas(comicRegions)
+                    } else {
+                        ocrManager.paddle.detectTranslationRegions(tile, checkNotNull(det) { "Скачайте детектор PaddleOCR" })
+                    }
+                    app.mbrowser.engine.translation.mangaOcr(tile, boxes, directory)
+                }
+                TranslationOcr.PADDLE_VL -> {
+                    check(!settings.offlineOnly && settings.engine(true) !in setOf(
+                        TranslationEngineKind.LLM, TranslationEngineKind.LEGACY,
+                    )) { "Для PaddleOCR-VL выберите локальный перевод и выключите режим «Только офлайн»" }
+                    app.mbrowser.engine.translation.paddleVlOcr(tile, settings.paddleVlEndpoint, resolveOcrJavaProxy())
+                }
+                TranslationOcr.PADDLE, TranslationOcr.TESSERACT -> {
+                    if (settings.ocr == TranslationOcr.PADDLE && det != null && rec != null) {
+                        ocrManager.recognizeTranslationPaddle(tile, det, rec).getOrThrow().lines
+                    } else {
+                        check(settings.ocr != TranslationOcr.PADDLE || pack == "paddle-v6-rec") {
+                            "Скачайте детектор PaddleOCR и пакет $pack в настройках перевода"
+                        }
+                        val selected = if (settings.ocr == TranslationOcr.TESSERACT) OcrEngineKind.TESSERACT_5
+                            else OcrEngineKind.PADDLE_OCR
+                        check(selected == OcrEngineKind.TESSERACT_5 || engine == OcrEngineKind.PADDLE_OCR || ocrManager.store.paddleStatus().ready) {
+                            "Скачайте модели PaddleOCR в настройках перевода"
+                        }
+                        ocrManager.recognize(
+                            cacheKey = "translation:${tab.profileId}:$group:${UUID.randomUUID()}",
+                            bitmap = tile, settings = ocr,
+                            forceEngine = selected,
+                            cacheResult = false,
+                        ).getOrThrow().lines
+                    }
+                }
+            }
+            if (comicRegions == null) lines else attachComicLayout(lines, comicRegions)
+        }
+        currentCoroutineContext().ensureActive()
+        pageTranslationCache.storeOcr(cacheScope, signature, regions.map {
+            CachedImageText(it.block.text, it.bounds, it.block.kind, it.speechBubble, it.angle)
+        })
+        return regions.withSoundEffects(settings.comicSoundEffects).map { it.atSource(fingerprint, "image", group) }
+    }
 
     private suspend fun translatePageImages(
         tab: BrowserTabState,
@@ -2780,20 +4212,37 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         fallback: ResolvedAiModelRuntime?,
         decision: ResolvedAiModelRuntime?,
     ): PageImageTranslation {
+        val settings = _uiState.value.translationSettings
+        if (settings.engine(true) != TranslationEngineKind.LEGACY) {
+            val compose = when (settings.composition) {
+                TranslationComposition.OVERLAY -> false
+                TranslationComposition.BITMAP -> true
+                TranslationComposition.PAGE_MODE -> mode == TranslationMode.MODE_C_TEXT_AND_IMAGE_GEN
+            }
+            return translatePageImagesWithOcr(tab, documentId, documentUrl, language, images, cfg, settings, compose)
+        }
         val overlay = mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS
         val scope = pageTranslationCache.imageScope(tab.profileId, language, tab.id.takeIf { tab.incognito })
-        val prepared = mutableListOf<PageImageInput>()
-        val sources = mutableMapOf<String, CapturedImage>()
-        for (i in 0 until minOf(images.length(), if (overlay) 6 else 4)) {
-            val img = images.optJSONObject(i) ?: continue
-            val id = img.optString("id")
-            val src = img.optString("src")
-            val alt = img.optString("alt")
-            val fetched = captureImage(id, src, tab, documentId, documentUrl) ?: continue
-            val key = pageTranslationCache.imageKey(mode, fetched.bytes, alt, cfg.maxImageDimensionPx, cfg.webpQuality)
-            prepared.add(PageImageInput(id, key, alt, fetched.bytes, fetched.mimeType))
-            sources[id] = fetched
+        val captureSem = Semaphore(4)
+        val maxImages = minOf(images.length(), 150)
+        val capturedList = coroutineScope {
+            (0 until maxImages).map { i ->
+                async(Dispatchers.IO) {
+                    val img = images.optJSONObject(i) ?: return@async null
+                    val id = img.optString("id")
+                    val src = img.optString("src")
+                    val alt = img.optString("alt")
+                    if (id.isBlank() || src.isBlank()) return@async null
+                    val fetched = captureSem.withPermit {
+                        captureImage(id, src, tab, documentId, documentUrl)
+                    } ?: return@async null
+                    val key = pageTranslationCache.imageKey(mode, fetched.bytes, alt, cfg.maxImageDimensionPx, cfg.webpQuality)
+                    PageImageInput(id, key, alt, fetched.bytes, fetched.mimeType) to fetched
+                }
+            }.awaitAll().filterNotNull()
         }
+        val prepared = capturedList.map { it.first }
+        val sources = capturedList.associate { it.first.id to it.second }
         if (prepared.isEmpty()) return PageImageTranslation(error = "Браузер не получил изображения со страницы.")
 
         val overlayByKey = mutableMapOf<String, List<ImageOverlayBlockDto>>()
@@ -2806,7 +4255,26 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             }
         }
         val cachedCount = prepared.count { it.key in overlayByKey || it.key in redrawByKey }
-        var logs = emptyList<AiRequestTelemetryDto>()
+
+        // Immediately apply any cached hits while fresh batches translate
+        if (overlayByKey.isNotEmpty()) {
+            val cachedItems = prepared.mapNotNull { img -> overlayByKey[img.key]?.let { ImageOverlayItemResultDto(img.id, it) } }
+            geckoEngine.requestTabCommand("applyImageOverlays", tab.id, timeoutMs = 4000L) {
+                put("documentId", documentId)
+                put("documentUrl", documentUrl)
+                put("results", JSONArray(RustBridge.json.encodeToString(cachedItems)))
+            }
+        }
+        for (img in prepared) {
+            val dataUrl = redrawByKey[img.key] ?: continue
+            val source = sources[img.id] ?: continue
+            geckoEngine.requestTabCommand("swapImageSrc", tab.id, timeoutMs = 6000L) {
+                source.message(this, true)
+                put("dataUrl", dataUrl)
+            }
+        }
+
+        val allLogs = mutableListOf<AiRequestTelemetryDto>()
         var error: String? = null
         if (missing.isNotEmpty()) {
             val inputs = missing.mapNotNull { img ->
@@ -2819,59 +4287,75 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             } else if (inputs.isEmpty()) {
                 error = "Формат исходных изображений не поддерживается для перевода."
             } else {
-                val byId = inputs.associateBy { it.id }
-                if (overlay) {
-                    val payload = imageBatchPayload(inputs, scope.host, language, fallback, cfg)
-                        .put("visionModel", JSONObject(resolvedToDtoJson(model)))
-                        .put("decisionModel", decision?.let { JSONObject(resolvedToDtoJson(it)) } ?: JSONObject.NULL)
-                        .put("useDecisionGate", cfg.enableDecisionModelOptimization)
-                    val result = RustBridge.translateImageBlocks(payload.toString())
+                val batchSize = cfg.maxParallelAiRequests.coerceIn(2, 8)
+                val preparedByKey = prepared.groupBy { it.key }
+                for (batch in inputs.chunked(batchSize)) {
                     currentCoroutineContext().ensureActive()
-                    logs = result.logs
-                    for (item in result.results) {
-                        val img = byId[item.imageId] ?: continue
-                        if (item.cacheable) {
-                            pageTranslationCache.storeOverlay(scope, img.key, item.blocks)
-                            overlayByKey[img.key] = item.blocks
+                    val byId = batch.associateBy { it.id }
+                    if (overlay) {
+                        val payload = imageBatchPayload(batch, scope.host, language, fallback, cfg)
+                            .put("visionModel", JSONObject(resolvedToDtoJson(model)))
+                            .put("decisionModel", decision?.let { JSONObject(resolvedToDtoJson(it)) } ?: JSONObject.NULL)
+                            .put("useDecisionGate", false)
+                        val result = RustBridge.translateImageBlocks(payload.toString())
+                        currentCoroutineContext().ensureActive()
+                        allLogs.addAll(result.logs)
+                        val freshOverlays = mutableListOf<ImageOverlayItemResultDto>()
+                        for (item in result.results) {
+                            val img = byId[item.imageId] ?: continue
+                            if (item.cacheable) {
+                                pageTranslationCache.storeOverlay(scope, img.key, item.blocks)
+                                overlayByKey[img.key] = item.blocks
+                                preparedByKey[img.key].orEmpty().forEach { dup ->
+                                    freshOverlays.add(ImageOverlayItemResultDto(dup.id, item.blocks))
+                                }
+                            }
+                        }
+                        if (freshOverlays.isNotEmpty()) {
+                            geckoEngine.requestTabCommand("applyImageOverlays", tab.id, timeoutMs = 4500L) {
+                                put("documentId", documentId)
+                                put("documentUrl", documentUrl)
+                                put("results", JSONArray(RustBridge.json.encodeToString(freshOverlays)))
+                            }
+                        }
+                    } else {
+                        val result = RustBridge.translateImageRedraw(
+                            redrawPayload(batch, scope.host, language, model, fallback, cfg).toString()
+                        )
+                        currentCoroutineContext().ensureActive()
+                        allLogs.addAll(result.logs)
+                        for (item in result.results) {
+                            val img = byId[item.imageId] ?: continue
+                            if (item.dataUrl.startsWith("data:image/")) {
+                                pageTranslationCache.storeRedraw(scope, img.key, item.dataUrl)
+                                redrawByKey[img.key] = item.dataUrl
+                                preparedByKey[img.key].orEmpty().forEach { dup ->
+                                    val src = sources[dup.id] ?: return@forEach
+                                    geckoEngine.requestTabCommand("swapImageSrc", tab.id, timeoutMs = 6000L) {
+                                        src.message(this, true)
+                                        put("dataUrl", item.dataUrl)
+                                    }
+                                }
+                            }
                         }
                     }
-                } else {
-                    val result = RustBridge.translateImageRedraw(
-                        redrawPayload(inputs, scope.host, language, model, fallback, cfg).toString()
-                    )
-                    currentCoroutineContext().ensureActive()
-                    logs = result.logs
-                    for (item in result.results) {
-                        val img = byId[item.imageId] ?: continue
-                        if (item.dataUrl.startsWith("data:image/")) {
-                            pageTranslationCache.storeRedraw(scope, img.key, item.dataUrl)
-                            redrawByKey[img.key] = item.dataUrl
-                        }
+                    if (error == null) {
+                        error = resultFirstError(allLogs)
                     }
                 }
-                error = logs.firstOrNull { it.feature == "translate_image" && it.errorMessage != null }?.errorMessage
             }
         }
-
-        if (overlayByKey.isNotEmpty()) {
-            val items = prepared.mapNotNull { img -> overlayByKey[img.key]?.let { ImageOverlayItemResultDto(img.id, it) } }
-            geckoEngine.sendTabCommand("applyImageOverlays", tab.id) {
-                put("documentId", documentId)
-                put("documentUrl", documentUrl)
-                put("results", JSONArray(RustBridge.json.encodeToString(items)))
-            }
-        }
-        for (img in prepared) {
-            val dataUrl = redrawByKey[img.key] ?: continue
-            val source = sources[img.id] ?: continue
-            val applied = geckoEngine.requestTabCommand("swapImageSrc", tab.id, timeoutMs = 4000L) {
-                source.message(this, true)
-                put("dataUrl", dataUrl)
-            }?.optBoolean("ok") == true
-            if (!applied && error == null) error = "Не удалось подставить переведённое изображение на страницу."
-        }
-        return PageImageTranslation(logs, cachedCount, missing.isNotEmpty(), error)
+        val anyTranslated = overlayByKey.isNotEmpty() || redrawByKey.isNotEmpty()
+        return PageImageTranslation(
+            logs = allLogs,
+            cachedCount = cachedCount,
+            requested = missing.isNotEmpty(),
+            error = if (anyTranslated) null else error,
+        )
     }
+
+    private fun resultFirstError(logs: List<AiRequestTelemetryDto>): String? =
+        logs.firstOrNull { it.feature == "translate_image" && it.errorMessage != null }?.errorMessage
 
     private data class CapturedImage(
         val bytes: ByteArray,
@@ -2897,7 +4381,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         documentId: String? = null,
         documentUrl: String? = null,
     ): CapturedImage? {
-        val fromDom = geckoEngine.requestTabCommand("fetchImageBase64", tab.id, timeoutMs = 7600L) {
+        val fromDom = geckoEngine.requestTabCommand("fetchImageBase64", tab.id, timeoutMs = 18_000L) {
             if (documentId != null) put("documentId", documentId)
             if (documentUrl != null) put("documentUrl", documentUrl)
             put("imageId", imageId)
@@ -2906,13 +4390,13 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         if (fromDom?.optString("error") == "document_changed") return null
         val sourceUrl = fromDom?.optString("sourceUrl")?.takeIf(String::isNotBlank) ?: imageUrl
         val actualDocumentUrl = fromDom?.optString("documentUrl")?.takeIf(String::isNotBlank) ?: documentUrl
-        val limit = 12 * 1024 * 1024
+        val limit = 24 * 1024 * 1024
         val inline = fromDom?.optString("dataUrl").orEmpty().takeIf { it.startsWith("data:", true) }
         val result = inline?.let { fetchBytesWithProxy(it, maxBytes = limit) } ?: when {
             sourceUrl.startsWith("data:", true) -> fetchBytesWithProxy(sourceUrl, maxBytes = limit)
-            tab.incognito -> null
             else -> fetchBytesWithProxy(
                 sourceUrl,
+                incognito = tab.incognito,
                 imageDocumentUrl = actualDocumentUrl ?: tab.offlineSourceUrl ?: tab.url,
                 imageReferrerPolicy = fromDom?.optString("referrerPolicy").orEmpty(),
                 maxBytes = limit,
@@ -2940,9 +4424,25 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         if (mimeType in setOf("image/png", "image/jpeg", "image/webp")) return bytes to mimeType
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        val w = bounds.outWidth
+        val h = bounds.outHeight
+        if (w <= 0 || h <= 0) return null
+        val longSide = maxOf(w, h)
+        val shortSide = minOf(w, h).coerceAtLeast(1)
+        val aspect = longSide.toFloat() / shortSide.toFloat()
         var sampleSize = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sampleSize > maxDimension.coerceIn(256, 2048) * 2) {
-            sampleSize *= 2
+        if (aspect > 2.2f) {
+            val shortCap = maxDimension.coerceIn(768, 1600)
+            while (shortSide / sampleSize / 2 >= shortCap && (w / sampleSize) * (h / sampleSize) > 12_000_000) {
+                sampleSize *= 2
+            }
+            while ((w / sampleSize) * (h / sampleSize) > 16_000_000) {
+                sampleSize *= 2
+            }
+        } else {
+            while (longSide / sampleSize > maxDimension.coerceIn(256, 2048) * 2) {
+                sampleSize *= 2
+            }
         }
         val options = BitmapFactory.Options().apply { inSampleSize = sampleSize }
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options) ?: return null
@@ -3038,6 +4538,38 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     complete(error = "Браузер не получил исходное изображение со страницы.")
                     return@launch
                 }
+                val translationSettings = state.translationSettings
+                val engine = translationSettings.engine(true)
+                if (engine != TranslationEngineKind.LEGACY) {
+                    val bitmap = checkNotNull(app.mbrowser.engine.translation.decodeOcrBitmap(
+                        source.bytes, cfg.maxImageDimensionPx,
+                    )) { "Формат исходного изображения не поддерживается" }
+                    val rendered = try {
+                        translateRasterWithEngine(
+                            bitmap, tab, language, engine, translationSettings,
+                            allowNoText = false, useCache = !forceRegenerate,
+                        )
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    val encoded = try {
+                        java.io.ByteArrayOutputStream().use {
+                            check(rendered.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Не удалось собрать изображение" }
+                            it.toByteArray()
+                        }
+                    } finally {
+                        rendered.recycle()
+                    }
+                    ensureActive()
+                    if (!current()) return@launch
+                    val dataUrl = "data:image/png;base64," + Base64.encodeToString(encoded, Base64.NO_WRAP)
+                    val applied = geckoEngine.requestTabCommand("swapImageSrc", tab.id, timeoutMs = 6000L) {
+                        source.message(this, true)
+                        put("dataUrl", dataUrl)
+                    }?.optBoolean("ok") == true
+                    complete(dataUrl = dataUrl, source = source, applied = applied, outputBytes = encoded.size.toLong())
+                    return@launch
+                }
                 val scope = pageTranslationCache.imageScope(tab.profileId, language, tab.id.takeIf { tab.incognito })
                 val key = pageTranslationCache.imageKey(
                     TranslationMode.MODE_C_TEXT_AND_IMAGE_GEN, source.bytes, "", cfg.maxImageDimensionPx, cfg.webpQuality,
@@ -3106,7 +4638,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                complete(error = "Не удалось обработать изображение.")
+                val detail = e.message.takeIf { state.translationSettings.engine(true) != TranslationEngineKind.LEGACY }
+                complete(error = detail ?: "Не удалось обработать изображение.")
             }
         }
     }
@@ -3160,14 +4693,20 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 if (bmp == null) {
                     rawBytes to "bin"
                 } else {
-                    val scaled = if (maxDimPx > 0 && (bmp.width > maxDimPx || bmp.height > maxDimPx)) {
-                        val scale = maxDimPx.toFloat() / max(bmp.width, bmp.height).toFloat()
-                        Bitmap.createScaledBitmap(
-                            bmp,
-                            (bmp.width * scale).roundToInt().coerceAtLeast(1),
-                            (bmp.height * scale).roundToInt().coerceAtLeast(1),
-                            true
-                        )
+                    val scaled = if (maxDimPx > 0) {
+                        val longSide = max(bmp.width, bmp.height)
+                        val shortSide = minOf(bmp.width, bmp.height).coerceAtLeast(1)
+                        val aspect = longSide.toFloat() / shortSide.toFloat()
+                        val needScale = if (aspect > 2.2f) shortSide > maxDimPx else longSide > maxDimPx
+                        if (needScale) {
+                            val scale = if (aspect > 2.2f) maxDimPx.toFloat() / shortSide.toFloat() else maxDimPx.toFloat() / longSide.toFloat()
+                            Bitmap.createScaledBitmap(
+                                bmp,
+                                (bmp.width * scale).roundToInt().coerceAtLeast(1),
+                                (bmp.height * scale).roundToInt().coerceAtLeast(1),
+                                true,
+                            )
+                        } else bmp
                     } else bmp
 
                     val compressFmt = when (format) {
@@ -3242,6 +4781,31 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             file.writeBytes(bytes)
             withContext(Dispatchers.Main) {
                 geckoEngine.shareLocalImage(file, mime)
+            }
+        }
+    }
+
+    fun openPointImageInEditor() {
+        val ctx = _uiState.value.pointImageContext ?: return
+        val tab = _uiState.value.activeTab
+        _uiState.update { it.copy(statusBanner = "Загрузка изображения...") }
+        viewModelScope.launch(Dispatchers.IO) {
+            val fetched = fetchImageBytes(ctx, tab)
+            val bytes = fetched?.first ?: ByteArray(0)
+            if (bytes.isEmpty()) {
+                _uiState.update { it.copy(statusBanner = "Не удалось открыть изображение в редакторе") }
+                return@launch
+            }
+            val mime = fetched?.second?.takeIf { it.startsWith("image/") } ?: "image/png"
+            val title = ctx.alt.takeIf { it.isNotBlank() }?.take(36)
+                ?: Uri.parse(ctx.imageUrl).lastPathSegment?.takeIf { it.isNotBlank() }
+                ?: "Изображение"
+            _uiState.update {
+                it.copy(
+                    statusBanner = null,
+                    pointImageContext = null,
+                    localMedia = LocalMediaSource(title = title, bytes = bytes, mimeType = mime),
+                )
             }
         }
     }
@@ -3420,6 +4984,38 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         pending.onDecision(allow)
     }
 
+    fun respondToContentPermission(allow: Boolean) {
+        val pending = _uiState.value.pendingContentPermission ?: return
+        val cb = pendingContentPermCallback
+        pendingContentPermCallback = null
+        _uiState.update { it.copy(pendingContentPermission = null) }
+        if (pending.host.isNotBlank()) {
+            setSitePermission(pending.host) {
+                when (pending.permissionType) {
+                    org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION ->
+                        copy(geolocation = allow)
+                    org.mozilla.geckoview.GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION ->
+                        copy(notifications = allow)
+                    else -> this
+                }
+            }
+        }
+        cb?.invoke(allow)
+    }
+
+    fun resetSitePermissions(host: String) {
+        val normalized = host.trim().lowercase(Locale.ROOT)
+        if (normalized.isEmpty()) return
+        _uiState.update { st ->
+            st.copy(
+                sitePermissions = st.sitePermissions.filterNot { it.host == normalized },
+                statusBanner = "Разрешения для $normalized сброшены",
+            )
+        }
+        syncEngineConfig()
+        persistActiveProfile()
+    }
+
     private fun sha256Hex(input: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(it) }
@@ -3447,18 +5043,25 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun isSiteCachedImagesEnabled(host: String): Boolean {
         val normalized = host.trim().lowercase(Locale.ROOT)
         if (normalized.isEmpty()) return false
-        return _uiState.value.siteCachedImageHosts.any { pattern ->
-            val clean = pattern.trim().lowercase(Locale.ROOT).removePrefix("*.")
-            normalized == clean || normalized.endsWith(".$clean")
-        }
+        val list = _uiState.value.siteCachedImageHosts
+        if (list.any { it.equals("!$normalized", ignoreCase = true) }) return false
+        if (list.any { pattern ->
+                !pattern.startsWith("!") && run {
+                    val clean = pattern.trim().lowercase(Locale.ROOT).removePrefix("*.")
+                    normalized == clean || normalized.endsWith(".$clean")
+                }
+            }) return true
+        return _uiState.value.customization.cacheSiteImagesByDefault
     }
 
     fun setSiteUseCachedImages(host: String, enabled: Boolean) {
         val normalized = host.trim().lowercase(Locale.ROOT)
         if (normalized.isEmpty()) return
         _uiState.update { st ->
-            val filtered = st.siteCachedImageHosts.filterNot { it.equals(normalized, ignoreCase = true) }
-            val next = if (enabled) filtered + normalized else filtered
+            val filtered = st.siteCachedImageHosts.filterNot {
+                it.equals(normalized, ignoreCase = true) || it.equals("!$normalized", ignoreCase = true)
+            }
+            val next = if (enabled) filtered + normalized else filtered + "!$normalized"
             val updatedPoint = st.pointImageContext?.let { ctx ->
                 val ctxHost = runCatching { Uri.parse(ctx.documentUrl ?: st.activeTab.url).host.orEmpty() }.getOrDefault("")
                 if (ctxHost.equals(normalized, ignoreCase = true)) ctx.copy(useCachedImagesEnabled = enabled) else ctx
@@ -3484,6 +5087,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun cacheTtlMs(): Long =
+        _uiState.value.concurrencySettings.cacheTtlHours.coerceAtLeast(1).toLong() * 3_600_000L
+
     private fun handleLookupCachedImages(
         tabId: String,
         documentId: String,
@@ -3495,10 +5101,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         val host = runCatching { Uri.parse(documentUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
         if (host.isBlank() || !isSiteCachedImagesEnabled(host)) return
 
+        val ttlMs = cacheTtlMs()
         viewModelScope.launch(Dispatchers.IO) {
             val hits = JSONArray()
             for ((imgId, url) in images) {
-                val raw = RustBridge.cacheGet(host, siteImageCacheKey(url))
+                val raw = RustBridge.cacheGet(host, siteImageCacheKey(url), ttlMs)
                 val decoded = if (raw.isNotEmpty()) decodeCachedSiteImage(raw) else null
                 if (decoded != null) {
                     hits.put(
@@ -3530,6 +5137,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         val host = runCatching { Uri.parse(documentUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
         if (host.isBlank()) return
 
+        val ttlMs = cacheTtlMs()
+        val cfg = _uiState.value.concurrencySettings
         viewModelScope.launch(Dispatchers.IO) {
             val useCached = isSiteCachedImagesEnabled(host)
             val hits = JSONArray()
@@ -3537,7 +5146,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             for ((imgId, url) in images) {
                 ensureActive()
                 val key = siteImageCacheKey(url)
-                val existing = RustBridge.cacheGet(host, key)
+                val existing = RustBridge.cacheGet(host, key, ttlMs)
                 if (existing.isNotEmpty()) {
                     if (useCached) {
                         decodeCachedSiteImage(existing)?.let { (mime, bytes) ->
@@ -3556,14 +5165,32 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                         url = url,
                         incognito = false,
                         imageDocumentUrl = documentUrl,
-                        maxBytes = 4 * 1024 * 1024,
+                        maxBytes = 6 * 1024 * 1024,
                     ) ?: return@withPermit
-                    val bytes = fetched.first
-                    if (bytes.isEmpty()) return@withPermit
+                    val rawBytes = fetched.first
+                    if (rawBytes.isEmpty()) return@withPermit
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-                    val mime = bounds.outMimeType?.takeIf { it.startsWith("image/", true) } ?: return@withPermit
-                    RustBridge.cachePut(host, key, "site_image", encodeCachedSiteImage(mime, bytes))
+                    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+                    val origMime = bounds.outMimeType?.takeIf { it.startsWith("image/", true) } ?: return@withPermit
+                    var storeBytes = rawBytes
+                    var storeMime = origMime
+                    if (cfg.imageCompressionEnabled && origMime != "image/gif" && RustBridge.isNativeLoaded) {
+                        val comp = RustBridge.compressImageWithOptions(
+                            rawBytes = rawBytes,
+                            maxDim = cfg.maxImageDimensionPx,
+                            quality = cfg.webpQuality,
+                            compressionEnabled = true,
+                            formatPref = cfg.imageCompressionFormat,
+                        )
+                        val compDecoded = comp.dataBase64.takeIf { it.isNotBlank() }?.let {
+                            runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull()
+                        }
+                        if (compDecoded != null && compDecoded.isNotEmpty() && compDecoded.size <= rawBytes.size) {
+                            storeBytes = compDecoded
+                            storeMime = comp.mimeType
+                        }
+                    }
+                    RustBridge.cachePut(host, key, "site_image", encodeCachedSiteImage(storeMime, storeBytes))
                     storedAny = true
                 }
             }
@@ -3680,38 +5307,128 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    private fun pointTextPageKey(tab: BrowserTabState, lang: String): PageTranslationCache.PageKey {
+        val host = runCatching { Uri.parse(tab.url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("point-text")
+        return pageTranslationCache.pageKey(
+            profileId = tab.profileId,
+            host = host.ifBlank { "point-text" },
+            sourceUrl = "point-text://${tab.url.substringBefore('#')}",
+            language = lang,
+            privateTabId = tab.id.takeIf { tab.incognito },
+        )
+    }
+
     fun openPointTextTranslation(selectedText: String) {
-        val cached = pointTextCache[selectedText]
+        val st = _uiState.value
+        val tab = st.activeTab
+        val lang = tab.targetLanguage.ifBlank { "ru" }
+        val inPageId = "pt-${UUID.randomUUID().toString().take(8)}"
         _uiState.update {
             it.copy(
                 activeTextSelection = null,
                 pointTextState = PointTextTranslationState(
                     originalText = selectedText,
-                    translatedText = cached,
+                    translatedText = null,
                     showingTranslated = false,
-                    cached = cached != null,
+                    cached = false,
+                    targetLanguage = lang,
+                    loading = false,
+                    errorMessage = null,
+                    inPageId = inPageId,
+                    appliedInPage = false,
                 )
             )
         }
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = if (st.translationSettings.engine(false) == TranslationEngineKind.LEGACY) {
+                val pageKey = pointTextPageKey(tab, lang)
+                val plan = pageTranslationCache.lookupText(pageKey, listOf(TextBlockInputDto("sel-0", selectedText)))
+                plan.cached.firstOrNull()?.translatedText
+            } else null
+            if (!cached.isNullOrBlank()) {
+                _uiState.update { cur ->
+                    val pt = cur.pointTextState ?: return@update cur
+                    if (pt.originalText != selectedText || pt.targetLanguage != lang) return@update cur
+                    cur.copy(pointTextState = pt.copy(translatedText = cached, showingTranslated = true, cached = true))
+                }
+            }
+        }
+    }
+
+    fun setPointTextTargetLanguage(lang: String) {
+        val st = _uiState.value.pointTextState ?: return
+        val tab = _uiState.value.activeTab
+        val cleanLang = lang.trim().ifBlank { "ru" }
+        if (st.targetLanguage == cleanLang) return
+        _uiState.update {
+            it.copy(
+                pointTextState = st.copy(
+                    targetLanguage = cleanLang,
+                    translatedText = null,
+                    cached = false,
+                    errorMessage = null,
+                    showingTranslated = false,
+                )
+            )
+        }
+        translatePointText(forceRegenerate = false)
     }
 
     fun translatePointText(forceRegenerate: Boolean = false) {
         val st = _uiState.value.pointTextState ?: return
+        val tab = _uiState.value.activeTab
+        val lang = st.targetLanguage.ifBlank { tab.targetLanguage.ifBlank { "ru" } }
+        val state = _uiState.value
+
         if (!forceRegenerate && st.cached && st.translatedText != null) {
-            _uiState.update { it.copy(pointTextState = st.copy(showingTranslated = true)) }
+            _uiState.update { it.copy(pointTextState = st.copy(showingTranslated = true, errorMessage = null)) }
+            return
+        }
+        if (state.translationSettings.engine(false) != TranslationEngineKind.LEGACY) {
+            _uiState.update { it.copy(pointTextState = st.copy(loading = true, errorMessage = null)) }
+            viewModelScope.launch {
+                val result = translateSnippetQuick(st.originalText, useCache = !forceRegenerate)
+                if (_uiState.value.activeProfileId != state.activeProfileId) return@launch
+                result.onSuccess { text ->
+                    _uiState.update { cur ->
+                        val curPt = cur.pointTextState ?: return@update cur
+                        cur.copy(pointTextState = curPt.copy(translatedText = text, showingTranslated = true, cached = true, loading = false, errorMessage = null))
+                    }
+                }.onFailure { error ->
+                    _uiState.update { cur ->
+                        val curPt = cur.pointTextState ?: return@update cur
+                        cur.copy(pointTextState = curPt.copy(loading = false, errorMessage = error.message ?: "Не удалось перевести фрагмент"))
+                    }
+                }
+            }
             return
         }
         val (llm, fallback) = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION)
         val (decision, _) = resolveFeatureModels(AiRoutingFeature.DECISION_GATE)
         if (llm == null) {
-            _uiState.update { it.copy(statusBanner = "Добавьте LLM модель в разделе «Модели ИИ»") }
+            _uiState.update { cur ->
+                cur.copy(
+                    pointTextState = cur.pointTextState?.copy(loading = false, errorMessage = "Добавьте LLM модель в разделе «Модели ИИ»"),
+                    statusBanner = "Добавьте LLM модель в разделе «Модели ИИ»"
+                )
+            }
             return
         }
         val cfg = _uiState.value.concurrencySettings
-        val tab = _uiState.value.activeTab
-        val lang = tab.targetLanguage
+        _uiState.update { it.copy(pointTextState = st.copy(loading = true, errorMessage = null)) }
 
         viewModelScope.launch(Dispatchers.IO) {
+            val pageKey = pointTextPageKey(tab, lang)
+            val block = TextBlockInputDto("sel-0", st.originalText)
+            val plan = pageTranslationCache.lookupText(pageKey, listOf(block))
+            if (!forceRegenerate && plan.cached.isNotEmpty()) {
+                val cachedText = plan.cached.first().translatedText
+                _uiState.update { cur ->
+                    val curPt = cur.pointTextState ?: return@update cur
+                    cur.copy(pointTextState = curPt.copy(translatedText = cachedText, showingTranslated = true, cached = true, loading = false, errorMessage = null))
+                }
+                return@launch
+            }
             val payload = """
                 {
                   "blocks": [{"id": "sel-0", "text": ${RustBridge.json.encodeToString(st.originalText)}}],
@@ -3728,15 +5445,54 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             """.trimIndent()
             val resp = RustBridge.translateChunks(payload)
             if (_uiState.value.activeProfileId != tab.profileId) return@launch
-            val translated = resp.blocks.firstOrNull()?.translatedText ?: st.originalText
-            pointTextCache[st.originalText] = translated
+            val translated = resp.blocks.firstOrNull()?.translatedText?.takeIf { it.isNotBlank() }
+            if (translated != null) {
+                pageTranslationCache.storeText(pageKey, plan, resp.blocks)
+            }
+            val err = resp.error ?: resp.logs.firstOrNull { !it.errorMessage.isNullOrBlank() }?.errorMessage
             _uiState.update { cur ->
+                val curPt = cur.pointTextState ?: return@update cur
                 cur.copy(
                     aiLogs = (resp.logs.withoutPrivatePayload(tab.incognito) + cur.aiLogs).take(250),
-                    pointTextState = st.copy(translatedText = translated, showingTranslated = true, cached = true)
+                    pointTextState = curPt.copy(
+                        translatedText = translated ?: curPt.translatedText,
+                        showingTranslated = translated != null,
+                        cached = translated != null,
+                        loading = false,
+                        errorMessage = if (translated == null) (err ?: "Ошибка перевода фрагмента") else null,
+                    )
                 )
             }
             if (resp.logs.isNotEmpty() && _uiState.value.activeProfileId == tab.profileId) persistActiveProfile()
+        }
+    }
+
+    fun applyOrRestorePointTextInPage() {
+        val st = _uiState.value.pointTextState ?: return
+        val tabId = _uiState.value.activeTabId
+        val id = st.inPageId ?: return
+        val translated = st.translatedText ?: return
+        if (!st.appliedInPage) {
+            geckoEngine.sendTabCommand("replaceSelectedText", tabId) {
+                put("id", id)
+                put("translatedText", translated)
+            }
+            _uiState.update {
+                it.copy(
+                    pointTextState = st.copy(appliedInPage = true),
+                    statusBanner = "Перевод подставлен на страницу",
+                )
+            }
+        } else {
+            geckoEngine.sendTabCommand("restoreSelectedText", tabId) {
+                put("id", id)
+            }
+            _uiState.update {
+                it.copy(
+                    pointTextState = st.copy(appliedInPage = false),
+                    statusBanner = "Восстановлен исходный текст",
+                )
+            }
         }
     }
 
@@ -3760,27 +5516,72 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         _uiState.update { it.copy(audioTranscriptState = audioState.copy(loading = true)) }
 
         viewModelScope.launch(Dispatchers.IO) {
-            val bytes = runCatching {
-                val conn = URL(audioState.audioUrl).openConnection() as HttpURLConnection
-                conn.connectTimeout = 8000
-                conn.readTimeout = 15000
-                conn.inputStream.use { it.readBytes() }
-            }.getOrDefault(ByteArray(0))
+            val url = audioState.audioUrl
+            var bytes = ByteArray(0)
+            var inferredMime = ""
+            if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+                val fetched = fetchBytesWithProxy(
+                    url = url,
+                    incognito = tab.incognito,
+                    imageDocumentUrl = tab.url,
+                    maxBytes = 25 * 1024 * 1024,
+                )
+                if (fetched != null && fetched.first.isNotEmpty()) {
+                    bytes = fetched.first
+                    inferredMime = fetched.second.orEmpty()
+                }
+            }
+            if (bytes.isEmpty()) {
+                val domAudio = geckoEngine.requestTabCommand("fetchMediaBase64", tab.id, timeoutMs = 15_000L) {
+                    put("url", url)
+                }
+                val b64 = domAudio?.optString("base64").orEmpty()
+                if (b64.isNotBlank()) {
+                    bytes = runCatching { Base64.decode(b64, Base64.DEFAULT) }.getOrDefault(ByteArray(0))
+                    inferredMime = domAudio?.optString("mimeType").orEmpty()
+                }
+            }
+
+            if (bytes.isEmpty()) {
+                _uiState.update { st ->
+                    if (st.activeProfileId != tab.profileId) return@update st
+                    st.copy(
+                        audioTranscriptState = audioState.copy(
+                            loading = false,
+                            transcript = "Не удалось скачать аудио с учётом прокси/сессии (${url.take(60)})"
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            val extFromUrl = Uri.parse(url).lastPathSegment?.substringAfterLast('.', "")
+                ?.lowercase(Locale.ROOT)?.takeIf { it in setOf("mp3", "wav", "ogg", "opus", "m4a", "mp4", "webm", "flac") }
+            val extFromMime = when {
+                inferredMime.contains("wav", true) -> "wav"
+                inferredMime.contains("ogg", true) || inferredMime.contains("opus", true) -> "ogg"
+                inferredMime.contains("webm", true) -> "webm"
+                inferredMime.contains("mp4", true) || inferredMime.contains("m4a", true) -> "m4a"
+                inferredMime.contains("flac", true) -> "flac"
+                else -> "mp3"
+            }
+            val filename = "audio.${extFromUrl ?: extFromMime}"
 
             val resp = RustBridge.transcribeAudio(
                 audioBytes = bytes,
-                filename = "audio.mp3",
+                filename = filename,
                 modelJson = resolvedToDtoJson(asr),
                 fallbackJson = fallbackAsr?.let(::resolvedToDtoJson) ?: "null",
                 maxRetries = _uiState.value.concurrencySettings.maxRetries,
             )
+            val errDetail = resp.logs.firstOrNull { !it.errorMessage.isNullOrBlank() }?.errorMessage
             _uiState.update { st ->
                 if (st.activeProfileId != tab.profileId) return@update st
                 st.copy(
                     aiLogs = (resp.logs.withoutPrivatePayload(tab.incognito) + st.aiLogs).take(250),
                     audioTranscriptState = audioState.copy(
                         loading = false,
-                        transcript = resp.transcript.ifBlank { "Не удалось получить транскрипт (проверьте API-ключ ASR модели)" }
+                        transcript = resp.transcript.ifBlank { errDetail ?: "Не удалось получить транскрипт (проверьте API-ключ ASR модели)" }
                     )
                 )
             }
@@ -3826,12 +5627,175 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun sendDownloadFileToAgent(item: DownloadTaskEntry) {
-        _uiState.update {
-            it.copy(
-                pendingAttachment = AgentAttachment(item.filename, item.localPath, item.totalBytes),
+        val ext = item.filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+        val image = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.startsWith("image/") == true
+        val att = AgentAttachment(item.filename, item.localPath, item.totalBytes, isImage = image)
+        _uiState.update { st ->
+            val next = (st.agentPendingAttachments.filterNot { it.localPath == att.localPath } + att).takeLast(8)
+            st.copy(
+                agentPendingAttachments = next,
                 activeScreen = MBrowserScreen.BROWSER,
                 showAgentSheet = true,
             )
+        }
+    }
+
+    fun saveDataUrlImageToDownloadsAndGallery(label: String, dataUrl: String) {
+        val profileId = _uiState.value.activeProfileId
+        val incognito = _uiState.value.activeTab.incognito
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = runCatching {
+                val (bytes, mime) = decodeImageDataUrlOrBase64(dataUrl)
+                    ?: error("Не удалось декодировать изображение")
+                val ext = when {
+                    mime.contains("jpeg", true) || mime.contains("jpg", true) -> "jpg"
+                    mime.contains("webp", true) -> "webp"
+                    mime.contains("gif", true) -> "gif"
+                    else -> "png"
+                }
+                val safeBase = label.substringBeforeLast('.')
+                    .replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_")
+                    .trim('_')
+                    .take(40)
+                    .ifBlank { "ai_log_image" }
+                val id = "dl-${UUID.randomUUID()}"
+                val outDir = File(repo.downloadsDirectory(), id).apply { mkdirs() }
+                val filename = "${safeBase}_${System.currentTimeMillis() / 1000}.$ext"
+                val outFile = File(outDir, filename)
+                outFile.writeBytes(bytes)
+                saveBytesToPublicGallery(filename, mime, bytes)
+                DownloadTaskEntry(
+                    id = id,
+                    filename = filename,
+                    sourceUrl = "ai-log://image",
+                    localPath = outFile.absolutePath,
+                    kind = "image",
+                    downloadedBytes = bytes.size.toLong(),
+                    totalBytes = bytes.size.toLong(),
+                    resumable = false,
+                    completed = true,
+                    summary = "Изображение из журнала ИИ",
+                    notificationPrivate = incognito,
+                )
+            }
+            if (_uiState.value.activeProfileId != profileId) return@launch
+            saved.onSuccess { entry ->
+                upsertDownload(entry)
+                _uiState.update { it.copy(statusBanner = "Сохранено в загрузки и Галерею: ${entry.filename}") }
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusBanner = err.message ?: "Не удалось сохранить изображение") }
+            }
+        }
+    }
+
+    fun shareDataUrlImage(label: String, dataUrl: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val decoded = decodeImageDataUrlOrBase64(dataUrl)
+            if (decoded == null) {
+                _uiState.update { it.copy(statusBanner = "Не удалось подготовить изображение") }
+                return@launch
+            }
+            val (bytes, mime) = decoded
+            val ext = when {
+                mime.contains("jpeg", true) || mime.contains("jpg", true) -> "jpg"
+                mime.contains("webp", true) -> "webp"
+                else -> "png"
+            }
+            val safeBase = label.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(32).ifBlank { "ai_image" }
+            val dir = File(getApplication<Application>().cacheDir, "shared").apply { mkdirs() }
+            val file = File(dir, "${safeBase}_${System.currentTimeMillis()}.$ext")
+            file.writeBytes(bytes)
+            withContext(Dispatchers.Main) {
+                geckoEngine.shareLocalImage(file, mime)
+            }
+        }
+    }
+
+    fun decodeImageDataUrlOrBase64(dataUrl: String): Pair<ByteArray, String>? {
+        val trimmed = dataUrl.trim()
+        if (trimmed.isBlank()) return null
+        val header = trimmed.substringBefore("base64,", "")
+        val b64 = if (trimmed.contains("base64,")) trimmed.substringAfter("base64,") else trimmed
+        val bytes = runCatching { Base64.decode(b64.trim(), Base64.DEFAULT) }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+        val mime = header.removePrefix("data:").substringBefore(';').trim().takeIf { it.startsWith("image/") }
+            ?: run {
+                val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                opts.outMimeType ?: "image/png"
+            }
+        return bytes to mime
+    }
+
+    internal fun saveBytesToPublicGallery(filename: String, mimeType: String, bytes: ByteArray): Uri? = runCatching {
+        val resolver = getApplication<Application>().contentResolver
+        if (Build.VERSION.SDK_INT >= 29) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                put(MediaStore.Images.Media.RELATIVE_PATH, "${Environment.DIRECTORY_PICTURES}/MBrowser")
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+            resolver.openOutputStream(uri)?.use { it.write(bytes) }
+            values.clear()
+            values.put(MediaStore.Images.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            uri
+        } else {
+            @Suppress("DEPRECATION")
+            val dir = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES), "MBrowser").apply { mkdirs() }
+            val out = File(dir, filename)
+            out.writeBytes(bytes)
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Images.Media.MIME_TYPE, mimeType)
+                @Suppress("DEPRECATION")
+                put(MediaStore.Images.Media.DATA, out.absolutePath)
+            }
+            resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+        }
+    }.getOrNull()
+
+    fun saveAgentImageToDownloads(attachment: AgentAttachment) {
+        val profileId = _uiState.value.activeProfileId
+        val incognito = _uiState.value.activeTab.incognito
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = runCatching {
+                val bytes = attachment.memoryBytes ?: File(attachment.localPath).takeIf(File::isFile)?.readBytes()
+                check(bytes != null && bytes.isNotEmpty()) { "Изображение недоступно" }
+                val ext = attachment.filename.substringAfterLast('.', "webp").ifBlank { "webp" }
+                val safeBase = attachment.filename.substringBeforeLast('.').replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").ifBlank { "ai_image" }
+                val id = "dl-${UUID.randomUUID()}"
+                val outDir = File(repo.downloadsDirectory(), id).apply { mkdirs() }
+                val outFile = File(outDir, "${safeBase}_${System.currentTimeMillis()}.$ext")
+                outFile.writeBytes(bytes)
+                DownloadTaskEntry(
+                    id = id,
+                    filename = outFile.name,
+                    sourceUrl = "agent://generated",
+                    localPath = outFile.absolutePath,
+                    kind = "image",
+                    downloadedBytes = bytes.size.toLong(),
+                    totalBytes = bytes.size.toLong(),
+                    resumable = false,
+                    completed = true,
+                    summary = "Изображение от ассистента",
+                    notificationPrivate = incognito,
+                )
+            }
+            if (_uiState.value.activeProfileId != profileId) return@launch
+            saved.onSuccess { entry ->
+                _uiState.update { st ->
+                    st.copy(
+                        downloads = listOf(entry) + st.downloads,
+                        statusBanner = "Сохранено в загрузки · ${entry.filename}",
+                    )
+                }
+                persistActiveProfile()
+            }.onFailure { err ->
+                _uiState.update { it.copy(statusBanner = err.message ?: "Не удалось сохранить изображение") }
+            }
         }
     }
 
@@ -3842,12 +5806,19 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun abortAgentTask() {
         activeAgentJob?.cancel()
         activeAgentJob = null
-        _uiState.update { it.copy(isAgentBusy = false, agentLastError = null) }
+        _uiState.value.agentConfirmation?.let { decideAgentAction(it.id, false) }
+        _uiState.update { it.copy(isAgentBusy = false, agentLastError = null, agentLiveReply = null) }
         logAppEvent("Операции", "WARN", "Запрос ассистента остановлен пользователем")
     }
 
-    fun runAgentTask(userPrompt: String, explicitMode: String = "chat") {
+    fun retryAgentTask() {
+        val message = _uiState.value.agentMessages.lastOrNull { it.isUser } ?: return
+        runAgentTask(message.text, message.mode, message)
+    }
+
+    fun runAgentTask(userPrompt: String, explicitMode: String = "chat", retry: AgentChatMessage? = null) {
         val stNow = _uiState.value
+        if (stNow.isAgentBusy) return
         val tab = stNow.activeTab
         val (llm, fallbackLlm) = resolveFeatureModels(
             feature = AiRoutingFeature.AGENT,
@@ -3865,13 +5836,14 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             return
         }
 
-        val quote = stNow.pendingQuote.takeIf { !stNow.pendingQuoteFromIncognito || tab.incognito }
-        val att = stNow.pendingAttachment
-        val allAttachments = (listOfNotNull(att) + stNow.agentPendingAttachments)
-            .filter { tab.incognito || it.memoryBytes == null }
-            .distinctBy { it.localPath }
-        val userMsg = AgentChatMessage(
-            id = "msg-u-${System.currentTimeMillis()}",
+        val quote = if (retry != null) retry.quote else stNow.pendingQuote.takeIf { !stNow.pendingQuoteFromIncognito || tab.incognito }
+        val allAttachments = (if (retry != null) {
+            retry.attachments.ifEmpty { listOfNotNull(retry.attachment) }
+        } else {
+            listOfNotNull(stNow.pendingAttachment) + stNow.agentPendingAttachments
+        }).filter { tab.incognito || it.memoryBytes == null }.distinctBy { it.localPath }
+        val userMsg = retry ?: AgentChatMessage(
+            id = "msg-u-${UUID.randomUUID()}",
             isUser = true,
             mode = explicitMode,
             text = userPrompt,
@@ -3879,7 +5851,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             attachment = allAttachments.firstOrNull(),
             attachments = allAttachments,
         )
-        val sourceDomain = if (!stNow.showNewTabHome && stNow.agentUsePageContext) {
+        val includePageContext = !stNow.showNewTabHome && stNow.agentUsePageContext
+        val sourceDomain = if (includePageContext) {
             runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("").ifBlank { tab.url }
         } else ""
 
@@ -3889,14 +5862,14 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             val convId = existing?.id ?: "conv-${System.currentTimeMillis()}"
             val updatedConv = if (existing != null) {
                 existing.copy(
-                    messages = existing.messages + userMsg,
+                    messages = if (retry == null) existing.messages + userMsg else existing.messages.takeWhile { it.id != retry.id } + userMsg,
                     selectedModelId = st.agentSelectedModelId,
                     updatedAtMs = System.currentTimeMillis(),
                 )
             } else {
                 AgentConversation(
                     id = convId,
-                    title = if (userPrompt.length > 56) userPrompt.take(53) + "…" else userPrompt,
+                    title = if (userPrompt.length > 56) userPrompt.take(53) + "…" else userPrompt.ifBlank { allAttachments.firstOrNull()?.filename.orEmpty() },
                     sourceDomain = sourceDomain,
                     isPrivate = tab.incognito,
                     selectedModelId = st.agentSelectedModelId,
@@ -3907,6 +5880,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             val nextList = listOf(updatedConv) + currentList.filterNot { it.id == convId }
             st.copy(
                 isAgentBusy = true,
+                agentLiveReply = AgentLiveReply(convId),
                 agentLastError = null,
                 activeAgentConversationId = convId,
                 agentConversations = if (tab.incognito) st.agentConversations else nextList,
@@ -3919,7 +5893,13 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
         val cfg = _uiState.value.concurrencySettings
         val convId = _uiState.value.activeAgentConversationId ?: return
-        activeAgentJob?.cancel()
+        persistActiveProfile()
+        val history = JSONArray()
+        stNow.agentMessages.takeWhile { it.id != retry?.id }.takeLast(16).forEach { msg ->
+            if (msg.text.isNotBlank()) history.put(JSONObject()
+                .put("role", if (msg.isUser) "user" else "assistant")
+                .put("content", msg.text.take(6000)))
+        }
         activeAgentJob = viewModelScope.launch(Dispatchers.IO) {
             val attSummary = allAttachments.takeIf { it.isNotEmpty() }
                 ?.joinToString(", ") { "${it.filename} (${it.sizeBytes} B)" }
@@ -3960,20 +5940,38 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                             compressedKb = kb,
                         )
                     )
-                } else if (attItem.sizeBytes <= 512 * 1024L) {
-                    val ext = attItem.filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                    val rawBytes = attItem.memoryBytes ?: runCatching { file.readBytes() }.getOrNull() ?: continue
-                    val looksText = ext in textExts || rawBytes.none { it == 0.toByte() }
-                    if (looksText) {
-                        val text = rawBytes.toString(Charsets.UTF_8).take(16_000)
-                        if (text.isNotBlank()) {
-                            attachmentTextParts.add("=== ${attItem.filename} ===\n$text")
-                        }
+                } else {
+                    val text = if (attItem.filename.endsWith(".pdf", true)) {
+                        runCatching {
+                            val pdfSource = LocalDocumentSource(
+                                name = attItem.filename,
+                                path = file.absolutePath.takeIf { attItem.memoryBytes == null },
+                                bytes = attItem.memoryBytes,
+                            )
+                            PdfTextExtractor.extractPlainText(getApplication(), pdfSource, maxChars = 16_000)
+                                .ifBlank { null }
+                        }.getOrNull()
+                    } else if (supportsLocalDocument(attItem.filename)) {
+                        runCatching {
+                            readLocalDocument(getApplication(), LocalDocumentSource(attItem.filename,
+                                path = file.absolutePath.takeIf { attItem.memoryBytes == null },
+                                bytes = attItem.memoryBytes)).plainText(16_000)
+                        }.getOrNull()
+                    } else if (attItem.sizeBytes <= 512 * 1024L) {
+                        val ext = attItem.filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                        val bytes = attItem.memoryBytes ?: runCatching { file.readBytes() }.getOrNull()
+                        bytes?.takeIf { ext in textExts || it.none { byte -> byte == 0.toByte() } }
+                            ?.toString(Charsets.UTF_8)?.take(16_000)
+                    } else null
+                    if (!text.isNullOrBlank()) {
+                        attachmentTextParts.add("=== ${attItem.filename} ===\n$text")
+                    } else {
+                        attachmentTextParts.add("=== ${attItem.filename} ===\n[Текст файла недоступен]")
                     }
                 }
             }
             val attachmentTextContent = attachmentTextParts.takeIf { it.isNotEmpty() }?.joinToString("\n\n")
-            val pageTextContext = if (stNow.agentUsePageContext && !stNow.showNewTabHome) {
+            val pageTextContext = if (includePageContext) {
                 val extracted = geckoEngine.requestTabCommand("extractReader", tabId = tab.id, timeoutMs = 2000L)
                 val body = extracted?.optString("text").orEmpty().trim()
                 if (body.isNotEmpty()) {
@@ -3984,17 +5982,29 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             } else {
                 ""
             }
+            val pageDomSummary = if (includePageContext) {
+                geckoEngine.requestTabCommand("extractDomSummary", tabId = tab.id, timeoutMs = 2000L)
+                    ?.optString("domSummary")
+                    .orEmpty()
+                    .trim()
+            } else {
+                ""
+            }
             val payload = """
                 {
                   "mode": ${RustBridge.json.encodeToString(explicitMode)},
                   "prompt": ${RustBridge.json.encodeToString(userPrompt)},
-                  "pageTitle": ${RustBridge.json.encodeToString(if (stNow.agentUsePageContext) tab.title else "")},
-                  "pageUrl": ${RustBridge.json.encodeToString(if (stNow.agentUsePageContext) tab.url else "")},
+                  "pageTitle": ${RustBridge.json.encodeToString(if (includePageContext) tab.title else "")},
+                  "pageUrl": ${RustBridge.json.encodeToString(if (includePageContext) tab.url else "")},
                   "pageText": ${RustBridge.json.encodeToString(pageTextContext)},
+                  "pageDomSummary": ${RustBridge.json.encodeToString(pageDomSummary)},
                   "quoteText": ${RustBridge.json.encodeToString(quote?.let { "${it.text}\n[${it.pageTitle}](${it.cleanSourceUrl})" })},
                   "attachmentSummary": ${RustBridge.json.encodeToString(attSummary)},
                   "attachmentImages": ${RustBridge.json.encodeToString(attachmentImages)},
                   "attachmentTextContent": ${RustBridge.json.encodeToString(attachmentTextContent)},
+                  "history": $history,
+                  "primaryVision": ${llm.model.supportsVision},
+                  "fallbackVision": ${fallbackLlm?.model?.supportsVision == true},
                   "primaryModel": ${resolvedToDtoJson(llm)},
                   "fallbackModel": ${if (cfg.enableFallbackModel && fallbackLlm != null) resolvedToDtoJson(fallbackLlm) else "null"},
                   "decisionModel": ${decision?.let(::resolvedToDtoJson) ?: "null"},
@@ -4004,20 +6014,90 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 }
             """.trimIndent()
 
-            val resp = RustBridge.runAgent(payload)
+            val job = currentCoroutineContext()[Job]!!
+            var live = AgentLiveReply(convId)
+            var lastPublished = 0L
+            val resp = RustBridge.runAgent(payload) { raw ->
+                if (!job.isActive || _uiState.value.activeProfileId != tab.profileId) return@runAgent null
+                val event = JSONObject(raw)
+                val kind = event.optString("kind")
+                val text = event.optString("text")
+                when (kind) {
+                    "getSettings" -> return@runAgent agentSettings().toString()
+                    "extractHtml" -> return@runAgent JSONObject().put("text", app.mbrowser.engine.readableHtmlText(text)).toString()
+                    "setSetting", "confirmImage" -> return@runAgent runBlocking {
+                        withContext(Dispatchers.Main.immediate) {
+                            if (!job.isActive || _uiState.value.activeProfileId != tab.profileId) null
+                            else handleAgentAction(event, tab, job).toString()
+                        }
+                    }
+                    "phase" -> live = live.copy(phase = text, model = event.optString("model", live.model))
+                    "text" -> live = live.copy(phase = "Пишет ответ", text = (live.text + text).take(160_000))
+                    "reasoning" -> live = live.copy(phase = "Рассуждает", reasoning = (live.reasoning + text).take(32_000))
+                    "usage" -> live = live.copy(
+                        reasoningTokens = if (event.has("tokens") && !event.isNull("tokens")) event.optLong("tokens") else live.reasoningTokens,
+                        inputTokens = event.optInt("inputTokens", -1).takeIf { it > 0 } ?: live.inputTokens,
+                        outputTokens = event.optInt("outputTokens", -1).takeIf { it > 0 } ?: live.outputTokens,
+                        ttftMs = event.optLong("ttftMs", -1L).takeIf { it > 0L } ?: live.ttftMs,
+                    )
+                    "source" -> {
+                        val srcUrl = event.optString("url")
+                        val srcTitle = event.optString("title").ifBlank { srcUrl }
+                        if (srcUrl.isNotBlank() && live.sources.none { it.url == srcUrl }) {
+                            live = live.copy(sources = (live.sources + AgentSourceLink(srcTitle, srcUrl)).take(15))
+                        }
+                    }
+                    "reset" -> live = AgentLiveReply(convId, phase = text, startedAtMs = live.startedAtMs)
+                    "tool" -> {
+                        val tool = RustBridge.json.decodeFromString<AgentToolEventDto>(raw)
+                        val existing = live.tools.indexOfLast { it.id == tool.id && it.name == tool.name && it.state == "running" }
+                        val tools = if (existing < 0) live.tools + tool else live.tools.toMutableList().apply { set(existing, tool) }
+                        live = live.copy(phase = if (tool.state == "running") "Вызов инструмента" else live.phase, tools = tools)
+                    }
+                }
+                val now = SystemClock.elapsedRealtime()
+                if (kind !in setOf("text", "reasoning", "heartbeat") || now - lastPublished >= 50) {
+                    lastPublished = now
+                    _uiState.update { st ->
+                        if (job.isActive && st.agentLiveReply?.conversationId == convId && st.agentLiveReply != live)
+                            st.copy(agentLiveReply = live) else st
+                    }
+                }
+                "{}"
+            }
             if (!isActive) return@launch
 
-            val err = resp.logs.firstOrNull { it.errorMessage != null }?.errorMessage
+            var err = resp.error
+            val outputImage = resp.generatedImageDataUrl?.let { data ->
+                runCatching {
+                    val ext = data.substringAfter("data:image/").substringBefore(';')
+                        .takeIf { it in setOf("png", "jpeg", "webp") } ?: "webp"
+                    val bytes = Base64.decode(data.substringAfter("base64,", ""), Base64.DEFAULT)
+                    check(bytes.isNotEmpty())
+                    val memory = AgentAttachment("Изображение.$ext", "memory:${UUID.randomUUID()}", bytes.size.toLong(),
+                        isImage = true, memoryBytes = bytes)
+                    if (tab.incognito) memory else repo.saveAgentAttachmentFromMemory(memory)
+                }.getOrElse {
+                    err = "Не удалось сохранить сгенерированное изображение"
+                    null
+                }
+            }
             val assistantMsg = AgentChatMessage(
-                id = "msg-a-${System.currentTimeMillis()}",
+                id = "msg-a-${UUID.randomUUID()}",
                 isUser = false,
                 mode = explicitMode,
-                text = resp.answerText.ifBlank { err ?: "Ответ не получен." },
+                text = resp.answerText.ifBlank { live.text },
+                attachments = listOfNotNull(outputImage),
                 decisionSummary = resp.decisionSummary,
                 sources = resp.sources.map { AgentSourceLink(it.title, it.url) },
                 domPatchCss = resp.domPatchCss,
                 domPatchBanner = resp.domPatchBanner,
-                domPatchApplied = false,
+                domOpsJson = resp.domOpsJson,
+                domPatchJs = resp.domPatchJs,
+                patchPageUrl = tab.url.takeIf { includePageContext },
+                reasoningTokens = resp.reasoningTokens ?: live.reasoningTokens,
+                reasoningText = resp.reasoningText.ifBlank { live.reasoning }.take(32_000),
+                toolEvents = resp.toolEvents,
             )
 
             _uiState.update { st ->
@@ -4025,12 +6105,14 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 val targetList = if (tab.incognito) st.privateAgentConversations else st.agentConversations
                 val nextList = targetList.map { c ->
                     if (c.id == convId) {
-                        c.copy(messages = c.messages + assistantMsg, updatedAtMs = System.currentTimeMillis())
+                        val hasReply = assistantMsg.text.isNotBlank() || assistantMsg.attachments.isNotEmpty() || assistantMsg.toolEvents.isNotEmpty()
+                        c.copy(messages = if (hasReply) c.messages + assistantMsg else c.messages, updatedAtMs = System.currentTimeMillis())
                     } else c
                 }
                 st.copy(
                     isAgentBusy = false,
-                    agentLastError = err,
+                    agentLiveReply = null,
+                    agentLastError = err.takeIf { st.activeAgentConversationId == convId },
                     agentConversations = if (tab.incognito) st.agentConversations else nextList,
                     privateAgentConversations = if (tab.incognito) nextList else st.privateAgentConversations,
                     aiLogs = (resp.logs.withoutPrivatePayload(tab.incognito) + st.aiLogs).take(250),
@@ -4040,21 +6122,197 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    fun applyOrUndoAgentPatch(messageId: String, css: String?, banner: String?, remove: Boolean) {
-        geckoEngine.sendTabCommand("applyAgentPatch", _uiState.value.activeTabId) {
-            put("css", if (remove) "" else (css ?: ""))
-            put("banner", if (remove) "" else (banner ?: ""))
+    private fun agentSettings(): JSONObject {
+        val st = _uiState.value
+        val cfg = st.customization
+        val engines = JSONArray().apply {
+            cfg.searchEngines.forEach { se ->
+                put(JSONObject().put("id", se.id).put("name", se.name))
+            }
+        }
+        return JSONObject()
+            .put("profileName", st.activeProfile.name)
+            .put("theme", cfg.theme.name.lowercase())
+            .put("accentColor", cfg.accentColorHex)
+            .put("addressSearchEngine", cfg.activeSearchEngineId)
+            .put("homeSearchEngine", cfg.homeSearchEngineId)
+            .put("availableSearchEngines", engines)
+            .put("autoHideChrome", cfg.autoHideChrome)
+            .put("chromePinned", cfg.chromePinned)
+            .put("keyboardOverlaysContent", cfg.keyboardOverlaysContent)
+            .put("adGuardEnabled", st.adBlockConfig.adGuardEnabled)
+            .put("uBlockEnabled", st.adBlockConfig.uBlockEnabled)
+            .put("blockThirdPartyCookies", st.fingerprintConfig.blockThirdPartyCookies)
+            .put("readerTheme", st.readerPreferences.theme.name.lowercase())
+            .put("readerFontSizeSp", st.readerPreferences.fontSizeSp)
+            .put("bannerDurationSeconds", cfg.bannerDurationSeconds)
+    }
+
+    fun decideAgentAction(id: String, allowed: Boolean) {
+        if (_uiState.value.agentConfirmation?.id != id) return
+        _uiState.update { it.copy(agentConfirmation = null) }
+        agentApproval?.complete(allowed)
+        agentApproval = null
+    }
+
+    private suspend fun handleAgentAction(event: JSONObject, tab: BrowserTabState, job: Job): JSONObject {
+        fun valid() = job.isActive && _uiState.value.activeProfileId == tab.profileId &&
+            _uiState.value.activeTab.incognito == tab.incognito && _uiState.value.showAgentSheet
+        val declined = JSONObject().put("status", "declined").put("allowed", false)
+        if (!valid()) return declined
+        val image = event.optString("kind") == "confirmImage"
+        val args = event.optJSONObject("args")
+        val setting = args?.optString("setting").orEmpty()
+        val rawValue = args?.optString("value").orEmpty().trim()
+        val value = rawValue.lowercase()
+        val stNow = _uiState.value
+        val settingLabel = when (setting) {
+            "theme" -> "Тема интерфейса"
+            "autoHideChrome" -> "Автоматически скрывать шапку"
+            "chromePinned" -> "Закрепить шапку"
+            "keyboardOverlaysContent" -> "Клавиатура поверх интерфейса"
+            "addressSearchEngine" -> "Поиск в адресной строке"
+            "homeSearchEngine" -> "Поиск на стартовой"
+            "adGuardEnabled" -> "Блокировка рекламы (AdGuard)"
+            "uBlockEnabled" -> "Защита от трекеров (uBlock)"
+            "blockThirdPartyCookies" -> "Блокировка сторонних cookie"
+            "readerTheme" -> "Тема режима чтения"
+            else -> ""
+        }
+        val theme = if (setting == "theme") ThemePreference.entries.firstOrNull { it.name.equals(value, true) } else null
+        val readerTheme = if (setting == "readerTheme") ReaderTheme.entries.firstOrNull { it.name.equals(value, true) } else null
+        val searchEngine = if (setting == "addressSearchEngine" || setting == "homeSearchEngine") {
+            stNow.customization.searchEngines.firstOrNull {
+                it.id.equals(value, true) || it.name.equals(rawValue, true)
+            }
+        } else null
+        val toggle = value.toBooleanStrictOrNull()
+        val isValidSetting = when (setting) {
+            "theme" -> theme != null
+            "readerTheme" -> readerTheme != null
+            "addressSearchEngine", "homeSearchEngine" -> searchEngine != null
+            else -> settingLabel.isNotBlank() && toggle != null
+        }
+        if (!image && (settingLabel.isBlank() || !isValidSetting)) {
+            return JSONObject().put("status", "invalid")
+        }
+        val isPrivacyWeakening = toggle == false && setting in setOf("adGuardEnabled", "uBlockEnabled", "blockThirdPartyCookies")
+        val detail = if (image) {
+            val names = event.optJSONArray("references")
+            buildString {
+                append("Модель ${event.optString("model")}. Провайдер может списать плату за запрос.\n\n")
+                append(event.optString("text"))
+                if (names != null && names.length() > 0) {
+                    append("\n\nРеференсы, которые будут отправлены\n")
+                    append((0 until names.length()).joinToString("\n") { names.optString(it) })
+                }
+            }
+        } else {
+            val newValue = theme?.label
+                ?: readerTheme?.label
+                ?: searchEngine?.name
+                ?: if (toggle == true) "Включить" else "Выключить"
+            buildString {
+                append("$settingLabel · $newValue")
+                if (isPrivacyWeakening) {
+                    append("\n\nВнимание: отключение этой защиты снижает приватность на сайтах.")
+                }
+            }
+        }
+        val request = AgentConfirmation(
+            UUID.randomUUID().toString(),
+            when {
+                image -> "Создать изображение?"
+                isPrivacyWeakening -> "Отключить защиту браузера?"
+                else -> "Изменить настройку браузера?"
+            },
+            detail,
+        )
+        val approval = CompletableDeferred<Boolean>(job)
+        agentApproval = approval
+        _uiState.update { it.copy(agentConfirmation = request) }
+        val allowed = try {
+            approval.await()
+        } catch (_: CancellationException) {
+            false
+        } finally {
+            if (_uiState.value.agentConfirmation?.id == request.id) decideAgentAction(request.id, false)
+        }
+        if (!allowed || !valid()) return declined
+        if (image) return JSONObject().put("allowed", true)
+        when (setting) {
+            "theme", "autoHideChrome", "chromePinned", "keyboardOverlaysContent", "addressSearchEngine", "homeSearchEngine" -> {
+                updateCustomization {
+                    when (setting) {
+                        "theme" -> copy(theme = requireNotNull(theme))
+                        "autoHideChrome" -> copy(autoHideChrome = requireNotNull(toggle))
+                        "chromePinned" -> copy(chromePinned = requireNotNull(toggle))
+                        "keyboardOverlaysContent" -> copy(keyboardOverlaysContent = requireNotNull(toggle))
+                        "addressSearchEngine" -> copy(activeSearchEngineId = requireNotNull(searchEngine).id)
+                        "homeSearchEngine" -> copy(homeSearchEngineId = requireNotNull(searchEngine).id)
+                        else -> this
+                    }
+                }
+                if (setting == "chromePinned" || (setting == "autoHideChrome" && toggle == false)) restoreChrome()
+            }
+            "adGuardEnabled", "uBlockEnabled" -> {
+                _uiState.update { st ->
+                    st.copy(
+                        adBlockConfig = if (setting == "adGuardEnabled") {
+                            st.adBlockConfig.copy(adGuardEnabled = requireNotNull(toggle))
+                        } else {
+                            st.adBlockConfig.copy(uBlockEnabled = requireNotNull(toggle))
+                        }
+                    )
+                }
+                syncEngineConfig()
+                persistActiveProfile()
+            }
+            "blockThirdPartyCookies" -> {
+                _uiState.update { st ->
+                    st.copy(fingerprintConfig = st.fingerprintConfig.copy(blockThirdPartyCookies = requireNotNull(toggle)))
+                }
+                syncEngineConfig()
+                persistActiveProfile()
+            }
+            "readerTheme" -> {
+                updateReaderPreferences { copy(theme = requireNotNull(readerTheme)) }
+            }
+        }
+        return JSONObject().put("status", "applied").put("value", agentSettings().opt(setting))
+    }
+
+    fun applyOrUndoAgentPatch(message: AgentChatMessage, remove: Boolean) {
+        val tab = _uiState.value.activeTab
+        if (message.patchPageUrl != tab.url || _uiState.value.showNewTabHome) {
+            _uiState.update { it.copy(statusBanner = "Откройте страницу, для которой предложена правка") }
+            return
+        }
+        val css = message.domPatchCss.orEmpty()
+        if (!remove && Regex("""(?i)url\s*\(|@import|\\|image-set\s*\(""").containsMatchIn(css)) {
+            _uiState.update { it.copy(statusBanner = "Правка запрашивает внешние ресурсы") }
+            return
+        }
+        if (remove) {
+            geckoEngine.sendTabCommand("undoAgentPatch", tab.id)
+        } else {
+            geckoEngine.sendTabCommand("applyAgentPatch", tab.id) {
+                put("css", css)
+                put("banner", message.domPatchBanner.orEmpty())
+                put("domOpsJson", message.domOpsJson.orEmpty())
+                put("js", message.domPatchJs.orEmpty())
+            }
         }
         _uiState.update { st ->
             val updateMsgs: (AgentConversation) -> AgentConversation = { conv ->
                 conv.copy(messages = conv.messages.map { m ->
-                    if (m.id == messageId) m.copy(domPatchApplied = !remove) else m
+                    if (m.id == message.id) m.copy(domPatchApplied = !remove) else m
                 })
             }
             st.copy(
                 agentConversations = st.agentConversations.map(updateMsgs),
                 privateAgentConversations = st.privateAgentConversations.map(updateMsgs),
-                statusBanner = if (remove) "Исходный текст восстановлен" else "Правка применена к странице",
+                statusBanner = if (remove) "Изменения страницы отменены" else "Правка применена к странице",
             )
         }
     }
@@ -4062,7 +6320,26 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     // Background Full-Page Archive (ZIP with compressed WebP images) + In-Browser Archive Opening
     fun archiveActivePageInBackground() = archivePage(_uiState.value.activeTab)
 
+    private fun beginArchive(tab: BrowserTabState): ArchiveProgress {
+        val progress = ArchiveProgress(UUID.randomUUID().toString(), tab.id, tab.profileId, tab.title)
+        _uiState.update { it.copy(archiveProgress = it.archiveProgress + (progress.id to progress)) }
+        return progress
+    }
+
+    private fun updateArchive(progress: ArchiveProgress, phase: String, fraction: Float) {
+        _uiState.update { state ->
+            if (progress.id !in state.archiveProgress) state else state.copy(
+                archiveProgress = state.archiveProgress + (progress.id to progress.copy(phase = phase, progress = fraction)),
+            )
+        }
+    }
+
+    private fun finishArchive(progress: ArchiveProgress) {
+        _uiState.update { it.copy(archiveProgress = it.archiveProgress - progress.id) }
+    }
+
     private fun archivePage(tab: BrowserTabState, retry: DownloadTaskEntry? = null) {
+        val progress = beginArchive(tab)
         val safeTitle = tab.title.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").take(32).ifBlank { "page" }
         val filename = "${safeTitle}_${System.currentTimeMillis()}.zip"
         val pending = retry?.copy(failedMessage = null, paused = false, summary = "Архивация страницы в фоне…") ?: DownloadTaskEntry(
@@ -4078,18 +6355,32 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             summary = "Архивация страницы в фоне…",
         )
         _uiState.update {
-            it.copy(isArchiving = true, downloads = listOf(pending) + it.downloads.filterNot { entry -> entry.id == pending.id }, statusBanner = pending.summary)
+            it.copy(downloads = listOf(pending) + it.downloads.filterNot { entry -> entry.id == pending.id })
         }
         persistActiveProfile()
 
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val snapshot = captureOfflinePage(tab)
+                val snapshot = captureOfflinePage(tab, progress.id, extractImagesSeparately = true)
+                updateArchive(progress, "Сжатие и запись ZIP", 0.8f)
+                val imagesStr = snapshot.optJSONArray("images")?.toString() ?: "[]"
                 val workId = PageArchiveWorker.enqueue(
                     getApplication(),
-                    ArchiveWorkInput(snapshot.getString("htmlSnapshot"), snapshot.optString("stateJson", "{}"), pending.localPath),
+                    ArchiveWorkInput(
+                        htmlSnapshot = snapshot.getString("htmlSnapshot"),
+                        stateJson = snapshot.optString("stateJson", "{}"),
+                        outputPath = pending.localPath,
+                        url = snapshot.optString("url", tab.url),
+                        title = snapshot.optString("title", tab.title),
+                        imagesJson = imagesStr,
+                    ),
                 )
                 val info = WorkManager.getInstance(getApplication()).getWorkInfoByIdFlow(workId)
+                    .onEach { info ->
+                        if (info?.progress?.getInt(PageArchiveWorker.KEY_PHASE, 0) == 1) {
+                            updateArchive(progress, "Запись ZIP", 0.94f)
+                        }
+                    }
                     .first { it?.state?.isFinished == true }
                 val size = File(pending.localPath).length()
                 check(info?.state == WorkInfo.State.SUCCEEDED && size > 0) {
@@ -4105,9 +6396,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                         summary = if (missed == 0) "Офлайн-страница · HTML и ресурсы" else "Офлайн-страница · пропущено ресурсов: $missed",
                     ))
                     _uiState.update {
-                        it.copy(isArchiving = false, statusBanner = if (missed == 0) "Архив сохранён" else "Архив сохранён · пропущено ресурсов: $missed")
+                        it.copy(statusBanner = if (missed == 0) "Архив сохранён" else "Архив сохранён · пропущено ресурсов: $missed")
                     }
                 }
+                updateArchive(progress, "Готово", 1f)
+                kotlinx.coroutines.delay(900L)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -4115,21 +6408,119 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     if (_uiState.value.activeProfileId == tab.profileId) {
                         val message = e.message ?: "Не удалось создать ZIP-архив"
                         upsertDownload(pending.copy(failedMessage = message))
-                        _uiState.update { it.copy(isArchiving = false, statusBanner = message) }
+                        _uiState.update { it.copy(statusBanner = message) }
                     }
                 }
+            } finally {
+                finishArchive(progress)
             }
         }
     }
 
-    private suspend fun captureOfflinePage(tab: BrowserTabState): JSONObject {
+    private suspend fun captureOfflinePage(
+        tab: BrowserTabState,
+        operationId: String,
+        extractImagesSeparately: Boolean = false,
+    ): JSONObject {
         val snapshot = geckoEngine.requestTabCommand("captureSnapshot", tab.id, timeoutMs = 24000L) {
             put("includeAssets", true)
+            put("operationId", operationId)
+            put("extractImagesSeparately", extractImagesSeparately)
         }
         check(snapshot != null && snapshot.optString("htmlSnapshot").isNotBlank() &&
             Uri.parse(snapshot.optString("url")).let { it.scheme == "file" && tab.isOffline || it.toString() == tab.url }
         ) { "Не удалось сохранить страницу. Дождитесь загрузки и повторите попытку." }
         return snapshot
+    }
+
+    fun openDocumentFromUri(uri: Uri) {
+        if (uri.scheme != "content") return
+        if (!_ready.value) {
+            pendingStartupDocument = uri
+            return
+        }
+        val profileId = _uiState.value.activeProfileId
+        viewModelScope.launch {
+            val (name, mime) = withContext(Dispatchers.IO) {
+                val resolver = getApplication<Application>().contentResolver
+                val queriedName = runCatching {
+                    resolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                        if (it.moveToFirst()) it.getString(0) else null
+                    }
+                }.getOrNull() ?: uri.lastPathSegment.orEmpty()
+                val type = runCatching { resolver.getType(uri) }.getOrNull().orEmpty()
+                queriedName to type
+            }
+            val inferredName = if ('.' !in name && mime.isNotBlank()) {
+                val ext = android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+                if (!ext.isNullOrBlank()) "$name.$ext" else name
+            } else name
+
+            _uiState.update {
+                when {
+                    it.activeProfileId != profileId -> it
+                    isSupportedImageFilename(inferredName) || isSupportedImageMime(mime) -> it.copy(
+                        localMedia = LocalMediaSource(
+                            title = inferredName.ifBlank { "Изображение" },
+                            uri = uri,
+                            mimeType = mime.ifBlank { "image/jpeg" },
+                        )
+                    )
+                    supportsLocalDocument(inferredName) -> it.copy(localDocument = LocalDocumentSource(inferredName, uri = uri))
+                    mime.equals("application/pdf", true) -> it.copy(localDocument = LocalDocumentSource("$inferredName.pdf", uri = uri))
+                    mime.startsWith("text/", true) -> it.copy(localDocument = LocalDocumentSource("$inferredName.txt", uri = uri))
+                    else -> it.copy(statusBanner = "Этот формат нельзя открыть во встроенном просмотрщике")
+                }
+            }
+        }
+    }
+
+    fun openAgentAttachment(attachment: AgentAttachment) {
+        if (attachment.isImage || isSupportedImageFilename(attachment.filename)) {
+            _uiState.update {
+                it.copy(
+                    localMedia = LocalMediaSource(
+                        title = attachment.filename,
+                        path = attachment.localPath.takeIf { attachment.memoryBytes == null },
+                        bytes = attachment.memoryBytes,
+                    )
+                )
+            }
+        } else if (supportsLocalDocument(attachment.filename)) {
+            _uiState.update { it.copy(localDocument = LocalDocumentSource(
+                attachment.filename,
+                path = attachment.localPath.takeIf { attachment.memoryBytes == null },
+                bytes = attachment.memoryBytes,
+            )) }
+        } else if (attachment.memoryBytes == null && File(attachment.localPath).isFile) {
+            geckoEngine.openLocalFile(attachment.localPath, "*/*")
+        } else {
+            _uiState.update { it.copy(statusBanner = "Встроенный просмотр для этого формата недоступен") }
+        }
+    }
+
+    fun openLocalMedia(media: LocalMediaSource) {
+        _uiState.update { it.copy(localMedia = media) }
+    }
+
+    fun closeLocalMedia() {
+        _uiState.update { it.copy(localMedia = null) }
+    }
+
+    fun openNewLocalDocument(name: String, initialText: String, initialBytes: ByteArray? = null) {
+        _uiState.update {
+            it.copy(
+                localDocument = if (initialBytes != null) {
+                    LocalDocumentSource(name = name, bytes = initialBytes, startInEditMode = true)
+                } else {
+                    LocalDocumentSource.blank(name, initialText)
+                }
+            )
+        }
+    }
+
+    fun closeLocalDocument() {
+        _uiState.update { it.copy(localDocument = null) }
     }
 
     fun openDownloadedArchiveInBrowser(item: DownloadTaskEntry) {
@@ -4141,6 +6532,12 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             val isZip = item.kind == "archive" || item.filename.endsWith(".zip", true)
             if (!source.isFile) {
                 _uiState.update { it.copy(statusBanner = "Файл не найден: ${item.filename}") }
+            } else if (isSupportedImageFilename(item.filename)) {
+                _uiState.update {
+                    it.copy(localMedia = LocalMediaSource(title = item.filename, path = source.absolutePath))
+                }
+            } else if (supportsLocalDocument(item.filename)) {
+                _uiState.update { it.copy(localDocument = LocalDocumentSource(item.filename, path = source.absolutePath)) }
             } else if (!isHtml && !isZip) {
                 val mime = when {
                     item.filename.endsWith(".webp", true) -> "image/webp"
@@ -4197,6 +6594,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 backStack = emptyList(),
                 showAgentSheet = false,
                 chromeHidden = false,
+                chromeManualHidden = false,
                 pageProgress = 100,
             )
         }
@@ -4249,15 +6647,38 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     // Downloads
+    fun openDownloadsFromNotification() {
+        if (!_ready.value) {
+            openDownloadsOnStartup = true
+            return
+        }
+        openDownloadsOnStartup = false
+        selectLibraryTab(LibrarySubTab.DOWNLOADS)
+        navigateScreen(MBrowserScreen.LIBRARY)
+    }
+
+    fun refreshDownloadNotifications() {
+        _uiState.value.downloads.filter { !it.completed && !it.paused && it.failedMessage == null }
+            .forEach(downloadNotifications::show)
+    }
+
     fun startDownload(url: String, filenameHint: String? = null) {
-        val name = filenameHint?.takeIf { it.isNotBlank() }
-            ?: Uri.parse(url).lastPathSegment?.takeIf { it.isNotBlank() }
-            ?: "download_${System.currentTimeMillis()}.bin"
+        val uri = Uri.parse(url)
+        if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank()) {
+            _uiState.update { it.copy(statusBanner = "Укажите HTTP- или HTTPS-адрес файла") }
+            return
+        }
+        val fallbackName = "download_${System.currentTimeMillis()}.bin"
+        val name = (filenameHint?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: fallbackName)
+            .substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}:*?\"<>|]"), "_")
+            .takeLast(150).trim().takeUnless { it == "." || it == ".." }.orEmpty().ifBlank { fallbackName }
+        val id = "dl-${UUID.randomUUID()}"
         val entry = DownloadTaskEntry(
-            id = "dl-${System.currentTimeMillis()}",
+            id = id,
             filename = name,
             sourceUrl = url,
-            localPath = File(repo.downloadsDirectory(), name).absolutePath,
+            localPath = File(File(repo.downloadsDirectory(), id), name).absolutePath,
+            notificationPrivate = _uiState.value.activeTab.incognito,
         )
         upsertDownload(entry)
         val proxy = resolveEffectiveProxyForUrl(url, _uiState.value.activeTab.incognito)
@@ -4268,6 +6689,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             isSocks = proxy?.protocol == ProxyProtocol.SOCKS5,
             proxyUser = proxy?.username,
             proxyPass = proxy?.password,
+            userAgent = _uiState.value.fingerprintConfig.customUserAgent,
         )
     }
 
@@ -4292,11 +6714,13 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             isSocks = proxy?.protocol == ProxyProtocol.SOCKS5,
             proxyUser = proxy?.username,
             proxyPass = proxy?.password,
+            userAgent = _uiState.value.fingerprintConfig.customUserAgent,
         )
     }
 
     @Synchronized
     fun removeDownload(id: String) {
+        downloadNotifications.remove(id)
         downloadCheckpointAt.remove(id)
         downloadManager.cancel(id)
         _uiState.update { st -> st.copy(downloads = st.downloads.filterNot { it.id == id }) }
@@ -4314,6 +6738,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 isSocks = proxy?.protocol == ProxyProtocol.SOCKS5,
                 proxyUser = proxy?.username,
                 proxyPass = proxy?.password,
+                userAgent = _uiState.value.fingerprintConfig.customUserAgent,
             )
         } else {
             downloadManager.pause(item)
@@ -4324,6 +6749,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     @Synchronized
     private fun upsertDownload(entry: DownloadTaskEntry) {
+        downloadNotifications.show(entry)
         val previous = _uiState.value.downloads.firstOrNull { it.id == entry.id }
         _uiState.update { st ->
             val exists = st.downloads.any { it.id == entry.id }
@@ -4413,10 +6839,12 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     // Reading List offline
     fun saveActivePageToReadingList() {
         val tab = _uiState.value.activeTab
+        val progress = beginArchive(tab)
         viewModelScope.launch {
             try {
                 val item = withContext(Dispatchers.IO) {
-                    val snapshot = captureOfflinePage(tab)
+                    val snapshot = captureOfflinePage(tab, progress.id)
+                    updateArchive(progress, "Запись офлайн-копии", 0.90f)
                     val id = "rl-${UUID.randomUUID()}"
                     val file = OfflinePageFiles.write(
                         File(repo.archivesDirectory(), "snapshot-$id.html"), snapshot.getString("htmlSnapshot")
@@ -4440,21 +6868,160 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     )
                 }
                 persistActiveProfile()
+                updateArchive(progress, "Готово", 1f)
+                kotlinx.coroutines.delay(900L)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
-                _uiState.update { it.copy(statusBanner = e.message ?: "Не удалось сохранить страницу") }
+                _uiState.update { if (it.activeProfileId == tab.profileId) it.copy(statusBanner = e.message ?: "Не удалось сохранить страницу") else it }
+            } finally {
+                finishArchive(progress)
             }
         }
     }
 
-    fun updateReadingProgress(id: String, scrollPct: Int, completed: Boolean? = null) {
+    fun updateReadingProgress(id: String, scrollPct: Int, completed: Boolean? = null, scrollY: Int? = null) {
         _uiState.update { st ->
             st.copy(readingList = st.readingList.map {
-                if (it.id == id) it.copy(savedScrollPct = scrollPct, completed = completed ?: it.completed) else it
+                if (it.id == id) {
+                    it.copy(
+                        savedScrollPct = scrollPct.coerceIn(0, 100),
+                        savedScrollY = scrollY ?: it.savedScrollY,
+                        completed = completed ?: (scrollPct >= 95 || it.completed),
+                    )
+                } else it
             })
         }
+        scheduleDebouncedPersist()
+    }
+
+    fun exportOfflineReadingToUri(item: ReadingListEntry, destUri: Uri) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = runCatching {
+                val htmlFile = File(item.offlineHtmlPath)
+                ctx.contentResolver.openOutputStream(destUri)?.use { out ->
+                    OfflinePageFiles.exportReadingHtmlAsZip(htmlFile, item.title, item.url, item.savedScrollPct, out)
+                } ?: error("Не удалось открыть файл для записи")
+            }
+            withContext(Dispatchers.Main) {
+                _uiState.update {
+                    it.copy(
+                        statusBanner = if (result.isSuccess) {
+                            "Архив «${item.title}» экспортирован"
+                        } else {
+                            result.exceptionOrNull()?.message ?: "Не удалось экспортировать архив"
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun shareOfflineReadingArchive(item: ReadingListEntry) {
+        val ctx = getApplication<Application>()
+        viewModelScope.launch(Dispatchers.IO) {
+            val zipFile = runCatching {
+                val htmlFile = File(item.offlineHtmlPath)
+                val exportsDir = File(ctx.filesDir, "exports").apply { mkdirs() }
+                val safe = item.title.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").take(36).ifBlank { "offline_page" }
+                val outFile = File(exportsDir, "${safe}.zip")
+                outFile.outputStream().use { out ->
+                    OfflinePageFiles.exportReadingHtmlAsZip(htmlFile, item.title, item.url, item.savedScrollPct, out)
+                }
+                outFile
+            }.getOrNull()
+            withContext(Dispatchers.Main) {
+                if (zipFile != null && zipFile.isFile) {
+                    geckoEngine.shareLocalFile(zipFile, "application/zip", item.title)
+                } else {
+                    _uiState.update { it.copy(statusBanner = "Не удалось подготовить ZIP-архив") }
+                }
+            }
+        }
+    }
+
+    fun unpinBookmarkFromHome(bookmarkId: String) {
+        _uiState.update { st ->
+            st.copy(
+                bookmarks = st.bookmarks.map { if (it.id == bookmarkId) it.copy(pinnedOnNewTab = false) else it },
+                statusBanner = "Сайт убран с домашней страницы",
+            )
+        }
         persistActiveProfile()
+    }
+
+    fun dismissContinueReadingItem(offlineId: String? = null, tabId: String? = null) {
+        if (!offlineId.isNullOrBlank()) {
+            removeReadingItem(offlineId)
+            _uiState.update { it.copy(statusBanner = "Запись убрана из списка чтения") }
+        } else if (!tabId.isNullOrBlank()) {
+            closeTab(tabId, offerUndo = true)
+        }
+    }
+
+    fun dismissClosedTabRecord(tabId: String) {
+        _uiState.update { st ->
+            st.copy(closedTabs = st.closedTabs.filterNot { it.tab.id == tabId })
+        }
+        persistActiveProfile()
+    }
+
+    fun restoreClosedTabById(tabId: String) {
+        val st = _uiState.value
+        val record = st.closedTabs.firstOrNull { it.tab.id == tabId } ?: return
+        prepareRestoredOffline(record.tab, st.readingList)
+        _uiState.update {
+            it.copy(
+                tabs = listOf(record.tab) + it.tabs,
+                closedTabs = it.closedTabs.filterNot { c -> c.tab.id == tabId },
+                activeTabId = record.tab.id,
+                addressInput = record.tab.url,
+                showNewTabHome = false,
+                activeScreen = MBrowserScreen.BROWSER,
+                backStack = emptyList(),
+            )
+        }
+        persistActiveProfile()
+    }
+
+    fun openCleanLinkPreview(url: String, title: String = "") {
+        val clean = RustBridge.cleanUrl(url)
+        _uiState.update {
+            it.copy(
+                cleanLinkPreview = CleanLinkPreviewState(
+                    originalUrl = url,
+                    cleanUrl = clean.cleanUrl.ifBlank { url },
+                    removedParams = clean.removedParams,
+                    title = title,
+                )
+            )
+        }
+    }
+
+    fun dismissCleanLinkPreview() {
+        _uiState.update { it.copy(cleanLinkPreview = null) }
+    }
+
+    fun copyCleanLink(url: String, stripTracking: Boolean = true) {
+        val target = if (stripTracking) RustBridge.cleanUrl(url).cleanUrl.ifBlank { url } else url
+        geckoEngine.copyToClipboard("Ссылка", target)
+        _uiState.update {
+            it.copy(
+                cleanLinkPreview = null,
+                statusBanner = if (stripTracking) "Очищенная ссылка скопирована" else "Ссылка скопирована",
+            )
+        }
+    }
+
+    fun shareDownloadedFile(item: DownloadTaskEntry) {
+        val file = File(item.localPath)
+        if (!file.isFile) {
+            _uiState.update { it.copy(statusBanner = "Файл не найден: ${item.filename}") }
+            return
+        }
+        val mime = app.mbrowser.ui.screens.mimeTypeForFilename(item.filename)
+        geckoEngine.shareLocalFile(file, mime, item.filename)
     }
 
     fun removeReadingItem(id: String) {
@@ -4514,6 +7081,14 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 }
                 persistActiveProfile()
             }
+            "undo-password" -> {
+                val pwdId = lastUndoSavedPasswordId
+                lastUndoSavedPasswordId = null
+                _uiState.update { it.copy(undoBanner = null) }
+                if (!pwdId.isNullOrBlank()) {
+                    deletePassword(pwdId)
+                }
+            }
             else -> dismissUndoBanner()
         }
     }
@@ -4523,7 +7098,57 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     // Passwords
+    private fun handleCapturedCredentials(host: String, username: String, password: String) {
+        val st = _uiState.value
+        if (st.activeTab.incognito || password.isEmpty()) return
+        val normalizedHost = host.trim().lowercase(Locale.ROOT)
+        if (normalizedHost.isEmpty()) return
+        val profileId = st.activeProfileId
+        viewModelScope.launch {
+            var changed = false
+            var savedId: String? = null
+            val updated = withContext(Dispatchers.IO) {
+                repo.updatePasswords(profileId) { existing ->
+                    val exact = existing.firstOrNull {
+                        it.domain.equals(normalizedHost, ignoreCase = true) &&
+                            it.username.equals(username, ignoreCase = true)
+                    }
+                    if (exact != null) {
+                        if (exact.password == password) {
+                            existing
+                        } else {
+                            changed = true
+                            savedId = exact.id
+                            existing.map { if (it.id == exact.id) it.copy(password = password) else it }
+                        }
+                    } else {
+                        changed = true
+                        val newEntry = PasswordVaultEntry(
+                            id = "pwd-${System.currentTimeMillis()}",
+                            domain = normalizedHost,
+                            username = username,
+                            password = password,
+                            note = "Сохранено автоматически",
+                        )
+                        savedId = newEntry.id
+                        listOf(newEntry) + existing
+                    }
+                }
+            }
+            if (changed && _uiState.value.activeProfileId == profileId) {
+                lastUndoSavedPasswordId = savedId
+                _uiState.update { cur ->
+                    cur.copy(
+                        passwords = updated,
+                        undoBanner = UndoBannerState("Пароль для $normalizedHost сохранён", "Отменить", "undo-password"),
+                    )
+                }
+            }
+        }
+    }
+
     fun savePassword(domain: String, username: String, password: String, note: String, existingId: String? = null) {
+        val profileId = _uiState.value.activeProfileId
         val entry = PasswordVaultEntry(
             id = existingId ?: "pwd-${System.currentTimeMillis()}",
             domain = domain.trim().lowercase(),
@@ -4533,25 +7158,42 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         )
         viewModelScope.launch {
             val passwords = withContext(Dispatchers.IO) {
-                repo.updatePasswords { existing ->
+                repo.updatePasswords(profileId) { existing ->
                     if (existingId == null) listOf(entry) + existing
                     else existing.map { if (it.id == existingId) entry else it }
                 }
             }
-            _uiState.update { it.copy(passwords = passwords, statusBanner = "Пароль сохранён в зашифрованное хранилище") }
+            if (_uiState.value.activeProfileId == profileId) {
+                _uiState.update { it.copy(passwords = passwords, statusBanner = "Пароль сохранён в зашифрованное хранилище") }
+            }
         }
     }
 
     fun deletePassword(id: String) {
+        val profileId = _uiState.value.activeProfileId
         viewModelScope.launch {
             val passwords = withContext(Dispatchers.IO) {
-                repo.updatePasswords { entries -> entries.filterNot { it.id == id } }
+                repo.updatePasswords(profileId) { entries -> entries.filterNot { it.id == id } }
             }
-            _uiState.update { it.copy(passwords = passwords) }
+            if (_uiState.value.activeProfileId == profileId) {
+                _uiState.update { it.copy(passwords = passwords) }
+            }
         }
     }
 
-    fun autofillPassword(entry: PasswordVaultEntry) {
+    fun autofillPassword(entry: PasswordVaultEntry, forceMismatch: Boolean = false) {
+        val activeUrl = _uiState.value.activeTab.url
+        val activeHost = runCatching { Uri.parse(activeUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        val domainMatches = entry.domain.isBlank() ||
+            activeHost == entry.domain ||
+            activeHost.endsWith(".${entry.domain}") ||
+            entry.domain.endsWith(".$activeHost")
+        if (!forceMismatch && activeHost.isNotBlank() && !domainMatches) {
+            _uiState.update {
+                it.copy(statusBanner = "Домен страницы ($activeHost) не совпадает с ${entry.domain}")
+            }
+            return
+        }
         geckoEngine.sendTabCommand("autofill", _uiState.value.activeTabId) {
             put("username", entry.username)
             put("password", entry.password)
@@ -4711,7 +7353,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun runDiagnosticsChecks() {
         viewModelScope.launch(Dispatchers.Default) {
             val rustOk = RustBridge.isNativeLoaded && RustBridge.cleanUrl("https://a.example/?utm_source=x").cleanUrl == "https://a.example/"
-            val cacheDir = File(repo.cacheDirectoryPath())
+            val cacheDir = File(repo.cacheDirectoryPath(_uiState.value.activeProfileId))
             val cacheOk = cacheDir.exists() && cacheDir.canWrite()
             val geckoOk = runCatching { geckoEngine.runtime; true }.getOrDefault(false)
             val utf8Ok = "Проверка UTF-8 · MBrowser".toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == "Проверка UTF-8 · MBrowser"
@@ -4762,5 +7404,185 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
               ]
             }
         """.trimIndent()
+    }
+
+    fun openOcrSettings() {
+        _uiState.update { it.copy(showOcrSettingsSheet = true) }
+    }
+
+    fun closeOcrSettings() {
+        _uiState.update { it.copy(showOcrSettingsSheet = false) }
+    }
+
+    fun updateOcrSettings(next: OcrSettings) {
+        ocrManager.clearCache()
+        _uiState.update { it.copy(ocrSettings = next) }
+        persistActiveProfile()
+    }
+
+    fun notifyStatus(message: String) {
+        _uiState.update { it.copy(statusBanner = message) }
+    }
+
+    fun resolveOcrJavaProxy(): Proxy {
+        val st = _uiState.value
+        val tab = st.activeTab
+        val proxy = resolveEffectiveProxyForUrl("https://huggingface.co", tab.incognito) ?: return Proxy.NO_PROXY
+        return Proxy(
+            if (proxy.protocol == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
+            InetSocketAddress(proxy.host, proxy.port),
+        )
+    }
+
+    fun resolveOcrVisionFallback(): XiaomiOcrEngine.EndpointConfig? {
+        val st = _uiState.value
+        val (visionRt, _) = resolveFeatureModels(AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION)
+        val rt = visionRt ?: resolveFeatureModels(AiRoutingFeature.AGENT).first?.takeIf { it.model.supportsVision } ?: return null
+        val p = when (rt.effectiveProxyProfileId) {
+            "direct" -> null
+            "global" -> st.proxyProfiles.firstOrNull { it.id == st.globalProxyId }
+            else -> st.proxyProfiles.firstOrNull { it.id == rt.effectiveProxyProfileId }
+        }
+        val javaProxy = p?.let {
+            Proxy(if (it.protocol == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP, InetSocketAddress(it.host, it.port))
+        } ?: Proxy.NO_PROXY
+        return XiaomiOcrEngine.EndpointConfig(
+            baseUrl = rt.effectiveBaseUrl,
+            modelName = rt.model.modelId,
+            apiKey = rt.effectiveSecretKey,
+            proxy = javaProxy,
+        )
+    }
+
+    suspend fun translateSnippetQuick(text: String): Result<String> = translateSnippetQuick(text, useCache = true)
+
+    private suspend fun translateSnippetQuick(text: String, useCache: Boolean): Result<String> = withContext(Dispatchers.IO) {
+        val state = _uiState.value
+        val settings = state.translationSettings
+        val engine = settings.engine(false)
+        if (engine != TranslationEngineKind.LEGACY) {
+            return@withContext translationResult {
+                val tab = state.activeTab
+                val clean = text.trim().takeIf(String::isNotEmpty) ?: error("Пустой фрагмент")
+                val cache = pageTranslationCache.pageKey(
+                    tab.profileId, "translation-selection", "selection", tab.targetLanguage,
+                    tab.id.takeIf { tab.incognito },
+                )
+                val model = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
+                translationEngine.translate(
+                    listOf(TranslationBlock("selection", clean)), tab.targetLanguage, engine, settings, cache,
+                    model?.let(::resolvedToDtoJson), useCache = useCache, onLogs = { saveTranslationLogs(tab, it) },
+                ).blocks.single().translatedText
+            }
+        }
+        runCatching {
+            val clean = text.trim()
+            check(clean.isNotEmpty()) { "Пустой фрагмент" }
+            val (llm, fallback) = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION)
+            val (decision, _) = resolveFeatureModels(AiRoutingFeature.DECISION_GATE)
+            checkNotNull(llm) { "Добавьте LLM модель в разделе «Модели ИИ»" }
+            val st = _uiState.value
+            val cfg = st.concurrencySettings
+            val tab = st.activeTab
+            val payload = """
+                {
+                  "blocks": [{"id": "ocr-0", "text": ${RustBridge.json.encodeToString(clean)}}],
+                  "targetLanguage": ${RustBridge.json.encodeToString(tab.targetLanguage)},
+                  "primaryModel": ${resolvedToDtoJson(llm)},
+                  "fallbackModel": ${if (cfg.enableFallbackModel && fallback != null) resolvedToDtoJson(fallback) else "null"},
+                  "decisionModel": ${decision?.let(::resolvedToDtoJson) ?: "null"},
+                  "useDecisionGate": ${cfg.enableDecisionModelOptimization},
+                  "minChars": ${cfg.textChunkMinChars},
+                  "maxChars": ${cfg.textChunkMaxChars},
+                  "maxParallel": 1,
+                  "maxRetries": ${cfg.maxRetries}
+                }
+            """.trimIndent()
+            val resp = RustBridge.translateChunks(payload)
+            if (resp.logs.isNotEmpty()) {
+                _uiState.update { cur ->
+                    cur.copy(aiLogs = (resp.logs.withoutPrivatePayload(tab.incognito) + cur.aiLogs).take(250))
+                }
+                persistActiveProfile()
+            }
+            resp.blocks.firstOrNull()?.translatedText?.takeIf { it.isNotBlank() }
+                ?: error("Не удалось получить перевод фрагмента")
+        }
+    }
+
+    fun openAgentWithSnippet(prompt: String) {
+        _uiState.update {
+            it.copy(
+                localDocument = null,
+                localMedia = null,
+                agentDraftSeed = prompt,
+                showAgentSheet = true,
+            )
+        }
+    }
+
+    suspend fun saveEditedPhotoBytesToGalleryAndDownloads(
+        filename: String,
+        bytes: ByteArray,
+        mimeType: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanName = filename.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").ifBlank { "photo.jpg" }
+            val destFile = File(repo.downloadsDirectory(), cleanName)
+            destFile.parentFile?.mkdirs()
+            destFile.writeBytes(bytes)
+            saveBytesToPublicGallery(cleanName, mimeType, bytes)
+
+            val incognito = _uiState.value.activeTab.incognito
+            val entry = DownloadTaskEntry(
+                id = "dl-${UUID.randomUUID()}",
+                filename = cleanName,
+                sourceUrl = "local://photo-editor/$cleanName",
+                localPath = destFile.absolutePath,
+                kind = "image",
+                totalBytes = bytes.size.toLong(),
+                downloadedBytes = bytes.size.toLong(),
+                completed = true,
+                notificationPrivate = incognito,
+            )
+            upsertDownload(entry)
+            "Изображение сохранено в Галерею и Загрузки"
+        }
+    }
+
+    fun openActiveWebPdfInViewer() {
+        val tab = _uiState.value.activeTab
+        val rawName = Uri.parse(tab.url).lastPathSegment?.takeIf { it.endsWith(".pdf", true) }
+            ?: "${tab.title.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").ifBlank { "document" }}.pdf"
+        val outFile = File(getApplication<Application>().cacheDir, "web_pdfs/${tab.id}_${System.currentTimeMillis()}.pdf")
+        _uiState.update { it.copy(statusBanner = "Подготовка PDF для просмотра и OCR...") }
+        geckoEngine.saveActivePdfToFile(tab.id, outFile) { res ->
+            res.onSuccess { saved ->
+                _uiState.update {
+                    it.copy(
+                        statusBanner = null,
+                        localDocument = LocalDocumentSource(name = rawName, path = saved.absolutePath),
+                    )
+                }
+            }.onFailure {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val fetched = if (tab.url.startsWith("http", true)) {
+                        runCatching { fetchBytesWithProxy(tab.url, tab.incognito)?.first }.getOrNull()
+                    } else null
+                    if (fetched != null && fetched.isNotEmpty()) {
+                        outFile.parentFile?.mkdirs()
+                        outFile.writeBytes(fetched)
+                        _uiState.update {
+                            it.copy(
+                                statusBanner = null,
+                                localDocument = LocalDocumentSource(name = rawName, path = outFile.absolutePath),
+                            )
+                        }
+                    } else {
+                        _uiState.update { it.copy(statusBanner = "Не удалось открыть веб-PDF во встроенном просмотрщике") }
+                    }
+                }
+            }
+        }
     }
 }

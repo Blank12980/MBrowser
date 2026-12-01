@@ -24,6 +24,17 @@ internal class ProfileStateWriter(private val write: (String, PersistedProfileSt
     }
 
     @Synchronized
+    fun flushNow(profileId: String? = null, snapshot: PersistedProfileState? = null) {
+        if (closed) return
+        if (profileId != null && snapshot != null) {
+            pending[profileId] = snapshot
+        }
+        if (pending.isNotEmpty() && !executor.isShutdown) {
+            executor.execute(::drain)
+        }
+    }
+
+    @Synchronized
     fun latest(profileId: String): PersistedProfileState? =
         pending[profileId] ?: inFlight?.takeIf { it.first == profileId }?.second
 

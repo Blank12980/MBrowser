@@ -307,4 +307,116 @@ object MBrowserIcons {
     val ChevronLeft: ImageVector by lazy {
         strokeVector("ChevronLeft", "m15 6-6 6 6 6")
     }
+
+    val Crop: ImageVector by lazy {
+        strokeVector("Crop", "M6 3v12a2 2 0 0 0 2 2h13", "M3 6h12a2 2 0 0 1 2 2v13")
+    }
+
+    val RotateLeft: ImageVector by lazy {
+        strokeVector("RotateLeft", "M9 14 4 9l5-5", "M4 9h10a6 6 0 1 1-6 6")
+    }
+
+    val RotateRight: ImageVector by lazy {
+        strokeVector("RotateRight", "m15 14 5-5-5-5", "M20 9H10a6 6 0 1 0 6 6")
+    }
+
+    val FlipH: ImageVector by lazy {
+        strokeVector("FlipH", "M12 4v16", "M8 7 4 12l4 5Z", "M16 7l4 5-4 5Z")
+    }
+
+    val FlipV: ImageVector by lazy {
+        strokeVector("FlipV", "M4 12h16", "M7 8 12 4l5 4Z", "M7 16l5 4 5-4Z")
+    }
+
+    val Tune: ImageVector by lazy {
+        strokeVector("Tune", "M4 21v-7m0-4V3m8 18v-9m0-4V3m8 18v-5m0-4V3", "M2 14h4M10 8h4M18 16h4")
+    }
+
+    val Brush: ImageVector by lazy {
+        strokeVector("Brush", "M9.5 14.5 19 5a2 2 0 0 1 2.8 2.8l-9.5 9.5", "M9.5 14.5c-2.5.3-4.5 2-4.5 4.5 0 .7-.5 1.5-1.5 2 2.5.4 5-.3 6.5-2 .6-.7.8-1.6.5-2.5")
+    }
+
+    val Highlight: ImageVector by lazy {
+        strokeVector("Highlight", "m9 11-6 6v3h3l6-6", "m22 12-4.6 4.6a2 2 0 0 1-2.8 0l-5.2-5.2a2 2 0 0 1 0-2.8L14 4")
+    }
+
+    val Blur: ImageVector by lazy {
+        strokeVector("Blur", rectPath(4f, 4f, 16f, 16f, 2f), "M10 4v16M14 4v16M4 10h16M4 14h16")
+    }
+
+    val TextScan: ImageVector by lazy {
+        strokeVector("TextScan", "M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3", "M7 9h10M7 12h8M7 15h6")
+    }
+
+    val Undo: ImageVector by lazy {
+        strokeVector("Undo", "M9 14 4 9l5-5", "M4 9h10.5a5.5 5.5 0 0 1 0 11H11")
+    }
+
+    val Redo: ImageVector by lazy {
+        strokeVector("Redo", "m15 14 5-5-5-5", "M20 9H9.5a5.5 5.5 0 0 0 0 11H13")
+    }
+
+    val Table: ImageVector by lazy {
+        strokeVector("Table", rectPath(3f, 4f, 18f, 16f, 2f), "M3 10h18M3 15h18M9 4v16M15 4v16")
+    }
+
+    val Code: ImageVector by lazy {
+        strokeVector("Code", "m8 8-4 4 4 4", "m16 8 4 4-4 4", "m13.5 6-3 12")
+    }
+
+    val ZoomIn: ImageVector by lazy {
+        strokeVector("ZoomIn", circlePath(10.5f, 10.5f, 6f), "m15 15 5 5", "M10.5 8v5M8 10.5h5")
+    }
+
+    val ZoomOut: ImageVector by lazy {
+        strokeVector("ZoomOut", circlePath(10.5f, 10.5f, 6f), "m15 15 5 5", "M8 10.5h5")
+    }
+
+    val DarkInvert: ImageVector by lazy {
+        strokeVector("DarkInvert", "M20 14.5A8.5 8.5 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5Z")
+    }
+
+    val ArrowShape: ImageVector by lazy {
+        strokeVector("ArrowShape", "M5 19 19 5M11 5h8v8")
+    }
+
+    val CircleShapeIcon: ImageVector by lazy {
+        strokeVector("CircleShapeIcon", circlePath(12f, 12f, 8f))
+    }
+
+    val RectShapeIcon: ImageVector by lazy {
+        strokeVector("RectShapeIcon", rectPath(4f, 6f, 16f, 12f, 1.5f))
+    }
+
+    val Print: ImageVector by lazy {
+        strokeVector("Print", "M6 9V4h12v5", rectPath(4f, 9f, 16f, 8f, 2f), "M7 14h10v6H7z")
+    }
+
+    val Video: ImageVector by lazy {
+        strokeVector("Video", rectPath(3f, 6f, 13f, 12f, 2f), "m16 10 5-3v10l-5-3z")
+    }
+
+    val Audio: ImageVector by lazy {
+        strokeVector("Audio", "M9 18V6l10-2v12", circlePath(7f, 18f, 2.5f), circlePath(17f, 16f, 2.5f))
+    }
+
+    val ExclamationCircle: ImageVector by lazy {
+        strokeVector("ExclamationCircle", circlePath(12f, 12f, 9f), "M12 7v6", "M12 16.5v.1")
+    }
+
+    val Fullscreen: ImageVector by lazy {
+        strokeVector("Fullscreen", "M4 9V5a1 1 0 0 1 1-1h4M15 4h4a1 1 0 0 1 1 1v4M20 15v4a1 1 0 0 1-1 1h-4M9 20H5a1 1 0 0 1-1-1v-4")
+    }
+
+    val FullscreenExit: ImageVector by lazy {
+        strokeVector("FullscreenExit", "M9 4v4a1 1 0 0 1-1 1H4M20 9h-4a1 1 0 0 1-1-1V4M15 20v-4a1 1 0 0 1 1-1h4M4 15h4a1 1 0 0 1 1 1v4")
+    }
+
+    val Filter: ImageVector by lazy {
+        strokeVector("Filter", "M4 5h16l-6 7v6l-4 2v-8z")
+    }
+
+    val Trash: ImageVector by lazy {
+        strokeVector("Trash", "M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6M14 11v6")
+    }
 }

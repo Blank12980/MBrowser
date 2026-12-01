@@ -3,22 +3,34 @@
 package app.mbrowser.ui.screens
 
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.data.SearchEngineEntry
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
@@ -32,24 +44,65 @@ fun AddressEditorScreen(
 ) {
     val c = MBrowserColors
     val focusRequester = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val overlayKeyboard = LocalKeyboardOverlaysContent.current
+    var clipboardPreview by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
+        clipboardPreview = viewModel.geckoEngine.readClipboardText().trim()
         focusRequester.requestFocus()
+        keyboard?.show()
     }
 
-    val effectiveEngine = if (state.showNewTabHome) state.homeSearchEngine else state.activeSearchEngine
+    var selectedEngineId by remember(state.showNewTabHome, state.customization.activeSearchEngineId, state.customization.homeSearchEngineId) {
+        mutableStateOf(
+            if (state.showNewTabHome) state.homeSearchEngine.id else state.activeSearchEngine.id
+        )
+    }
+    val effectiveEngine = state.customization.searchEngines.firstOrNull { it.id == selectedEngineId }
+        ?: if (state.showNewTabHome) state.homeSearchEngine else state.activeSearchEngine
+
     val query = state.addressInput.trim()
     val queryLower = query.lowercase()
+
+    val matchingTabs = remember(state.tabs, state.activeTabId, queryLower) {
+        if (queryLower.isEmpty()) emptyList()
+        else state.tabs.asSequence()
+            .filter {
+                it.id != state.activeTabId &&
+                    (it.title.contains(queryLower, ignoreCase = true) || it.url.contains(queryLower, ignoreCase = true))
+            }
+            .take(3)
+            .toList()
+    }
     val matchingBookmarks = remember(state.bookmarks, queryLower) {
         if (queryLower.isEmpty()) state.bookmarks.take(4)
         else state.bookmarks.asSequence().filter {
-            it.title.contains(queryLower, ignoreCase = true) || it.url.contains(queryLower, ignoreCase = true)
+            it.title.contains(queryLower, ignoreCase = true) ||
+                it.url.contains(queryLower, ignoreCase = true) ||
+                it.note.contains(queryLower, ignoreCase = true) ||
+                it.folder.contains(queryLower, ignoreCase = true) ||
+                it.tags.any { tag -> tag.contains(queryLower, ignoreCase = true) }
+        }.take(5).toList()
+    }
+    val matchingDownloads = remember(state.downloads, queryLower) {
+        if (queryLower.isEmpty()) state.downloads.take(2)
+        else state.downloads.asSequence().filter {
+            it.filename.contains(queryLower, ignoreCase = true) ||
+                it.sourceUrl.contains(queryLower, ignoreCase = true)
         }.take(4).toList()
+    }
+    val matchingReading = remember(state.readingList, queryLower) {
+        if (queryLower.isEmpty()) state.readingList.take(2)
+        else state.readingList.asSequence().filter {
+            it.title.contains(queryLower, ignoreCase = true) ||
+                it.url.contains(queryLower, ignoreCase = true)
+        }.take(3).toList()
     }
     val matchingHistory = remember(state.history, queryLower) {
         if (queryLower.isEmpty()) state.history.take(4)
         else state.history.asSequence().filter {
             it.title.contains(queryLower, ignoreCase = true) || it.url.contains(queryLower, ignoreCase = true)
-        }.take(4).toList()
+        }.take(5).toList()
     }
 
     Column(
@@ -63,9 +116,64 @@ fun AddressEditorScreen(
         MBrowserCompactTopBar(
             title = "Поиск или адрес",
             onBack = onBack,
+            trailing = {
+                MBrowserIconButton(
+                    icon = MBrowserIcons.Settings,
+                    contentDescription = "Настройки поисковиков",
+                    onClick = { viewModel.navigateScreen(MBrowserScreen.SEARCH_SETTINGS) },
+                    iconSize = 20.dp,
+                )
+            }
         )
 
-        // Scrollable suggestions list above the bottom editor dock (prototype.js `addressScreen()`)
+        // Quick search engine strip
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(c.surface)
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            state.customization.searchEngines.forEach { engine ->
+                val selected = engine.id == effectiveEngine.id
+                Surface(
+                    shape = MBrowserTokens.ControlShape,
+                    color = if (selected) c.accentQuiet else c.surfaceQuiet,
+                    border = BorderStroke(1.dp, if (selected) c.accent else c.divider),
+                    modifier = Modifier
+                        .heightIn(min = 36.dp)
+                        .clip(MBrowserTokens.ControlShape)
+                        .clickable { selectedEngineId = engine.id },
+                ) {
+                    Text(
+                        text = engine.name,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = if (selected) c.accent else c.inkSecondary,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        maxLines = 1,
+                    )
+                }
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = c.divider)
+
+        if (overlayKeyboard) {
+            AddressEditorDock(
+                addressInput = state.addressInput,
+                incognito = state.activeTab.incognito,
+                effectiveEngine = effectiveEngine,
+                clipboardPreview = clipboardPreview,
+                focusRequester = focusRequester,
+                overlayKeyboard = true,
+                onValueChange = viewModel::setAddressInput,
+                onNavigate = { viewModel.navigateToInput(searchEngineOverride = effectiveEngine) },
+                onBack = onBack,
+            )
+            HorizontalDivider(thickness = 1.dp, color = c.divider)
+        }
+
         Box(
             modifier = Modifier
                 .weight(1f)
@@ -77,11 +185,10 @@ fun AddressEditorScreen(
                     .widthIn(max = 640.dp)
                     .fillMaxWidth()
                     .align(Alignment.TopCenter)
-                    .padding(horizontal = 20.dp),
-                contentPadding = PaddingValues(top = 6.dp, bottom = 20.dp),
+                    .padding(horizontal = 16.dp),
+                contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                item { SubheadTitle("Предложения") }
-
                 if (query.isNotEmpty()) {
                     val looksLikeUrl = !query.contains(' ') && query.contains('.')
                     item {
@@ -91,104 +198,206 @@ fun AddressEditorScreen(
                                 detail = query,
                                 leadingIcon = if (looksLikeUrl) MBrowserIcons.Globe else MBrowserIcons.Search,
                                 active = true,
+                                showBottomDivider = false,
                                 onClick = { viewModel.navigateToInput(query, effectiveEngine) },
                             )
                         }
                     }
                 }
 
-                if (matchingBookmarks.isNotEmpty() || matchingHistory.isNotEmpty()) {
-                    item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
+                if (clipboardPreview.isNotBlank() && clipboardPreview != query) {
+                    item {
+                        val isUrl = clipboardPreview.startsWith("http://", true) || clipboardPreview.startsWith("https://", true)
+                        MBrowserRuleList {
+                            RuleListRow(
+                                title = if (isUrl) "Скопированная ссылка" else "Вставить из буфера",
+                                detail = clipboardPreview,
+                                leadingIcon = MBrowserIcons.Copy,
+                                showBottomDivider = false,
+                                onClick = {
+                                    if (isUrl) viewModel.navigateToInput(clipboardPreview, effectiveEngine)
+                                    else viewModel.setAddressInput(clipboardPreview)
+                                },
+                            )
+                        }
+                    }
                 }
 
-                items(matchingBookmarks, key = { "bm-${it.id}" }) { bm ->
-                    RuleListRow(
-                        title = bm.title,
-                        detail = bm.url,
-                        leadingIcon = MBrowserIcons.Bookmark,
-                        onClick = { viewModel.navigateToInput(bm.url, effectiveEngine) },
-                    )
-                }
-
-                items(matchingHistory, key = { "hist-${it.id}" }) { h ->
-                    RuleListRow(
-                        title = h.title,
-                        detail = h.url,
-                        leadingIcon = MBrowserIcons.History,
-                        onClick = { viewModel.navigateToInput(h.url, effectiveEngine) },
-                    )
-                }
-
-                item {
-                    MBrowserActionsRow {
-                        MBrowserTextButton(
-                            label = "Вставить из буфера",
-                            icon = MBrowserIcons.Copy,
-                            onClick = {
-                                val clip = viewModel.geckoEngine.readClipboardText()
-                                if (clip.isNotBlank()) viewModel.setAddressInput(clip)
-                            },
+                if (matchingTabs.isNotEmpty()) {
+                    item { SubheadTitle("Открытые вкладки") }
+                    items(matchingTabs, key = { "tab-${it.id}" }) { tab ->
+                        val domain = runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("").ifBlank { tab.url }
+                        RuleListRow(
+                            title = tab.title.ifBlank { domain },
+                            detail = domain,
+                            leadingIcon = if (tab.incognito) MBrowserIcons.Private else MBrowserIcons.Tabs,
+                            privateHighlight = tab.incognito,
+                            onClick = { viewModel.selectTab(tab.id) },
                         )
-                        MBrowserTextButton(
-                            label = "Выбрать поисковик (${effectiveEngine.name})",
-                            onClick = { viewModel.navigateScreen(MBrowserScreen.SEARCH_SETTINGS) },
+                    }
+                }
+
+                if (matchingBookmarks.isNotEmpty()) {
+                    item { SubheadTitle("Закладки") }
+                    items(matchingBookmarks, key = { "bm-${it.id}" }) { bm ->
+                        val host = runCatching { Uri.parse(bm.url).host.orEmpty() }.getOrDefault("").ifBlank { bm.url }
+                        val tagHint = if (bm.tags.isNotEmpty()) " · #${bm.tags.take(2).joinToString(" #")}" else ""
+                        RuleListRow(
+                            title = bm.title,
+                            detail = "$host · ${bm.folder}$tagHint",
+                            leadingIcon = MBrowserIcons.Bookmark,
+                            onClick = { viewModel.navigateToInput(bm.url, effectiveEngine) },
+                        )
+                    }
+                }
+
+                if (matchingDownloads.isNotEmpty() || matchingReading.isNotEmpty()) {
+                    item { SubheadTitle("Файлы и офлайн") }
+                    items(matchingReading, key = { "rl-${it.id}" }) { rl ->
+                        val domain = runCatching { Uri.parse(rl.url).host.orEmpty() }.getOrDefault("").ifBlank { rl.url }
+                        val sizeText = formatFileSizeRu(rl.offlineSizeKb.toLong() * 1024L)
+                        RuleListRow(
+                            title = rl.title,
+                            detail = "$domain · $sizeText · HTML",
+                            leadingIcon = MBrowserIcons.Archive,
+                            onClick = { viewModel.openOfflineReadingItemInBrowser(rl) },
+                            trailing = {
+                                Icon(
+                                    imageVector = MBrowserIcons.Check,
+                                    contentDescription = "Сохранено",
+                                    tint = c.positive,
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        )
+                    }
+                    items(matchingDownloads, key = { "dl-${it.id}" }) { dl ->
+                        RuleListRow(
+                            title = dl.filename,
+                            detail = formatDownloadDetailLine(dl),
+                            leadingIcon = fileTypeIcon(dl.filename, dl.kind),
+                            onClick = {
+                                if (dl.completed) viewModel.openDownloadedArchiveInBrowser(dl)
+                                else {
+                                    viewModel.selectLibraryTab(app.mbrowser.viewmodel.LibrarySubTab.DOWNLOADS)
+                                    viewModel.navigateScreen(MBrowserScreen.LIBRARY)
+                                }
+                            },
+                            trailing = {
+                                DownloadStatusIndicator(
+                                    item = dl,
+                                    onCancelOrResume = {
+                                        if (!dl.completed && dl.failedMessage == null) {
+                                            viewModel.toggleDownloadPause(dl)
+                                        }
+                                    }
+                                )
+                            }
+                        )
+                    }
+                }
+
+                if (matchingHistory.isNotEmpty()) {
+                    item { SubheadTitle("История") }
+                    items(matchingHistory, key = { "hist-${it.id}" }) { h ->
+                        RuleListRow(
+                            title = h.title.ifBlank { h.host },
+                            detail = h.url,
+                            leadingIcon = MBrowserIcons.History,
+                            onClick = { viewModel.navigateToInput(h.url, effectiveEngine) },
                         )
                     }
                 }
             }
         }
 
-        // Bottom editor dock resting above keyboard (DESIGN.md §5)
+        if (!overlayKeyboard) {
+            AddressEditorDock(
+                addressInput = state.addressInput,
+                incognito = state.activeTab.incognito,
+                effectiveEngine = effectiveEngine,
+                clipboardPreview = clipboardPreview,
+                focusRequester = focusRequester,
+                overlayKeyboard = false,
+                onValueChange = viewModel::setAddressInput,
+                onNavigate = { viewModel.navigateToInput(searchEngineOverride = effectiveEngine) },
+                onBack = onBack,
+            )
+        }
+    }
+}
+
+@Composable
+private fun AddressEditorDock(
+    addressInput: String,
+    incognito: Boolean,
+    effectiveEngine: SearchEngineEntry,
+    clipboardPreview: String,
+    focusRequester: FocusRequester,
+    overlayKeyboard: Boolean,
+    onValueChange: (String) -> Unit,
+    onNavigate: () -> Unit,
+    onBack: () -> Unit,
+) {
+    val c = MBrowserColors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(c.surface)
+            .let { if (overlayKeyboard) it else it.navBarBottomUnlessIme(false) }
+    ) {
+        if (!overlayKeyboard) {
+            HorizontalDivider(thickness = 1.dp, color = c.divider)
+        }
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(c.surface)
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .widthIn(max = 584.dp)
+                .align(Alignment.CenterHorizontally)
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            HorizontalDivider(thickness = 1.dp, color = c.divider)
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 584.dp)
-                    .align(Alignment.CenterHorizontally)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                MBrowserTextField(
-                    value = state.addressInput,
-                    onValueChange = viewModel::setAddressInput,
-                    placeholder = "Поиск или адрес",
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                    keyboardActions = KeyboardActions(onGo = { viewModel.navigateToInput(searchEngineOverride = effectiveEngine) }),
-                    textFieldModifier = Modifier.focusRequester(focusRequester),
-                    leading = {
-                        Icon(
-                            imageVector = if (state.activeTab.incognito) MBrowserIcons.Private else MBrowserIcons.Search,
-                            contentDescription = null,
-                            tint = if (state.activeTab.incognito) c.privateInk else c.inkSecondary,
-                            modifier = Modifier.size(18.dp),
+            MBrowserTextField(
+                value = addressInput,
+                onValueChange = onValueChange,
+                placeholder = "Поиск в ${effectiveEngine.name} или адрес",
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { onNavigate() }),
+                textFieldModifier = Modifier.focusRequester(focusRequester),
+                leading = {
+                    Icon(
+                        imageVector = if (incognito) MBrowserIcons.Private else MBrowserIcons.Search,
+                        contentDescription = null,
+                        tint = if (incognito) c.privateInk else c.inkSecondary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                },
+                trailing = if (addressInput.isNotEmpty()) {
+                    {
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.Close,
+                            contentDescription = "Очистить",
+                            onClick = { onValueChange("") },
+                            iconSize = 18.dp,
                         )
-                    },
-                    trailing = if (state.addressInput.isNotEmpty()) {
-                        {
-                            MBrowserIconButton(
-                                icon = MBrowserIcons.Close,
-                                contentDescription = "Очистить",
-                                onClick = { viewModel.setAddressInput("") },
-                                iconSize = 18.dp,
-                            )
-                        }
-                    } else null,
-                )
-                MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
-                    MBrowserTextButton(label = "Отмена", onClick = onBack)
-                    MBrowserPrimaryButton(
-                        label = "Перейти",
-                        enabled = state.addressInput.isNotBlank(),
-                        onClick = { viewModel.navigateToInput(searchEngineOverride = effectiveEngine) },
+                    }
+                } else null,
+            )
+            MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
+                MBrowserTextButton(label = "Отмена", onClick = onBack)
+                if (clipboardPreview.isNotBlank() && addressInput.isBlank()) {
+                    MBrowserTextButton(
+                        label = "Вставить",
+                        icon = MBrowserIcons.Copy,
+                        onClick = { onValueChange(clipboardPreview) },
                     )
                 }
+                MBrowserPrimaryButton(
+                    label = "Перейти",
+                    enabled = addressInput.isNotBlank(),
+                    onClick = onNavigate,
+                )
             }
         }
     }

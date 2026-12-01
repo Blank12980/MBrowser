@@ -28,6 +28,10 @@ import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.gestures.scrollBy
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -51,7 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
-import app.mbrowser.data.AiModelRole
+import app.mbrowser.data.AgentAttachment
+import app.mbrowser.data.AgentChatMessage
+import app.mbrowser.data.isModelSelectableForFeature
+import app.mbrowser.rust.AgentToolEventDto
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.resolveFeatureModelConfigs
 import app.mbrowser.ui.theme.*
@@ -68,6 +75,206 @@ private fun formatAttachmentBytes(bytes: Long): String = when {
 }
 
 @Composable
+internal fun AgentActionDialog(
+    title: String,
+    detail: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+    confirmLabel: String = "Подтвердить",
+) {
+    val c = MBrowserColors
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Text(detail, modifier = Modifier.heightIn(max = 360.dp).verticalScroll(rememberScrollState()))
+        },
+        confirmButton = { MBrowserPrimaryButton(confirmLabel, onClick = onConfirm) },
+        dismissButton = { MBrowserTextButton("Отмена", onClick = onDismiss) },
+        shape = MBrowserTokens.SheetTopShape,
+        containerColor = c.surface,
+        titleContentColor = c.ink,
+        textContentColor = c.inkSecondary,
+    )
+}
+
+@Composable
+private fun AgentRunDetails(
+    reasoning: String,
+    tokens: Long?,
+    tools: List<AgentToolEventDto>,
+    isLive: Boolean = false,
+    hasAnswerText: Boolean = true,
+) {
+    val c = MBrowserColors
+    var expanded by remember { mutableStateOf(false) }
+    var userToggled by remember { mutableStateOf(false) }
+    LaunchedEffect(isLive, hasAnswerText, reasoning.isNotBlank()) {
+        if (isLive && !userToggled) {
+            expanded = reasoning.isNotBlank() && !hasAnswerText
+        }
+    }
+    if (reasoning.isNotBlank() || tokens != null) {
+        MBrowserControlledDisclosure(
+            title = if (tokens == null) "Рассуждение модели" else "Рассуждение модели · $tokens токенов",
+            expanded = expanded,
+            onToggle = {
+                userToggled = true
+                expanded = !expanded
+            },
+        ) {
+            Text(
+                text = reasoning.ifBlank { "Провайдер передал количество токенов." },
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+                modifier = Modifier.padding(vertical = 6.dp),
+            )
+        }
+    }
+    if (tools.isNotEmpty()) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            tools.forEach { tool ->
+                val name = when (tool.name) {
+                    "generate_image" -> "Генерация изображения"
+                    "search_web" -> "Поиск в интернете"
+                    "read_current_page" -> "Чтение текущей страницы"
+                    "read_public_page" -> "Чтение внешней страницы"
+                    "get_browser_settings" -> "Чтение настроек"
+                    "set_browser_setting" -> "Изменение настройки"
+                    else -> tool.name
+                }
+                val statusLabel = when (tool.state) {
+                    "running" -> "Выполняется"
+                    "declined" -> "Отменено"
+                    "error" -> "Ошибка"
+                    else -> "Готово"
+                }
+                val lineText = listOf(name, statusLabel, tool.text).filter(String::isNotBlank).joinToString(" · ")
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(c.surfaceQuiet)
+                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    when (tool.state) {
+                        "running" -> CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = c.accent,
+                        )
+                        "error" -> Icon(MBrowserIcons.Warning, contentDescription = null, tint = c.error, modifier = Modifier.size(15.dp))
+                        "declined" -> Icon(MBrowserIcons.Warning, contentDescription = null, tint = c.warning, modifier = Modifier.size(15.dp))
+                        else -> Icon(MBrowserIcons.Check, contentDescription = null, tint = c.positive, modifier = Modifier.size(15.dp))
+                    }
+                    Text(
+                        text = lineText,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (tool.state == "error") c.error else c.inkSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatAttachmentsBlock(
+    attachments: List<AgentAttachment>,
+    onOpenAttachment: (AgentAttachment) -> Unit,
+) {
+    val c = MBrowserColors
+    val images = attachments.filter { it.isImage }
+    val files = attachments.filterNot { it.isImage }
+    if (images.size == 1) {
+        val img = images.first()
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            AttachmentImage(
+                img,
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 120.dp, max = 210.dp)
+                    .clip(MBrowserTokens.ControlShape)
+                    .clickable { onOpenAttachment(img) },
+                768,
+            )
+            Text(
+                text = "${img.filename} · ${formatAttachmentBytes(img.sizeBytes)}",
+                style = MaterialTheme.typography.labelMedium,
+                color = c.inkSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    } else if (images.size > 1) {
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            images.chunked(2).forEachIndexed { rowIdx, rowImgs ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    rowImgs.forEachIndexed { colIdx, img ->
+                        val refIndex = rowIdx * 2 + colIdx + 1
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(112.dp)
+                                .clip(MBrowserTokens.ControlShape)
+                                .clickable { onOpenAttachment(img) },
+                        ) {
+                            AttachmentImage(img, Modifier.fillMaxSize(), 512)
+                            Text(
+                                text = "#$refIndex",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.ink,
+                                modifier = Modifier
+                                    .align(Alignment.TopStart)
+                                    .padding(6.dp)
+                                    .clip(MBrowserTokens.BadgeShape)
+                                    .background(c.surface.copy(alpha = 0.88f))
+                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                            )
+                        }
+                    }
+                    if (rowImgs.size == 1) Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+    files.forEach { file ->
+        val extTag = file.filename.substringAfterLast('.', "").uppercase(Locale.ROOT).take(5)
+        RuleListRow(
+            title = file.filename,
+            detail = listOfNotNull(extTag.takeIf { it.isNotBlank() }, formatAttachmentBytes(file.sizeBytes)).joinToString(" · "),
+            leadingIcon = MBrowserIcons.File,
+            showBottomDivider = false,
+            onClick = { onOpenAttachment(file) },
+        )
+    }
+}
+
+@Composable
+private fun AttachmentImage(attachment: AgentAttachment, modifier: Modifier, size: Int) {
+    val c = MBrowserColors
+    val bitmap by produceState<Bitmap?>(null, attachment, size) {
+        value = loadSampledBitmap(size, path = attachment.localPath, bytes = attachment.memoryBytes)
+    }
+    val image = bitmap
+    if (image == null) {
+        Box(modifier.background(c.surfaceQuiet), contentAlignment = Alignment.Center) {
+            Icon(MBrowserIcons.Image, attachment.filename, tint = c.inkSecondary)
+        }
+    } else {
+        Image(image.asImageBitmap(), attachment.filename, modifier.background(c.surfaceQuiet), contentScale = ContentScale.Fit)
+    }
+}
+
+@Composable
 fun AgentScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
@@ -81,6 +288,70 @@ fun AgentScreen(
     var showModelPickerModal by remember { mutableStateOf(false) }
     var historySearch by remember { mutableStateOf("") }
     var expandedPatchId by remember { mutableStateOf<String?>(null) }
+    var pendingPatch by remember { mutableStateOf<AgentChatMessage?>(null) }
+    var avatar by remember { mutableStateOf<AgentAttachment?>(null) }
+    var previewImage by remember { mutableStateOf<AgentAttachment?>(null) }
+
+    LaunchedEffect(state.agentDraftSeed) {
+        state.agentDraftSeed?.let {
+            promptInput = it
+            viewModel.consumeAgentDraftSeed()
+        }
+    }
+
+    pendingPatch?.let { message ->
+        val patchDetail = buildString {
+            message.patchPageUrl?.takeIf { it.isNotBlank() }?.let { appendLine(it) }
+            if (!message.domPatchCss.isNullOrBlank()) appendLine("CSS: ${message.domPatchCss.take(240)}")
+            if (!message.domOpsJson.isNullOrBlank()) appendLine("DOM: ${message.domOpsJson.take(240)}")
+            if (!message.domPatchJs.isNullOrBlank()) appendLine("JS: ${message.domPatchJs.take(240)}")
+        }.trim()
+        AgentActionDialog("Применить правку страницы?", patchDetail,
+            onDismiss = { pendingPatch = null },
+            onConfirm = { pendingPatch = null; viewModel.applyOrUndoAgentPatch(message, remove = false) })
+    }
+    avatar?.let { attachment ->
+        AgentActionDialog("Заменить аватар профиля?", "Будет использовано изображение из ответа ассистента.",
+            onDismiss = { avatar = null },
+            onConfirm = { avatar = null; viewModel.setProfileAvatar(attachment) })
+    }
+    previewImage?.let { attachment ->
+        MBrowserBottomSheet(
+            title = attachment.filename,
+            onDismiss = { previewImage = null },
+            footer = {
+                MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
+                    MBrowserPrimaryButton(
+                        label = "Сохранить в загрузки",
+                        icon = MBrowserIcons.Download,
+                        onClick = {
+                            viewModel.saveAgentImageToDownloads(attachment)
+                            previewImage = null
+                        },
+                    )
+                    MBrowserSecondaryButton(
+                        label = "Редактор / OCR",
+                        icon = MBrowserIcons.TextScan,
+                        onClick = {
+                            previewImage = null
+                            viewModel.openAgentAttachment(attachment)
+                        },
+                    )
+                    if (!state.activeTab.incognito) {
+                        MBrowserSecondaryButton(
+                            label = "На аватар",
+                            onClick = {
+                                previewImage = null
+                                avatar = attachment
+                            },
+                        )
+                    }
+                }
+            },
+        ) {
+            AttachmentImage(attachment, Modifier.fillMaxWidth().heightIn(min = 160.dp, max = 420.dp), 1440)
+        }
+    }
 
     val starterActions = listOf(
         Triple("Проверить факты", "Проверь достоверность ключевых фактов и утверждений на текущей странице.", "fact_check"),
@@ -93,7 +364,7 @@ fun AgentScreen(
         else runCatching { Uri.parse(state.activeTab.url).host.orEmpty() }.getOrDefault("").ifBlank { state.activeTab.title }
     }
     val llmModels = remember(state.aiModels) {
-        state.aiModels.filter { it.enabled && it.role == AiModelRole.LLM }.sortedBy { it.priority }
+        state.aiModels.filter { isModelSelectableForFeature(AiRoutingFeature.AGENT, it) }.sortedBy { it.priority }
     }
     val selectedModelLabel = remember(state.agentSelectedModelId, llmModels) {
         state.agentSelectedModelId?.let { id -> llmModels.firstOrNull { it.id == id }?.displayName } ?: "Авто"
@@ -196,13 +467,30 @@ fun AgentScreen(
                 }
             }
         } else {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                val bottomComposerPad = if (state.isAgentBusy) 20.dp else if (composerPanel.isNotEmpty()) 268.dp else 148.dp
+            Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                val listState = rememberLazyListState()
+                val live = state.agentLiveReply?.takeIf { it.conversationId == state.activeAgentConversationId }
+                val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+                LaunchedEffect(state.activeAgentConversationId, state.agentMessages.size, state.isAgentBusy, imeBottom) {
+                    withFrameNanos { }
+                    val last = listState.layoutInfo.totalItemsCount - 1
+                    if (last >= 0) listState.scrollToItem(last)
+                }
+                LaunchedEffect(live?.text, live?.reasoning, live?.tools?.size, live?.sources?.size) {
+                    val layout = listState.layoutInfo
+                    val last = layout.visibleItemsInfo.lastOrNull()
+                    if (last != null && last.index == layout.totalItemsCount - 1 &&
+                        last.offset + last.size <= layout.viewportEndOffset + 160 && !listState.isScrollInProgress) {
+                        listState.scrollBy(160f)
+                    }
+                }
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
-                        .fillMaxSize()
+                        .weight(1f)
+                        .fillMaxWidth()
                         .padding(horizontal = 20.dp),
-                    contentPadding = PaddingValues(top = 12.dp, bottom = bottomComposerPad),
+                    contentPadding = PaddingValues(top = 12.dp, bottom = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
                     // Page context, quote & attachment sources
@@ -326,12 +614,12 @@ fun AgentScreen(
                                             color = c.inkSecondary,
                                         )
                                     }
-                                    if (msg.attachments.isNotEmpty()) {
-                                        Text(
-                                            text = "Вложения: ${msg.attachments.joinToString { it.filename }}",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = c.inkSecondary,
-                                        )
+                                    val msgAttachments = msg.attachments.ifEmpty { listOfNotNull(msg.attachment) }
+                                    if (msgAttachments.isNotEmpty()) {
+                                        ChatAttachmentsBlock(msgAttachments) { attachment ->
+                                            if (attachment.isImage) previewImage = attachment
+                                            else viewModel.openAgentAttachment(attachment)
+                                        }
                                     }
                                     Text(
                                         text = msg.text,
@@ -345,25 +633,33 @@ fun AgentScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically,
-                                    ) {
-                                        Text(
-                                            text = "Ассистент",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = c.ink,
-                                        )
-                                        msg.decisionSummary?.takeIf { it.isNotBlank() }?.let { dec ->
-                                            StatusTag(dec.take(36), SemanticTone.POSITIVE)
+                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                        MBrowserMark(Modifier.size(28.dp))
+                                        Text("Ассистент", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                                    }
+                                    AgentRunDetails(msg.reasoningText, msg.reasoningTokens, msg.toolEvents)
+                                    if (msg.text.isNotBlank()) {
+                                        SelectionContainer {
+                                            MarkdownContent(msg.text)
                                         }
                                     }
-                                    Text(
-                                        text = msg.text,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = c.ink,
-                                    )
+                                    if (msg.attachments.isNotEmpty()) {
+                                        ChatAttachmentsBlock(msg.attachments) { attachment ->
+                                            if (attachment.isImage) previewImage = attachment
+                                            else viewModel.openAgentAttachment(attachment)
+                                        }
+                                        val firstImg = msg.attachments.firstOrNull { it.isImage }
+                                        if (firstImg != null && !state.activeTab.incognito) {
+                                            MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
+                                                MBrowserTextButton(
+                                                    label = "Сохранить в загрузки",
+                                                    icon = MBrowserIcons.Download,
+                                                    onClick = { viewModel.saveAgentImageToDownloads(firstImg) },
+                                                )
+                                                MBrowserTextButton(label = "На аватар профиля", onClick = { avatar = firstImg })
+                                            }
+                                        }
+                                    }
                                     if (msg.sources.isNotEmpty()) {
                                         MBrowserRuleList {
                                             msg.sources.forEach { src ->
@@ -376,15 +672,15 @@ fun AgentScreen(
                                             }
                                         }
                                     }
-                                    if (!msg.domPatchCss.isNullOrBlank() || !msg.domPatchBanner.isNullOrBlank()) {
+                                    if (!msg.domPatchCss.isNullOrBlank() || !msg.domPatchBanner.isNullOrBlank() || !msg.domOpsJson.isNullOrBlank() || !msg.domPatchJs.isNullOrBlank()) {
                                         val expanded = expandedPatchId == msg.id
                                         MBrowserControlledDisclosure(
-                                            title = "Предлагаемая правка абзаца",
+                                            title = "Предлагаемая правка страницы",
                                             expanded = expanded,
                                             onToggle = { expandedPatchId = if (expanded) null else msg.id },
                                         ) {
                                             Text(
-                                                text = listOfNotNull(msg.domPatchBanner, msg.domPatchCss).joinToString("\n"),
+                                                text = listOfNotNull(msg.domPatchBanner, msg.domPatchCss, msg.domOpsJson, msg.domPatchJs).joinToString("\n"),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = c.inkSecondary,
                                             )
@@ -393,12 +689,8 @@ fun AgentScreen(
                                             MBrowserSecondaryButton(
                                                 label = if (msg.domPatchApplied) "Отменить изменения" else "Применить к странице",
                                                 onClick = {
-                                                    viewModel.applyOrUndoAgentPatch(
-                                                        msg.id,
-                                                        msg.domPatchCss,
-                                                        msg.domPatchBanner,
-                                                        remove = msg.domPatchApplied,
-                                                    )
+                                                    if (msg.domPatchApplied) viewModel.applyOrUndoAgentPatch(msg, remove = true)
+                                                    else pendingPatch = msg
                                                 },
                                             )
                                             MBrowserTextButton(
@@ -412,19 +704,77 @@ fun AgentScreen(
                         }
                     }
 
-                    if (state.isAgentBusy) {
-                        item {
-                            StatusBox(
-                                title = "Готовлю ответ",
-                                detail = "Можно остановить запрос.",
-                                tone = SemanticTone.NEUTRAL,
-                            )
-                            MBrowserActionsRow {
-                                MBrowserSecondaryButton(
-                                    label = "Остановить",
-                                    icon = MBrowserIcons.Stop,
-                                    onClick = { viewModel.abortAgentTask() },
+                    if (live != null) {
+                        item(key = "agent-live") {
+                            var nowMs by remember(live.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+                            LaunchedEffect(live.startedAtMs) {
+                                while (true) {
+                                    nowMs = System.currentTimeMillis()
+                                    kotlinx.coroutines.delay(250L)
+                                }
+                            }
+                            val elapsedSec = String.format(Locale.US, "%.1f с", ((nowMs - live.startedAtMs).coerceAtLeast(0L)) / 1000f)
+                            val liveMetrics = listOfNotNull(
+                                elapsedSec,
+                                live.ttftMs?.let { "TTFT ${it} мс" },
+                                if (live.inputTokens != null || live.outputTokens != null) {
+                                    "${live.inputTokens ?: 0}→${live.outputTokens ?: 0} ток."
+                                } else null,
+                            ).joinToString(" · ")
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    MBrowserMark(Modifier.size(28.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = listOf(live.phase, live.model).filter { it.isNotBlank() }.joinToString(" · "),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = c.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = liveMetrics,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = c.inkSecondary,
+                                        )
+                                    }
+                                }
+                                LinearProgressIndicator(
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
+                                    color = c.accent,
+                                    trackColor = c.surfaceQuiet,
                                 )
+                                AgentRunDetails(
+                                    reasoning = live.reasoning,
+                                    tokens = live.reasoningTokens,
+                                    tools = live.tools,
+                                    isLive = true,
+                                    hasAnswerText = live.text.isNotBlank(),
+                                )
+                                if (live.text.isNotEmpty()) {
+                                    SelectionContainer {
+                                        MarkdownContent(live.text)
+                                    }
+                                }
+                                if (live.sources.isNotEmpty()) {
+                                    MBrowserRuleList {
+                                        live.sources.forEach { src ->
+                                            RuleListRow(
+                                                title = src.title,
+                                                detail = src.url,
+                                                leadingIcon = MBrowserIcons.Globe,
+                                                onClick = { viewModel.navigateToInput(src.url) },
+                                            )
+                                        }
+                                    }
+                                }
+                                MBrowserActionsRow {
+                                    MBrowserSecondaryButton("Остановить", icon = MBrowserIcons.Stop, onClick = viewModel::abortAgentTask)
+                                }
                             }
                         }
                     }
@@ -432,16 +782,15 @@ fun AgentScreen(
                     state.agentLastError?.takeIf { !state.isAgentBusy }?.let { err ->
                         item {
                             StatusBox(
-                                title = "Провайдер не ответил",
-                                detail = "$err\nЗапрос и выбранный источник сохранены.",
+                                title = "Не удалось завершить запрос",
+                                detail = err,
                                 tone = SemanticTone.ERROR,
                             )
-                            val lastUserPrompt = state.agentMessages.lastOrNull { it.isUser }?.text
-                            if (!lastUserPrompt.isNullOrBlank()) {
+                            if (state.agentMessages.any { it.isUser }) {
                                 MBrowserActionsRow {
                                     MBrowserPrimaryButton(
                                         label = "Повторить",
-                                        onClick = { viewModel.runAgentTask(lastUserPrompt) },
+                                        onClick = viewModel::retryAgentTask,
                                     )
                                 }
                             }
@@ -451,13 +800,12 @@ fun AgentScreen(
 
                 // Floating Composer (.chat-compose + .chat-input, exact match to agent-composer.js)
                 if (!state.isAgentBusy) {
-                    val canSend = promptInput.isNotBlank() || state.agentPendingAttachments.isNotEmpty()
+                    val canSend = promptInput.isNotBlank() || state.agentPendingAttachments.isNotEmpty() || state.pendingAttachment != null
                     val interactionSource = remember { MutableInteractionSource() }
                     val focused by interactionSource.collectIsFocusedAsState()
 
                     Column(
                         modifier = Modifier
-                            .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .background(
                                 Brush.verticalGradient(
@@ -644,9 +992,10 @@ fun AgentScreen(
                                             .clip(RoundedCornerShape(24.dp))
                                             .background(if (canSend) c.accent else c.surfaceQuiet)
                                             .clickable(enabled = canSend) {
-                                                val text = promptInput.trim().ifBlank {
-                                                    "Вложения: ${state.agentPendingAttachments.joinToString { it.filename }}"
-                                                }
+                                                val allNames = (listOfNotNull(state.pendingAttachment) + state.agentPendingAttachments)
+                                                    .distinctBy { it.localPath }
+                                                    .joinToString { it.filename }
+                                                val text = promptInput.trim().ifBlank { "Вложения: $allNames" }
                                                 composerPanel = ""
                                                 viewModel.runAgentTask(text, explicitMode = "chat")
                                                 promptInput = ""
@@ -750,6 +1099,25 @@ fun AgentScreen(
             mimeTypes = if (tab == AttachmentPickerTab.FILES) listOf("*/*") else listOf("image/*"),
             recentDownloads = state.downloads,
             privateAttachments = state.activeTab.incognito,
+            onEditPhoto = { srcUri, memBytes, onResult ->
+                val editTitle = srcUri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Редактирование"
+                viewModel.openLocalMedia(
+                    app.mbrowser.engine.LocalMediaSource(
+                        title = editTitle,
+                        uri = if (memBytes == null) srcUri else null,
+                        bytes = memBytes,
+                        openInEditMode = true,
+                        onApplyEditedFile = { file ->
+                            val outUri = androidx.core.content.FileProvider.getUriForFile(
+                                context,
+                                "${context.packageName}.fileprovider",
+                                file,
+                            )
+                            onResult(outUri)
+                        },
+                    )
+                )
+            },
             onConfirmItems = { items ->
                 items.forEach { item ->
                     viewModel.addAgentAttachmentFromUri(

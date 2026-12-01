@@ -3,6 +3,9 @@
     <files-path name="archives" path="archives/" />
     <files-path name="downloads" path="downloads/" />
     <files-path name="exports" path="exports/" />
+    <files-path name="agent_attachments" path="agent_attachments/" />
+    <files-path name="edited_media" path="edited_media/" />
+    <files-path name="ocr_models" path="ocr_models/" />
     <cache-path name="shared" path="shared/" />
     <cache-path name="web_uploads" path="web_uploads/" />
     <cache-path name="picker_staged" path="picker_staged/" />

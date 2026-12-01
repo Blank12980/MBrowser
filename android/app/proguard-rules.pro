@@ -1,3 +1,10 @@
 -keep class app.mbrowser.rust.RustBridge { *; }
 -keepclasseswithmembers class app.mbrowser.rust.RustBridge { native <methods>; }
 -keep class kotlinx.serialization.** { *; }
+-keep class com.tom_roush.pdfbox.** { *; }
+-keep class com.googlecode.tesseract.** { *; }
+-keep class com.googlecode.leptonica.** { *; }
+-keep class ai.onnxruntime.** { *; }
+-dontwarn org.bouncycastle.**
+-dontwarn org.apache.commons.logging.**
+-dontwarn com.gemalto.jp2.**

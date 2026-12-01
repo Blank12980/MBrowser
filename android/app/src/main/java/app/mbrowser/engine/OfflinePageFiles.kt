@@ -5,7 +5,10 @@ import androidx.core.util.AtomicFile
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
+import java.io.OutputStream
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
 
 internal object OfflinePageFiles {
     private const val MAX_HTML_BYTES = 40 * 1024 * 1024
@@ -14,7 +17,7 @@ internal object OfflinePageFiles {
         "base-uri 'none'; form-action 'none'\">"
     private val head = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
     private val image = Regex("""(<img\s[^>]*?\bsrc\s*=\s*["'])([^"']+)(["'])""", RegexOption.IGNORE_CASE)
-    private val legacyAsset = Regex("""assets/img_(\d+)\.(webp|jpe?g)""", RegexOption.IGNORE_CASE)
+    private val legacyAsset = Regex("""assets/img_(\d+)\.(webp|png|jpe?g|gif)""", RegexOption.IGNORE_CASE)
 
     fun prepare(source: File, output: File, zipped: Boolean): File {
         require(source.isFile)
@@ -51,6 +54,7 @@ internal object OfflinePageFiles {
             html = html.substring(0, insertion) + "<style>" +
                 css.replace("</style", "<\\/style", ignoreCase = true) + "</style>" + html.substring(insertion)
         }
+        val assetsByName = zip.entries().asSequence().associateBy { it.name }
         val assets = zip.entries().asSequence().mapNotNull { asset ->
             val match = legacyAsset.matchEntire(asset.name) ?: return@mapNotNull null
             match.groupValues[1].toIntOrNull()?.let { it to asset }
@@ -58,23 +62,52 @@ internal object OfflinePageFiles {
         if (assets.isNotEmpty()) {
             val indices = linkedMapOf<String, Int>()
             var embeddedBytes = 0
-            val encoded = mutableMapOf<Int, String>()
+            val encoded = mutableMapOf<String, String>()
             html = image.replace(html) { match ->
                 val url = match.groupValues[2]
                 if (url.startsWith("data:", true)) return@replace match.value
-                val index = indices.getOrPut(url) { indices.size }
-                val asset = assets[index] ?: return@replace match.value
-                val data = encoded[index] ?: run {
+                val directEntry = assetsByName[url]
+                val asset = directEntry ?: run {
+                    val index = indices.getOrPut(url) { indices.size }
+                    assets[index]
+                } ?: return@replace match.value
+                val data = encoded[asset.name] ?: run {
                     val bytes = zip.getInputStream(asset).use { it.readLimited(4 * 1024 * 1024) }
                     embeddedBytes += bytes.size
-                    if (embeddedBytes > 20 * 1024 * 1024) return@replace match.value
-                    val mime = if (asset.name.endsWith(".webp", true)) "image/webp" else "image/jpeg"
-                    "data:$mime;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}".also { encoded[index] = it }
+                    if (embeddedBytes > 24 * 1024 * 1024) return@replace match.value
+                    val lower = asset.name.lowercase()
+                    val mime = when {
+                        lower.endsWith(".webp") -> "image/webp"
+                        lower.endsWith(".png") -> "image/png"
+                        lower.endsWith(".gif") -> "image/gif"
+                        else -> "image/jpeg"
+                    }
+                    "data:$mime;base64,${Base64.encodeToString(bytes, Base64.NO_WRAP)}".also { encoded[asset.name] = it }
                 }
                 match.groupValues[1] + data + match.groupValues[3]
             }
         }
         html
+    }
+
+    fun exportReadingHtmlAsZip(
+        htmlFile: File,
+        title: String,
+        url: String,
+        scrollPct: Int,
+        destOut: OutputStream,
+    ) {
+        require(htmlFile.isFile) { "Офлайн-файл не найден" }
+        val htmlBytes = htmlFile.readBytes()
+        val stateJson = """{"url":${org.json.JSONObject.quote(url)},"title":${org.json.JSONObject.quote(title)},"scrollPct":$scrollPct,"formatVersion":3}"""
+        ZipOutputStream(destOut).use { zip ->
+            zip.putNextEntry(ZipEntry("index.html"))
+            zip.write(htmlBytes)
+            zip.closeEntry()
+            zip.putNextEntry(ZipEntry("state.json"))
+            zip.write(stateJson.encodeToByteArray())
+            zip.closeEntry()
+        }
     }
 
     private fun InputStream.readLimited(limit: Int = MAX_HTML_BYTES): ByteArray {

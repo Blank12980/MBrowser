@@ -412,6 +412,7 @@ fun MBrowserAttachmentPickerSheet(
     onConfirmUris: (List<Uri>) -> Unit = {},
     onConfirmItems: ((List<PickedAttachmentItem>) -> Unit)? = null,
     privateAttachments: Boolean = false,
+    onEditPhoto: ((sourceUri: Uri, memoryBytes: ByteArray?, onResult: (Uri) -> Unit) -> Unit)? = null,
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
@@ -614,6 +615,9 @@ fun MBrowserAttachmentPickerSheet(
                 uri
             } else null,
             readMemoryPhoto = { privatePhotos[it] },
+            onEditLatestPhoto = if (onEditPhoto != null) { srcUri, apply ->
+                onEditPhoto(srcUri, privatePhotos[srcUri], apply)
+            } else null,
         )
         return
     }
@@ -916,6 +920,29 @@ fun MBrowserAttachmentPickerSheet(
                                                     contextMenuPhotoUri = null
                                                 },
                                             )
+                                            if (onEditPhoto != null) {
+                                                DropdownMenuItem(
+                                                    text = { Text("Редактировать / OCR", color = c.ink) },
+                                                    onClick = {
+                                                        contextMenuPhotoUri = null
+                                                        onEditPhoto(photo.uri, privatePhotos[photo.uri]) { newUri ->
+                                                            val editedItem = GalleryPhotoItem(
+                                                                id = -(System.currentTimeMillis() + capturedPhotos.size),
+                                                                uri = newUri,
+                                                                displayName = "Фото (ред.)",
+                                                                bucketName = "Редактор",
+                                                                dateModifiedSec = System.currentTimeMillis() / 1000L,
+                                                            )
+                                                            capturedPhotos = listOf(editedItem) + capturedPhotos
+                                                            selectedUris = if (allowMultiple) {
+                                                                selectedUris.filterNot { it == photo.uri } + newUri
+                                                            } else {
+                                                                listOf(newUri)
+                                                            }
+                                                        }
+                                                    },
+                                                )
+                                            }
                                         }
                                     }
                                 }

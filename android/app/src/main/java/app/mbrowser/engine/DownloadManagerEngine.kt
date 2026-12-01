@@ -28,6 +28,18 @@ class DownloadManagerEngine(
     private val onUpdate: (DownloadTaskEntry) -> Unit,
 ) {
     private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val proxyCredsByHostPort = ConcurrentHashMap<String, PasswordAuthentication>()
+
+    init {
+        Authenticator.setDefault(object : Authenticator() {
+            override fun getPasswordAuthentication(): PasswordAuthentication? {
+                if (requestorType != RequestorType.PROXY) return null
+                val host = requestingHost?.lowercase().orEmpty()
+                return proxyCredsByHostPort["$host:$requestingPort"]
+                    ?: proxyCredsByHostPort.values.firstOrNull()
+            }
+        })
+    }
 
     fun startOrResume(
         entry: DownloadTaskEntry,
@@ -36,22 +48,19 @@ class DownloadManagerEngine(
         isSocks: Boolean = false,
         proxyUser: String? = null,
         proxyPass: String? = null,
+        userAgent: String? = null,
     ) {
         val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
             downloadsDir.mkdirs()
             val targetFile = File(entry.localPath.ifBlank { File(downloadsDir, entry.filename).absolutePath })
+            targetFile.parentFile?.mkdirs()
             var downloaded = if (targetFile.exists()) targetFile.length() else 0L
 
             try {
                 val proxy = if (!proxyHost.isNullOrBlank() && proxyPort > 0) {
                     if (!proxyUser.isNullOrBlank()) {
-                        Authenticator.setDefault(object : Authenticator() {
-                            override fun getPasswordAuthentication(): PasswordAuthentication? {
-                                return if (requestorType == RequestorType.PROXY) {
-                                    PasswordAuthentication(proxyUser, (proxyPass ?: "").toCharArray())
-                                } else null
-                            }
-                        })
+                        proxyCredsByHostPort["${proxyHost.lowercase()}:$proxyPort"] =
+                            PasswordAuthentication(proxyUser, (proxyPass ?: "").toCharArray())
                     }
                     Proxy(
                         if (isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP,
@@ -61,6 +70,9 @@ class DownloadManagerEngine(
                     Proxy.NO_PROXY
                 }
 
+                val effectiveUa = userAgent?.takeIf { it.isNotBlank() }
+                    ?: "Mozilla/5.0 (Android 15; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0"
+
                 fun openFollowingRedirects(urlStr: String, rangeFrom: Long): HttpURLConnection {
                     var currentUrl = urlStr
                     for (hop in 0..5) {
@@ -68,10 +80,7 @@ class DownloadManagerEngine(
                             connectTimeout = 15_000
                             readTimeout = 30_000
                             instanceFollowRedirects = false
-                            setRequestProperty(
-                                "User-Agent",
-                                "Mozilla/5.0 (Android 13; Mobile; rv:128.0) Gecko/128.0 Firefox/128.0"
-                            )
+                            setRequestProperty("User-Agent", effectiveUa)
                             if (!isSocks && !proxyUser.isNullOrBlank()) {
                                 val creds = Base64.encodeToString(
                                     "$proxyUser:${proxyPass.orEmpty()}".toByteArray(),
@@ -117,7 +126,7 @@ class DownloadManagerEngine(
                     if (targetFile.exists()) targetFile.delete()
                 }
                 val contentLen = conn.contentLengthLong
-                val total = if (contentLen > 0) contentLen + downloaded else entry.totalBytes.coerceAtLeast(downloaded)
+                val total = if (contentLen > 0) contentLen + downloaded else entry.totalBytes
 
                 RandomAccessFile(targetFile, "rw").use { raf ->
                     raf.seek(downloaded)
@@ -136,7 +145,7 @@ class DownloadManagerEngine(
                                     entry.copy(
                                         localPath = targetFile.absolutePath,
                                         downloadedBytes = downloaded,
-                                        totalBytes = total.coerceAtLeast(downloaded),
+                                        totalBytes = if (total > 0) total.coerceAtLeast(downloaded) else 0L,
                                         resumable = resumable,
                                         paused = false,
                                         completed = false,

@@ -5,6 +5,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -12,20 +13,30 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.background
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.activity.compose.ReportDrawnWhen
-import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
 import app.mbrowser.data.ThemePreference
+import app.mbrowser.engine.DownloadNotifications
 import app.mbrowser.ui.MBrowserRootScreen
-import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.screens.BrowserStartup
+import app.mbrowser.ui.theme.LocalKeyboardOverlaysContent
+import app.mbrowser.ui.theme.LocalReducedMotion
 import app.mbrowser.ui.theme.MBrowserTheme
 import app.mbrowser.ui.theme.resolveThemePalette
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -67,16 +78,28 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val appearance = remember(viewModel) {
-                viewModel.uiState.map { it.customization.theme to it.customization.accentColorHex }.distinctUntilChanged()
+                viewModel.uiState.map {
+                    Triple(it.customization.theme, it.customization.accentColorHex, it.customization.keyboardOverlaysContent)
+                }.distinctUntilChanged()
             }
             val initial = viewModel.uiState.value.customization
-            val (theme, accent) = appearance.collectAsState(initial.theme to initial.accentColorHex).value
+            val (theme, accent, overlayKeyboard) = appearance.collectAsState(
+                Triple(initial.theme, initial.accentColorHex, initial.keyboardOverlaysContent),
+            ).value
             val ready = viewModel.ready.collectAsState().value
+            val startupPhase = viewModel.startupPhase.collectAsState().value
             ReportDrawnWhen { ready }
             val systemDark = isSystemInDarkTheme()
             val palette = resolveThemePalette(theme, systemDark)
 
-            SideEffect {
+            LaunchedEffect(overlayKeyboard) {
+                @Suppress("DEPRECATION")
+                window.setSoftInputMode(
+                    if (overlayKeyboard) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                    else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+                )
+            }
+            DisposableEffect(palette.isDark, theme) {
                 val barStyle = if (palette.isDark) {
                     SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                 } else {
@@ -89,17 +112,42 @@ class MainActivity : ComponentActivity() {
                 viewModel.geckoEngine.setPreferredColorScheme(
                     if (theme == ThemePreference.SYSTEM) null else palette.isDark
                 )
+                onDispose {}
             }
 
             MBrowserTheme(
                 preference = theme,
                 accentColorHex = accent,
             ) {
-                if (ready) {
-                    MBrowserRootScreen(viewModel = viewModel)
-                } else {
-                    Box(Modifier.fillMaxSize().background(MBrowserColors.canvas), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator(color = MBrowserColors.accent)
+                val reducedMotion = LocalReducedMotion.current
+                var minSplashElapsed by remember { mutableStateOf(false) }
+                LaunchedEffect(Unit) {
+                    kotlinx.coroutines.delay(760L)
+                    minSplashElapsed = true
+                }
+                val showStartupSplash = !ready || (!reducedMotion && !minSplashElapsed)
+                Box(Modifier.fillMaxSize()) {
+                    if (ready) {
+                        CompositionLocalProvider(LocalKeyboardOverlaysContent provides overlayKeyboard) {
+                            MBrowserRootScreen(viewModel = viewModel)
+                        }
+                    }
+                    AnimatedVisibility(
+                        visible = showStartupSplash,
+                        exit = fadeOut(
+                            tween(
+                                durationMillis = if (reducedMotion) 0 else 220,
+                                easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f),
+                            ),
+                        ) + scaleOut(
+                            targetScale = 1.04f,
+                            animationSpec = tween(
+                                durationMillis = if (reducedMotion) 0 else 220,
+                                easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f),
+                            ),
+                        ),
+                    ) {
+                        BrowserStartup(startupPhase)
                     }
                 }
             }
@@ -124,13 +172,16 @@ class MainActivity : ComponentActivity() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        // TRIM_MEMORY_UI_HIDDEN (20) fires on every normal app minimize — do NOT discard active sessions for it.
-        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND ||
-            level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW
+        // Never discard sessions on UI_HIDDEN (20) or normal BACKGROUND (40) transitions (e.g. switching to Telegram).
+        if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
+            level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) return
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
         ) {
             val aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
-                level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
             viewModel.handleMemoryPressure(aggressive = aggressive)
         }
     }
@@ -141,9 +192,22 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        val incomingUrl = intent?.dataString?.takeIf {
+        if (intent?.action == DownloadNotifications.OPEN_DOWNLOADS) {
+            viewModel.openDownloadsFromNotification()
+            return
+        }
+        val data = intent?.data ?: return
+        if (data.scheme == "content" && intent.action == Intent.ACTION_VIEW) {
+            viewModel.openDocumentFromUri(data)
+            return
+        }
+        val incomingUrl = intent.dataString?.takeIf {
             it.startsWith("http://", true) || it.startsWith("https://", true)
         } ?: return
-        viewModel.openExternalUrl(incomingUrl)
+        val profileId = intent.getStringExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_PROFILE_ID)
+        val incognito = if (intent.hasExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_INCOGNITO)) {
+            intent.getBooleanExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_INCOGNITO, false)
+        } else null
+        viewModel.openExternalUrl(incomingUrl, profileId = profileId, incognito = incognito)
     }
 }

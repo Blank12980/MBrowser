@@ -3,6 +3,9 @@ pub mod bookmarks_and_privacy;
 pub mod cache_and_archive;
 pub mod jni_bridge;
 pub mod proxy_and_adblock;
+mod translation_core;
+mod translation_document;
+mod comic_archive;
 
 use cache_and_archive::SitePartitionedCache;
 use proxy_and_adblock::{default_adguard_rules, default_ublock_rules, AdBlockDecision, DualAdBlockEngine};
@@ -97,8 +100,18 @@ impl MBrowserKernel {
         }
     }
 
-    pub fn get_site_cache(&self, host: &str, key: &str) -> Option<Vec<u8>> {
-        self.cache.lock().ok().and_then(|mut g| g.get().get(host, key, None))
+    pub fn get_site_cache(&self, host: &str, key: &str, max_age_ms: Option<i64>) -> Option<Vec<u8>> {
+        self.cache.lock().ok().and_then(|mut g| g.get().get(host, key, max_age_ms))
+    }
+
+    pub fn switch_cache_dir(&self, cache_dir: Option<PathBuf>, max_bytes: u64, per_site_bytes: u64) {
+        if let Ok(mut guard) = self.cache.lock() {
+            *guard = KernelCache::Pending {
+                bytes: max_bytes,
+                per_site: per_site_bytes,
+                directory: cache_dir,
+            };
+        }
     }
 
     pub fn clear_site_cache(&self, host: &str) {
@@ -448,6 +461,7 @@ mod tests {
                 send_dnt: true,
                 send_gpc: true,
                 block_third_party_cookies: true,
+                ..Default::default()
             },
             true,
         );
@@ -566,5 +580,29 @@ mod tests {
             ai_orchestrator::extract_image_ref_from_chat_json(&chat_img).as_deref(),
             Some("data:image/png;base64,QUJD")
         );
+    }
+
+    #[test]
+    fn fingerprint_script_emits_timezone_screen_dpr_fonts_webgl2_and_canvas_readback() {
+        let policy = FingerprintPolicy {
+            timezone_override: "Europe/Moscow".into(),
+            screen_width_override: 1440,
+            screen_height_override: 900,
+            device_pixel_ratio_override: 2.0,
+            spoof_fonts: true,
+            platform_override: "Linux x86_64".into(),
+            spoof_webgl2: true,
+            spoof_canvas_readback: true,
+            desktop_mode: true,
+            ..Default::default()
+        };
+        let script = build_anti_fingerprint_script(&policy, false);
+        assert!(script.contains("Europe/Moscow"));
+        assert!(script.contains("1440"));
+        assert!(script.contains("900"));
+        assert!(script.contains("devicePixelRatio"));
+        assert!(script.contains("WebGL2RenderingContext"));
+        assert!(script.contains("getImageData"));
+        assert!(script.contains("document.fonts") || script.contains("FontFaceSet"));
     }
 }

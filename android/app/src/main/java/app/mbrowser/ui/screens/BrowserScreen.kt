@@ -1,20 +1,32 @@
-@file:OptIn(ExperimentalLayoutApi::class)
+@file:OptIn(
+    ExperimentalLayoutApi::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+)
 
 package app.mbrowser.ui.screens
 
 import android.net.Uri
+import android.os.Build
+import android.view.GestureDetector
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
+import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -29,11 +41,15 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -52,6 +68,8 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.roundToInt
 
 @Composable
 fun BrowserScreen(
@@ -73,6 +91,36 @@ fun BrowserScreen(
     val hideDock = activeTab.readerMode || isOffline || state.missingOfflineEntry != null
     val incogProxyName = remember(state.proxyProfiles, state.incognitoDefaultProxyId) {
         state.proxyProfiles.firstOrNull { it.id == state.incognitoDefaultProxyId }?.name ?: "SOCKS5"
+    }
+    val density = LocalDensity.current
+    val overlayKeyboard = state.customization.keyboardOverlaysContent
+    // Use imeAnimationTarget on API 30+ so SurfaceView only resizes ONCE per keyboard toggle
+    // instead of 60-120fps synchronous compositor resizes during IME animation.
+    val imeInset = if (Build.VERSION.SDK_INT >= 30) WindowInsets.imeAnimationTarget else WindowInsets.ime
+    val imeBottomPxRaw = imeInset.getBottom(density)
+    val imeTargetBottomPx = if (coveredByAddressEditor) 0 else imeBottomPxRaw
+    val imeVisible = imeTargetBottomPx > 0
+    val navBarBottomDp = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+    var dockHeightPx by remember { mutableIntStateOf(0) }
+    val dockHeightDp = with(density) { dockHeightPx.toDp() }
+    val imeBottomDp = with(density) { imeTargetBottomPx.toDp() }
+    val dockShouldHide = hideDock || state.chromeHidden || (imeVisible && !overlayKeyboard && !state.showNewTabHome)
+    val visibleDockDp = when {
+        hideDock || dockShouldHide -> 0.dp
+        else -> dockHeightDp
+    }
+    val geckoBottomPaddingDp = when {
+        hideDock -> 0.dp
+        !overlayKeyboard && imeVisible -> imeBottomDp
+        dockShouldHide -> navBarBottomDp
+        else -> dockHeightDp
+    }
+
+    LaunchedEffect(imeTargetBottomPx, activeTab.id, state.showNewTabHome, overlayKeyboard) {
+        if (!overlayKeyboard && !state.showNewTabHome && imeTargetBottomPx > 0) {
+            delay(90L)
+            viewModel.geckoEngine.sendTabCommand("ensureFocusedInputVisible", activeTab.id)
+        }
     }
 
     Column(
@@ -243,7 +291,7 @@ fun BrowserScreen(
                             .fillMaxSize()
                             .widthIn(max = 640.dp)
                             .align(Alignment.TopCenter)
-                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                            .padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 16.dp + visibleDockDp),
                     ) {
                         EmptyStateView(
                             icon = MBrowserIcons.Private,
@@ -254,43 +302,7 @@ fun BrowserScreen(
                 }
 
                 state.showNewTabHome -> {
-                    NewTabHomeSurface(state = state, viewModel = viewModel)
-                }
-
-                !activeTab.lastLoadError.isNullOrBlank() -> {
-                    val isProxyErr = activeTab.lastErrorIsProxy
-                    val host = remember(activeTab.url) {
-                        runCatching { Uri.parse(activeTab.url).host.orEmpty() }.getOrDefault("").ifBlank { activeTab.url }
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 640.dp)
-                            .align(Alignment.TopCenter)
-                            .padding(horizontal = 20.dp, vertical = 24.dp),
-                    ) {
-                        EmptyStateView(
-                            icon = MBrowserIcons.Warning,
-                            title = if (isProxyErr) "Прокси недоступен" else "Страница не загрузилась",
-                            detail = if (isProxyErr) {
-                                "Заданный маршрут не ответил. ${activeTab.lastLoadError}"
-                            } else {
-                                "$host · ${activeTab.lastLoadError}"
-                            },
-                            actionLabel = "Повторить",
-                            onAction = viewModel::reloadActivePage,
-                            secondaryActionLabel = when {
-                                isProxyErr || activeTab.incognito -> "Настройки прокси"
-                                else -> "Открыть кэш"
-                            },
-                            onSecondaryAction = if (isProxyErr || activeTab.incognito) {
-                                {
-                                    viewModel.selectPrivacyTab(1)
-                                    viewModel.navigateScreen(MBrowserScreen.PRIVACY)
-                                }
-                            } else viewModel::openCachedActivePage,
-                        )
-                    }
+                    NewTabHomeSurface(state = state, viewModel = viewModel, bottomContentPadding = visibleDockDp)
                 }
 
                 activeTab.readerMode -> {
@@ -301,23 +313,20 @@ fun BrowserScreen(
                     )
                 }
 
-                activeTab.sleeping || activeTab.frozen -> {
+                activeTab.sleeping -> {
                     Column(
                         modifier = Modifier
                             .fillMaxSize()
                             .widthIn(max = 640.dp)
                             .align(Alignment.TopCenter)
-                            .padding(horizontal = 20.dp, vertical = 24.dp),
+                            .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 24.dp + visibleDockDp),
                     ) {
                         EmptyStateView(
                             icon = MBrowserIcons.History,
-                            title = if (activeTab.frozen) "Вкладка заморожена" else "Спящая вкладка",
+                            title = "Спящая вкладка",
                             detail = "${activeTab.title}. Сохранена позиция чтения.",
                             actionLabel = "Возобновить",
-                            onAction = {
-                                if (activeTab.frozen) viewModel.toggleFreezeActiveTab()
-                                else viewModel.toggleSleepTab(activeTab.id)
-                            },
+                            onAction = { viewModel.toggleSleepTab(activeTab.id) },
                         )
                     }
                 }
@@ -328,11 +337,93 @@ fun BrowserScreen(
                         viewModel.geckoEngine.getOrCreateSession(activeTab, state.fingerprintConfig)
                     }
                     Box(modifier = Modifier.fillMaxSize()) {
-                        GeckoViewport(
-                            session = session,
-                            resumeCounter = state.foregroundResumeCounter,
-                            coveredByAddressEditor = coveredByAddressEditor || state.activePageLoad != null,
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(bottom = geckoBottomPaddingDp)
+                        ) {
+                            GeckoViewport(
+                                session = session,
+                                resumeCounter = state.foregroundResumeCounter,
+                                coveredByAddressEditor = coveredByAddressEditor ||
+                                    state.activePageLoad != null ||
+                                    !activeTab.lastLoadError.isNullOrBlank(),
+                                dynamicToolbarMaxHeightPx = 0,
+                                verticalClippingPx = 0,
+                                onVerticalScroll = { down -> viewModel.onBrowserVerticalScroll(activeTab.id, down) },
+                                onDoubleTap = viewModel::restoreChromeFromPageGesture,
+                            )
+                        }
+                        if (activeTab.frozen) {
+                            Surface(
+                                color = c.surface.copy(alpha = 0.96f),
+                                border = androidx.compose.foundation.BorderStroke(1.dp, c.divider),
+                                shape = MBrowserTokens.ControlShape,
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .widthIn(max = 620.dp)
+                                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Text(
+                                        text = "Страница заморожена · скрипты и анимации остановлены",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.ink,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    MBrowserTextButton(
+                                        label = "Разморозить",
+                                        onClick = { viewModel.toggleFreezeActiveTab() },
+                                    )
+                                }
+                            }
+                        }
+                        if (!activeTab.lastLoadError.isNullOrBlank()) {
+                            val isProxyErr = activeTab.lastErrorIsProxy
+                            val host = remember(activeTab.url) {
+                                runCatching { Uri.parse(activeTab.url).host.orEmpty() }.getOrDefault("").ifBlank { activeTab.url }
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .background(c.canvas)
+                                    .clickable(enabled = true, onClick = {}),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .widthIn(max = 640.dp)
+                                        .align(Alignment.TopCenter)
+                                        .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 24.dp + visibleDockDp),
+                                ) {
+                                    EmptyStateView(
+                                        icon = MBrowserIcons.Warning,
+                                        title = if (isProxyErr) "Прокси недоступен" else "Страница не загрузилась",
+                                        detail = if (isProxyErr) {
+                                            "Заданный маршрут не ответил. ${activeTab.lastLoadError}"
+                                        } else {
+                                            "$host · ${activeTab.lastLoadError}"
+                                        },
+                                        actionLabel = "Повторить",
+                                        onAction = viewModel::reloadActivePage,
+                                        secondaryActionLabel = when {
+                                            isProxyErr || activeTab.incognito -> "Настройки прокси"
+                                            else -> "Открыть кэш"
+                                        },
+                                        onSecondaryAction = if (isProxyErr || activeTab.incognito) {
+                                            {
+                                                viewModel.selectPrivacyTab(1)
+                                                viewModel.navigateScreen(MBrowserScreen.PRIVACY)
+                                            }
+                                        } else viewModel::openCachedActivePage,
+                                    )
+                                }
+                            }
+                        }
                         state.activePageLoad?.let { loadState ->
                             PageTransitionLoaderOverlay(
                                 loadState = loadState,
@@ -341,6 +432,121 @@ fun BrowserScreen(
                             )
                         }
                     }
+                }
+            }
+
+            // Docked Selection Actions Bar (.selection-actions) above bottom dock
+            state.activeTextSelection?.let { sel ->
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(bottom = visibleDockDp)
+                        .background(c.surface)
+                        .let { if (visibleDockDp == 0.dp) it.navBarBottomUnlessIme(overlayKeyboard) else it }
+                ) {
+                    HorizontalDivider(thickness = 1.dp, color = c.divider)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
+                            .padding(horizontal = 12.dp, vertical = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    ) {
+                        MBrowserTextButton(
+                            label = "Перевести",
+                            icon = MBrowserIcons.Lang,
+                            onClick = { viewModel.openPointTextTranslation(sel.text) },
+                        )
+                        MBrowserTextButton(
+                            label = "В чат",
+                            onClick = { viewModel.attachQuoteToAgent(sel.text) },
+                        )
+                        MBrowserTextButton(
+                            label = "Копировать",
+                            onClick = { viewModel.geckoEngine.copyActiveSelection() },
+                        )
+                        if (sel.isEditable) {
+                            MBrowserTextButton(
+                                label = "Вставить",
+                                onClick = { viewModel.geckoEngine.pasteActiveSelection() },
+                            )
+                        }
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.Close,
+                            contentDescription = "Снять выделение",
+                            onClick = { viewModel.geckoEngine.clearActiveSelection() },
+                        )
+                    }
+                }
+            }
+
+            if (activeTab.isPdfPage && !state.showNewTabHome && !isOffline && !hideDock && !dockShouldHide) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .statusBarsPadding()
+                        .padding(top = 12.dp, end = 12.dp),
+                    shape = RoundedCornerShape(20.dp),
+                    color = c.surface,
+                    shadowElevation = 4.dp,
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .border(1.dp, c.divider, RoundedCornerShape(20.dp))
+                            .clickable(onClick = viewModel::openActiveWebPdfInViewer)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        androidx.compose.material3.Icon(
+                            MBrowserIcons.TextScan,
+                            contentDescription = null,
+                            tint = c.accent,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Открыть PDF · OCR",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
+                            color = c.ink,
+                        )
+                    }
+                }
+            }
+
+            if (!hideDock) {
+                AnimatedBottomDockHost(
+                    dockShouldHide = dockShouldHide,
+                    dockHeightPx = dockHeightPx,
+                    onHeightChanged = { h -> if (h > 0 && h != dockHeightPx) dockHeightPx = h },
+                    modifier = Modifier.align(Alignment.BottomCenter),
+                ) {
+                    BottomBrowserDock(
+                        state = state,
+                        isOffline = isOffline,
+                        overlayKeyboard = overlayKeyboard,
+                        onOpenAddressEditor = { viewModel.openAddressEditor() },
+                        onOpenSiteInfo = onOpenSiteInfo,
+                        onReloadOrStop = {
+                            if (state.activePageLoad != null || state.pageProgress in 1..99) {
+                                viewModel.stopLoadingActivePage()
+                            } else {
+                                viewModel.reloadActivePage()
+                            }
+                        },
+                        onBack = viewModel::browserBack,
+                        onForward = { viewModel.geckoEngine.goForward(activeTab.id) },
+                        onOpenTabs = {
+                            viewModel.selectTabsCollection(if (activeTab.incognito) 1 else 0)
+                            viewModel.navigateScreen(MBrowserScreen.TABS)
+                        },
+                        onOpenAgent = { viewModel.openAgentSheet() },
+                        onOpenMenu = onOpenMenu,
+                        onToggleTranslationOriginal = { viewModel.toggleActiveTabTranslationOriginal() },
+                        onOpenTranslator = onOpenTranslator,
+                        onHideTranslationBar = { viewModel.hideTranslationBar() },
+                    )
                 }
             }
         }
@@ -353,7 +559,7 @@ fun BrowserScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(c.surface)
-                    .let { if (!showOfflineTranslation) it.navigationBarsPadding() else it }
+                    .let { if (!showOfflineTranslation) it.navBarBottomUnlessIme(overlayKeyboard) else it }
             ) {
                 HorizontalDivider(thickness = 1.dp, color = c.divider)
                 Column(
@@ -392,82 +598,41 @@ fun BrowserScreen(
                     onToggleOriginal = { viewModel.toggleActiveTabTranslationOriginal() },
                     onOpenTranslator = onOpenTranslator,
                     onHide = { viewModel.hideTranslationBar() },
-                    modifier = Modifier.navigationBarsPadding(),
+                    modifier = Modifier.navBarBottomUnlessIme(overlayKeyboard),
                 )
             }
         }
+    }
+}
 
-        // Docked Selection Actions Bar (.selection-actions) above bottom dock
-        state.activeTextSelection?.let { sel ->
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(c.surface)
-                    .let { if (hideDock || state.chromeHidden) it.navigationBarsPadding() else it }
-            ) {
-                HorizontalDivider(thickness = 1.dp, color = c.divider)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState())
-                        .padding(horizontal = 12.dp, vertical = 2.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
-                ) {
-                    MBrowserTextButton(
-                        label = "Перевести",
-                        icon = MBrowserIcons.Lang,
-                        onClick = { viewModel.openPointTextTranslation(sel.text) },
-                    )
-                    MBrowserTextButton(
-                        label = "В чат",
-                        onClick = { viewModel.attachQuoteToAgent(sel.text) },
-                    )
-                    MBrowserTextButton(
-                        label = "Копировать",
-                        onClick = { viewModel.geckoEngine.copyActiveSelection() },
-                    )
-                    if (sel.isEditable) {
-                        MBrowserTextButton(
-                            label = "Вставить",
-                            onClick = { viewModel.geckoEngine.pasteActiveSelection() },
-                        )
-                    }
-                    MBrowserIconButton(
-                        icon = MBrowserIcons.Close,
-                        contentDescription = "Снять выделение",
-                        onClick = { viewModel.geckoEngine.clearActiveSelection() },
-                    )
-                }
+@Composable
+private fun AnimatedBottomDockHost(
+    dockShouldHide: Boolean,
+    dockHeightPx: Int,
+    onHeightChanged: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit,
+) {
+    val motion = !LocalReducedMotion.current
+    val chromeEasing = remember { CubicBezierEasing(0.23f, 1f, 0.32f, 1f) }
+    val collapseFraction by animateFloatAsState(
+        targetValue = if (dockShouldHide) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (!motion) 0 else if (dockShouldHide) 170 else 220,
+            easing = chromeEasing,
+        ),
+        label = "browserDockCollapse",
+    )
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .onSizeChanged { onHeightChanged(it.height) }
+            .graphicsLayer {
+                translationY = dockHeightPx * collapseFraction
+                alpha = if (collapseFraction >= 0.99f && dockHeightPx > 0) 0f else (1f - collapseFraction * 0.25f).coerceIn(0f, 1f)
             }
-        }
-
-        if (!hideDock && !state.chromeHidden) {
-            BottomBrowserDock(
-                state = state,
-                isOffline = isOffline,
-                onOpenAddressEditor = { viewModel.openAddressEditor() },
-                onOpenSiteInfo = onOpenSiteInfo,
-                onReloadOrStop = {
-                    if (state.activePageLoad != null || state.pageProgress in 1..99) {
-                        viewModel.stopLoadingActivePage()
-                    } else {
-                        viewModel.reloadActivePage()
-                    }
-                },
-                onBack = viewModel::browserBack,
-                onForward = { viewModel.geckoEngine.goForward(activeTab.id) },
-                onOpenTabs = {
-                    viewModel.selectTabsCollection(if (activeTab.incognito) 1 else 0)
-                    viewModel.navigateScreen(MBrowserScreen.TABS)
-                },
-                onOpenAgent = { viewModel.openAgentSheet() },
-                onOpenMenu = onOpenMenu,
-                onToggleTranslationOriginal = { viewModel.toggleActiveTabTranslationOriginal() },
-                onOpenTranslator = onOpenTranslator,
-                onHideTranslationBar = { viewModel.hideTranslationBar() },
-            )
-        }
+    ) {
+        content()
     }
 }
 
@@ -476,21 +641,106 @@ private fun GeckoViewport(
     session: GeckoSession,
     resumeCounter: Int,
     coveredByAddressEditor: Boolean,
+    dynamicToolbarMaxHeightPx: Int,
+    verticalClippingPx: Int,
+    onVerticalScroll: (scrollingDown: Boolean) -> Unit,
+    onDoubleTap: () -> Unit,
 ) {
+    val onScrollChanged by rememberUpdatedState(onVerticalScroll)
+    val onGesture by rememberUpdatedState(onDoubleTap)
+    val covered by rememberUpdatedState(coveredByAddressEditor)
+    val lastMaxHeightHolder = remember { intArrayOf(-1) }
+    val lastClippingHolder = remember { intArrayOf(Int.MIN_VALUE) }
+    val lastResumeCounter = remember { intArrayOf(resumeCounter) }
+    val lastA11yCovered = remember { intArrayOf(-1) }
     AndroidView(
-        factory = { GeckoView(it) },
+        factory = { context ->
+            val touchSlop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+            val dragThreshold = 56f * context.resources.displayMetrics.density
+            var downX = 0f
+            var downY = 0f
+            var lastY = 0f
+            var accumDy = 0f
+            var tracking = false
+            var triggeredDir = 0
+            val gestures = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean = true
+
+                override fun onDoubleTapEvent(e: MotionEvent): Boolean {
+                    if (e.actionMasked == MotionEvent.ACTION_UP && !covered) onGesture()
+                    return true
+                }
+            })
+            GeckoView(context).apply {
+                setOnTouchListener { _, event ->
+                    gestures.onTouchEvent(event)
+                    if (!covered) {
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                downX = event.x
+                                downY = event.y
+                                lastY = event.y
+                                accumDy = 0f
+                                tracking = true
+                                triggeredDir = 0
+                            }
+                            MotionEvent.ACTION_POINTER_DOWN -> tracking = false
+                            MotionEvent.ACTION_MOVE -> if (tracking && event.pointerCount == 1) {
+                                val dx = event.x - downX
+                                val dyTotal = event.y - downY
+                                val stepDy = event.y - lastY
+                                lastY = event.y
+                                if (abs(dyTotal) > touchSlop && abs(dyTotal) > abs(dx) * 1.4f) {
+                                    accumDy = if (accumDy != 0f && (accumDy > 0f) != (stepDy > 0f)) stepDy else accumDy + stepDy
+                                    if (accumDy <= -dragThreshold) {
+                                        accumDy = 0f
+                                        if (triggeredDir != 1) {
+                                            triggeredDir = 1
+                                            onScrollChanged(true)
+                                        }
+                                    } else if (accumDy >= dragThreshold) {
+                                        accumDy = 0f
+                                        if (triggeredDir != -1) {
+                                            triggeredDir = -1
+                                            onScrollChanged(false)
+                                        }
+                                    }
+                                }
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> tracking = false
+                        }
+                    }
+                    false
+                }
+            }
+        },
         update = { view ->
-            if (view.session !== session) {
+            val sessionChanged = view.session !== session
+            if (sessionChanged) {
                 if (view.session != null) view.releaseSession()
                 view.setSession(session)
             }
-            if (resumeCounter > 0 && session.isOpen) {
+            val resumeChanged = resumeCounter != lastResumeCounter[0]
+            if (resumeChanged) lastResumeCounter[0] = resumeCounter
+            if ((sessionChanged || resumeChanged) && session.isOpen) {
                 session.setActive(true)
                 session.setFocused(true)
             }
-            view.importantForAccessibility = if (coveredByAddressEditor) {
-                View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-            } else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            if (lastMaxHeightHolder[0] != dynamicToolbarMaxHeightPx) {
+                lastMaxHeightHolder[0] = dynamicToolbarMaxHeightPx
+                view.setDynamicToolbarMaxHeight(dynamicToolbarMaxHeightPx)
+            }
+            if (lastClippingHolder[0] != verticalClippingPx) {
+                lastClippingHolder[0] = verticalClippingPx
+                view.setVerticalClipping(verticalClippingPx)
+            }
+            val coveredFlag = if (coveredByAddressEditor) 1 else 0
+            if (lastA11yCovered[0] != coveredFlag) {
+                lastA11yCovered[0] = coveredFlag
+                view.importantForAccessibility = if (coveredByAddressEditor) {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                } else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
+            }
         },
         onRelease = { view -> if (view.session != null) view.releaseSession() },
         modifier = Modifier.fillMaxSize(),
@@ -762,6 +1012,7 @@ private fun TranslationBarStrip(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (tab.translationUsesGoogle && !tab.translationShowingOriginal) GoogleTranslationAttribution()
         }
         MBrowserTextButton(
             label = if (tab.translationShowingOriginal) "Перевод" else "Оригинал",
@@ -785,6 +1036,7 @@ private fun TranslationBarStrip(
 private fun BottomBrowserDock(
     state: MBrowserUiState,
     isOffline: Boolean,
+    overlayKeyboard: Boolean,
     onOpenAddressEditor: () -> Unit,
     onOpenSiteInfo: () -> Unit,
     onReloadOrStop: () -> Unit,
@@ -820,7 +1072,7 @@ private fun BottomBrowserDock(
         modifier = Modifier
             .fillMaxWidth()
             .background(c.surface)
-            .navigationBarsPadding()
+            .navBarBottomUnlessIme(overlayKeyboard)
     ) {
         HorizontalDivider(thickness = 1.dp, color = c.divider)
 
@@ -999,6 +1251,7 @@ private fun BottomBrowserDock(
 private fun NewTabHomeSurface(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
+    bottomContentPadding: Dp = 0.dp,
 ) {
     val c = MBrowserColors
     val cust = state.customization
@@ -1081,8 +1334,10 @@ private fun NewTabHomeSurface(
                 .widthIn(max = 640.dp)
                 .align(Alignment.TopCenter),
             contentPadding = PaddingValues(
-                horizontal = if (customBackground) 12.dp else 0.dp,
-                vertical = if (customBackground) 12.dp else 0.dp,
+                start = if (customBackground) 12.dp else 0.dp,
+                top = if (customBackground) 12.dp else 0.dp,
+                end = if (customBackground) 12.dp else 0.dp,
+                bottom = (if (customBackground) 12.dp else 0.dp) + bottomContentPadding,
             ),
         ) {
             item {
@@ -1101,24 +1356,14 @@ private fun NewTabHomeSurface(
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .border(c.controlBorderWidth, c.controlOutline, RoundedCornerShape(8.dp))
-                                    .padding(horizontal = 6.dp, vertical = 3.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = "M",
-                                    fontFamily = FontFamily.Serif,
-                                    fontSize = 17.sp,
-                                    lineHeight = 18.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (hasShownPanel) panelInk else c.accent,
-                                )
-                            }
+                            MBrowserMark(
+                                modifier = Modifier.size(28.dp),
+                                showContainer = !hasShownPanel,
+                                strokeColor = if (hasShownPanel) panelInk else c.ink,
+                                barColor = if (hasShownPanel) panelInk.copy(alpha = 0.72f) else c.accent,
+                            )
                             Text(
                                 text = "MBrowser",
                                 style = MaterialTheme.typography.bodySmall.copy(
@@ -1129,12 +1374,49 @@ private fun NewTabHomeSurface(
                             )
                         }
 
-                        MBrowserTextButton(
-                            label = state.activeProfile.name,
-                            icon = MBrowserIcons.User,
-                            tint = if (hasShownPanel) panelInk else c.accent,
-                            onClick = { viewModel.navigateScreen(MBrowserScreen.PROFILES) },
-                        )
+                        val avatarBitmap by produceState<android.graphics.Bitmap?>(null, state.activeProfile.avatarPath) {
+                            value = loadSampledBitmap(96, path = state.activeProfile.avatarPath)
+                        }
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { viewModel.navigateScreen(MBrowserScreen.PROFILES) }
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val loadedAvatar = avatarBitmap
+                            if (loadedAvatar != null) {
+                                Image(
+                                    bitmap = loadedAvatar.asImageBitmap(),
+                                    contentDescription = "Аватар профиля ${state.activeProfile.name}",
+                                    modifier = Modifier.size(26.dp).clip(CircleShape),
+                                    contentScale = ContentScale.Crop,
+                                )
+                            } else {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(if (hasShownPanel) panelInk.copy(alpha = 0.16f) else c.accentQuiet),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = state.activeProfile.initials,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = if (hasShownPanel) panelInk else c.accent,
+                                    )
+                                }
+                            }
+                            Text(
+                                text = state.activeProfile.name,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (hasShownPanel) panelInk else c.accent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
                     }
 
                     // .home-heading: Editorial Serif Title + optional pencil before first configuration
@@ -1177,6 +1459,11 @@ private fun NewTabHomeSurface(
                     }
 
                     // .shortcut-row: 3-column rounded card with internal dividers
+                    var homeItemActionTitle by remember { mutableStateOf<String?>(null) }
+                    var homeItemActionDetail by remember { mutableStateOf<String?>(null) }
+                    var homeItemOnOpen by remember { mutableStateOf<(() -> Unit)?>(null) }
+                    var homeItemOnRemove by remember { mutableStateOf<(() -> Unit)?>(null) }
+
                     if (cust.showHomePinnedWidget && pinnedBookmarks.isNotEmpty()) {
                         Text(
                             text = "Закреплённые сайты",
@@ -1208,7 +1495,15 @@ private fun NewTabHomeSurface(
                                                     .weight(1f)
                                                     .padding(4.dp)
                                                     .clip(RoundedCornerShape(10.dp))
-                                                    .clickable { viewModel.navigateToInput(bm.url) }
+                                                    .combinedClickable(
+                                                        onClick = { viewModel.navigateToInput(bm.url) },
+                                                        onLongClick = {
+                                                            homeItemActionTitle = bm.title
+                                                            homeItemActionDetail = bm.url
+                                                            homeItemOnOpen = { viewModel.navigateToInput(bm.url) }
+                                                            homeItemOnRemove = { viewModel.unpinBookmarkFromHome(bm.id) }
+                                                        },
+                                                    )
                                                     .padding(horizontal = 4.dp, vertical = 8.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
                                                 verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -1254,67 +1549,162 @@ private fun NewTabHomeSurface(
                         }
                     }
 
-                    // .resume-card: "Продолжить чтение"
+                    // .resume-card: "Продолжить чтение" (offline saved articles)
+                    if (cust.showRecentOnNewTab && state.readingList.isNotEmpty()) {
+                        Text(
+                            text = "Продолжить чтение",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = panelInk,
+                            modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            state.readingList.take(2).forEach { offlineItem ->
+                                val resumeDetail = "Офлайн · прочитано ${offlineItem.savedScrollPct}%"
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 70.dp)
+                                        .clip(MBrowserTokens.ControlShape)
+                                        .background(c.surface)
+                                        .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape)
+                                        .combinedClickable(
+                                            onClick = { viewModel.openOfflineReadingItemInBrowser(offlineItem) },
+                                            onLongClick = {
+                                                homeItemActionTitle = offlineItem.title
+                                                homeItemActionDetail = offlineItem.url
+                                                homeItemOnOpen = { viewModel.openOfflineReadingItemInBrowser(offlineItem) }
+                                                homeItemOnRemove = { viewModel.dismissContinueReadingItem(offlineId = offlineItem.id) }
+                                            },
+                                        )
+                                        .padding(7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    CoastThumbnail(
+                                        modifier = Modifier
+                                            .size(52.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                                    ) {
+                                        Text(
+                                            text = offlineItem.title,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = c.ink,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                        Text(
+                                            text = resumeDetail,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = c.inkSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = MBrowserIcons.Next,
+                                        contentDescription = null,
+                                        tint = c.inkSecondary,
+                                        modifier = Modifier.size(21.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Separate "Недавние вкладки" section (open tabs + recently closed tabs)
                     if (cust.showRecentOnNewTab) {
-                        val recentOffline = state.readingList.firstOrNull()
-                        val recentTab = state.tabs.firstOrNull { !it.incognito && it.url.startsWith("http") && it.id != state.activeTabId }
-                        if (recentOffline != null || recentTab != null) {
+                        val openRecent = state.tabs.filter {
+                            !it.incognito && it.url.startsWith("http", true) && it.id != state.activeTabId
+                        }.take(3)
+                        val closedRecent = state.closedTabs.filter {
+                            !it.tab.incognito && it.tab.url.startsWith("http", true)
+                        }.take(2)
+                        if (openRecent.isNotEmpty() || closedRecent.isNotEmpty()) {
                             Text(
-                                text = "Продолжить чтение",
+                                text = "Недавние вкладки",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = panelInk,
                                 modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
                             )
-                            val resumeTitle = recentOffline?.title ?: recentTab?.title.orEmpty()
-                            val resumeDetail = if (recentOffline != null) {
-                                "Офлайн · прочитано ${recentOffline.savedScrollPct}%"
-                            } else {
-                                runCatching { Uri.parse(recentTab?.url.orEmpty()).host.orEmpty() }.getOrDefault("")
-                            }
-                            Row(
+                            Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .heightIn(min = 70.dp)
                                     .clip(MBrowserTokens.ControlShape)
                                     .background(c.surface)
                                     .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape)
-                                    .clickable {
-                                        if (recentOffline != null) viewModel.openOfflineReadingItemInBrowser(recentOffline)
-                                        else if (recentTab != null) viewModel.selectTab(recentTab.id)
-                                    }
-                                    .padding(7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    .padding(horizontal = 6.dp),
                             ) {
-                                CoastThumbnail(
-                                    modifier = Modifier
-                                        .size(52.dp)
-                                        .clip(RoundedCornerShape(8.dp))
-                                )
-                                Column(
-                                    modifier = Modifier.weight(1f),
-                                    verticalArrangement = Arrangement.spacedBy(2.dp),
-                                ) {
-                                    Text(
-                                        text = resumeTitle,
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = c.ink,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
-                                    Text(
-                                        text = resumeDetail,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = c.inkSecondary,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                    )
+                                Column {
+                                    openRecent.forEachIndexed { idx, recentTab ->
+                                        val host = runCatching { Uri.parse(recentTab.url).host.orEmpty() }.getOrDefault("")
+                                        RuleListRow(
+                                            title = recentTab.title.ifBlank { host },
+                                            detail = host.ifBlank { recentTab.url },
+                                            leadingIcon = MBrowserIcons.Tabs,
+                                            showBottomDivider = idx < openRecent.lastIndex || closedRecent.isNotEmpty(),
+                                            onClick = { viewModel.selectTab(recentTab.id) },
+                                            onLongClick = {
+                                                homeItemActionTitle = recentTab.title.ifBlank { host }
+                                                homeItemActionDetail = recentTab.url
+                                                homeItemOnOpen = { viewModel.selectTab(recentTab.id) }
+                                                homeItemOnRemove = { viewModel.dismissContinueReadingItem(tabId = recentTab.id) }
+                                            },
+                                        )
+                                    }
+                                    closedRecent.forEachIndexed { idx, rec ->
+                                        val host = runCatching { Uri.parse(rec.tab.url).host.orEmpty() }.getOrDefault("")
+                                        RuleListRow(
+                                            title = rec.tab.title.ifBlank { host },
+                                            detail = "Закрыта · ${host.ifBlank { rec.tab.url }}",
+                                            leadingIcon = MBrowserIcons.History,
+                                            showBottomDivider = idx < closedRecent.lastIndex,
+                                            onClick = { viewModel.restoreClosedTabById(rec.tab.id) },
+                                            onLongClick = {
+                                                homeItemActionTitle = rec.tab.title.ifBlank { host }
+                                                homeItemActionDetail = rec.tab.url
+                                                homeItemOnOpen = { viewModel.restoreClosedTabById(rec.tab.id) }
+                                                homeItemOnRemove = { viewModel.dismissClosedTabRecord(rec.tab.id) }
+                                            },
+                                        )
+                                    }
                                 }
-                                Icon(
-                                    imageVector = MBrowserIcons.Next,
-                                    contentDescription = null,
-                                    tint = c.inkSecondary,
-                                    modifier = Modifier.size(21.dp),
+                            }
+                        }
+                    }
+
+                    if (homeItemActionTitle != null) {
+                        MBrowserBottomSheet(
+                            title = homeItemActionTitle.orEmpty(),
+                            onDismiss = {
+                                homeItemActionTitle = null
+                                homeItemActionDetail = null
+                                homeItemOnOpen = null
+                                homeItemOnRemove = null
+                            },
+                        ) {
+                            homeItemActionDetail?.takeIf { it.isNotBlank() }?.let { detail ->
+                                Text(detail, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary, maxLines = 2)
+                            }
+                            MBrowserActionsRow {
+                                MBrowserPrimaryButton(
+                                    label = "Открыть",
+                                    onClick = {
+                                        val act = homeItemOnOpen
+                                        homeItemActionTitle = null
+                                        act?.invoke()
+                                    },
+                                )
+                                MBrowserDangerButton(
+                                    label = "Убрать",
+                                    onClick = {
+                                        val act = homeItemOnRemove
+                                        homeItemActionTitle = null
+                                        act?.invoke()
+                                    },
                                 )
                             }
                         }

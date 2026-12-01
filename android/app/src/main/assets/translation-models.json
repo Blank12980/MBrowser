@@ -1,0 +1,1541 @@
+[
+  {
+    "id": "opus-mt_tiny_fra-eng",
+    "source": "fr",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_fra-eng",
+    "revision": "2e635daccd920c96ead1e72aa7601595022317ee",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_fra-eng/resolve/2e635daccd920c96ead1e72aa7601595022317ee/model.tflite",
+        "bytes": 20144264,
+        "sha256": "e85621db9b85f8c1e6f946353d44c8df5355dd350fce5299e28546b71596a818"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_fra-eng/resolve/2e635daccd920c96ead1e72aa7601595022317ee/source.spm",
+        "bytes": 817787,
+        "sha256": "878ba36f64bf4025f296526ce725521839008fb5b69566b10e859e8617601421"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_fra-eng/resolve/2e635daccd920c96ead1e72aa7601595022317ee/target.spm",
+        "bytes": 817787,
+        "sha256": "878ba36f64bf4025f296526ce725521839008fb5b69566b10e859e8617601421"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_fra-eng/resolve/2e635daccd920c96ead1e72aa7601595022317ee/vocab.json",
+        "bytes": 792743,
+        "sha256": "4370436d3bcb91ca7f00b402a905248b9eb7535051af8ba54b8ba533b56e9f6c"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_fra-eng/resolve/2e635daccd920c96ead1e72aa7601595022317ee/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_kor-eng",
+    "source": "ko",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_kor-eng",
+    "revision": "755c263bce01f7b1aa9472b32940961fa1efccf3",
+    "license": "",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_kor-eng/resolve/755c263bce01f7b1aa9472b32940961fa1efccf3/model.tflite",
+        "bytes": 20144264,
+        "sha256": "87407b100e072f252cb67b7065c362d0daf3d2b69275b2bb516143e0b4fbb586"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_kor-eng/resolve/755c263bce01f7b1aa9472b32940961fa1efccf3/source.spm",
+        "bytes": 819766,
+        "sha256": "b3306bd45c665df899441788138d4735094d22cf3027dd81d71bb4f36d012d3f"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_kor-eng/resolve/755c263bce01f7b1aa9472b32940961fa1efccf3/target.spm",
+        "bytes": 819766,
+        "sha256": "b3306bd45c665df899441788138d4735094d22cf3027dd81d71bb4f36d012d3f"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_kor-eng/resolve/755c263bce01f7b1aa9472b32940961fa1efccf3/vocab.json",
+        "bytes": 899018,
+        "sha256": "725cafb1962cf3abce71d2596543cbebed3029f044fe132cd6a50e6cf88245e2"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_kor-eng/resolve/755c263bce01f7b1aa9472b32940961fa1efccf3/config.json",
+        "bytes": 963,
+        "sha256": "5a5197ed78573b2aa234b6b6de0ea4e420c621e390d65ca328ccf58667ca30dd"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_eng-rus",
+    "source": "en",
+    "target": "ru",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_eng-rus",
+    "revision": "3172938c8acb3f54ab522db1aaca1f12bf168322",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-rus/resolve/3172938c8acb3f54ab522db1aaca1f12bf168322/model.tflite",
+        "bytes": 20144264,
+        "sha256": "8764c3a42aedbcde2d494a55777d5f2d40955d608e1f4de387df0c3a137adc17"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-rus/resolve/3172938c8acb3f54ab522db1aaca1f12bf168322/source.spm",
+        "bytes": 956510,
+        "sha256": "8282335e85cc36ac5ec1cba7ce18399ce948bf72f3c755b1aced54a13b373c02"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-rus/resolve/3172938c8acb3f54ab522db1aaca1f12bf168322/target.spm",
+        "bytes": 956510,
+        "sha256": "8282335e85cc36ac5ec1cba7ce18399ce948bf72f3c755b1aced54a13b373c02"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-rus/resolve/3172938c8acb3f54ab522db1aaca1f12bf168322/vocab.json",
+        "bytes": 1457584,
+        "sha256": "84bf1b5212f13a1f28df67ad0341e80547689a108d97767087b8711bb311ba36"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-rus/resolve/3172938c8acb3f54ab522db1aaca1f12bf168322/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_eng-fra",
+    "source": "en",
+    "target": "fr",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_eng-fra",
+    "revision": "76f52e3bfce7d580e49dc69508c6c06c9c8fc562",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-fra/resolve/76f52e3bfce7d580e49dc69508c6c06c9c8fc562/model.tflite",
+        "bytes": 20144264,
+        "sha256": "bc2057f504af6c5d07ee80abd84e6b617463a75b54f05467d80b9ea99ed3f26f"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-fra/resolve/76f52e3bfce7d580e49dc69508c6c06c9c8fc562/source.spm",
+        "bytes": 817703,
+        "sha256": "fe73acaf706d8f09cc32f9de0096ca59ab6bfe2ac4597705d1781233c51193fe"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-fra/resolve/76f52e3bfce7d580e49dc69508c6c06c9c8fc562/target.spm",
+        "bytes": 817703,
+        "sha256": "fe73acaf706d8f09cc32f9de0096ca59ab6bfe2ac4597705d1781233c51193fe"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-fra/resolve/76f52e3bfce7d580e49dc69508c6c06c9c8fc562/vocab.json",
+        "bytes": 792468,
+        "sha256": "26ac4dc7d3db12a4edd6b1a22cd26bc686a0ed6a04ad57350fde32327f583e41"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-fra/resolve/76f52e3bfce7d580e49dc69508c6c06c9c8fc562/config.json",
+        "bytes": 963,
+        "sha256": "5a5197ed78573b2aa234b6b6de0ea4e420c621e390d65ca328ccf58667ca30dd"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_deu-eng",
+    "source": "de",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_deu-eng",
+    "revision": "d120fdfccd7ba4fadabdc8aba72b86acd473e2b2",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_deu-eng/resolve/d120fdfccd7ba4fadabdc8aba72b86acd473e2b2/model.tflite",
+        "bytes": 20144264,
+        "sha256": "00339c387b2b7f1c425e660f43b3b182df7694c659ece9018074fa031bb48189"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_deu-eng/resolve/d120fdfccd7ba4fadabdc8aba72b86acd473e2b2/source.spm",
+        "bytes": 813654,
+        "sha256": "b0c0d8de2d7f020afbfe2c9bd86c60cafc340b3d0cf45b969ab13313c462e0fb"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_deu-eng/resolve/d120fdfccd7ba4fadabdc8aba72b86acd473e2b2/target.spm",
+        "bytes": 813654,
+        "sha256": "b0c0d8de2d7f020afbfe2c9bd86c60cafc340b3d0cf45b969ab13313c462e0fb"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_deu-eng/resolve/d120fdfccd7ba4fadabdc8aba72b86acd473e2b2/vocab.json",
+        "bytes": 774615,
+        "sha256": "8983a5be7ba67df7e376c34a8041f65663f78517bbd270af0c9ad703e7169b1d"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_deu-eng/resolve/d120fdfccd7ba4fadabdc8aba72b86acd473e2b2/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_ita-eng",
+    "source": "it",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_ita-eng",
+    "revision": "ac17655796ab9cd2f5916e3f454c9d09d9ea3a87",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ita-eng/resolve/ac17655796ab9cd2f5916e3f454c9d09d9ea3a87/model.tflite",
+        "bytes": 20144264,
+        "sha256": "f8a9b69dfd4f5bcdbc889c2e9a71ee16d5b715e9c8a9738109db362fc8ce1bb1"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ita-eng/resolve/ac17655796ab9cd2f5916e3f454c9d09d9ea3a87/source.spm",
+        "bytes": 817363,
+        "sha256": "41026f577bfdf1b448d1383910a7878eee9b202202c972f8f13d7a8c4d1352d7"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ita-eng/resolve/ac17655796ab9cd2f5916e3f454c9d09d9ea3a87/target.spm",
+        "bytes": 817363,
+        "sha256": "41026f577bfdf1b448d1383910a7878eee9b202202c972f8f13d7a8c4d1352d7"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ita-eng/resolve/ac17655796ab9cd2f5916e3f454c9d09d9ea3a87/vocab.json",
+        "bytes": 775633,
+        "sha256": "29025d02d70a44bb69283a58c7771648889d0431131aa36fc7b9d60eddaae165"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ita-eng/resolve/ac17655796ab9cd2f5916e3f454c9d09d9ea3a87/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_eng-deu",
+    "source": "en",
+    "target": "de",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_eng-deu",
+    "revision": "e17f484673f8c5a3e665b8f9e62ef69d0358b67d",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-deu/resolve/e17f484673f8c5a3e665b8f9e62ef69d0358b67d/model.tflite",
+        "bytes": 20144264,
+        "sha256": "6954faa877afba2e804cf6a87ff164e1ad12b9d7f4e8af50357b32b4438cd95d"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-deu/resolve/e17f484673f8c5a3e665b8f9e62ef69d0358b67d/source.spm",
+        "bytes": 813372,
+        "sha256": "84ce38d6b0dca4b60e3d3e098e68995220837e4c92a661dca0afb065fc8f732b"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-deu/resolve/e17f484673f8c5a3e665b8f9e62ef69d0358b67d/target.spm",
+        "bytes": 813372,
+        "sha256": "84ce38d6b0dca4b60e3d3e098e68995220837e4c92a661dca0afb065fc8f732b"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-deu/resolve/e17f484673f8c5a3e665b8f9e62ef69d0358b67d/vocab.json",
+        "bytes": 774215,
+        "sha256": "edfb50e3fcec6c85fbdd97092c4fe7b34b2dbd6e8a28697b887ab47ac23f07be"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-deu/resolve/e17f484673f8c5a3e665b8f9e62ef69d0358b67d/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_nld-eng",
+    "source": "nl",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_nld-eng",
+    "revision": "1d00eacd4a5d93382a60444a4c0f0d2ab46c9ddc",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_nld-eng/resolve/1d00eacd4a5d93382a60444a4c0f0d2ab46c9ddc/model.tflite",
+        "bytes": 20144264,
+        "sha256": "7677804d96828b5d89babfb996191b0330bc7c9fcdebaf741e3f08f2d7afc177"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_nld-eng/resolve/1d00eacd4a5d93382a60444a4c0f0d2ab46c9ddc/source.spm",
+        "bytes": 810940,
+        "sha256": "9d0fb485b5d5fa554d8c30192a6a94ad729ed4bbfa3ff820b55eeec4e8ca8855"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_nld-eng/resolve/1d00eacd4a5d93382a60444a4c0f0d2ab46c9ddc/target.spm",
+        "bytes": 810940,
+        "sha256": "9d0fb485b5d5fa554d8c30192a6a94ad729ed4bbfa3ff820b55eeec4e8ca8855"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_nld-eng/resolve/1d00eacd4a5d93382a60444a4c0f0d2ab46c9ddc/vocab.json",
+        "bytes": 765325,
+        "sha256": "d9cb34092f3e7b04377b6429932a87347d9b1d9cda4ebdc34cdbadeb54a7379f"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_nld-eng/resolve/1d00eacd4a5d93382a60444a4c0f0d2ab46c9ddc/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_rus-eng",
+    "source": "ru",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_rus-eng",
+    "revision": "795b0b2fb13d17b917287421c15e0d70db9ba940",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_rus-eng/resolve/795b0b2fb13d17b917287421c15e0d70db9ba940/model.tflite",
+        "bytes": 20144264,
+        "sha256": "9b44353a63ccdd53253949a9321a280d6fa7e355021062d225b0c7158cba0879"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_rus-eng/resolve/795b0b2fb13d17b917287421c15e0d70db9ba940/source.spm",
+        "bytes": 956176,
+        "sha256": "e684e7edf0c2a134665ac393e09e342175c7f909549e7aa0cbf0ad27390729f1"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_rus-eng/resolve/795b0b2fb13d17b917287421c15e0d70db9ba940/target.spm",
+        "bytes": 956176,
+        "sha256": "e684e7edf0c2a134665ac393e09e342175c7f909549e7aa0cbf0ad27390729f1"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_rus-eng/resolve/795b0b2fb13d17b917287421c15e0d70db9ba940/vocab.json",
+        "bytes": 1455694,
+        "sha256": "3dfeb79f213886598ff9dd61b1ac87f068f1f729f5a4536829c8468994f57eb4"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_rus-eng/resolve/795b0b2fb13d17b917287421c15e0d70db9ba940/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_ara-eng",
+    "source": "ar",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_ara-eng",
+    "revision": "4f9a7d50764299154b8c09ca0a44e9835580b92b",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ara-eng/resolve/4f9a7d50764299154b8c09ca0a44e9835580b92b/model.tflite",
+        "bytes": 20144264,
+        "sha256": "12a8d433c040053d7bbf85eca7693816ab1e5fa2a5f580a251690ade77f53597"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ara-eng/resolve/4f9a7d50764299154b8c09ca0a44e9835580b92b/source.spm",
+        "bytes": 873174,
+        "sha256": "a332c963a3670b24bd3486632f5e9d3f9fa9b447556a8c944180f58e786f6a73"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ara-eng/resolve/4f9a7d50764299154b8c09ca0a44e9835580b92b/target.spm",
+        "bytes": 873174,
+        "sha256": "a332c963a3670b24bd3486632f5e9d3f9fa9b447556a8c944180f58e786f6a73"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ara-eng/resolve/4f9a7d50764299154b8c09ca0a44e9835580b92b/vocab.json",
+        "bytes": 1196381,
+        "sha256": "1d9083d56ef6aeb9428ffe549e813b287d907c7fca825e6de23f6b30faad0a4d"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ara-eng/resolve/4f9a7d50764299154b8c09ca0a44e9835580b92b/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_zho-eng",
+    "source": "zh",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_zho-eng",
+    "revision": "4ee3a9342aae4ca6fbae82c930b5dccff5dd68dd",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_zho-eng/resolve/4ee3a9342aae4ca6fbae82c930b5dccff5dd68dd/model.tflite",
+        "bytes": 20144264,
+        "sha256": "dcca1b5f98af1787cf7047799bd446bffaadb04246d706fb19867555e3de5eeb"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_zho-eng/resolve/4ee3a9342aae4ca6fbae82c930b5dccff5dd68dd/source.spm",
+        "bytes": 755175,
+        "sha256": "e5528a5c3685d08f8868902d31febeb763eea8519f9997f43b05964b02554640"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_zho-eng/resolve/4ee3a9342aae4ca6fbae82c930b5dccff5dd68dd/target.spm",
+        "bytes": 755175,
+        "sha256": "e5528a5c3685d08f8868902d31febeb763eea8519f9997f43b05964b02554640"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_zho-eng/resolve/4ee3a9342aae4ca6fbae82c930b5dccff5dd68dd/vocab.json",
+        "bytes": 776356,
+        "sha256": "13690d04e27310a43f0d879dfd38823c317e9ac69f436754baffbb0da6fc9dbe"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_zho-eng/resolve/4ee3a9342aae4ca6fbae82c930b5dccff5dd68dd/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_cat-spa",
+    "source": "ca",
+    "target": "es",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_cat-spa",
+    "revision": "0361f5ab4df766c8d19588ad7e892e60b11b52c1",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-spa/resolve/0361f5ab4df766c8d19588ad7e892e60b11b52c1/model.tflite",
+        "bytes": 20144264,
+        "sha256": "310959346cc4c123392676dc3878c94de0113ebd8912a42c948f9d2c588b1a34"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-spa/resolve/0361f5ab4df766c8d19588ad7e892e60b11b52c1/source.spm",
+        "bytes": 831666,
+        "sha256": "31568642c69528bcc70c8e2a30c4f43a28ff39ab82e69cd70431a251f8692fcb"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-spa/resolve/0361f5ab4df766c8d19588ad7e892e60b11b52c1/target.spm",
+        "bytes": 831666,
+        "sha256": "31568642c69528bcc70c8e2a30c4f43a28ff39ab82e69cd70431a251f8692fcb"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-spa/resolve/0361f5ab4df766c8d19588ad7e892e60b11b52c1/vocab.json",
+        "bytes": 811522,
+        "sha256": "a37caca3538f884364e1f6d6fbf132effce22912026bff223cc277d66dfeead4"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-spa/resolve/0361f5ab4df766c8d19588ad7e892e60b11b52c1/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_cat-eng",
+    "source": "ca",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_cat-eng",
+    "revision": "a717a864a3452d0f6fdf8d9963e9d2741292ef1a",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-eng/resolve/a717a864a3452d0f6fdf8d9963e9d2741292ef1a/model.tflite",
+        "bytes": 20144264,
+        "sha256": "fddfeba8eb5ec3205b169133eea17ef89ad4538654ec648b7dcfd77f003350f5"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-eng/resolve/a717a864a3452d0f6fdf8d9963e9d2741292ef1a/source.spm",
+        "bytes": 816709,
+        "sha256": "f39353ef7507738d1766fb4104ca93b316cc816497198c452433e991a1966971"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-eng/resolve/a717a864a3452d0f6fdf8d9963e9d2741292ef1a/target.spm",
+        "bytes": 816709,
+        "sha256": "f39353ef7507738d1766fb4104ca93b316cc816497198c452433e991a1966971"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-eng/resolve/a717a864a3452d0f6fdf8d9963e9d2741292ef1a/vocab.json",
+        "bytes": 784803,
+        "sha256": "6cd3ea3f3ecb3c7fda30aa2799984cbaa55f02ea0cb0f5a914c8e917249a3ad0"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_cat-eng/resolve/a717a864a3452d0f6fdf8d9963e9d2741292ef1a/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_spa-glg",
+    "source": "es",
+    "target": "gl",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_spa-glg",
+    "revision": "2be31735979cf7166b09c3f77f47a4508a633beb",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-glg/resolve/2be31735979cf7166b09c3f77f47a4508a633beb/model.tflite",
+        "bytes": 20144264,
+        "sha256": "91e07720fab58fabc1f2b886e6fe34c9b8be2ec274b56d317c8ead80bda16898"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-glg/resolve/2be31735979cf7166b09c3f77f47a4508a633beb/source.spm",
+        "bytes": 835619,
+        "sha256": "9cd335f04613dcc6bf9b046b564d22fedb816d004cd5c7138d4d8a80c91cf5b9"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-glg/resolve/2be31735979cf7166b09c3f77f47a4508a633beb/target.spm",
+        "bytes": 835619,
+        "sha256": "9cd335f04613dcc6bf9b046b564d22fedb816d004cd5c7138d4d8a80c91cf5b9"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-glg/resolve/2be31735979cf7166b09c3f77f47a4508a633beb/vocab.json",
+        "bytes": 819265,
+        "sha256": "69d229d09f8bfcf014b10e16d2a07f15ad9661237456789dfd8895fb460cef4c"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-glg/resolve/2be31735979cf7166b09c3f77f47a4508a633beb/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_spa-eus",
+    "source": "es",
+    "target": "eu",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_spa-eus",
+    "revision": "5ef8928312425fe7a6ffdfe72caa6e0d1632a85c",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eus/resolve/5ef8928312425fe7a6ffdfe72caa6e0d1632a85c/model.tflite",
+        "bytes": 20144264,
+        "sha256": "37c1d8fcbab2255ea09858411a0a11974797d1991347743197b17bb0705b76dd"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eus/resolve/5ef8928312425fe7a6ffdfe72caa6e0d1632a85c/source.spm",
+        "bytes": 829506,
+        "sha256": "0d6abd6487293e6ac7dd36079b9010611a94ef3ddfb37b935da1cf6bc34b85c3"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eus/resolve/5ef8928312425fe7a6ffdfe72caa6e0d1632a85c/target.spm",
+        "bytes": 829506,
+        "sha256": "0d6abd6487293e6ac7dd36079b9010611a94ef3ddfb37b935da1cf6bc34b85c3"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eus/resolve/5ef8928312425fe7a6ffdfe72caa6e0d1632a85c/vocab.json",
+        "bytes": 799418,
+        "sha256": "5bc607fa2f75c759b6ad0f5c9fa0a1b1859e74eba715a2dcc33841482d787f52"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eus/resolve/5ef8928312425fe7a6ffdfe72caa6e0d1632a85c/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_ell-eng",
+    "source": "el",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_ell-eng",
+    "revision": "beff0d92479a72deff22f722ab28efa81d2ac8a9",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ell-eng/resolve/beff0d92479a72deff22f722ab28efa81d2ac8a9/model.tflite",
+        "bytes": 20144264,
+        "sha256": "245bc09ba6942a12d13d44f04c94bbd7ecc96ba9cfa7a5108c82b2db61c55698"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ell-eng/resolve/beff0d92479a72deff22f722ab28efa81d2ac8a9/source.spm",
+        "bytes": 930710,
+        "sha256": "0935c946038cf67e3aa01a137d8ed4d13504ec4066d87083377272a80ec36e1e"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ell-eng/resolve/beff0d92479a72deff22f722ab28efa81d2ac8a9/target.spm",
+        "bytes": 930710,
+        "sha256": "0935c946038cf67e3aa01a137d8ed4d13504ec4066d87083377272a80ec36e1e"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ell-eng/resolve/beff0d92479a72deff22f722ab28efa81d2ac8a9/vocab.json",
+        "bytes": 1370651,
+        "sha256": "df58d10d4d7e1ce0671deac147f2b45638e3c1d1cccbf8c438e7145081878a6c"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_ell-eng/resolve/beff0d92479a72deff22f722ab28efa81d2ac8a9/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_eng-tur",
+    "source": "en",
+    "target": "tr",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_eng-tur",
+    "revision": "daadff27d04f77a1f37b43ab4983ee50468ea7d7",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-tur/resolve/daadff27d04f77a1f37b43ab4983ee50468ea7d7/model.tflite",
+        "bytes": 20144264,
+        "sha256": "6bab379f1f20f8ba927a1494603dcaca25e1882d5f83c2efecfb71060d7ac723"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-tur/resolve/daadff27d04f77a1f37b43ab4983ee50468ea7d7/source.spm",
+        "bytes": 828342,
+        "sha256": "fe55e84b94d17b424eafba19d1e4815a90b23cd52138b9cdb1072d1b65c9795c"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-tur/resolve/daadff27d04f77a1f37b43ab4983ee50468ea7d7/target.spm",
+        "bytes": 828342,
+        "sha256": "fe55e84b94d17b424eafba19d1e4815a90b23cd52138b9cdb1072d1b65c9795c"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-tur/resolve/daadff27d04f77a1f37b43ab4983ee50468ea7d7/vocab.json",
+        "bytes": 845376,
+        "sha256": "5ad08bcc77230030648df7079b1523db693030fb9a206d83effbc66f2944f268"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-tur/resolve/daadff27d04f77a1f37b43ab4983ee50468ea7d7/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_tur-eng",
+    "source": "tr",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_tur-eng",
+    "revision": "2deaeba77ed2b5e6d1ae2a27b6169b2db2d7f2cb",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_tur-eng/resolve/2deaeba77ed2b5e6d1ae2a27b6169b2db2d7f2cb/model.tflite",
+        "bytes": 20144264,
+        "sha256": "da9c7fc86d95296ebfc6ed44cc0122b45175a0fe625467b80f57213c28a93a6c"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_tur-eng/resolve/2deaeba77ed2b5e6d1ae2a27b6169b2db2d7f2cb/source.spm",
+        "bytes": 828303,
+        "sha256": "514637f7fbe60aaf50758d3b57dae3a57ed683bd30b6996c719a7c1b8c813641"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_tur-eng/resolve/2deaeba77ed2b5e6d1ae2a27b6169b2db2d7f2cb/target.spm",
+        "bytes": 828303,
+        "sha256": "514637f7fbe60aaf50758d3b57dae3a57ed683bd30b6996c719a7c1b8c813641"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_tur-eng/resolve/2deaeba77ed2b5e6d1ae2a27b6169b2db2d7f2cb/vocab.json",
+        "bytes": 845381,
+        "sha256": "492e7b7158a842e1e7d5272253cac951cfafba81b92b78b78168d07722f66ca7"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_tur-eng/resolve/2deaeba77ed2b5e6d1ae2a27b6169b2db2d7f2cb/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_spa-cat",
+    "source": "es",
+    "target": "ca",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_spa-cat",
+    "revision": "791e8d69a8185c7124265d5fd70bf9cd48d79ecc",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-cat/resolve/791e8d69a8185c7124265d5fd70bf9cd48d79ecc/model.tflite",
+        "bytes": 20144264,
+        "sha256": "2b68828ae341a8e4b67ba494526cf749394b039abd52ac086c6c20f89f1766d2"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-cat/resolve/791e8d69a8185c7124265d5fd70bf9cd48d79ecc/source.spm",
+        "bytes": 831362,
+        "sha256": "74831ca2dcb47aa54e1f74f1ff9bdc428dcb44f70314f83ee6b82f900b7bafac"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-cat/resolve/791e8d69a8185c7124265d5fd70bf9cd48d79ecc/target.spm",
+        "bytes": 831362,
+        "sha256": "74831ca2dcb47aa54e1f74f1ff9bdc428dcb44f70314f83ee6b82f900b7bafac"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-cat/resolve/791e8d69a8185c7124265d5fd70bf9cd48d79ecc/vocab.json",
+        "bytes": 811007,
+        "sha256": "56671679d5e21e784f5bdec1f4b1973c974eeb9881107c8f731d2876df0dc8de"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-cat/resolve/791e8d69a8185c7124265d5fd70bf9cd48d79ecc/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_eng-spa",
+    "source": "en",
+    "target": "es",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_eng-spa",
+    "revision": "691fd47381a57d0de256a0e0b201bd83d1f48ba0",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-spa/resolve/691fd47381a57d0de256a0e0b201bd83d1f48ba0/model.tflite",
+        "bytes": 20144264,
+        "sha256": "22b881ac9cef7a298227f03f4bae5c426791e6317acb47f8c8fe521381c9fdd3"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-spa/resolve/691fd47381a57d0de256a0e0b201bd83d1f48ba0/source.spm",
+        "bytes": 819637,
+        "sha256": "a8aac80a036107c9c0b1e670f24045d869e39cec21c15936c4670d30676810d6"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-spa/resolve/691fd47381a57d0de256a0e0b201bd83d1f48ba0/target.spm",
+        "bytes": 819637,
+        "sha256": "a8aac80a036107c9c0b1e670f24045d869e39cec21c15936c4670d30676810d6"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-spa/resolve/691fd47381a57d0de256a0e0b201bd83d1f48ba0/vocab.json",
+        "bytes": 788996,
+        "sha256": "27a12c7bbfa3bef11ad10285e4b991f666f7af4cea35bb95b3268a86e06b15e2"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-spa/resolve/691fd47381a57d0de256a0e0b201bd83d1f48ba0/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_spa-eng",
+    "source": "es",
+    "target": "en",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_spa-eng",
+    "revision": "ca15fbd0a8412a473b95e010ad54429a7a34a7ba",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eng/resolve/ca15fbd0a8412a473b95e010ad54429a7a34a7ba/model.tflite",
+        "bytes": 20144264,
+        "sha256": "27f152f706a2efea296031a7962448a52cd61492467fe232f950851a0240077c"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eng/resolve/ca15fbd0a8412a473b95e010ad54429a7a34a7ba/source.spm",
+        "bytes": 819359,
+        "sha256": "a40ad94d67f431248d5dec9c7f0ded19efce671568ff07c959ee58ca50590265"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eng/resolve/ca15fbd0a8412a473b95e010ad54429a7a34a7ba/target.spm",
+        "bytes": 819359,
+        "sha256": "a40ad94d67f431248d5dec9c7f0ded19efce671568ff07c959ee58ca50590265"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eng/resolve/ca15fbd0a8412a473b95e010ad54429a7a34a7ba/vocab.json",
+        "bytes": 788609,
+        "sha256": "a2efd26a550481379f0aafbf2b6252914fd20e537457a258f830d05dd7a8e2c2"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_spa-eng/resolve/ca15fbd0a8412a473b95e010ad54429a7a34a7ba/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_eng-cat",
+    "source": "en",
+    "target": "ca",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_eng-cat",
+    "revision": "9028c59be7e616dcf9311cafe1ad1d9f8e2e6f5e",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-cat/resolve/9028c59be7e616dcf9311cafe1ad1d9f8e2e6f5e/model.tflite",
+        "bytes": 20144264,
+        "sha256": "bf617e667876a811232671fbb2dd054202e189071574954296abb9f84f567ef3"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-cat/resolve/9028c59be7e616dcf9311cafe1ad1d9f8e2e6f5e/source.spm",
+        "bytes": 816635,
+        "sha256": "246dea757ffcf029535aa268d171f17ea937dfd939d3b3a4dd899088845a5e19"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-cat/resolve/9028c59be7e616dcf9311cafe1ad1d9f8e2e6f5e/target.spm",
+        "bytes": 816635,
+        "sha256": "246dea757ffcf029535aa268d171f17ea937dfd939d3b3a4dd899088845a5e19"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-cat/resolve/9028c59be7e616dcf9311cafe1ad1d9f8e2e6f5e/vocab.json",
+        "bytes": 784700,
+        "sha256": "ca49c9f49efb955e400902aa3846d628efb61fed9f53f8fe088400318e46eabe"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-cat/resolve/9028c59be7e616dcf9311cafe1ad1d9f8e2e6f5e/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_eng-nld",
+    "source": "en",
+    "target": "nl",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_eng-nld",
+    "revision": "c3303dc1c7a7aa1e622579013b5982dd87af53f0",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-nld/resolve/c3303dc1c7a7aa1e622579013b5982dd87af53f0/model.tflite",
+        "bytes": 20144264,
+        "sha256": "5c7a52c66881a1e73dc747eaeaa74e13c786e4183be152c846a463547f772d62"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-nld/resolve/c3303dc1c7a7aa1e622579013b5982dd87af53f0/source.spm",
+        "bytes": 810466,
+        "sha256": "e51e6327c73f871fe120025595215a03a68b58cde757ea510da9558acf79e07f"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-nld/resolve/c3303dc1c7a7aa1e622579013b5982dd87af53f0/target.spm",
+        "bytes": 810466,
+        "sha256": "e51e6327c73f871fe120025595215a03a68b58cde757ea510da9558acf79e07f"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-nld/resolve/c3303dc1c7a7aa1e622579013b5982dd87af53f0/vocab.json",
+        "bytes": 764526,
+        "sha256": "a03f88c5d00f5538f0a9828525372e822d9d95bfab9f44c62cd8ad0ca77bf93c"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-nld/resolve/c3303dc1c7a7aa1e622579013b5982dd87af53f0/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_eng-ita",
+    "source": "en",
+    "target": "it",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_eng-ita",
+    "revision": "a57a1ff9699c611ecfa55a766f35f023d00806b9",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ita/resolve/a57a1ff9699c611ecfa55a766f35f023d00806b9/model.tflite",
+        "bytes": 20144264,
+        "sha256": "1bc49043bb3863dee3c40ca7edd68184fbab61f5aa26e07420384faf83d405e8"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ita/resolve/a57a1ff9699c611ecfa55a766f35f023d00806b9/source.spm",
+        "bytes": 817016,
+        "sha256": "f56349a46f0f0ebcc0721d6bf966fa2ba130fe748ecf382172665544d6bd33e2"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ita/resolve/a57a1ff9699c611ecfa55a766f35f023d00806b9/target.spm",
+        "bytes": 817016,
+        "sha256": "f56349a46f0f0ebcc0721d6bf966fa2ba130fe748ecf382172665544d6bd33e2"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ita/resolve/a57a1ff9699c611ecfa55a766f35f023d00806b9/vocab.json",
+        "bytes": 775165,
+        "sha256": "692c602fffd9fd084227f1635bf04997071e111f846c46ec78e38d2ffe72354a"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ita/resolve/a57a1ff9699c611ecfa55a766f35f023d00806b9/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "opus-mt_tiny_eng-ell",
+    "source": "en",
+    "target": "el",
+    "runtime": "tflite",
+    "repository": "Helsinki-NLP/opus-mt_tiny_eng-ell",
+    "revision": "b32272cc8b550c78e77948c2621c06b84f382a82",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "model.tflite",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ell/resolve/b32272cc8b550c78e77948c2621c06b84f382a82/model.tflite",
+        "bytes": 20144264,
+        "sha256": "a43c8d6ded400acdc503613593b440e8232988abd830f7e9ad2e6ed526cd5b72"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ell/resolve/b32272cc8b550c78e77948c2621c06b84f382a82/source.spm",
+        "bytes": 931038,
+        "sha256": "ce0e8cad569b972cc64b3695689cd769bd18653e08831769679f78d4b8d035ff"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ell/resolve/b32272cc8b550c78e77948c2621c06b84f382a82/target.spm",
+        "bytes": 931038,
+        "sha256": "ce0e8cad569b972cc64b3695689cd769bd18653e08831769679f78d4b8d035ff"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ell/resolve/b32272cc8b550c78e77948c2621c06b84f382a82/vocab.json",
+        "bytes": 1371577,
+        "sha256": "34b6ad61fc87ce1b819c5264605e02012633cf0b6c9083f16d7695a83e5429e6"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Helsinki-NLP/opus-mt_tiny_eng-ell/resolve/b32272cc8b550c78e77948c2621c06b84f382a82/config.json",
+        "bytes": 957,
+        "sha256": "480c811721f0a0dca0aa632ceb566570f06c46d15ad9bbdfcbec58af4734aef0"
+      }
+    ]
+  },
+  {
+    "id": "nllb-200-600m",
+    "source": "",
+    "target": "",
+    "runtime": "nllb",
+    "repository": "Xenova/nllb-200-distilled-600M",
+    "revision": "261c31d1a5732c67cdd16d80e8d6088507c7ccea",
+    "license": "cc-by-nc-4.0",
+    "files": [
+      {
+        "name": "onnx/encoder_model_quantized.onnx",
+        "url": "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/onnx/encoder_model_quantized.onnx",
+        "bytes": 419120483,
+        "sha256": "5cde664eacba07a62f198857ec6c06e09572b1ebb77c8137f1fa99ac604a3a28"
+      },
+      {
+        "name": "onnx/decoder_model_quantized.onnx",
+        "url": "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/onnx/decoder_model_quantized.onnx",
+        "bytes": 470533055,
+        "sha256": "ddea619b640379609719becf91a488c5e6ce4c4b2052efbb5388edaed465a552"
+      },
+      {
+        "name": "onnx/decoder_with_past_model_quantized.onnx",
+        "url": "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/onnx/decoder_with_past_model_quantized.onnx",
+        "bytes": 445006987,
+        "sha256": "374293cb4bb59cd29810851a7cfbc568accb8efdc1a953ac04722e30adaf2d0b"
+      },
+      {
+        "name": "sentencepiece.bpe.model",
+        "url": "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/sentencepiece.bpe.model",
+        "bytes": 4852054,
+        "sha256": "14bb8dfb35c0ffdea7bc01e56cea38b9e3d5efcdcb9c251d6b40538e1aab555a"
+      },
+      {
+        "name": "tokenizer.json",
+        "url": "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/tokenizer.json",
+        "bytes": 17331224,
+        "sha256": "8ac789ad7dabea44d41537822d48c516ba358374c51813e2cba78c006e150c94"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/config.json",
+        "bytes": 873,
+        "sha256": "52f035acb54ac80e5ef7fe78d6967f8ddf8e8799f078d1a92a2c8168d8ff4a20"
+      },
+      {
+        "name": "generation_config.json",
+        "url": "https://huggingface.co/Xenova/nllb-200-distilled-600M/resolve/261c31d1a5732c67cdd16d80e8d6088507c7ccea/generation_config.json",
+        "bytes": 189,
+        "sha256": "1ce846259ae04c572ae1863e358534bbc376ff3d3f100b1494feda6200b51de8"
+      }
+    ]
+  },
+  {
+    "id": "manga-ocr",
+    "source": "",
+    "target": "",
+    "runtime": "ocr",
+    "repository": "mayocream/manga-ocr-onnx",
+    "revision": "24b12778d85800835e2ca409236de281b8ab7b9f",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "encoder_model.onnx",
+        "url": "https://huggingface.co/mayocream/manga-ocr-onnx/resolve/24b12778d85800835e2ca409236de281b8ab7b9f/encoder_model.onnx",
+        "bytes": 343454249,
+        "sha256": "15fa8155fe9bc1a7d25d9bb353debaa4def033d0174e907dbd2dd6d995def85f"
+      },
+      {
+        "name": "decoder_model.onnx",
+        "url": "https://huggingface.co/mayocream/manga-ocr-onnx/resolve/24b12778d85800835e2ca409236de281b8ab7b9f/decoder_model.onnx",
+        "bytes": 117480262,
+        "sha256": "ef7765261e9d1cdc34d89356986c2bbc2a082897f753a89605ae80fdfa61f5e8"
+      },
+      {
+        "name": "preprocessor_config.json",
+        "url": "https://huggingface.co/mayocream/manga-ocr-onnx/resolve/24b12778d85800835e2ca409236de281b8ab7b9f/preprocessor_config.json",
+        "bytes": 376,
+        "sha256": "ee6588147df4bcd5ca13110900697f7b43b64f07da18a4427fa0d88eae857326"
+      },
+      {
+        "name": "vocab.txt",
+        "url": "https://huggingface.co/mayocream/manga-ocr-onnx/resolve/24b12778d85800835e2ca409236de281b8ab7b9f/vocab.txt",
+        "bytes": 30216,
+        "sha256": "5cb5c5586d98a2f331d9f8828e4586479b0611bfba5d8c3b6dadffc84d6a36a3"
+      },
+      {
+        "name": "config.json",
+        "url": "https://huggingface.co/mayocream/manga-ocr-onnx/resolve/24b12778d85800835e2ca409236de281b8ab7b9f/config.json",
+        "bytes": 77161,
+        "sha256": "fda165bab7a9cd1b4a0ce57ed9a78e516f101fcd23afd9f58c9e779c9b5ed11b"
+      },
+      {
+        "name": "generation_config.json",
+        "url": "https://huggingface.co/mayocream/manga-ocr-onnx/resolve/24b12778d85800835e2ca409236de281b8ab7b9f/generation_config.json",
+        "bytes": 273,
+        "sha256": "012bcb0da9625702d55556b6ed20b1da39de5eba707c5c9ee1575336cfc2a804"
+      }
+    ]
+  },
+  {
+    "id": "comic-detector",
+    "source": "",
+    "target": "",
+    "runtime": "detector",
+    "repository": "ogkalu/comic-text-and-bubble-detector",
+    "revision": "16e8a622f91fabc6b5b65c96d32d1183f8843546",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "detector.onnx",
+        "url": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/16e8a622f91fabc6b5b65c96d32d1183f8843546/detector.onnx",
+        "bytes": 168481531,
+        "sha256": "065744e91c0594ad8663aa8b870ce3fb27222942eded5a3cc388ce23421bd195"
+      }
+    ]
+  },
+  {
+    "id": "paddle-v6-det",
+    "source": "",
+    "target": "",
+    "runtime": "detector",
+    "repository": "PaddlePaddle/PP-OCRv6_small_det_onnx",
+    "revision": "28fe5895c24fd108c19eb3e8479f4ab385fbfc62",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "inference.onnx",
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.onnx",
+        "bytes": 9880512,
+        "sha256": "d73e0058b7a8086bbd57f3d10b8bcd4ff95363f67e06e2762b5e814fe9c9410e"
+      },
+      {
+        "name": "inference.yml",
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_det_onnx/resolve/28fe5895c24fd108c19eb3e8479f4ab385fbfc62/inference.yml",
+        "bytes": 885,
+        "sha256": "193f435274bf9f0b5f71a929bbfbcf148282df7e633b34e7c373e8f44741b516"
+      }
+    ]
+  },
+  {
+    "id": "paddle-v6-rec",
+    "source": "",
+    "target": "",
+    "runtime": "ocr",
+    "repository": "PaddlePaddle/PP-OCRv6_small_rec_onnx",
+    "revision": "b8f84f0b80c529de40b4fbb3544b84fa7233a513",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "inference.onnx",
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.onnx",
+        "bytes": 21159378,
+        "sha256": "5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634"
+      },
+      {
+        "name": "inference.yml",
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_small_rec_onnx/resolve/b8f84f0b80c529de40b4fbb3544b84fa7233a513/inference.yml",
+        "bytes": 150579,
+        "sha256": "ab078671bb49f06228eadccd34f1bb501e157f7a047095ffb943ba81512c77d1"
+      }
+    ]
+  },
+  {
+    "id": "paddle-v5-ko",
+    "source": "",
+    "target": "",
+    "runtime": "ocr",
+    "repository": "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx",
+    "revision": "5c6f574b8e2230adf4287b33e736d71b9fabd28e",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "inference.onnx",
+        "url": "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.onnx",
+        "bytes": 13418787,
+        "sha256": "92f0b7785e64fc9090106a241cf4c1eb97472824558272751b88a2a4476d3a08"
+      },
+      {
+        "name": "inference.yml",
+        "url": "https://huggingface.co/PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx/resolve/5c6f574b8e2230adf4287b33e736d71b9fabd28e/inference.yml",
+        "bytes": 96039,
+        "sha256": "f757fa1c40e99edcf27e9cce879b93eb2a51fa46f5ef39095689b8c37dd75998"
+      }
+    ]
+  },
+  {
+    "id": "paddle-v5-cyrillic",
+    "source": "",
+    "target": "",
+    "runtime": "ocr",
+    "repository": "PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx",
+    "revision": "2cef88145434beb8afa9dd82d77d799eb1ad7b29",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "inference.onnx",
+        "url": "https://huggingface.co/PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx/resolve/2cef88145434beb8afa9dd82d77d799eb1ad7b29/inference.onnx",
+        "bytes": 8048799,
+        "sha256": "5371ee1ddaa7983cc62d0818d99e982b6804638c85e4f960d59a574094e172e5"
+      },
+      {
+        "name": "inference.yml",
+        "url": "https://huggingface.co/PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx/resolve/2cef88145434beb8afa9dd82d77d799eb1ad7b29/inference.yml",
+        "bytes": 6991,
+        "sha256": "5c76cc91fa98410178a09f498db10050d0ec1634a660053d3005ab7be581f501"
+      }
+    ]
+  },
+  {
+    "id": "lama",
+    "source": "",
+    "target": "",
+    "runtime": "inpaint",
+    "repository": "Carve/LaMa-ONNX",
+    "revision": "c3c0c9e468934d62e79c329e35d82dd09ff8c444",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "lama_fp32.onnx",
+        "url": "https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx",
+        "bytes": 208044816,
+        "sha256": "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6"
+      }
+    ]
+  },
+  {
+    "id": "marian-en-ru",
+    "source": "en",
+    "target": "ru",
+    "runtime": "marian",
+    "repository": "Helsinki-NLP/opus-mt-en-ru",
+    "revision": "bb09c99d180016eac6819df3dae68edb1690fdee-onnx1",
+    "license": "apache-2.0",
+    "archiveUrl": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+    "files": [
+      {
+        "name": "config.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 1381,
+        "sha256": "d3c2614fd099bc228fc257f047e46f1c6f94cfa12dee2b1fa6c0d780e6b7de06"
+      },
+      {
+        "name": "decoder_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 187612142,
+        "sha256": "5c2594c1487806adc781253b2355aa4590e0dcdb07c13e393812d3e0ed4b487c"
+      },
+      {
+        "name": "decoder_with_past_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 184369419,
+        "sha256": "3ff8934d99c303b87024041b1499fa82b5da6b77503a464da2fc0f82b30e3495"
+      },
+      {
+        "name": "encoder_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 148401972,
+        "sha256": "94d470c14533155d94e8c2581f2c7f11b7fe2f9b50e22fc764d1b7a3a0337fde"
+      },
+      {
+        "name": "generation_config.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 293,
+        "sha256": "152452cb7a96bff6c20b54f91fae2a655b72a8a9ce978ca3e9384f87253d5281"
+      },
+      {
+        "name": "LICENSE.txt",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 11358,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      {
+        "name": "README.md",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 1123,
+        "sha256": "020bfd697b7d0da0338611cf445eb44ae45dda27ff49f2bf64e21ee46882b48b"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 802781,
+        "sha256": "16bebef1389a0b8ab452772c4e35b9e605e5713f8ac7baa71ca701394eaa086d"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 1080169,
+        "sha256": "745998e51ba5b058e38b7ac7765c25c43ed5c1c39cc92b27163b9b2e323c9d7c"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-en-ru.zip",
+        "bytes": 2601758,
+        "sha256": "33e95da3be3fa3b50169c4c46693ba2f29fbf4cb29d99044bd07d72d181fa1e9"
+      }
+    ]
+  },
+  {
+    "id": "marian-ja-ru",
+    "source": "ja",
+    "target": "ru",
+    "runtime": "marian",
+    "repository": "Helsinki-NLP/opus-mt-ja-ru",
+    "revision": "a6c096d3caf5f4506aaf7e8a398f5f59c773a522-onnx1",
+    "license": "apache-2.0",
+    "archiveUrl": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+    "files": [
+      {
+        "name": "config.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 1394,
+        "sha256": "128075141e7b5ca92c2b039e7fa753b897ba593bf94859f490117035bdf7e965"
+      },
+      {
+        "name": "decoder_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 193749483,
+        "sha256": "52a144c83c380caedf4e92db049adbfee703bfbf1b8950262f306e72585e2755"
+      },
+      {
+        "name": "decoder_with_past_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 190506760,
+        "sha256": "27451ba05c09370ef1c7832945bc2f9e0e79cbbd14b46d68a92e6e61f33104d3"
+      },
+      {
+        "name": "encoder_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 153294644,
+        "sha256": "dbfb46c25b1fcb3c42cf41d5b4ff35bc2ee2533c4c26f00775122734c052be50"
+      },
+      {
+        "name": "generation_config.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 293,
+        "sha256": "c04b8cc4a4f3e3d1c0657de45468c86bb6bb258d1eb8cdd77623d98af0a982bf"
+      },
+      {
+        "name": "LICENSE.txt",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 11358,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      {
+        "name": "README.md",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 2210,
+        "sha256": "a580dffb886ad028cef76fae7576703a89c2ec295882e368fe70f269dee89ea1"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 838812,
+        "sha256": "d4a4d020d47520b0bdf62319c7aa3399cdf94792b3ff2595f4787e7ca0a1bfbb"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 1034727,
+        "sha256": "4fa1758a75b25fa8a6ee8274fd374103c279939c463591919a80c38d72f570b4"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ja-ru.zip",
+        "bytes": 2774069,
+        "sha256": "aef0de00956135d435e4e4d3f4768cb7fb0a88828158f00cb6037d4196039e47"
+      }
+    ]
+  },
+  {
+    "id": "marian-ko-ru",
+    "source": "ko",
+    "target": "ru",
+    "runtime": "marian",
+    "repository": "Helsinki-NLP/opus-mt-ko-ru",
+    "revision": "308e208964bb8fd1ece7e62a055f59f59ba42f99-onnx1",
+    "license": "apache-2.0",
+    "archiveUrl": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+    "files": [
+      {
+        "name": "config.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 1394,
+        "sha256": "2d1abbee65ed4cc3ce0721a0b32858212a49e81dd1a8b36e78a43de8f2dc9262"
+      },
+      {
+        "name": "decoder_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 193990969,
+        "sha256": "2c0d77576f2cc1e064d2f57c35f546562a2ad07ae220e5afb3189fe59b0bd44f"
+      },
+      {
+        "name": "decoder_with_past_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 190748246,
+        "sha256": "a83eb5cd95d761217f04b22fb49884eb71f2abad541450181d472ba3c0b4596c"
+      },
+      {
+        "name": "encoder_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 153487156,
+        "sha256": "dd2926f4a72521775f04aa1d6d9728ad8dfee628639f9e1306d7d24fea8fe5a6"
+      },
+      {
+        "name": "generation_config.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 293,
+        "sha256": "81f06422302b9f4666f20c6f20f43b904e38ccce9326a208f82ff97c2c9699e5"
+      },
+      {
+        "name": "LICENSE.txt",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 11358,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      {
+        "name": "README.md",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 2104,
+        "sha256": "882c3d21168eb890b13b4956a09110eefe50c10e8f8b889d1bd0dd6310841861"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 851133,
+        "sha256": "1aea2d310da74d7159aa5a52a719e9d6b4302a93a1f80d6ace6da698d6815e84"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 1047247,
+        "sha256": "d979287b55ec39523d5f43566864651771f80615dbebc57c3ddd5e77ab3e20a8"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-ko-ru.zip",
+        "bytes": 2842688,
+        "sha256": "050994ae956f2b8dda7d7aa2b5b7c3dd68a4d74e8af0f89082c6dcca5b0a81f0"
+      }
+    ]
+  },
+  {
+    "id": "marian-zh-ru",
+    "source": "zh",
+    "target": "ru",
+    "runtime": "marian",
+    "repository": "Hosstia/opus-mt-zh-ru-opus-mp",
+    "revision": "59840593fe28cd4d8e099b9747b3852cc73f33dc-onnx1",
+    "license": "apache-2.0",
+    "archiveUrl": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+    "files": [
+      {
+        "name": "config.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 1283,
+        "sha256": "cef63f8b7e6c0d0b41eba2c46183012f1f0294a2991a44edfe59f0f26f1746a4"
+      },
+      {
+        "name": "decoder_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 109211400,
+        "sha256": "5e3c1d1396de9122dd821896dc6e3c498dca28575d629fc119d4aff0b5a569d0"
+      },
+      {
+        "name": "decoder_with_past_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 105968677,
+        "sha256": "5028097e562515222254acc51b08026a1879c499443911c58546c45f148dca3b"
+      },
+      {
+        "name": "encoder_model_int8.onnx",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 85901108,
+        "sha256": "39242ea465999ba3195d5896c467521d8bf9d7329c160ef4baa7924d53d3e746"
+      },
+      {
+        "name": "generation_config.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 265,
+        "sha256": "e30c26f205673669a158fcf57e4cfbd54171f24c7adcafa5527701f6c7474282"
+      },
+      {
+        "name": "LICENSE.txt",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 11358,
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+      },
+      {
+        "name": "README.md",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 2039,
+        "sha256": "b3fa882df0a546ccaa4e9f7b734e1a38d8720f3877cf1396125d347e2d498c89"
+      },
+      {
+        "name": "source.spm",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 854059,
+        "sha256": "6127e0bfa82ff1bb19efc2421189a41f5d7c3d4d003ffcd58cd35c0644ff537a"
+      },
+      {
+        "name": "target.spm",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 854059,
+        "sha256": "6127e0bfa82ff1bb19efc2421189a41f5d7c3d4d003ffcd58cd35c0644ff537a"
+      },
+      {
+        "name": "vocab.json",
+        "url": "https://github.com/Blank12980/MBrowser/releases/download/translation-models-v1/marian-zh-ru.zip",
+        "bytes": 1212977,
+        "sha256": "0f8ed96ed1a78046679a35275b0df3f21c2c1e279fb8bbf3bad0d90382f01de0"
+      }
+    ]
+  }
+]

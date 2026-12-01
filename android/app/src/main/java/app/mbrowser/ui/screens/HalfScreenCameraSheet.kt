@@ -583,6 +583,7 @@ fun HalfScreenCameraSheet(
     onBackToGallery: () -> Unit,
     storePhotoInMemory: ((ByteArray) -> Uri?)? = null,
     readMemoryPhoto: (Uri) -> ByteArray? = { null },
+    onEditLatestPhoto: ((Uri, (Uri) -> Unit) -> Unit)? = null,
 ) {
     val c = MBrowserColors
     val context = LocalContext.current
@@ -889,6 +890,17 @@ fun HalfScreenCameraSheet(
                                             showPreviewMenu = false
                                         },
                                     )
+                                    if (onEditLatestPhoto != null) {
+                                        DropdownMenuItem(
+                                            text = { Text("Редактировать фото", color = c.ink) },
+                                            onClick = {
+                                                showPreviewMenu = false
+                                                onEditLatestPhoto(latestPhoto) { newUri ->
+                                                    onPhotoCaptured(newUri)
+                                                }
+                                            },
+                                        )
+                                    }
                                 }
                             }
 

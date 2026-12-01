@@ -6,15 +6,20 @@ import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.Icon
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.*
@@ -22,6 +27,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
@@ -191,21 +197,27 @@ private fun BookmarksSection(
     val c = MBrowserColors
     var search by remember { mutableStateOf("") }
     var selectedFolder by remember { mutableStateOf<String?>(null) }
+    var selectedTag by remember { mutableStateOf<String?>(null) }
     var showMultiSelectSheet by remember { mutableStateOf(false) }
     var showAddEdit by remember { mutableStateOf(false) }
     var editTarget by remember { mutableStateOf<BookmarkEntry?>(null) }
 
     val folders = remember(state.bookmarks) { state.bookmarks.map { it.folder }.distinct().sorted() }
-    val filtered = remember(state.bookmarks, search, selectedFolder) {
+    val allTags = remember(state.bookmarks) {
+        state.bookmarks.flatMap { it.tags }.map { it.trim() }.filter { it.isNotEmpty() }.distinct().sorted()
+    }
+    val filtered = remember(state.bookmarks, search, selectedFolder, selectedTag) {
         state.bookmarks.filter { bm ->
             val matchFolder = selectedFolder == null || bm.folder == selectedFolder
+            val matchTag = selectedTag == null || bm.tags.any { it.equals(selectedTag, ignoreCase = true) }
             val q = search.trim().lowercase()
             val matchQuery = q.isEmpty() ||
                 bm.title.lowercase().contains(q) ||
                 bm.url.lowercase().contains(q) ||
                 bm.note.lowercase().contains(q) ||
+                bm.folder.lowercase().contains(q) ||
                 bm.tags.any { it.lowercase().contains(q) }
-            matchFolder && matchQuery
+            matchFolder && matchTag && matchQuery
         }
     }
 
@@ -229,6 +241,77 @@ private fun BookmarksSection(
                         onValueChange = { search = it },
                         placeholder = "Название, адрес, тег или заметка",
                     )
+                    if (!isWide && folders.isNotEmpty()) {
+                        Spacer(Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Surface(
+                                shape = MBrowserTokens.ControlShape,
+                                color = if (selectedFolder == null) c.accentQuiet else c.surfaceQuiet,
+                                border = BorderStroke(1.dp, if (selectedFolder == null) c.accent else c.divider),
+                                modifier = Modifier
+                                    .clip(MBrowserTokens.ControlShape)
+                                    .clickable { selectedFolder = null },
+                            ) {
+                                Text(
+                                    text = "Все (${state.bookmarks.size})",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (selectedFolder == null) c.accent else c.inkSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                )
+                            }
+                            folders.forEach { folder ->
+                                val active = selectedFolder == folder
+                                Surface(
+                                    shape = MBrowserTokens.ControlShape,
+                                    color = if (active) c.accentQuiet else c.surfaceQuiet,
+                                    border = BorderStroke(1.dp, if (active) c.accent else c.divider),
+                                    modifier = Modifier
+                                        .clip(MBrowserTokens.ControlShape)
+                                        .clickable { selectedFolder = if (active) null else folder },
+                                ) {
+                                    Text(
+                                        text = folder,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (active) c.accent else c.inkSecondary,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    if (allTags.isNotEmpty()) {
+                        Spacer(Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            allTags.forEach { tag ->
+                                val active = selectedTag.equals(tag, ignoreCase = true)
+                                Surface(
+                                    shape = MBrowserTokens.ControlShape,
+                                    color = if (active) c.accentQuiet else c.surface,
+                                    border = BorderStroke(1.dp, if (active) c.accent else c.divider),
+                                    modifier = Modifier
+                                        .clip(MBrowserTokens.ControlShape)
+                                        .clickable { selectedTag = if (active) null else tag },
+                                ) {
+                                    Text(
+                                        text = "#$tag",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (active) c.accent else c.inkSecondary,
+                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
                     MBrowserActionsRow {
                         MBrowserPrimaryButton(
                             label = "Новая закладка",
@@ -246,11 +329,11 @@ private fun BookmarksSection(
                             detail = if (state.bookmarks.isEmpty()) {
                                 "Добавьте ссылку, чтобы быстро открыть её позже."
                             } else {
-                                "Попробуйте другое слово или сбросьте поиск."
+                                "Попробуйте другое слово или сбросьте фильтры."
                             },
-                            actionLabel = if (search.isNotEmpty() || selectedFolder != null) "Сбросить поиск" else null,
-                            onAction = if (search.isNotEmpty() || selectedFolder != null) {
-                                { search = ""; selectedFolder = null }
+                            actionLabel = if (search.isNotEmpty() || selectedFolder != null || selectedTag != null) "Сбросить фильтры" else null,
+                            onAction = if (search.isNotEmpty() || selectedFolder != null || selectedTag != null) {
+                                { search = ""; selectedFolder = null; selectedTag = null }
                             } else null,
                         )
                     }
@@ -258,9 +341,11 @@ private fun BookmarksSection(
                     item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                     items(filtered, key = { it.id }) { bm ->
                         val domain = remember(bm.url) { runCatching { Uri.parse(bm.url).host.orEmpty() }.getOrDefault("").ifBlank { bm.url } }
+                        val tagsText = if (bm.tags.isNotEmpty()) " · #${bm.tags.joinToString(" #")}" else ""
+                        val notePreview = bm.note.trim().take(48).takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                         RuleListRow(
                             title = bm.title,
-                            detail = "$domain · ${bm.folder}",
+                            detail = "$domain · ${bm.folder}$tagsText$notePreview",
                             onClick = { viewModel.navigateToInput(bm.url) },
                             showChevron = false,
                             trailing = {
@@ -333,6 +418,7 @@ private fun BookmarksSection(
         var selectedIds by remember { mutableStateOf(setOf<String>()) }
         val folderChoices = (folders + listOf("Общее", "Маршруты", "Разработка", "Справочники")).distinct()
         var targetFolder by remember { mutableStateOf(folderChoices.firstOrNull() ?: "Общее") }
+        var customNewFolder by remember { mutableStateOf("") }
 
         MBrowserBottomSheet(
             title = "Выбор закладок",
@@ -357,14 +443,21 @@ private fun BookmarksSection(
                 label = "Целевая папка",
                 options = folderChoices,
                 selected = targetFolder,
-                onSelect = { targetFolder = it },
+                onSelect = { targetFolder = it; customNewFolder = "" },
+            )
+            MBrowserTextField(
+                label = "Или новая папка",
+                value = customNewFolder,
+                onValueChange = { customNewFolder = it },
+                placeholder = "Название новой папки",
             )
             MBrowserActionsRow {
+                val destFolder = customNewFolder.trim().ifBlank { targetFolder }
                 MBrowserSecondaryButton(
                     label = "Переместить",
-                    enabled = selectedIds.isNotEmpty(),
+                    enabled = selectedIds.isNotEmpty() && destFolder.isNotBlank(),
                     onClick = {
-                        viewModel.moveBookmarksToFolder(selectedIds, targetFolder)
+                        viewModel.moveBookmarksToFolder(selectedIds, destFolder)
                         showMultiSelectSheet = false
                     },
                 )
@@ -419,6 +512,15 @@ private fun BookmarksSection(
                         showAddEdit = false
                     },
                 )
+                editTarget?.let { bm ->
+                    MBrowserDangerButton(
+                        label = "Удалить",
+                        onClick = {
+                            viewModel.deleteBookmarks(setOf(bm.id))
+                            showAddEdit = false
+                        },
+                    )
+                }
             }
         }
     }
@@ -435,6 +537,18 @@ private fun ReadingListSection(
 ) {
     val c = MBrowserColors
     val dateFmt = remember { SimpleDateFormat("d MMMM", Locale("ru")) }
+    var actionTarget by remember { mutableStateOf<app.mbrowser.data.ReadingListEntry?>(null) }
+    var pendingExportItem by remember { mutableStateOf<app.mbrowser.data.ReadingListEntry?>(null) }
+
+    val zipExportLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        val target = pendingExportItem
+        pendingExportItem = null
+        if (uri != null && target != null) {
+            viewModel.exportOfflineReadingToUri(target, uri)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -466,30 +580,72 @@ private fun ReadingListSection(
             items(state.readingList, key = { it.id }) { item ->
                 val exists = remember(item.offlineHtmlPath, state.libraryRefreshVersion) { item.offlineHtmlPath.isNotBlank() && File(item.offlineHtmlPath).exists() }
                 val domain = remember(item.url) { runCatching { Uri.parse(item.url).host.orEmpty() }.getOrDefault("").ifBlank { item.url } }
+                val sizeFormatted = formatFileSizeRu(item.offlineSizeKb.toLong() * 1024L)
                 val detail = if (exists) {
-                    "$domain · ${item.offlineSizeKb} КБ · прочитано ${item.savedScrollPct}%"
+                    "$domain · $sizeFormatted · HTML · прочитано ${item.savedScrollPct}%"
                 } else {
-                    "$domain · ${dateFmt.format(Date(item.savedAtMs))}"
+                    "$domain · ${dateFmt.format(Date(item.savedAtMs))} · недоступна"
                 }
                 RuleListRow(
                     title = item.title,
                     detail = detail,
                     leadingIcon = if (exists) MBrowserIcons.Archive else MBrowserIcons.Book,
                     onClick = { viewModel.openOfflineReadingItemInBrowser(item) },
+                    onLongClick = { actionTarget = item },
                     trailing = {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            StatusTag(
-                                text = if (exists) "Готово" else "Файл недоступен",
-                                tone = if (exists) SemanticTone.POSITIVE else SemanticTone.WARNING,
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Icon(
+                                imageVector = if (exists) MBrowserIcons.Check else MBrowserIcons.ExclamationCircle,
+                                contentDescription = if (exists) "Сохранено" else "Файл недоступен",
+                                tint = if (exists) c.positive else c.warning,
+                                modifier = Modifier.size(20.dp),
                             )
-                            androidx.compose.material3.Icon(
-                                imageVector = MBrowserIcons.Next,
-                                contentDescription = null,
-                                tint = c.inkSecondary,
-                                modifier = Modifier.size(21.dp),
+                            MBrowserIconButton(
+                                icon = MBrowserIcons.More,
+                                contentDescription = "Действия с «${item.title}»",
+                                onClick = { actionTarget = item },
+                                iconSize = 18.dp,
                             )
                         }
                     }
+                )
+            }
+        }
+    }
+
+    actionTarget?.let { item ->
+        val exists = item.offlineHtmlPath.isNotBlank() && File(item.offlineHtmlPath).exists()
+        MBrowserBottomSheet(
+            title = "Офлайн-страница",
+            onDismiss = { actionTarget = null },
+        ) {
+            Text(item.title, style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text(item.url, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Открыть",
+                    onClick = { viewModel.openOfflineReadingItemInBrowser(item); actionTarget = null },
+                )
+                if (exists) {
+                    MBrowserSecondaryButton(
+                        label = "Экспортировать в архив",
+                        icon = MBrowserIcons.Archive,
+                        onClick = {
+                            val safe = item.title.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").take(32).ifBlank { "page" }
+                            pendingExportItem = item
+                            actionTarget = null
+                            zipExportLauncher.launch("$safe.zip")
+                        },
+                    )
+                    MBrowserTextButton(
+                        label = "Поделиться архивом",
+                        icon = MBrowserIcons.Share,
+                        onClick = { viewModel.shareOfflineReadingArchive(item); actionTarget = null },
+                    )
+                }
+                MBrowserDangerButton(
+                    label = "Удалить",
+                    onClick = { viewModel.removeReadingItem(item.id); actionTarget = null },
                 )
             }
         }
@@ -658,8 +814,13 @@ private fun DownloadsSection(
 ) {
     val c = MBrowserColors
     var showAddDownload by remember { mutableStateOf(false) }
+    var showNewDocument by remember { mutableStateOf(false) }
     var downloadUrl by remember { mutableStateOf("") }
     var selectedItem by remember { mutableStateOf<DownloadTaskEntry?>(null) }
+
+    val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+    ) { it?.let(viewModel::openDocumentFromUri) }
 
     LazyColumn(
         modifier = Modifier
@@ -676,6 +837,15 @@ private fun DownloadsSection(
                     icon = MBrowserIcons.Plus,
                     onClick = { showAddDownload = true },
                 )
+                MBrowserSecondaryButton(
+                    label = "Открыть файл",
+                    onClick = { picker.launch(arrayOf("*/*")) },
+                )
+                MBrowserTextButton(
+                    label = "Новый документ",
+                    icon = MBrowserIcons.Pencil,
+                    onClick = { showNewDocument = true },
+                )
             }
         }
         if (state.downloads.isEmpty()) {
@@ -689,62 +859,43 @@ private fun DownloadsSection(
         } else {
             item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
             items(state.downloads, key = { it.id }) { item ->
-                val pct = if (item.totalBytes > 0) (item.downloadedBytes.toFloat() / item.totalBytes.toFloat()).coerceIn(0f, 1f) else if (item.completed) 1f else 0f
-                val sizeLabel = if (item.totalBytes > 0) "${item.totalBytes / 1024} КБ" else ""
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    RuleListRow(
-                        title = item.filename,
-                        detail = listOfNotNull(
-                            item.failedMessage ?: if (item.completed) "Готово" else if (item.paused) "Приостановлено" else "${(pct * 100).toInt()}%",
-                            sizeLabel.takeIf { it.isNotBlank() },
-                        ).joinToString(" · "),
-                        leadingIcon = if (item.failedMessage != null) MBrowserIcons.Warning else if (item.kind == "archive") MBrowserIcons.Archive else MBrowserIcons.Download,
-                        showBottomDivider = item.completed || item.failedMessage != null,
-                        onClick = { selectedItem = item },
-                        trailing = {
-                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                StatusTag(
-                                    text = when {
-                                        item.failedMessage != null -> "Ошибка"
-                                        item.completed -> "Готово"
-                                        item.paused -> "Пауза"
-                                        else -> "${(pct * 100).toInt()}%"
-                                    },
-                                    tone = when {
-                                        item.failedMessage != null -> SemanticTone.ERROR
-                                        item.completed -> SemanticTone.POSITIVE
-                                        else -> SemanticTone.NEUTRAL
-                                    },
-                                )
-                                androidx.compose.material3.Icon(
-                                    imageVector = MBrowserIcons.Next,
-                                    contentDescription = null,
-                                    tint = c.inkSecondary,
-                                    modifier = Modifier.size(21.dp),
-                                )
+                RuleListRow(
+                    title = item.filename,
+                    detail = formatDownloadDetailLine(item),
+                    leadingIcon = fileTypeIcon(item.filename, item.kind),
+                    showBottomDivider = true,
+                    onClick = { selectedItem = item },
+                    onLongClick = { selectedItem = item },
+                    trailing = {
+                        DownloadStatusIndicator(
+                            item = item,
+                            onCancelOrResume = {
+                                if (!item.completed && item.failedMessage == null) {
+                                    viewModel.toggleDownloadPause(item)
+                                } else if (item.failedMessage != null) {
+                                    viewModel.retryDownload(item)
+                                }
                             }
-                        }
-                    )
-                    if (!item.completed && item.failedMessage == null) {
-                        LinearProgressIndicator(
-                            progress = { pct },
-                            modifier = Modifier.fillMaxWidth().height(4.dp),
-                            color = c.accent,
-                            trackColor = c.surfaceQuiet,
                         )
-                        HorizontalDivider(thickness = 1.dp, color = c.divider)
                     }
-                }
+                )
             }
         }
     }
 
     selectedItem?.let { item ->
+        val sizeSummary = if (item.totalBytes > 0L) formatFileSizeRu(item.totalBytes) else formatFileSizeRu(item.downloadedBytes)
+        val extLabel = fileExtensionLabel(item.filename, item.kind)
         MBrowserBottomSheet(
             title = "Действия с файлом",
             onDismiss = { selectedItem = null },
         ) {
-            Text(item.filename, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+            Text(item.filename, style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text(
+                "$sizeSummary · $extLabel",
+                style = MaterialTheme.typography.labelMedium,
+                color = c.inkSecondary,
+            )
             item.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary) }
             item.failedMessage?.let { err ->
                 StatusBox(
@@ -772,7 +923,12 @@ private fun DownloadsSection(
                         onClick = { viewModel.openDownloadedArchiveInBrowser(item); selectedItem = null },
                     )
                     MBrowserTextButton(
-                        label = "Вложить в чат",
+                        label = "Отправить в чат",
+                        icon = MBrowserIcons.Share,
+                        onClick = { viewModel.shareDownloadedFile(item); selectedItem = null },
+                    )
+                    MBrowserTextButton(
+                        label = "Вложить в ИИ-чат",
                         icon = MBrowserIcons.Agent,
                         onClick = { viewModel.sendDownloadFileToAgent(item); selectedItem = null },
                     )
@@ -807,6 +963,96 @@ private fun DownloadsSection(
                     },
                 )
             }
+        }
+    }
+
+    if (showNewDocument) {
+        MBrowserBottomSheet(
+            title = "Новый документ",
+            onDismiss = { showNewDocument = false },
+        ) {
+            RuleListRow(
+                title = "Markdown-документ (.md)",
+                detail = "Заголовки, списки, код и предпросмотр",
+                leadingIcon = MBrowserIcons.File,
+                onClick = {
+                    showNewDocument = false
+                    viewModel.openNewLocalDocument("Документ.md", "# Заголовок\n\n")
+                },
+            )
+            RuleListRow(
+                title = "Текстовая заметка (.txt)",
+                detail = "Простой текстовый документ",
+                leadingIcon = MBrowserIcons.File,
+                onClick = {
+                    showNewDocument = false
+                    viewModel.openNewLocalDocument("Заметка.txt", "")
+                },
+            )
+            RuleListRow(
+                title = "Таблица (.csv)",
+                detail = "Строки и колонки с просмотром сетки",
+                leadingIcon = MBrowserIcons.File,
+                onClick = {
+                    showNewDocument = false
+                    viewModel.openNewLocalDocument("Таблица.csv", "Колонка 1,Колонка 2\nЗначение 1,Значение 2\n")
+                },
+            )
+            RuleListRow(
+                title = "JSON-файл (.json)",
+                detail = "Структурированные данные с форматированием",
+                leadingIcon = MBrowserIcons.File,
+                onClick = {
+                    showNewDocument = false
+                    viewModel.openNewLocalDocument("Данные.json", "{\n  \"key\": \"value\"\n}\n")
+                },
+            )
+            RuleListRow(
+                title = "Веб-страница (.html)",
+                detail = "HTML-разметка с живым предпросмотром",
+                leadingIcon = MBrowserIcons.Code,
+                onClick = {
+                    showNewDocument = false
+                    viewModel.openNewLocalDocument("Страница.html", "<!DOCTYPE html>\n<html>\n<body>\n  <h1>Заголовок</h1>\n  <p>Текст документа</p>\n</body>\n</html>\n")
+                },
+            )
+            RuleListRow(
+                title = "Документ Word (.docx)",
+                detail = "OOXML-документ с разделами",
+                leadingIcon = MBrowserIcons.File,
+                onClick = {
+                    showNewDocument = false
+                    val bytes = app.mbrowser.engine.LocalDocumentWriters.writeDocxBytes(
+                        listOf(app.mbrowser.engine.DocumentSection("Новый документ", "Начните ввод текста здесь."))
+                    )
+                    viewModel.openNewLocalDocument("Документ.docx", "", initialBytes = bytes)
+                },
+            )
+            RuleListRow(
+                title = "Таблица Excel (.xlsx)",
+                detail = "Книга с листами и ячейками",
+                leadingIcon = MBrowserIcons.Table,
+                onClick = {
+                    showNewDocument = false
+                    val bytes = app.mbrowser.engine.LocalDocumentWriters.writeXlsxBytes(
+                        listOf(app.mbrowser.engine.DocumentSection("Лист 1", rows = listOf(listOf("Заголовок 1", "Заголовок 2"), listOf("", ""))))
+                    )
+                    viewModel.openNewLocalDocument("Таблица.xlsx", "", initialBytes = bytes)
+                },
+            )
+            RuleListRow(
+                title = "Презентация (.pptx)",
+                detail = "Слайды 16:9 с редактированием",
+                leadingIcon = MBrowserIcons.Layout,
+                showBottomDivider = false,
+                onClick = {
+                    showNewDocument = false
+                    val bytes = app.mbrowser.engine.LocalDocumentWriters.writePptxBytes(
+                        listOf(app.mbrowser.engine.DocumentSection("Титульный слайд", "Подзаголовок презентации"))
+                    )
+                    viewModel.openNewLocalDocument("Презентация.pptx", "", initialBytes = bytes)
+                },
+            )
         }
     }
 }

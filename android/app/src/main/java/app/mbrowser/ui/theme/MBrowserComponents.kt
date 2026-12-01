@@ -1,4 +1,8 @@
-@file:OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@file:OptIn(
+    ExperimentalLayoutApi::class,
+    ExperimentalMaterial3Api::class,
+    androidx.compose.foundation.ExperimentalFoundationApi::class,
+)
 
 package app.mbrowser.ui.theme
 
@@ -19,6 +23,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -34,6 +40,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -44,6 +52,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
 
 /**
  * 1:1 port of dev/design/prototype.css & prototype.js UI primitives.
@@ -167,7 +178,7 @@ fun MBrowserSectionScaffold(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                .navBarBottomUnlessIme()
         ) {
             val hPad = if (maxWidth < 345.dp) 16.dp else 20.dp
             val maxContainer = if (wideSplit && maxWidth >= 770.dp) 800.dp else 640.dp
@@ -543,6 +554,15 @@ fun MBrowserTextField(
     val c = MBrowserColors
     val interactionSource = remember { MutableInteractionSource() }
     val focused by interactionSource.collectIsFocusedAsState()
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
+    val overlayKeyboard = LocalKeyboardOverlaysContent.current
+    LaunchedEffect(focused, imeBottom, overlayKeyboard) {
+        if (focused && !overlayKeyboard) {
+            delay(120L)
+            bringIntoViewRequester.bringIntoView()
+        }
+    }
     val borderColor = when {
         !errorText.isNullOrBlank() -> c.error
         focused -> c.accent
@@ -551,7 +571,9 @@ fun MBrowserTextField(
     val borderWidth = if (focused) 2.dp else c.controlBorderWidth
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .bringIntoViewRequester(bringIntoViewRequester),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         if (!label.isNullOrBlank()) {
@@ -1176,23 +1198,14 @@ fun MBrowserBottomSheet(
     body: @Composable ColumnScope.() -> Unit,
 ) {
     val c = MBrowserColors
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        modifier = Modifier
-            .statusBarsPadding()
-            .padding(top = 12.dp),
-        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-        containerColor = c.surface,
-        scrimColor = c.scrim,
-        shape = MBrowserTokens.SheetTopShape,
-        dragHandle = null,
-    ) {
+    val overlayKeyboard = LocalKeyboardOverlaysContent.current
+    MBrowserModalSheet(onDismiss, overlayKeyboard) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .widthIn(max = 480.dp)
-                .navigationBarsPadding()
-                .imePadding()
+                .then(if (overlayKeyboard) Modifier else Modifier.imePadding())
+                .navBarBottomUnlessIme(overlayKeyboard)
         ) {
             SheetHeaderBar(
                 title = title,
@@ -1216,6 +1229,51 @@ fun MBrowserBottomSheet(
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                     content = footer,
                 )
+            }
+        }
+    }
+}
+
+@Composable
+internal fun MBrowserModalSheet(
+    onDismiss: () -> Unit,
+    overlayKeyboard: Boolean,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val c = MBrowserColors
+    if (!overlayKeyboard) {
+        ModalBottomSheet(
+            onDismissRequest = onDismiss,
+            modifier = Modifier.statusBarsPadding().padding(top = 12.dp),
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+            containerColor = c.surface,
+            scrimColor = c.scrim,
+            shape = MBrowserTokens.SheetTopShape,
+            contentWindowInsets = { WindowInsets(0) },
+            dragHandle = null,
+            content = {
+                DialogKeyboardMode(false)
+                content()
+            },
+        )
+    } else {
+        // Material's sheet applies IME padding to its outer layout.
+        Dialog(
+            onDismissRequest = onDismiss,
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            DialogKeyboardMode(true)
+            Box(Modifier.fillMaxSize()) {
+                Box(Modifier.matchParentSize().background(c.scrim).clickable(onClick = onDismiss))
+                Surface(
+                    modifier = Modifier.align(Alignment.BottomCenter).statusBarsPadding().padding(top = 12.dp)
+                        .widthIn(max = 480.dp).fillMaxWidth()
+                        .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+                    shape = MBrowserTokens.SheetTopShape,
+                    color = c.surface,
+                ) {
+                    Column(content = content)
+                }
             }
         }
     }
@@ -1269,5 +1327,32 @@ fun NumericParamFieldWithWarning(
                 tone = SemanticTone.WARNING,
             )
         }
+    }
+}
+
+internal val LocalKeyboardOverlaysContent = androidx.compose.runtime.staticCompositionLocalOf { false }
+
+@Composable
+internal fun Modifier.navBarBottomUnlessIme(
+    overlayKeyboard: Boolean = LocalKeyboardOverlaysContent.current,
+): Modifier = if (overlayKeyboard) {
+    this.navigationBarsPadding()
+} else {
+    this.windowInsetsPadding(
+        WindowInsets.navigationBars.exclude(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+    )
+}
+
+/** Compose applies IME insets to the content; ensure the dialog window resizes unless overlay mode is active. */
+@Composable
+internal fun DialogKeyboardMode(overlaysContent: Boolean) {
+    val view = androidx.compose.ui.platform.LocalView.current
+    val window = (view.parent as? androidx.compose.ui.window.DialogWindowProvider)?.window
+    androidx.compose.runtime.SideEffect {
+        @Suppress("DEPRECATION")
+        window?.setSoftInputMode(
+            if (overlaysContent) android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            else android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+        )
     }
 }

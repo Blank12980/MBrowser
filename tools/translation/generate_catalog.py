@@ -1,0 +1,126 @@
+"""Regenerate app model manifests from the model repositories.
+
+Downloads metadata only. The Android app downloads the pinned model files on request.
+"""
+
+import argparse
+import concurrent.futures
+import hashlib
+import json
+from pathlib import Path
+import time
+import urllib.request
+import yaml
+
+
+TINY_PAIRS = (
+    "fra-eng kor-eng eng-rus eng-fra deu-eng ita-eng eng-deu nld-eng rus-eng "
+    "ara-eng zho-eng cat-spa cat-eng spa-glg spa-eus ell-eng eng-tur tur-eng "
+    "spa-cat eng-spa spa-eng eng-cat eng-nld eng-ita eng-ell"
+).split()
+
+LANGUAGES = dict(zip(
+    "fra eng kor rus deu ita nld ara zho cat spa glg eus ell tur".split(),
+    "fr en ko ru de it nl ar zh ca es gl eu el tr".split(),
+))
+
+
+def fetch(url):
+    for attempt in range(3):
+        try:
+            with urllib.request.urlopen(url, timeout=20) as response:
+                return response.read()
+        except OSError:
+            if attempt == 2:
+                raise
+            time.sleep(1 << attempt)
+    raise AssertionError()
+
+
+def package(pack_id, repo, runtime, files, source="", target=""):
+    info = json.loads(fetch(f"https://huggingface.co/api/models/{repo}?blobs=true"))
+    revision = info["sha"]
+    siblings = {entry["rfilename"]: entry for entry in info["siblings"]}
+    contents = []
+    for name in files:
+        entry = siblings[name]
+        url = f"https://huggingface.co/{repo}/resolve/{revision}/{name}"
+        if entry.get("lfs"):
+            digest = entry["lfs"].get("sha256") or entry["lfs"]["oid"]
+            size = entry["size"]
+        else:
+            data = fetch(url)
+            digest = hashlib.sha256(data).hexdigest()
+            size = len(data)
+        contents.append(dict(name=name, url=url, bytes=size, sha256=digest))
+    return dict(id=pack_id, source=source, target=target, runtime=runtime, repository=repo,
+                revision=revision, license=info.get("cardData", {}).get("license", ""),
+                files=contents)
+
+
+def tiny(pair):
+    source, target = map(LANGUAGES.__getitem__, pair.split("-"))
+    model = "opus-mt_tiny_" + pair
+    return package(model, "Helsinki-NLP/" + model, "tflite",
+                   ["model.tflite", "source.spm", "target.spm", "vocab.json", "config.json"],
+                   source, target)
+
+
+EXTRA_PACKS = [
+    ("nllb-200-600m", "Xenova/nllb-200-distilled-600M", "nllb",
+     ["onnx/encoder_model_quantized.onnx", "onnx/decoder_model_quantized.onnx",
+      "onnx/decoder_with_past_model_quantized.onnx", "sentencepiece.bpe.model", "tokenizer.json",
+      "config.json", "generation_config.json"]),
+    ("manga-ocr", "mayocream/manga-ocr-onnx", "ocr",
+     ["encoder_model.onnx", "decoder_model.onnx", "preprocessor_config.json", "vocab.txt",
+      "config.json", "generation_config.json"]),
+    ("comic-detector", "ogkalu/comic-text-and-bubble-detector", "detector",
+     ["detector.onnx"]),
+    ("paddle-v6-det", "PaddlePaddle/PP-OCRv6_small_det_onnx", "detector",
+     ["inference.onnx", "inference.yml"]),
+    ("paddle-v6-rec", "PaddlePaddle/PP-OCRv6_small_rec_onnx", "ocr",
+     ["inference.onnx", "inference.yml"]),
+    ("paddle-v5-ko", "PaddlePaddle/korean_PP-OCRv5_mobile_rec_onnx", "ocr",
+     ["inference.onnx", "inference.yml"]),
+    ("paddle-v5-cyrillic", "PaddlePaddle/cyrillic_PP-OCRv5_mobile_rec_onnx", "ocr",
+     ["inference.onnx", "inference.yml"]),
+    ("lama", "Carve/LaMa-ONNX", "inpaint", ["lama_fp32.onnx"]),
+]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--marian-directory", type=Path)
+    args = parser.parse_args()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
+        tiny_jobs = [pool.submit(tiny, pair) for pair in TINY_PAIRS]
+        extra_jobs = [pool.submit(package, *spec) for spec in EXTRA_PACKS]
+        entries = [job.result() for job in tiny_jobs + extra_jobs]
+    root = Path(__file__).resolve().parents[2]
+    assets = root / "android/app/src/main/assets"
+    catalog = assets / "translation-models.json"
+    if args.marian_directory is not None:
+        entries.extend(json.loads(path.read_text(encoding="utf-8"))
+                       for path in sorted(args.marian_directory.glob("marian-*-ru.json")))
+    elif catalog.exists():
+        entries.extend(pack for pack in json.loads(catalog.read_text(encoding="utf-8"))
+                       if pack["runtime"] == "marian")
+    catalog.write_text(
+        json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    dictionaries = {}
+    for entry in entries:
+        if entry["id"] not in {"paddle-v6-rec", "paddle-v5-ko", "paddle-v5-cyrillic"}:
+            continue
+        config = next(file for file in entry["files"] if file["name"] == "inference.yml")
+        raw = fetch(config["url"])
+        if hashlib.sha256(raw).hexdigest() != config["sha256"]:
+            raise ValueError(f"Unexpected Paddle configuration for {entry['id']}")
+        dictionaries[entry["id"]] = yaml.safe_load(raw)["PostProcess"]["character_dict"]
+    (assets / "translation-ocr-dictionaries.json").write_text(
+        json.dumps(dictionaries, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8"
+    )
+
+
+if __name__ == "__main__":
+    main()
