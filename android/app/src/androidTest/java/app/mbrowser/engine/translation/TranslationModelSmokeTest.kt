@@ -6,6 +6,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.filters.SmallTest
 import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.PdfTextExtractor
@@ -32,6 +33,7 @@ import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
 class TranslationModelSmokeTest {
+    @SmallTest
     @Test
     fun catalogContainsAllTinyDirections() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
@@ -41,6 +43,7 @@ class TranslationModelSmokeTest {
         assertTrue(models.all { model -> model.files.any { it.name == "model.tflite" && it.sha256.length == 64 } })
     }
 
+    @SmallTest
     @Test
     fun rustSchedulerPreservesBlockOrderAcrossBudgetBoundaries() {
         assertEquals(listOf(0..1, 2..2, 3..4), translationWindows(longArrayOf(2, 3, 8, 1, 2), 8, 3))

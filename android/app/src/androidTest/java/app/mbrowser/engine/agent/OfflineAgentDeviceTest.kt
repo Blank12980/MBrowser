@@ -1,6 +1,7 @@
 package app.mbrowser.engine.agent
 
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.filters.SmallTest
 import app.mbrowser.engine.translation.TranslationModelStore
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
@@ -15,6 +16,7 @@ import java.io.File
 class OfflineAgentDeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
 
+    @SmallTest
     @Test
     fun cpuRuntimeLoadsAndReportsMissingWeights() {
         val job = Job()

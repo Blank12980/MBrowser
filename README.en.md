@@ -11,8 +11,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/Blank12980/MBrowser/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-155B5D?style=for-the-badge&logo=github" alt="Release v1.0.0" /></a>
-  <a href="https://github.com/Blank12980/MBrowser/actions/workflows/build-apk.yml"><img src="https://img.shields.io/github/actions/workflow/status/Blank12980/MBrowser/build-apk.yml?branch=main&style=for-the-badge&label=CI%20Build" alt="CI Build" /></a>
+  <a href="https://github.com/Blank12980/MBrowser/releases/latest"><img src="https://img.shields.io/badge/Download-APK-155B5D?style=for-the-badge&logo=github" alt="Download APK" /></a>
+  <a href="https://github.com/Blank12980/MBrowser/actions/workflows/build-apk.yml"><img src="https://img.shields.io/github/actions/workflow/status/Blank12980/MBrowser/build-apk.yml?branch=main&style=for-the-badge&label=Android%20CI" alt="Android CI" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-365F3D?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/16%20KiB-Page%20Size%20Ready-54436E?style=for-the-badge" alt="16 KiB Ready" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-825313?style=for-the-badge" alt="Apache-2.0 License" /></a>
@@ -27,7 +27,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/Blank12980/MBrowser/releases/tag/v1.0.0"><strong>Download APK (v1.0.0 · arm64-v8a)</strong></a>
+  <a href="https://github.com/Blank12980/MBrowser/releases/latest"><strong>Download the arm64-v8a APK</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1">Offline Translation Packs</a>
   &nbsp;·&nbsp;
@@ -105,7 +105,7 @@
 - **Dual Rust Ad-Blocker** (`adblock` crate): **AdGuard** and **uBlock Origin** rule engines (including EasyList RU), custom filter rules, and URL tracking parameter stripping.
 - **Per-Site SOCKS5 / HTTP Routing**: domain-level proxy rules, mandatory forced proxy in **Incognito** mode, and live route verification from the Site Info sheet.
 - **Anti-Fingerprinting & Camera Metadata Privacy**: Rust-generated anti-fingerprint JS, JPEG EXIF and MP4 ISO-BMFF (`©xyz`) device/GPS metadata stripping or city-preset spoofing, plus a built-in half-screen camera sheet.
-- **Encrypted Local Vault**: passwords and API keys stored via `androidx.security:security-crypto`.
+- **Encrypted local vault** for passwords and API keys, backed by an AES-256 key in Android Keystore.
 
 ### Built-In AI Assistant & On-Device Offline Agent
 - **On-Device Offline Agent (`llama.cpp` + `Qwen3.5-0.8B` GGUF)**: runs locally without internet access and controls tabs, history, offline copies, page search, scrolling, links, and themes through typed browser tool calls.
@@ -162,7 +162,7 @@ flowchart TB
 
 | Layer | Technologies |
 | --- | --- |
-| **Android UI & State** | Kotlin, Jetpack Compose (`BOM 2024.10.01`), Material 3, StateFlow, WorkManager, Security Crypto |
+| **Android UI & State** | Kotlin, Jetpack Compose (`BOM 2026.11.01`), Material 3, StateFlow, WorkManager |
 | **Web Engine** | Mozilla GeckoView (`161.0`), built-in WebExtension (`mbrowser_ext`) |
 | **Native Rust Core** | Rust 2021, `jni`, `tokio`, `reqwest` (`rustls` + `socks`), `adblock`, `image`, `zip`, `rar-reader`, `sentencepiece-rs` |
 | **On-Device LLM** | C++17 JNI bridge + `llama.cpp` (`llama-cpp-sys-2 0.1.155`) + `Qwen3.5-0.8B` GGUF (`Q4_K_M`) |
@@ -173,8 +173,8 @@ flowchart TB
 
 ## Installation
 
-1. Open the latest release page: [**MBrowser v1.0.0**](https://github.com/Blank12980/MBrowser/releases/tag/v1.0.0).
-2. Download the signed **`MBrowser-v1.0.0-arm64-v8a.apk`** (requires Android 8.0+ on `arm64-v8a`; supports both 4 KiB and 16 KiB memory pages).
+1. Open the [latest MBrowser release](https://github.com/Blank12980/MBrowser/releases/latest).
+2. Download the signed `MBrowser-*-arm64-v8a.apk` for Android 8.0+ on `arm64-v8a`. The APK supports 4 KiB and 16 KiB memory pages.
 3. *(Recommended)* Verify the checksum against `SHA256SUMS.txt`:
    ```bash
    sha256sum -c SHA256SUMS.txt
@@ -187,8 +187,8 @@ flowchart TB
 ## Building from Source
 
 ### Prerequisites
-- **JDK 17** or **JDK 21**
-- **Android SDK** (`compileSdk 37.2`, `build-tools 37.0.0`, `CMake 3.22.1`, **NDK `27.2.12479018`**)
+- **JDK 21** and the repository's **Gradle Wrapper 9.8.1**
+- **Android SDK** (`compileSdk 37.2`, `targetSdk 36`, `minSdk 26`, `build-tools 37.0.0`, `CMake 3.22.1`, **NDK `27.2.12479018`**)
 - **Rust** (`rustup` with `aarch64-linux-android`, and optionally `x86_64-linux-android` / `armv7-linux-androideabi`)
 - On Linux/macOS: [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk)
 
@@ -203,13 +203,21 @@ powershell -ExecutionPolicy Bypass -File .\build-apk.ps1 -Abis arm64-v8a -Releas
 
 ### Linux / macOS
 ```bash
-chmod +x build-apk.sh && ./build-apk.sh
+bash build-apk.sh
 ```
 
 Run Rust unit tests directly:
 ```bash
-cd rust/mbrowser-core && cargo test
+cd rust/mbrowser-core && cargo test --locked
 ```
+
+### CI checks
+
+GitHub Actions runs Rust tests, Detekt, Android Lint, and Android unit tests for PRs into `main` and commits on `main`. Smoke tests on an API 36 emulator cover app startup, vault migration, loopback HTTP, and JNI without downloading model weights. The workflow publishes the debug APK and reports and checks the release APK for 16 KiB alignment.
+
+From `android`, run `./gradlew :app:detekt :app:lintDebug :app:testDebugUnitTest`. Use `.\gradlew.bat` on Windows. Detekt tracks existing findings in a baseline and fails CI when new findings appear.
+
+`security-crypto:1.1.0` reads vaults written by older versions. On upgrade, MBrowser migrates the vault to Android Keystore and removes the old copy after saving the new one. Targeting API 37 requires handling `ACCESS_LOCAL_NETWORK` and verifying LAN URLs, proxies, and local services on Android 17.
 
 ---
 
@@ -217,7 +225,7 @@ cd rust/mbrowser-core && cargo test
 
 ```text
 MBrowser/
-├── .github/workflows/build-apk.yml   # CI workflow: Rust tests/build + Android APK + 16 KiB ELF/zipalign check
+├── .github/workflows/build-apk.yml   # Build, static analysis, emulator tests, and 16 KiB checks
 ├── android/
 │   ├── app/src/main/
 │   │   ├── assets/                   # Translation/OCR model catalogs, licenses, and mbrowser_ext WebExtension

@@ -1,6 +1,7 @@
 package app.mbrowser.engine
 
 import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.filters.SmallTest
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -12,6 +13,7 @@ import java.util.UUID
 import kotlin.concurrent.thread
 
 class HttpFileTransferDeviceTest {
+    @SmallTest
     @Test
     fun androidHttpStackCombinesValidatedSegments() = runBlocking {
         val segmentSize = 64 * 1024
