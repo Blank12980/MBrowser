@@ -6,13 +6,11 @@ RUST_DIR="$ROOT_DIR/rust/mbrowser-core"
 ANDROID_DIR="$ROOT_DIR/android"
 JNI_LIBS="$ANDROID_DIR/app/src/main/jniLibs"
 SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
-if [[ -z "$SDK_DIR" ]]; then
-    echo 'Set ANDROID_HOME to the Android SDK directory.' >&2
-    exit 1
+if [[ -n "$SDK_DIR" ]]; then
+    export ANDROID_NDK_HOME="$SDK_DIR/ndk/27.2.12479018"
+    export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+    test -f "$ANDROID_NDK_HOME/source.properties"
 fi
-export ANDROID_NDK_HOME="$SDK_DIR/ndk/27.2.12479018"
-export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
-test -f "$ANDROID_NDK_HOME/source.properties"
 
 echo "[1/3] Installing Android Rust targets..."
 rustup target add aarch64-linux-android
