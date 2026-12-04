@@ -1,8 +1,7 @@
 use crate::ai_orchestrator::{
-    api_endpoint, compute_cost_usd, effective_provider_label, lookup_model_benchmarks, proxy_label,
+    api_endpoint, compute_cost_usd, effective_provider_label, lookup_model_benchmarks, model_http_client, proxy_label,
     AiModelEntry, AiRequestTelemetry, TranslatedBlockResult, TOKIO_RT,
 };
-use reqwest::{redirect, retry, Client, Proxy};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -148,15 +147,7 @@ async fn send_batch(batch: Batch) -> Outcome {
 
 async fn request(batch: &Batch, usage: &mut Value) -> Result<Vec<TranslatedBlockResult>, String> {
     let model = &batch.model;
-    let mut builder = Client::builder()
-        .timeout(Duration::from_millis(batch.timeout_ms.clamp(1_000, 120_000)))
-        .redirect(redirect::Policy::none())
-        .retry(retry::never())
-        .no_proxy();
-    if let Some(proxy) = model.proxy_uri.as_deref().filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("direct")) {
-        builder = builder.proxy(Proxy::all(proxy).map_err(|_| "Некорректный прокси перевода")?);
-    }
-    let client = builder.build().map_err(|_| "Не удалось настроить подключение")?;
+    let client = model_http_client(model, true).map_err(|_| "Не удалось настроить подключение")?;
     let endpoint = api_endpoint(&model.base_url, "chat/completions");
     let user = json!({ "batchId": batch.batch_id, "targetLanguage": batch.target_language, "items": batch.items });
     let mut body = json!({
@@ -186,6 +177,7 @@ async fn request(batch: &Batch, usage: &mut Value) -> Result<Vec<TranslatedBlock
         body["provider"] = json!({"order":[provider], "allow_fallbacks":false});
     }
     let mut response = client.post(endpoint).bearer_auth(&model.api_key).json(&body)
+        .timeout(Duration::from_millis(batch.timeout_ms.clamp(1_000, 120_000)))
         .send().await.map_err(|_| "Связь с провайдером перевода прервана")?;
     if !response.status().is_success() {
         return Err(format!("Провайдер перевода вернул HTTP {}", response.status().as_u16()));

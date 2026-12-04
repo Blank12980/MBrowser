@@ -142,7 +142,18 @@ class MBrowserRepository(private val context: Context) {
             }
             // Strip any legacy template models without an apiKeyId
             val validKeyIds = hydratedKeys.map { it.id }.toSet()
-            val cleanModels = loaded.aiModels.filter { it.apiKeyId.isNotBlank() && it.apiKeyId in validKeyIds }
+            val rawCleanModels = loaded.aiModels.filter { it.apiKeyId.isNotBlank() && it.apiKeyId in validKeyIds }
+            val cleanVoices = pruneTtsVoices(loaded.ttsVoices, rawCleanModels)
+            val cleanModels = rawCleanModels.map { m ->
+                val defaultVoiceId = m.ttsConfig.defaultVoiceEntityId
+                if (m.role == AiModelRole.TTS && defaultVoiceId != null &&
+                    voicesForTtsModel(cleanVoices, m.id).none { it.id == defaultVoiceId }
+                ) {
+                    m.copy(ttsConfig = m.ttsConfig.copy(defaultVoiceEntityId = null))
+                } else {
+                    m
+                }
+            }
             val validModelIds = cleanModels.map { it.id }.toSet()
             val validRouteWires = AiRoutingFeature.entries.map { it.wire }.toSet()
             val cleanRouting = loaded.aiFeatureRouting
@@ -177,6 +188,7 @@ class MBrowserRepository(private val context: Context) {
                 fingerprintConfig = migratedFingerprint,
                 aiApiKeys = hydratedKeys,
                 aiModels = cleanModels,
+                ttsVoices = cleanVoices,
                 aiFeatureRouting = cleanRouting,
                 agentConversations = cleanConversations,
                 customization = loaded.customization.copy(searchEngines = mergedEngines),
@@ -219,11 +231,20 @@ class MBrowserRepository(private val context: Context) {
     private fun saveApiKeySecret(keyId: String, secret: String) {
         if (secret.isNotBlank() && secret != getApiKeySecret(keyId)) {
             encryptedPrefs.edit().putString("api_key_secret_$keyId", secret).apply()
+            apiKeySecretCache[keyId] = secret
         }
     }
 
+    /**
+     * Сравнение с сохранённым значением идёт при каждой записи профиля. Расшифровка из Keystore
+     * дорогая, поэтому секрет читается из EncryptedSharedPreferences один раз за процесс.
+     */
+    private val apiKeySecretCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     private fun getApiKeySecret(keyId: String): String =
-        encryptedPrefs.getString("api_key_secret_$keyId", "") ?: ""
+        apiKeySecretCache.getOrPut(keyId) {
+            encryptedPrefs.getString("api_key_secret_$keyId", "") ?: ""
+        }
 
     fun loadPasswords(profileId: String = "profile-personal"): List<PasswordVaultEntry> {
         val scopedKey = "passwords_vault_json_$profileId"
@@ -370,5 +391,81 @@ class MBrowserRepository(private val context: Context) {
                 uncompressed = uncompressed,
             )
         }.getOrNull()
+    }
+
+    private fun ttsSkillsDirectory(): File = File(context.filesDir, "tts_skills").apply { mkdirs() }
+
+    fun importTtsSkillFromUri(uri: Uri, fallbackName: String = "tts_skill.md"): Pair<String, String>? {
+        return runCatching {
+            var queriedName: String? = if (uri.scheme.equals("file", ignoreCase = true)) {
+                uri.path?.let { File(it).name }
+            } else null
+            if (queriedName.isNullOrBlank()) {
+                runCatching {
+                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                            if (idx >= 0) queriedName = cursor.getString(idx)
+                        }
+                    }
+                }
+            }
+            val rawName = queriedName?.takeIf { it.isNotBlank() } ?: fallbackName
+            val bytes = openUriInputStream(uri)?.use { input ->
+                val maxBytes = 256 * 1024
+                val buffer = ByteArray(16 * 1024)
+                val bos = java.io.ByteArrayOutputStream()
+                while (bos.size() < maxBytes) {
+                    val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - bos.size()))
+                    if (read < 0) break
+                    bos.write(buffer, 0, read)
+                }
+                bos.toByteArray()
+            } ?: return null
+            if (bytes.isEmpty()) return null
+            val content = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+            val savedPath = saveTtsSkillText(rawName, content)
+            val cleanName = rawName.substringAfterLast('/').substringAfterLast('\\')
+            cleanName to savedPath
+        }.getOrNull()
+    }
+
+    fun saveTtsSkillText(fileName: String, content: String): String {
+        val dir = ttsSkillsDirectory()
+        val safeBase = fileName.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").take(80)
+            .ifBlank { "tts_skill.md" }
+        val finalName = if (safeBase.endsWith(".md", true) || safeBase.endsWith(".txt", true)) safeBase else "$safeBase.md"
+        val dest = File(dir, finalName)
+        val atomic = AtomicFile(dest)
+        val stream = atomic.startWrite()
+        try {
+            stream.write(content.toByteArray(Charsets.UTF_8))
+            atomic.finishWrite(stream)
+        } catch (e: Exception) {
+            atomic.failWrite(stream)
+            throw e
+        }
+        return dest.absolutePath
+    }
+
+    fun readTtsSkillContent(filePath: String, inlineFallback: String = ""): String {
+        if (filePath.isNotBlank()) {
+            val file = File(filePath)
+            if (file.isFile) {
+                return runCatching { file.readText(Charsets.UTF_8) }.getOrDefault(inlineFallback)
+            }
+        }
+        return inlineFallback
+    }
+
+    fun deleteTtsSkillFile(filePath: String) {
+        if (filePath.isBlank()) return
+        runCatching {
+            val dir = ttsSkillsDirectory().canonicalFile
+            val target = File(filePath).canonicalFile
+            if (target.parentFile == dir && target.isFile) {
+                target.delete()
+            }
+        }
     }
 }

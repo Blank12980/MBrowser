@@ -15,6 +15,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.provider.MediaStore
@@ -54,7 +55,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.data.DownloadTaskEntry
+import app.mbrowser.engine.CameraMetadataEngine
 import app.mbrowser.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -70,6 +73,7 @@ data class PickedAttachmentItem(
     val isImage: Boolean,
     val uncompressed: Boolean,
     val memoryBytes: ByteArray? = null,
+    val isVideo: Boolean = false,
 )
 
 data class GalleryPhotoItem(
@@ -78,9 +82,11 @@ data class GalleryPhotoItem(
     val displayName: String,
     val bucketName: String,
     val dateModifiedSec: Long,
+    val isVideo: Boolean = false,
 )
 
 private val STATIC_IMAGE_EXTS = setOf("jpg", "jpeg", "png", "webp", "bmp", "heic", "heif")
+private val VIDEO_EXTS = setOf("mp4", "mov", "3gp", "webm", "mkv", "m4v")
 private const val PICKER_COMPRESS_MAX_DIM = 1600
 private const val PICKER_COMPRESS_JPEG_QUALITY = 80
 
@@ -167,6 +173,8 @@ private suspend fun preparePickedAttachments(
     uris: List<Uri>,
     uncompressedUris: Set<Uri>,
     treatAllAsImages: Boolean = false,
+    cameraCapturedUris: Set<Uri> = emptySet(),
+    cameraPrivacyConfig: CameraPrivacyConfig = CameraPrivacyConfig(),
 ): List<PickedAttachmentItem> = withContext(Dispatchers.IO) {
     val dir = File(context.cacheDir, "picker_staged").apply { mkdirs() }
     val cutoff = System.currentTimeMillis() - 2 * 3600_000L
@@ -177,7 +185,8 @@ private suspend fun preparePickedAttachments(
             val (filename, mime) = resolvePickerFileNameAndMime(context, uri, idx, treatAllAsImages)
             val ext = filename.substringAfterLast('.', "").lowercase()
             val isGif = mime.equals("image/gif", ignoreCase = true) || ext == "gif"
-            val isStaticImage = !isGif && (treatAllAsImages || mime.startsWith("image/", ignoreCase = true) || ext in STATIC_IMAGE_EXTS)
+            val isVideo = mime.startsWith("video/", ignoreCase = true) || ext in VIDEO_EXTS
+            val isStaticImage = !isGif && !isVideo && (treatAllAsImages || mime.startsWith("image/", ignoreCase = true) || ext in STATIC_IMAGE_EXTS)
             val keepOriginal = uri in uncompressedUris
 
             val rawTmp = File(dir, "raw_${System.currentTimeMillis()}_$idx.tmp")
@@ -190,6 +199,9 @@ private suspend fun preparePickedAttachments(
                 if (isStaticImage && !keepOriginal) {
                     val compressed = compressImageFile(rawTmp, dir, idx, filename)
                     if (compressed != null && compressed.isFile && compressed.length() > 0L) {
+                        if (uri in cameraCapturedUris) {
+                            CameraMetadataEngine.applyPhotoMetadataToFile(compressed, cameraPrivacyConfig)
+                        }
                         return@mapIndexedNotNull PickedAttachmentItem(
                             uri = Uri.fromFile(compressed),
                             isImage = true,
@@ -203,8 +215,9 @@ private suspend fun preparePickedAttachments(
                 if (!dest.isFile || dest.length() == 0L) return@mapIndexedNotNull null
                 PickedAttachmentItem(
                     uri = Uri.fromFile(dest),
-                    isImage = isStaticImage || isGif || mime.startsWith("image/", ignoreCase = true),
+                    isImage = !isVideo && (isStaticImage || isGif || mime.startsWith("image/", ignoreCase = true)),
                     uncompressed = true,
+                    isVideo = isVideo,
                 )
             } finally {
                 rawTmp.delete()
@@ -365,7 +378,22 @@ private fun queryGalleryPhotos(context: Context, limit: Int = 300): List<Gallery
 private suspend fun loadGalleryThumbnail(context: Context, item: GalleryPhotoItem): Bitmap? {
     galleryThumbCache.get(item.id)?.let { return it }
     return withContext(Dispatchers.IO) {
-        val bmp = if (item.uri.scheme.equals("file", ignoreCase = true)) {
+        val bmp = if (item.isVideo) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    if (item.uri.scheme.equals("file", ignoreCase = true)) {
+                        val path = item.uri.path ?: return@runCatching null
+                        retriever.setDataSource(path)
+                    } else {
+                        retriever.setDataSource(context, item.uri)
+                    }
+                    retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            }.getOrNull()
+        } else if (item.uri.scheme.equals("file", ignoreCase = true)) {
             runCatching {
                 val path = item.uri.path ?: return@runCatching null
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -405,10 +433,16 @@ fun MBrowserAttachmentPickerSheet(
     allowGallery: Boolean = true,
     allowFiles: Boolean = true,
     allowCamera: Boolean = allowGallery,
+    allowCameraPhoto: Boolean = true,
+    allowCameraVideo: Boolean = false,
+    initialCameraMode: CameraCaptureMode = CameraCaptureMode.PHOTO,
     startInCamera: Boolean = false,
     initialFrontCamera: Boolean = false,
     mimeTypes: List<String> = listOf("*/*"),
     recentDownloads: List<DownloadTaskEntry> = emptyList(),
+    cameraPrivacyConfig: CameraPrivacyConfig = CameraPrivacyConfig(),
+    onCameraPrivacyChange: (CameraPrivacyConfig) -> Unit = {},
+    isIncognitoSession: Boolean = false,
     onConfirmUris: (List<Uri>) -> Unit = {},
     onConfirmItems: ((List<PickedAttachmentItem>) -> Unit)? = null,
     privateAttachments: Boolean = false,
@@ -419,6 +453,8 @@ fun MBrowserAttachmentPickerSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val privatePhotos = remember { mutableMapOf<Uri, ByteArray>() }
+    var activeCameraPrivacy by remember(cameraPrivacyConfig) { mutableStateOf(cameraPrivacyConfig) }
+    var cameraCapturedUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
 
     var activeTab by remember(initialTab, allowGallery, allowFiles) {
         mutableStateOf(
@@ -463,14 +499,23 @@ fun MBrowserAttachmentPickerSheet(
             val prepared = if (privateAttachments) {
                 uris.map { uri ->
                     val mime = if (uri in privatePhotos) "image/jpeg" else runCatching { context.contentResolver.getType(uri) }.getOrNull()
-                    PickedAttachmentItem(uri = uri, isImage = treatAllAsImages || mime?.startsWith("image/") == true,
-                        uncompressed = uri in uncompressedUris, memoryBytes = privatePhotos[uri])
+                    val ext = uri.lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
+                    val isVideo = mime?.startsWith("video/", ignoreCase = true) == true || ext in VIDEO_EXTS
+                    PickedAttachmentItem(
+                        uri = uri,
+                        isImage = !isVideo && (treatAllAsImages || mime?.startsWith("image/") == true),
+                        uncompressed = uri in uncompressedUris,
+                        memoryBytes = privatePhotos[uri],
+                        isVideo = isVideo,
+                    )
                 }
             } else preparePickedAttachments(
                 context = context,
                 uris = uris,
                 uncompressedUris = uncompressedUris,
                 treatAllAsImages = treatAllAsImages,
+                cameraCapturedUris = cameraCapturedUris,
+                cameraPrivacyConfig = activeCameraPrivacy,
             )
             isPreparing = false
             if (prepared.isEmpty()) {
@@ -527,14 +572,20 @@ fun MBrowserAttachmentPickerSheet(
 
     fun launchSystemGallery() {
         pickerWarning = null
+        val mediaType = when {
+            !allowCameraPhoto && allowCameraVideo -> ActivityResultContracts.PickVisualMedia.VideoOnly
+            allowCameraPhoto && allowCameraVideo -> ActivityResultContracts.PickVisualMedia.ImageAndVideo
+            else -> ActivityResultContracts.PickVisualMedia.ImageOnly
+        }
+        val fallbackMime = if (!allowCameraPhoto && allowCameraVideo) "video/*" else "image/*"
         try {
-            val req = PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+            val req = PickVisualMediaRequest(mediaType)
             if (allowMultiple) systemPhotoMultiLauncher.launch(req) else systemPhotoSingleLauncher.launch(req)
         } catch (_: ActivityNotFoundException) {
             runCatching {
-                if (allowMultiple) getContentMultiLauncher.launch("image/*") else getContentSingleLauncher.launch("image/*")
+                if (allowMultiple) getContentMultiLauncher.launch(fallbackMime) else getContentSingleLauncher.launch(fallbackMime)
             }.onFailure {
-                pickerWarning = "На устройстве не найден системный выбор фотографий."
+                pickerWarning = "На устройстве не найден системный выбор медиафайлов."
             }
         }
     }
@@ -580,9 +631,18 @@ fun MBrowserAttachmentPickerSheet(
     if (showCamera && allowCamera) {
         HalfScreenCameraSheet(
             allowMultiple = allowMultiple,
+            allowPhoto = allowCameraPhoto,
+            allowVideo = allowCameraVideo,
+            initialCaptureMode = initialCameraMode,
             initialFrontCamera = initialFrontCamera,
-            capturedPhotos = capturedPhotos.map { it.uri },
+            capturedMedia = capturedPhotos.map { CameraCapturedMedia(it.uri, it.isVideo) },
             uncompressedUris = uncompressedUris,
+            cameraPrivacyConfig = activeCameraPrivacy,
+            isIncognitoSession = isIncognitoSession,
+            onCameraPrivacyChange = { updated ->
+                activeCameraPrivacy = updated
+                onCameraPrivacyChange(updated)
+            },
             onPhotoCaptured = { uri ->
                 val newItem = GalleryPhotoItem(
                     id = -(System.currentTimeMillis() + capturedPhotos.size),
@@ -590,7 +650,26 @@ fun MBrowserAttachmentPickerSheet(
                     displayName = uri.lastPathSegment ?: "Снимок",
                     bucketName = "Камера",
                     dateModifiedSec = System.currentTimeMillis() / 1000L,
+                    isVideo = false,
                 )
+                cameraCapturedUris = cameraCapturedUris + uri
+                capturedPhotos = listOf(newItem) + capturedPhotos
+                selectedUris = if (allowMultiple) {
+                    (selectedUris + uri).distinct()
+                } else {
+                    listOf(uri)
+                }
+            },
+            onVideoCaptured = { uri ->
+                val newItem = GalleryPhotoItem(
+                    id = -(System.currentTimeMillis() + capturedPhotos.size),
+                    uri = uri,
+                    displayName = uri.lastPathSegment ?: "Видео",
+                    bucketName = "Камера",
+                    dateModifiedSec = System.currentTimeMillis() / 1000L,
+                    isVideo = true,
+                )
+                cameraCapturedUris = cameraCapturedUris + uri
                 capturedPhotos = listOf(newItem) + capturedPhotos
                 selectedUris = if (allowMultiple) {
                     (selectedUris + uri).distinct()
@@ -603,7 +682,7 @@ fun MBrowserAttachmentPickerSheet(
             },
             onConfirmCapture = {
                 val targetUris = selectedUris.ifEmpty { capturedPhotos.map { it.uri }.take(1) }
-                submitSelection(targetUris, treatAllAsImages = true)
+                submitSelection(targetUris, treatAllAsImages = false)
             },
             onBackToGallery = {
                 showCamera = false
@@ -834,10 +913,12 @@ fun MBrowserAttachmentPickerSheet(
                                             .combinedClickable(
                                                 onClick = { toggleUri(photo.uri) },
                                                 onLongClick = {
-                                                    if (!isSelected) {
-                                                        toggleUri(photo.uri)
+                                                    if (!photo.isVideo) {
+                                                        if (!isSelected) {
+                                                            toggleUri(photo.uri)
+                                                        }
+                                                        contextMenuPhotoUri = photo.uri
                                                     }
-                                                    contextMenuPhotoUri = photo.uri
                                                 },
                                             ),
                                     ) {
@@ -848,6 +929,33 @@ fun MBrowserAttachmentPickerSheet(
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize(),
                                             )
+                                        }
+                                        if (photo.isVideo) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(5.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(c.scrim)
+                                                    .padding(horizontal = 6.dp, vertical = 2.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = MBrowserIcons.Video,
+                                                    contentDescription = "Видео",
+                                                    tint = c.onAccent,
+                                                    modifier = Modifier.size(11.dp),
+                                                )
+                                                Text(
+                                                    text = "Видео",
+                                                    style = MaterialTheme.typography.labelSmall.copy(
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                    ),
+                                                    color = c.onAccent,
+                                                )
+                                            }
                                         }
                                         if (isSelected) {
                                             Box(
@@ -960,6 +1068,14 @@ fun MBrowserAttachmentPickerSheet(
                             modifier = Modifier.weight(1f),
                             onClick = ::launchSystemFiles,
                         )
+                        if (allowCamera && !allowGallery) {
+                            MBrowserSecondaryButton(
+                                label = "Камера",
+                                icon = MBrowserIcons.Camera,
+                                modifier = Modifier.weight(1f),
+                                onClick = { showCamera = true },
+                            )
+                        }
                         if (allowGallery) {
                             MBrowserSecondaryButton(
                                 label = "Системная галерея",

@@ -820,7 +820,11 @@ private fun LogImagePreviewItem(
             }
             else -> {
                 Text(
-                    text = "Предпросмотр недоступен (нажмите для открытия или скачивания)",
+                    text = if (imgRef.dataUrl.isBlank()) {
+                        "Изображение удалено из журнала, чтобы освободить память"
+                    } else {
+                        "Предпросмотр недоступен (нажмите для открытия или скачивания)"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )

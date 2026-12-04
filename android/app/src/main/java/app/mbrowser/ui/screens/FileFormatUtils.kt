@@ -16,6 +16,8 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.engine.downloadProgress
+import app.mbrowser.engine.downloadEta
+import app.mbrowser.engine.formatTransferTime
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
 import java.util.Locale
@@ -136,6 +138,7 @@ internal fun formatDownloadDetailLine(item: DownloadTaskEntry): String {
         item.failedMessage?.takeIf { it.isNotBlank() },
         if (item.paused && !item.completed && item.failedMessage == null) "Пауза" else null,
         sizeWithExt.takeIf { it.isNotBlank() },
+        downloadEta(item)?.let { "~${formatTransferTime(it)}" },
     ).joinToString(" · ")
 }
 

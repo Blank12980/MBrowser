@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "MBrowser Core Extension",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "MBrowser zero-telemetry privacy, per-site proxy isolation, AdGuard/uBlock network enforcement, DOM translation, and snapshot bridge.",
   "applications": {
     "gecko": {
@@ -19,14 +19,15 @@
     "webRequestBlocking",
     "tabs",
     "storage",
-    "<all_urls>"
+    "<all_urls>",
+    "file:///*"
   ],
   "background": {
     "scripts": ["background.js"]
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": ["<all_urls>", "file:///*"],
       "js": ["content.js"],
       "run_at": "document_start",
       "all_frames": true,

@@ -15,9 +15,16 @@
   const restoringOriginal = new WeakMap();
   const originalImageBytes = new Map();
   const imageOverlays = new Map();
+  const imageBadgeStates = new Map();
+  let imageBadgesLayer = null;
+  let imageBadgesRaf = 0;
+  let imageBadgesInterval = null;
+  let imageBadgesListenersAttached = false;
+  let showingOriginalPage = false;
   const observedImageUrls = new Set();
   const checkedCacheUrls = new Set();
   const translatedWatchSources = new Map();
+  const imageWatchFailures = new Map();
   let activeImageTranslationWatch = false;
   let translateVisibleImages = false;
   let activeImageTranslationWatchTimer = null;
@@ -29,6 +36,7 @@
   let discoverySequence = 0;
   let pendingTextDiscovery = null;
   let pendingImageDiscovery = null;
+  let pendingImageDiscoveryStartedAt = 0;
   const topFrame = window === window.top;
   let siteUseCachedImages = false;
   let observeImagesTimer = null;
@@ -45,6 +53,38 @@
     try { nativePort?.postMessage(data); } catch (_) {}
   }
 
+  function isSameDocumentForCommand(msg) {
+    if (msg.documentId && msg.documentId !== documentId) return false;
+    if (!msg.documentUrl) return true;
+    if (msg.documentUrl === location.href) return true;
+    const expectedBase = String(msg.documentUrl).split("#")[0];
+    const currentBase = String(location.href).split("#")[0];
+    if (expectedBase === currentBase) return true;
+    if (msg.documentId && msg.documentId === documentId) {
+      try {
+        const expectedUrl = new URL(expectedBase);
+        const currentUrl = new URL(currentBase);
+        if (expectedUrl.protocol === "file:" && currentUrl.protocol === "file:") return true;
+        if (expectedUrl.origin === currentUrl.origin) return true;
+      } catch (_) {}
+    }
+    return false;
+  }
+
+  function isOfflineSnapshotLocation() {
+    return location.protocol === "file:" ||
+      ((location.hostname === "127.0.0.1" || location.hostname === "localhost") &&
+        location.pathname.startsWith("/mb-offline/"));
+  }
+
+  function compactImageSrcForIpc(el, rawSrc) {
+    if (!rawSrc) return "";
+    if (/^data:/i.test(rawSrc) && rawSrc.length > 2048 && el) {
+      return "inline-img://" + ensureImageId(el);
+    }
+    return rawSrc;
+  }
+
   function connectToApp() {
     if (nativePort || !pageVisible || (!topFrame && !imageFrameConnected)) return;
     try {
@@ -54,8 +94,7 @@
         if (msg?.type !== "tabCommand") return;
         let data;
         try {
-          data = (msg.documentId && msg.documentId !== documentId) ||
-            (msg.documentUrl && msg.documentUrl !== location.href)
+          data = !isSameDocumentForCommand(msg)
             ? { error: "document_changed" }
             : await handleTabCommand(msg);
         } catch (_) {
@@ -85,6 +124,7 @@
   window.addEventListener("pagehide", () => {
     pageVisible = false;
     stopImageObservers();
+    stopImageBadgesTicker();
     releaseTextDiscovery();
     releaseImageDiscovery();
     nativePort?.disconnect();
@@ -121,26 +161,28 @@
   }
 
   // Inject anti-fingerprinting script in all frames & global cosmetic adblock rules at document_start
-  browser.runtime.sendMessage({ type: "getFingerprintScript" }).then((resp) => {
-    if (resp && resp.js) {
-      let injected = false;
-      try {
-        if (window.wrappedJSObject && typeof window.wrappedJSObject.eval === "function") {
-          window.wrappedJSObject.eval(resp.js);
-          injected = true;
+  if (!isOfflineSnapshotLocation()) {
+    browser.runtime.sendMessage({ type: "getFingerprintScript" }).then((resp) => {
+      if (resp && resp.js) {
+        let injected = false;
+        try {
+          if (window.wrappedJSObject && typeof window.wrappedJSObject.eval === "function") {
+            window.wrappedJSObject.eval(resp.js);
+            injected = true;
+          }
+        } catch (_) {}
+        if (!injected) {
+          const script = document.createElement("script");
+          const nonceEl = document.querySelector("script[nonce]");
+          if (nonceEl?.nonce) script.nonce = nonceEl.nonce;
+          script.textContent = resp.js;
+          (document.documentElement || document.head || document.body)?.prepend(script);
+          script.remove();
         }
-      } catch (_) {}
-      if (!injected) {
-        const script = document.createElement("script");
-        const nonceEl = document.querySelector("script[nonce]");
-        if (nonceEl?.nonce) script.nonce = nonceEl.nonce;
-        script.textContent = resp.js;
-        (document.documentElement || document.head || document.body)?.prepend(script);
-        script.remove();
       }
-    }
-  }).catch(() => {});
-  if (topFrame && /^https?:$/i.test(location.protocol)) {
+    }).catch(() => {});
+  }
+  if (topFrame && /^https?:$/i.test(location.protocol) && !isOfflineSnapshotLocation()) {
     browser.runtime.sendMessage({ type: "getCosmeticCss" }).then((resp) => {
       if (resp && resp.css) injectStyleRule("mbrowser-adblock-cosmetic", resp.css);
     }).catch(() => {});
@@ -151,12 +193,18 @@
     const target = ev.target;
     if (!target) return;
     const preview = target.closest?.("[data-mb-image-preview], [data-mb-cached-preview]");
-    const img = target.closest?.("img") || (preview && findImageElement(preview.dataset.mbImagePreview || preview.dataset.mbCachedPreview));
+    const wrapperImg = target.closest?.("[data-mb-img-wrapper]")?.querySelector?.("img, canvas, svg");
+    const trackedImg = target.closest?.("[data-mb-img-id]");
+    const img = target.closest?.("img") ||
+      (preview && findImageElement(preview.dataset.mbImagePreview || preview.dataset.mbCachedPreview)) ||
+      wrapperImg ||
+      trackedImg;
     if (img && sourceImageUrl(img)) {
       imageFrameConnected = true;
       connectToApp();
       const id = ensureImageId(img);
       const translation = currentImageTranslation(img);
+      const hasOverlay = imageOverlays.has(id);
       const cached = currentCachedImage(img);
       const parentLink = img.closest?.("a[href]");
       const linkUrl = resolveHttpHref(parentLink?.getAttribute("href"));
@@ -164,13 +212,13 @@
         type: "contextImage",
         imageId: id,
         imageUrl: sourceImageUrl(img),
-        displayedUrl: img.currentSrc || img.src,
+        displayedUrl: img.currentSrc || img.src || sourceImageUrl(img),
         documentId,
         documentUrl: location.href,
-        alt: img.alt || "",
+        alt: img.alt || img.getAttribute?.("aria-label") || "",
         linkUrl,
-        hasCachedTranslation: Boolean(translation?.dataUrl),
-        showingTranslated: Boolean(translation?.restore),
+        hasCachedTranslation: Boolean(translation?.dataUrl || hasOverlay),
+        showingTranslated: Boolean(translation?.restore || (hasOverlay && !showingOriginalPage)),
         usingCachedImage: Boolean(cached?.restore)
       });
       return;
@@ -217,40 +265,46 @@
         try { if (frame.contentDocument?.body) roots.push(frame.contentDocument); } catch (_) {}
       }
     }
-    const exclusions = "script, style, noscript, svg, textarea, pre, code, kbd, samp, [translate=no], [contenteditable], [data-mb-overlay], [aria-hidden='true'], [hidden]";
+    const exclusions = "script, style, noscript, svg, textarea, pre, code, kbd, samp, [translate=no], [contenteditable], [data-mb-overlay], [data-mb-img-badges], [aria-hidden='true'], [hidden]";
     const visibility = new WeakMap();
+    const vh = window.innerHeight || 800;
+    let seq = 0;
     for (const root of roots) {
       if (!root.body) continue;
       const walker = root.createTreeWalker(root.body, NodeFilter.SHOW_TEXT);
       for (let node = walker.nextNode(); node && blocks.length < 800; node = walker.nextNode()) {
-      const parent = node.parentElement;
-      const raw = node.nodeValue;
-      if (!parent || !/\p{L}/u.test(raw)) continue;
-      if (!visibility.has(parent)) {
-        visibility.set(parent, !parent.closest(exclusions) && parent.getClientRects().length > 0 &&
-          root.defaultView.getComputedStyle(parent).visibility === "visible");
-      }
-      if (!visibility.get(parent)) continue;
-      if (visibleOnly) {
+        const parent = node.parentElement;
+        const raw = node.nodeValue;
+        if (!parent || !/\p{L}/u.test(raw)) continue;
+        if (!visibility.has(parent)) {
+          visibility.set(parent, !parent.closest(exclusions) && parent.getClientRects().length > 0 &&
+            root.defaultView.getComputedStyle(parent).visibility === "visible");
+        }
+        if (!visibility.get(parent)) continue;
         const rect = parent.getBoundingClientRect();
-        const height = root.defaultView.innerHeight || 800;
-        if (rect.bottom < 0 || rect.top > height) continue;
-      }
-      let id = textIds.get(node);
-      if (id === undefined) {
-        id = "blk-" + originalBlockText.size;
-        textIds.set(node, id);
-        originalBlockText.set(id, { node, raw });
-      } else {
-        updateOriginalText(id);
-      }
+        const height = root.defaultView.innerHeight || vh;
+        const inView = rect.bottom >= 0 && rect.top <= height;
+        if (visibleOnly) {
+          if (rect.bottom < -height * 0.5 || rect.top > height * 2.5) continue;
+        }
+        let id = textIds.get(node);
+        if (id === undefined) {
+          id = "blk-" + originalBlockText.size;
+          textIds.set(node, id);
+          originalBlockText.set(id, { node, raw });
+        } else {
+          updateOriginalText(id);
+        }
         blocks.push({
           id, text: originalBlockText.get(id).raw.trim(),
-          language: parent.closest("[lang]")?.getAttribute("lang") || root.documentElement.lang || ""
+          language: parent.closest("[lang]")?.getAttribute("lang") || root.documentElement.lang || "",
+          _prio: inView ? 0 : 1,
+          _seq: seq++,
         });
       }
     }
-    return blocks;
+    blocks.sort((a, b) => (a._prio - b._prio) || (a._seq - b._seq));
+    return blocks.map(({ _prio, _seq, ...rest }) => rest);
   }
 
   function scheduleDiscoveredText() {
@@ -258,13 +312,13 @@
     textTranslationTimer = setTimeout(() => {
       textTranslationTimer = null;
       if (!textTranslationObserver || pendingTextDiscovery || !nativePort) return;
-      const blocks = extractTextBlocks(true, true).filter(item => watchedText.get(item.id) !== item.text).slice(0, 32);
+      const blocks = extractTextBlocks(true, true).filter(item => watchedText.get(item.id) !== item.text).slice(0, 64);
       if (!blocks.length) return;
       blocks.forEach(item => watchedText.set(item.id, item.text));
       const reportId = String(++discoverySequence);
       pendingTextDiscovery = { reportId, blocks };
       postToApp({ type: "pageTextDiscovered", documentId, documentUrl: location.href, blocks, reportId });
-    }, 500);
+    }, 220);
   }
 
   function watchTextTranslation(enabled, initial) {
@@ -302,6 +356,7 @@
       if (translatedWatchSources.get(img.id) === img.src) translatedWatchSources.delete(img.id);
     });
     pendingImageDiscovery = null;
+    pendingImageDiscoveryStartedAt = 0;
   }
 
   function updateOriginalText(id) {
@@ -330,7 +385,168 @@
     return applied;
   }
 
+  function ensureImageBadgesLayer() {
+    if (!document.getElementById("mbrowser-img-badges-style")) {
+      const style = document.createElement("style");
+      style.id = "mbrowser-img-badges-style";
+      style.textContent =
+        "@keyframes mbImgSpin{0%{transform:rotate(0deg)}100%{transform:rotate(360deg)}}" +
+        "[data-mb-img-badges]{position:fixed;inset:0;pointer-events:none;z-index:2147483640;overflow:hidden;}" +
+        "[data-mb-img-badge]{position:fixed;pointer-events:none;transform:translate(-100%,-100%);display:none;align-items:center;gap:4px;" +
+        "border-radius:999px;box-sizing:border-box;font:600 10px/1 -apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;" +
+        "letter-spacing:0.1px;white-space:nowrap;user-select:none;-webkit-user-select:none;box-shadow:0 2px 6px rgba(0,0,0,0.32);}" +
+        "[data-mb-img-badge='loading']{background:rgba(16,18,22,0.82);border:1px solid rgba(255,255,255,0.22);padding:4px;width:22px;height:22px;justify-content:center;}" +
+        "[data-mb-img-badge='loading'] .mb-spin{width:12px;height:12px;border:2px solid rgba(255,255,255,0.26);border-top-color:#60A5FA;border-radius:50%;animation:mbImgSpin 0.78s linear infinite;}" +
+        "[data-mb-img-badge='done']{background:rgba(16,18,22,0.74);border:1px solid rgba(74,222,128,0.52);color:#DCFCE7;padding:3px 7px 3px 6px;}" +
+        "[data-mb-img-badge='done'] .mb-chk{color:#4ADE80;font-weight:700;font-size:11px;line-height:1;}";
+      (document.head || document.documentElement)?.appendChild(style);
+    }
+    if (!imageBadgesLayer || !imageBadgesLayer.isConnected) {
+      imageBadgesLayer = document.createElement("div");
+      imageBadgesLayer.dataset.mbImgBadges = "1";
+      imageBadgesLayer.setAttribute("aria-hidden", "true");
+      (document.body || document.documentElement)?.appendChild(imageBadgesLayer);
+    }
+    if (!imageBadgesListenersAttached) {
+      imageBadgesListenersAttached = true;
+      window.addEventListener("scroll", scheduleRepositionImageBadges, { passive: true });
+      document.addEventListener("scroll", scheduleRepositionImageBadges, { passive: true, capture: true });
+      window.addEventListener("resize", scheduleRepositionImageBadges, { passive: true });
+    }
+    if (!imageBadgesInterval) {
+      imageBadgesInterval = setInterval(() => {
+        if (imageBadgeStates.size > 0) scheduleRepositionImageBadges();
+        else stopImageBadgesTicker();
+      }, 380);
+    }
+    return imageBadgesLayer;
+  }
+
+  function stopImageBadgesTicker() {
+    if (imageBadgesInterval) {
+      clearInterval(imageBadgesInterval);
+      imageBadgesInterval = null;
+    }
+    if (imageBadgesRaf) {
+      cancelAnimationFrame(imageBadgesRaf);
+      imageBadgesRaf = 0;
+    }
+  }
+
+  function getDisplayElementForImage(imageId, imageUrl) {
+    const img = findImageElement(imageId, imageUrl);
+    if (!img) return null;
+    const key = img.dataset?.mbImgId || imageId;
+    const tr = key ? imageTranslations.get(key) : null;
+    if (tr?.canvas?.isConnected) return tr.canvas;
+    const cached = key ? cachedImages.get(key) : null;
+    if (cached?.canvas?.isConnected) return cached.canvas;
+    return img;
+  }
+
+  function repositionImageBadges() {
+    imageBadgesRaf = 0;
+    if (imageBadgeStates.size === 0) {
+      stopImageBadgesTicker();
+      return;
+    }
+    const vw = window.innerWidth || document.documentElement?.clientWidth || 0;
+    const vh = window.innerHeight || document.documentElement?.clientHeight || 0;
+    for (const [imageId, entry] of imageBadgeStates.entries()) {
+      const el = entry.badgeEl;
+      if (!el || !el.isConnected) {
+        imageBadgeStates.delete(imageId);
+        continue;
+      }
+      if (entry.mode === "done" && showingOriginalPage) {
+        el.style.display = "none";
+        continue;
+      }
+      const target = getDisplayElementForImage(imageId, entry.imageUrl);
+      if (!target || !target.isConnected) {
+        el.style.display = "none";
+        continue;
+      }
+      const rect = target.getBoundingClientRect();
+      if (rect.width < 44 || rect.height < 44 ||
+          rect.bottom <= 10 || rect.top >= vh - 10 ||
+          rect.right <= 10 || rect.left >= vw - 10) {
+        el.style.display = "none";
+        continue;
+      }
+      const pinX = Math.min(vw - 4, Math.max(28, rect.right - 6));
+      const pinY = Math.min(vh - 4, Math.max(28, rect.bottom - 6));
+      el.style.left = Math.round(pinX) + "px";
+      el.style.top = Math.round(pinY) + "px";
+      el.style.display = "flex";
+    }
+  }
+
+  function scheduleRepositionImageBadges() {
+    if (imageBadgeStates.size === 0 || imageBadgesRaf) return;
+    imageBadgesRaf = requestAnimationFrame(repositionImageBadges);
+  }
+
+  function clearAllImageBadges() {
+    for (const entry of imageBadgeStates.values()) {
+      try { entry.badgeEl?.remove(); } catch (_) {}
+    }
+    imageBadgeStates.clear();
+    stopImageBadgesTicker();
+  }
+
+  function updateImageTranslationBadges(updates, clearAll = false) {
+    if (clearAll) clearAllImageBadges();
+    if (!Array.isArray(updates) || !updates.length) return;
+    const layer = ensureImageBadgesLayer();
+    for (const item of updates) {
+      const imageId = item?.imageId;
+      if (!imageId) continue;
+      const stage = String(item.stage || "");
+      const existing = imageBadgeStates.get(imageId);
+      if (!stage || stage === "clear" || stage === "no_text" || stage === "failed") {
+        if (existing) {
+          try { existing.badgeEl?.remove(); } catch (_) {}
+          imageBadgeStates.delete(imageId);
+        }
+        continue;
+      }
+      const mode = stage === "done" ? "done" : "loading";
+      let badgeEl = existing?.badgeEl;
+      if (!badgeEl || !badgeEl.isConnected) {
+        badgeEl = document.createElement("div");
+        layer.appendChild(badgeEl);
+      }
+      if (existing?.mode !== mode) {
+        badgeEl.dataset.mbImgBadge = mode;
+        badgeEl.textContent = "";
+        if (mode === "loading") {
+          const spin = document.createElement("span");
+          spin.className = "mb-spin";
+          badgeEl.appendChild(spin);
+        } else {
+          const chk = document.createElement("span");
+          chk.className = "mb-chk";
+          chk.textContent = "✓";
+          const lbl = document.createElement("span");
+          lbl.textContent = "Переведено";
+          badgeEl.appendChild(chk);
+          badgeEl.appendChild(lbl);
+        }
+      }
+      imageBadgeStates.set(imageId, {
+        imageId,
+        imageUrl: item.imageUrl || existing?.imageUrl || "",
+        stage,
+        mode,
+        badgeEl,
+      });
+    }
+    scheduleRepositionImageBadges();
+  }
+
   async function showTranslationVersion(showOriginal) {
+    showingOriginalPage = Boolean(showOriginal);
     let changed = 0;
     for (const [id, translated] of translatedBlockText.entries()) {
       const { node, raw } = updateOriginalText(id);
@@ -341,6 +557,7 @@
     }
     queryElementsDeep("[data-mb-overlay]", document, [], true).forEach(el => { el.hidden = showOriginal; });
     await Promise.all([...imageTranslations.keys()].map(id => swapImageSrc(id, null, null, !showOriginal)));
+    scheduleRepositionImageBadges();
     return changed;
   }
 
@@ -349,9 +566,14 @@
     for (const item of results || []) {
       const target = findImageElement(item.imageId, item.imageUrl);
       if (!target) continue;
-      if (item.imageVersion != null && (imageVersions.get(target) || 0) !== item.imageVersion) continue;
-      if (item.imageUrl && resolveImageCandidateUrl(target) !== item.imageUrl) continue;
+      const curSrc = resolveImageCandidateUrl(target);
+      const curCompact = compactImageSrcForIpc(target, curSrc);
+      const sourceMatched = !item.imageUrl || curSrc === item.imageUrl || curCompact === item.imageUrl ||
+        currentImageTranslation(target)?.source === item.imageUrl;
+      if (item.imageVersion != null && (imageVersions.get(target) || 0) !== item.imageVersion && !sourceMatched) continue;
+      if (!sourceMatched) continue;
       const anchor = target.closest?.("picture") || target;
+      if (!anchor.parentNode) continue;
       let wrapper = anchor.parentElement;
       if (!wrapper || !wrapper.dataset.mbImgWrapper) {
         wrapper = document.createElement("div");
@@ -363,8 +585,10 @@
         wrapper.appendChild(anchor);
       }
       wrapper.querySelectorAll("[data-mb-overlay]").forEach((n) => n.remove());
-      imageOverlays.set(item.imageId, { source: resolveImageCandidateUrl(target), wrapper });
+      imageOverlays.set(item.imageId, { source: curCompact || curSrc, wrapper });
 
+      const anchorRect = anchor.getBoundingClientRect();
+      const refHeight = anchorRect.height || target.naturalHeight || 400;
       for (const blk of item.blocks || []) {
         const box = document.createElement("div");
         box.dataset.mbOverlay = "1";
@@ -375,8 +599,10 @@
         box.style.minHeight = blk.hPct + "%";
         box.style.background = blk.bgColor || "rgba(26,26,25,0.88)";
         box.style.color = blk.textColor || "#FBFBFA";
-        box.style.fontSize = "11px";
-        box.style.lineHeight = "1.25";
+        const boxHeightPx = (Number(blk.hPct) || 5) * refHeight / 100;
+        const fontPx = Math.max(10, Math.min(20, Math.round(boxHeightPx * 0.45)));
+        box.style.fontSize = fontPx + "px";
+        box.style.lineHeight = "1.2";
         box.style.padding = "3px 5px";
         box.style.borderRadius = "4px";
         box.style.boxSizing = "border-box";
@@ -386,6 +612,7 @@
       }
       applied++;
     }
+    scheduleRepositionImageBadges();
     return applied;
   }
 
@@ -433,16 +660,18 @@
       const source = bg.match(/^url\("([^"]+)"\)$/)?.[1] || "";
       return /^(https?:|data:image\/)/i.test(source) ? source : "";
     }
-    const direct = img.currentSrc || img.src;
-    if (direct && !isPlaceholderImageUrl(direct) && (img.naturalWidth > 2 || !img.dataset?.src)) {
-      return direct;
-    }
     const lazyAttrs = [
       "data-src", "data-original", "data-lazy-src", "data-url", "data-echo",
       "data-hi-res-src", "data-actualsrc", "data-ks-lazyload"
     ];
+    const hasLazyAttr = lazyAttrs.some(attr => Boolean(img.getAttribute(attr)?.trim())) ||
+      Boolean(img.getAttribute("data-srcset")?.trim());
+    const direct = img.currentSrc || img.src;
+    if (direct && !isPlaceholderImageUrl(direct) && (img.naturalWidth > 2 || !hasLazyAttr)) {
+      return direct;
+    }
     for (const attr of lazyAttrs) {
-      const val = img.getAttribute(attr);
+      const val = img.getAttribute(attr)?.trim();
       if (val && !isPlaceholderImageUrl(val)) {
         try { return new URL(val, img.baseURI).href; } catch (_) {}
       }
@@ -541,7 +770,9 @@
         canvas.remove();
         anchor.style.setProperty("display", display, priority);
         state.canvas = null;
+        scheduleRepositionImageBadges();
       };
+      scheduleRepositionImageBadges();
       return true;
     } catch (_) {
       return false;
@@ -583,13 +814,15 @@
       state.showingTranslated = false;
       state.restore();
       state.restore = null;
+      scheduleRepositionImageBadges();
       return true;
     }
     const source = sourceImageUrl(img);
+    const compactSource = compactImageSrcForIpc(img, source);
     const imageVersion = imageVersions.get(img) || 0;
-    if (expectedVersion != null && expectedVersion !== imageVersion && source !== imageUrl) {
-      // Allow swap if canonical URL matches even if responsive srcset upgraded imageVersion
-      if (!source || !imageUrl || source !== imageUrl) return false;
+    const urlMatches = source && imageUrl && (source === imageUrl || compactSource === imageUrl);
+    if (expectedVersion != null && expectedVersion !== imageVersion && !urlMatches) {
+      return false;
     }
     if (!dataUrl && !state?.dataUrl) return false;
     if (state?.restore && (!dataUrl || state.dataUrl === dataUrl)) {
@@ -606,7 +839,8 @@
       dataUrl: dataUrl || state.dataUrl,
       restore: null,
       canvas: null,
-      showingTranslated: true
+      showingTranslated: true,
+      restoringFallback: false,
     };
     imageTranslations.set(key, state);
 
@@ -633,29 +867,37 @@
       restoreAttribute(img, "srcset", srcset);
       restoreAttribute(img, "src", src);
     };
+    state.restore = restore;
     loadingTranslation.add(img);
     try {
       ensureTranslatedSrcGuard();
       pictureSources.forEach(node => node.removeAttribute("srcset"));
       img.removeAttribute("srcset");
       img.src = state.dataUrl;
-      await img.decode();
+      await Promise.race([
+        img.decode(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error("decode_timeout")), 2500))
+      ]);
       if (img.isConnected && img.getAttribute("src") === state.dataUrl) {
-        state.restore = restore;
+        scheduleRepositionImageBadges();
         return true;
       }
     } catch (_) {}
     finally { loadingTranslation.delete(img); }
-    // A site can deny data: images. Restore the original source before rendering decoded pixels.
-    if (!img.isConnected || img.getAttribute("src") !== state.dataUrl) return false;
+    // A site can deny data: images or reject decode. Restore original source cleanly before canvas draw fallback.
+    state.restore = null;
+    if (!img.isConnected) return false;
+    state.restoringFallback = true;
     const restoreLoad = new Promise(resolve => {
-      const timer = setTimeout(resolve, 500);
+      const timer = setTimeout(resolve, 600);
       img.addEventListener("load", () => { clearTimeout(timer); resolve(); }, { once: true });
     });
     restore();
     if (img.currentSrc !== source) await restoreLoad;
     state.imageVersion = imageVersions.get(img) || 0;
-    return await drawImageReplacement(img, state);
+    const drawn = await drawImageReplacement(img, state);
+    setTimeout(() => { state.restoringFallback = false; }, 1500);
+    return drawn;
   }
 
   async function applyCachedImageSwap(imageId, imageUrl, dataUrl, force) {
@@ -832,7 +1074,7 @@
     }
   }
 
-  if (topFrame && /^https?:$/i.test(location.protocol)) {
+  if (topFrame && /^https?:$/i.test(location.protocol) && !isOfflineSnapshotLocation()) {
     browser.runtime.sendMessage({ type: "getSiteCacheConfig", url: location.href, host: location.hostname }).then((resp) => {
       siteUseCachedImages = Boolean(resp && resp.enabled);
       if (siteUseCachedImages) startImageObservers();
@@ -858,7 +1100,7 @@
     const source = img.currentSrc || img.src;
     if (restoringOriginal.get(img) === source && state?.source === source) state.imageVersion = version;
     restoringOriginal.delete(img);
-    if (state?.canvas && (source !== state.source || state.imageVersion !== version)) {
+    if (state?.canvas && !state.restoringFallback && (source !== state.source || state.imageVersion !== version)) {
       state.restore?.();
       imageTranslations.delete(img.dataset.mbImgId);
     }
@@ -913,13 +1155,118 @@
     return canvas.toDataURL("image/png");
   }
 
-  async function fetchImageBase64(imageId, imageUrl, bypassCache) {
+  async function readCachedImage(imageUrl, maxBytes) {
+    try {
+      const url = new URL(imageUrl, location.href);
+      if (url.origin !== location.origin || !/^https?:$/.test(url.protocol)) return null;
+      const response = await fetch(url, {
+        cache: "only-if-cached",
+        mode: "same-origin",
+        credentials: "omit",
+        redirect: "error",
+        signal: AbortSignal.timeout(1500)
+      });
+      if (!response.ok || !response.body) return null;
+      const directives = (response.headers.get("Cache-Control") || "").toLowerCase().split(",").map(s => s.trim());
+      const vary = (response.headers.get("Vary") || "").toLowerCase().split(",").map(s => s.trim()).filter(Boolean);
+      const mime = response.headers.get("Content-Type")?.split(";", 1)[0]?.trim() || "";
+      if (directives.some(s => /^(private|no-cache|no-store)(?:=|$)/.test(s)) ||
+          vary.some(header => header !== "accept-encoding") || !mime.startsWith("image/")) return null;
+      const maxAge = directives.map(s => /^max-age=(\d+)$/.exec(s)).find(Boolean);
+      if (!maxAge) return null;
+      const now = Date.now();
+      const date = Date.parse(response.headers.get("Date"));
+      const age = Number(response.headers.get("Age")) || 0;
+      const expiresAt = now + Math.min(Number(maxAge[1]), 31536000) * 1000 -
+        Math.max(0, age * 1000, Number.isFinite(date) ? now - date : 0);
+      if (expiresAt <= now || Number(response.headers.get("Content-Length")) > maxBytes) return null;
+      const reader = response.body.getReader();
+      const chunks = [];
+      let length = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        length += value.byteLength;
+        if (length > maxBytes) {
+          await reader.cancel();
+          return null;
+        }
+        chunks.push(value);
+      }
+      if (!length) return null;
+      const dataUrl = await blobAsDataUrl(new Blob(chunks, { type: mime }));
+      return { documentId, sourceUrl: imageUrl, dataUrl, expiresAt };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  async function readBrowserCachedImageBlob(targetUrl, offlineOnly) {
+    if (!targetUrl || !/^https?:/i.test(targetUrl)) return null;
+    let pageFetch = null;
+    try { pageFetch = typeof content !== "undefined" ? content.fetch : null; } catch (_) {}
+    if (pageFetch) {
+      try {
+        const u = new URL(targetUrl, location.href);
+        if (u.origin === location.origin) {
+          const resp = await pageFetch(u.href, {
+            cache: "only-if-cached",
+            mode: "same-origin",
+            credentials: "include",
+            signal: AbortSignal.timeout(2000),
+          });
+          if (resp.ok) {
+            const blob = await resp.blob();
+            if (blob && blob.size > 0 && (!blob.type || blob.type.startsWith("image/") || blob.type === "application/octet-stream")) {
+              return blob;
+            }
+          }
+        }
+      } catch (_) {}
+    }
+    try {
+      const resp = await fetch(targetUrl, {
+        cache: "only-if-cached",
+        mode: "same-origin",
+        credentials: "include",
+        signal: AbortSignal.timeout(1500),
+      });
+      if (resp.ok) {
+        const blob = await resp.blob();
+        if (blob && blob.size > 0 && (!blob.type || blob.type.startsWith("image/") || blob.type === "application/octet-stream")) {
+          return blob;
+        }
+      }
+    } catch (_) {}
+    if (!offlineOnly) {
+      try {
+        const resp = await fetch(targetUrl, {
+          cache: "force-cache",
+          credentials: "include",
+          signal: AbortSignal.timeout(4000),
+        });
+        if (resp.ok) {
+          const blob = await resp.blob();
+          if (blob && blob.size > 0 && (!blob.type || blob.type.startsWith("image/") || blob.type === "application/octet-stream")) {
+            return blob;
+          }
+        }
+      } catch (_) {}
+    }
+    return null;
+  }
+
+  async function fetchImageBase64(imageId, imageUrl, bypassCache, offlineOnly = false) {
     const img = findImageElement(imageId, imageUrl);
-    const targetUrl = (img && sourceImageUrl(img)) || imageUrl;
+    let targetUrl = (img && sourceImageUrl(img)) || imageUrl;
+    if (targetUrl?.startsWith("inline-img://") && img) {
+      targetUrl = sourceImageUrl(img);
+    }
+    const compactSource = compactImageSrcForIpc(img, targetUrl || "");
     const imageVersion = img ? imageVersions.get(img) || 0 : null;
     const info = {
       imageId: img ? ensureImageId(img) : "",
-      sourceUrl: targetUrl || "",
+      sourceUrl: compactSource || "",
       documentId,
       documentUrl: location.href,
       imageVersion,
@@ -950,32 +1297,48 @@
       } catch (_) { return info; }
     }
     const saved = bypassCache ? null : originalImageBytes.get(img);
-    if (saved && saved.url === targetUrl && saved.version === imageVersion) return { ...info, ...saved.result };
+    if (saved && (saved.url === targetUrl || saved.url === compactSource) && saved.version === imageVersion) {
+      return { ...info, ...saved.result };
+    }
     const rememberResult = (dataUrl, mimeType) => {
       const result = { dataUrl, mimeType };
-      if (img && dataUrl.length <= 1024 * 1024) {
-        originalImageBytes.set(img, { url: targetUrl, version: imageVersion, result });
-        if (originalImageBytes.size > 8) originalImageBytes.delete(originalImageBytes.keys().next().value);
+      if (img && dataUrl.length <= 4 * 1024 * 1024) {
+        originalImageBytes.set(img, { url: compactSource || targetUrl, version: imageVersion, result });
+        if (originalImageBytes.size > 16) originalImageBytes.delete(originalImageBytes.keys().next().value);
       }
       return { ...info, ...result };
     };
 
     if (targetUrl?.startsWith("data:image/")) return rememberResult(targetUrl, targetUrl.slice(5).split(/[;,]/, 1)[0]);
-    if (targetUrl && /^https?:/i.test(targetUrl)) {
+
+    // 1. Capture already-decoded pixels from DOM without any network request.
+    if (!bypassCache && img && img.tagName === "IMG" && img.complete && img.naturalWidth > 0 && img.naturalHeight > 0 &&
+        (!targetUrl || targetUrl === (img.currentSrc || img.src))) {
+      try {
+        return rememberResult(exportCanvasAspectPreserving(img, img.naturalWidth, img.naturalHeight), "image/png");
+      } catch (_) {}
+    }
+
+    // 2. Read from browser HTTP cache before issuing any network request.
+    if (!bypassCache && targetUrl && /^https?:/i.test(targetUrl)) {
+      const cachedBlob = await readBrowserCachedImageBlob(targetUrl, offlineOnly);
+      if (cachedBlob) {
+        const dataUrl = await blobAsDataUrl(cachedBlob);
+        if (dataUrl) return rememberResult(dataUrl, cachedBlob.type || "image/png");
+      }
+    }
+
+    // 3. Only if not already loaded/cached and offlineOnly is false, fall back to XHR.
+    if (!offlineOnly && targetUrl && /^https?:/i.test(targetUrl)) {
       let pageXHR;
       try { pageXHR = typeof content !== "undefined" ? content.XMLHttpRequest : null; } catch (_) {}
       // Try the browser document's cookies and referrer before the privileged cross-origin request.
-      const fromPage = pageXHR && await fetchImageResource(targetUrl, pageXHR, 8000, true);
-      const blob = fromPage || await fetchImageResource(targetUrl, XMLHttpRequest, 12000, true);
+      const fromPage = pageXHR && await fetchImageResource(targetUrl, pageXHR, 5000, true);
+      const blob = fromPage || await fetchImageResource(targetUrl, XMLHttpRequest, 7000, true);
       if (blob) {
         const dataUrl = await blobAsDataUrl(blob);
         if (dataUrl) return rememberResult(dataUrl, blob.type);
       }
-    }
-    if (!bypassCache && img && img.tagName === "IMG" && targetUrl === (img.currentSrc || img.src) && img.naturalWidth && img.naturalHeight) {
-      try {
-        return rememberResult(exportCanvasAspectPreserving(img, img.naturalWidth, img.naturalHeight), "image/png");
-      } catch (_) {}
     }
     return info;
   }
@@ -984,7 +1347,14 @@
     const cs = getComputedStyle(el);
     if (cs.display === "none" || cs.visibility === "hidden" || cs.opacity === "0") return false;
     const rect = el.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0 && (!el.naturalWidth || !el.naturalHeight)) return false;
+    if (rect.width === 0 && rect.height === 0 && (!el.naturalWidth || !el.naturalHeight)) {
+      if (el.tagName === "IMG" && (!el.complete || Boolean(resolveImageCandidateUrl(el)))) {
+        const parentCs = el.parentElement ? getComputedStyle(el.parentElement) : null;
+        if (parentCs && (parentCs.display === "none" || parentCs.visibility === "hidden")) return false;
+        return true;
+      }
+      return false;
+    }
     return true;
   }
 
@@ -993,13 +1363,14 @@
     const seenIds = new Set();
     const vh = window.innerHeight || 800;
 
-    for (const img of queryElementsDeep("img", document, [], visibleOnly)) {
+    for (const img of queryElementsDeep("img", document, [], true)) {
       if (!isElementVisibleForTranslation(img)) continue;
+      if (img.loading === "lazy") img.loading = "eager";
       const rect = img.getBoundingClientRect();
       const inView = rect.bottom >= 0 && rect.top <= vh;
-      if (visibleOnly && !inView) continue;
-      if (img.loading === "lazy") img.loading = "eager";
-      const src = sourceImageUrl(img);
+      const nearView = rect.bottom >= -vh && rect.top <= vh * 2;
+      if (visibleOnly && !nearView) continue;
+      const src = compactImageSrcForIpc(img, sourceImageUrl(img));
       if (!src) continue;
       const natW = img.naturalWidth || Math.round(rect.width);
       const natH = img.naturalHeight || Math.round(rect.height);
@@ -1016,12 +1387,12 @@
         alt: img.alt || "",
         width: natW,
         height: natH,
-        _sortPriority: inView ? 0 : 1,
+        _sortPriority: inView ? 0 : (nearView ? 1 : 2),
         _top: rect.top + window.scrollY
       });
     }
 
-    for (const canvas of queryElementsDeep("canvas", document, [], visibleOnly)) {
+    for (const canvas of queryElementsDeep("canvas", document, [], true)) {
       if (canvas.dataset.mbImagePreview || !isElementVisibleForTranslation(canvas)) continue;
       const rect = canvas.getBoundingClientRect();
       if (rect.width < 160 || rect.height < 160 || canvas.width < 160 || canvas.height < 160) continue;
@@ -1029,48 +1400,69 @@
       if (seenIds.has(id)) continue;
       seenIds.add(id);
       const inView = rect.bottom >= 0 && rect.top <= vh;
-      if (visibleOnly && !inView) continue;
+      const nearView = rect.bottom >= -vh && rect.top <= vh * 2;
+      if (visibleOnly && !nearView) continue;
       imgs.push({
         id,
         src: "canvas://" + id,
         alt: canvas.getAttribute("aria-label") || "",
         width: canvas.width,
         height: canvas.height,
-        _sortPriority: inView ? 0 : 1,
+        _sortPriority: inView ? 0 : (nearView ? 1 : 2),
         _top: rect.top + window.scrollY
       });
     }
 
-    if (visibleOnly) {
-      const candidates = queryElementsDeep("svg, [style], div, section, figure, a", document, [], true).slice(0, 6000);
-      for (const el of candidates) {
-        if (el.matches("img, canvas, [data-mb-img-wrapper], [data-mb-overlay]") || el.closest("[data-mb-overlay]")) continue;
-        const rect = el.getBoundingClientRect();
-        if (rect.top > vh || rect.bottom < 0 || rect.width < 100 || rect.height < 65) continue;
-        const src = sourceImageUrl(el);
-        if (!src) continue;
-        const id = ensureImageId(el);
-        if (seenIds.has(id)) continue;
-        seenIds.add(id);
-        imgs.push({
-          id, src, kind: el.localName === "svg" ? "svg" : "background",
-          alt: el.getAttribute("aria-label") || "", width: rect.width, height: rect.height,
-          _sortPriority: 0, _top: rect.top + window.scrollY
-        });
-      }
+    const candidates = queryElementsDeep("svg, [style], div, section, figure, a", document, [], true).slice(0, 6000);
+    for (const el of candidates) {
+      if (el.matches("img, canvas, [data-mb-img-wrapper], [data-mb-overlay], [data-mb-img-badges], [data-mb-img-badge]") || el.closest("[data-mb-overlay], [data-mb-img-badges]")) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.top > vh * 2 || rect.bottom < -vh || rect.width < 100 || rect.height < 65) continue;
+      const rawSrc = sourceImageUrl(el);
+      const src = compactImageSrcForIpc(el, rawSrc);
+      if (!src) continue;
+      const id = ensureImageId(el);
+      if (seenIds.has(id)) continue;
+      seenIds.add(id);
+      const inView = rect.bottom >= 0 && rect.top <= vh;
+      imgs.push({
+        id, src, kind: el.localName === "svg" ? "svg" : "background",
+        alt: el.getAttribute("aria-label") || "", width: rect.width, height: rect.height,
+        _sortPriority: inView ? 0 : 1, _top: rect.top + window.scrollY
+      });
     }
 
     imgs.sort((a, b) => (a._sortPriority - b._sortPriority) || (a._top - b._top));
     return imgs.map(({ _sortPriority, _top, ...rest }) => rest);
   }
 
-  function scheduleDiscoveredImagesReport() {
-    if (!activeImageTranslationWatch || !topFrame || pendingImageDiscovery || activeImageTranslationWatchTimer !== null || !nativePort) return;
+  function scheduleDiscoveredImagesReport(delayMs = 200) {
+    const delay = typeof delayMs === "number" && Number.isFinite(delayMs) ? delayMs : 200;
+    if (!activeImageTranslationWatch || !topFrame || !nativePort) return;
+    if (pendingImageDiscovery) {
+      if (pendingImageDiscoveryStartedAt > 0 && Date.now() - pendingImageDiscoveryStartedAt > 60000) {
+        releaseImageDiscovery();
+      } else {
+        return;
+      }
+    }
+    if (activeImageTranslationWatchTimer !== null) return;
     activeImageTranslationWatchTimer = setTimeout(() => {
       activeImageTranslationWatchTimer = null;
       if (!activeImageTranslationWatch || pendingImageDiscovery || !nativePort) return;
+      const now = Date.now();
+      let hasCoolingFailure = false;
       const fresh = extractPageImages(translateVisibleImages).filter(img => {
         if (translatedWatchSources.get(img.id) === img.src) return false;
+        const failKey = `${img.id}::${img.src}`;
+        const failInfo = imageWatchFailures.get(failKey);
+        if (failInfo) {
+          if (failInfo.count >= 3) return false;
+          if (now < failInfo.nextRetryAt) {
+            hasCoolingFailure = true;
+            return false;
+          }
+        }
         const el = findImageElement(img.id, img.src);
         const overlay = imageOverlays.get(img.id);
         if (overlay && overlay.source !== img.src) {
@@ -1082,11 +1474,12 @@
           return false;
         }
         return true;
-      }).slice(0, 40);
+      }).slice(0, 24);
       if (fresh.length) {
         fresh.forEach(img => translatedWatchSources.set(img.id, img.src));
         const reportId = String(++discoverySequence);
         pendingImageDiscovery = { reportId, images: fresh };
+        pendingImageDiscoveryStartedAt = Date.now();
         postToApp({
           type: "pageImagesDiscovered",
           documentId,
@@ -1094,13 +1487,21 @@
           images: fresh,
           reportId
         });
+      } else if (hasCoolingFailure) {
+        scheduleDiscoveredImagesReport(2500);
       }
-    }, 450);
+    }, delay);
   }
 
   function onWatchedImageLoad(ev) {
     if (activeImageTranslationWatch && ev.target?.tagName === "IMG") {
-      scheduleDiscoveredImagesReport();
+      const id = ev.target.dataset?.mbImgId;
+      if (id) {
+        for (const key of Array.from(imageWatchFailures.keys())) {
+          if (key.startsWith(`${id}::`)) imageWatchFailures.delete(key);
+        }
+      }
+      scheduleDiscoveredImagesReport(200);
     }
   }
 
@@ -1112,7 +1513,9 @@
       activeImageTranslationObserver?.disconnect();
       activeImageTranslationObserver = null;
       releaseImageDiscovery();
+      imageWatchFailures.clear();
       window.removeEventListener("scroll", scheduleDiscoveredImagesReport);
+      document.removeEventListener("scroll", scheduleDiscoveredImagesReport, true);
       document.removeEventListener("load", onWatchedImageLoad, true);
       return;
     }
@@ -1120,11 +1523,10 @@
     if (Array.isArray(initialImages)) {
       releaseImageDiscovery();
       translatedWatchSources.clear();
-    }
-    if (translateVisibleImages) {
-      initialImages?.forEach(img => translatedWatchSources.set(img.id, img.src));
-    } else {
-      extractPageImages().forEach(img => translatedWatchSources.set(img.id, img.src));
+      imageWatchFailures.clear();
+      initialImages.forEach(img => {
+        if (img?.id && img?.src) translatedWatchSources.set(img.id, img.src);
+      });
     }
     if (!activeImageTranslationObserver && (document.body || document.documentElement)) {
       activeImageTranslationObserver = new MutationObserver(() => scheduleDiscoveredImagesReport());
@@ -1135,31 +1537,183 @@
         attributeFilter: ["src", "data-src", "srcset", "style", "class"]
       });
     }
+    window.removeEventListener("scroll", scheduleDiscoveredImagesReport);
     window.addEventListener("scroll", scheduleDiscoveredImagesReport, { passive: true });
+    document.removeEventListener("scroll", scheduleDiscoveredImagesReport, true);
+    document.addEventListener("scroll", scheduleDiscoveredImagesReport, { passive: true, capture: true });
     document.removeEventListener("load", onWatchedImageLoad, true);
     document.addEventListener("load", onWatchedImageLoad, true);
-    if (translateVisibleImages) scheduleDiscoveredImagesReport();
+    scheduleDiscoveredImagesReport(250);
   }
 
   const offlinePolicy = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; media-src data:; base-uri 'none'; form-action 'none'";
 
-  function fetchArchiveResource(url, text) {
+  function sniffMimeFromBytes(u8, url) {
+    if (!u8 || !u8.length) return "";
+    if (u8.length >= 8 && u8[0] === 0x89 && u8[1] === 0x50 && u8[2] === 0x4E && u8[3] === 0x47 &&
+        u8[4] === 0x0D && u8[5] === 0x0A && u8[6] === 0x1A && u8[7] === 0x0A) return "image/png";
+    if (u8.length >= 3 && u8[0] === 0xFF && u8[1] === 0xD8 && u8[2] === 0xFF) return "image/jpeg";
+    if (u8.length >= 6 && u8[0] === 0x47 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x38 &&
+        (u8[4] === 0x37 || u8[4] === 0x39) && u8[5] === 0x61) return "image/gif";
+    if (u8.length >= 12 && u8[0] === 0x52 && u8[1] === 0x49 && u8[2] === 0x46 && u8[3] === 0x46 &&
+        u8[8] === 0x57 && u8[9] === 0x45 && u8[10] === 0x42 && u8[11] === 0x50) return "image/webp";
+    if (u8.length >= 2 && u8[0] === 0x42 && u8[1] === 0x4D) return "image/bmp";
+    if (u8.length >= 4 && u8[0] === 0x00 && u8[1] === 0x00 && u8[2] === 0x01 && u8[3] === 0x00) return "image/x-icon";
+    if (u8.length >= 12 && u8[4] === 0x66 && u8[5] === 0x74 && u8[6] === 0x79 && u8[7] === 0x70) {
+      const brand = String.fromCharCode(u8[8], u8[9], u8[10], u8[11]);
+      if (brand === "avif" || brand === "avis") return "image/avif";
+    }
+    if (u8.length >= 4 && u8[0] === 0x77 && u8[1] === 0x4F && u8[2] === 0x46 && u8[3] === 0x32) return "font/woff2";
+    if (u8.length >= 4 && u8[0] === 0x77 && u8[1] === 0x4F && u8[2] === 0x46 && u8[3] === 0x46) return "font/woff";
+    if (u8.length >= 4 && u8[0] === 0x4F && u8[1] === 0x54 && u8[2] === 0x54 && u8[3] === 0x4F) return "font/otf";
+    if (u8.length >= 4 && u8[0] === 0x00 && u8[1] === 0x01 && u8[2] === 0x00 && u8[3] === 0x00) return "font/ttf";
+    let headText = "";
+    try {
+      headText = new TextDecoder("utf-8", { fatal: false }).decode(u8.subarray(0, 64)).trimStart().toLowerCase();
+    } catch (_) {}
+    if (headText.startsWith("<!doctype") || headText.startsWith("<html")) return "text/html";
+    if (headText.startsWith("<svg") || (headText.startsWith("<?xml") && headText.includes("<svg"))) return "image/svg+xml";
+    const cleanPath = String(url || "").split(/[?#]/, 1)[0].toLowerCase();
+    if (cleanPath.endsWith(".svg")) return "image/svg+xml";
+    if (cleanPath.endsWith(".webp")) return "image/webp";
+    if (cleanPath.endsWith(".png")) return "image/png";
+    if (cleanPath.endsWith(".jpg") || cleanPath.endsWith(".jpeg")) return "image/jpeg";
+    if (cleanPath.endsWith(".gif")) return "image/gif";
+    if (cleanPath.endsWith(".avif")) return "image/avif";
+    if (cleanPath.endsWith(".woff2")) return "font/woff2";
+    if (cleanPath.endsWith(".woff")) return "font/woff";
+    if (cleanPath.endsWith(".ttf")) return "font/ttf";
+    if (cleanPath.endsWith(".otf")) return "font/otf";
+    return "";
+  }
+
+  async function resolveBlobMime(blob, url, expectedKind) {
+    if (!blob || !blob.size) return "";
+    let u8 = null;
+    try {
+      u8 = new Uint8Array(await blob.slice(0, 64).arrayBuffer());
+    } catch (_) {}
+    const sniffed = sniffMimeFromBytes(u8, url);
+    if (sniffed === "text/html") return "";
+    const declared = String(blob.type || "").split(";", 1)[0].trim().toLowerCase();
+    if (declared === "text/html" || declared === "application/xhtml+xml") return "";
+    const generic = !declared || declared === "application/octet-stream" ||
+      declared === "binary/octet-stream" || declared === "text/plain";
+    const resolved = !generic ? declared : (sniffed || "");
+    if (!resolved) return "";
+    if (expectedKind === "image") {
+      return resolved.startsWith("image/") ? resolved : "";
+    }
+    if (/^(image\/|font\/|application\/(font|x-font|vnd\.ms-fontobject))/.test(resolved)) {
+      return resolved;
+    }
+    return sniffed && /^(image\/|font\/)/.test(sniffed) ? sniffed : "";
+  }
+
+  function blobAsTypedDataUrl(blob, mime) {
+    const typed = mime && blob.type !== mime ? new Blob([blob], { type: mime }) : blob;
+    return blobAsDataUrl(typed);
+  }
+
+  function exportCanvasForArchive(canvasOrImg, w, h) {
+    if (!w || !h) return "";
+    let scale = 1;
+    const totalPx = w * h;
+    if (totalPx > 16_000_000) {
+      scale = Math.sqrt(16_000_000 / totalPx);
+    }
+    const outW = Math.max(1, Math.round(w * scale));
+    const outH = Math.max(1, Math.round(h * scale));
+    const canvas = document.createElement("canvas");
+    canvas.width = outW;
+    canvas.height = outH;
+    canvas.getContext("2d").drawImage(canvasOrImg, 0, 0, outW, outH);
+    const webp = canvas.toDataURL("image/webp", 0.92);
+    if (webp && webp.startsWith("data:image/webp")) return webp;
+    return canvas.toDataURL("image/png");
+  }
+
+  function captureLoadedImgViaCanvas(img) {
+    if (!img || img.tagName !== "IMG" || !img.complete || !img.naturalWidth || !img.naturalHeight) return "";
+    try {
+      return exportCanvasForArchive(img, img.naturalWidth, img.naturalHeight);
+    } catch (_) {
+      return "";
+    }
+  }
+
+  async function fetchArchiveViaPageCache(url, text, maxBytes) {
+    let pageFetch = null;
+    try {
+      pageFetch = typeof content !== "undefined" && typeof content.fetch === "function" ? content.fetch : null;
+    } catch (_) {}
+    if (!pageFetch) return null;
+    try {
+      const response = await pageFetch(url, {
+        cache: "force-cache",
+        credentials: "include",
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!response.ok) return null;
+      if (text) {
+        const body = await response.text();
+        if (body.length > maxBytes) return null;
+        return { data: body, url: response.url || url };
+      }
+      const blob = await response.blob();
+      if (!blob?.size || blob.size > maxBytes) return null;
+      return { data: blob, url: response.url || url };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function sendArchiveXhr(url, text, archiveToken, kind, maxBytes, withCredentials) {
     return new Promise((resolve) => {
-      // Firefox MV2 gives content-script XHR access to permitted cross-origin resources.
       const request = new XMLHttpRequest();
       request.open("GET", url);
       request.responseType = text ? "text" : "blob";
-      request.timeout = 6500;
-      request.withCredentials = new URL(url).origin === location.origin;
+      request.timeout = 12000;
+      request.withCredentials = withCredentials;
+      if (archiveToken) {
+        try {
+          request.setRequestHeader("X-MB-Archive-Token", archiveToken);
+          request.setRequestHeader("X-MB-Archive-Referer", location.href);
+        } catch (_) {}
+      }
+      if (kind === "image") {
+        try {
+          request.setRequestHeader("Accept", "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5");
+        } catch (_) {}
+      }
       request.onprogress = (event) => {
-        if (event.loaded > 4 * 1024 * 1024) request.abort();
+        if (event.loaded > maxBytes) request.abort();
       };
-      request.onload = () => resolve(request.status >= 200 && request.status < 300
-        ? { data: request.response, url: request.responseURL || url }
-        : null);
+      request.onload = () => {
+        if (request.status >= 200 && request.status < 300 && request.response != null) {
+          if (!text && request.response.size > maxBytes) {
+            resolve(null);
+            return;
+          }
+          resolve({ data: request.response, url: request.responseURL || url });
+        } else {
+          resolve(null);
+        }
+      };
       request.onerror = request.ontimeout = request.onabort = () => resolve(null);
       request.send();
     }).catch(() => null);
+  }
+
+  async function fetchArchiveResource(url, text, archiveToken = "", kind = "other", maxBytes = 12 * 1024 * 1024) {
+    const cached = await fetchArchiveViaPageCache(url, text, maxBytes);
+    if (cached) return cached;
+    if (!/^https?:/i.test(url)) return null;
+    // Firefox MV2 gives content-script XHR access to permitted cross-origin resources;
+    // try with credentials + page Referer (via background.js), then without credentials on failure.
+    const withCreds = await sendArchiveXhr(url, text, archiveToken, kind, maxBytes, true);
+    if (withCreds) return withCreds;
+    return sendArchiveXhr(url, text, archiveToken, kind, maxBytes, false);
   }
 
   function blobAsDataUrl(blob) {
@@ -1172,35 +1726,61 @@
   }
 
   async function captureFullSnapshot(includeAssets, operationId, extractImagesSeparately = false) {
+    let archiveToken = "";
+    if (includeAssets && /^https?:$/i.test(location.protocol)) {
+      try {
+        const resp = await Promise.race([
+          browser.runtime.sendMessage({ type: "beginArchiveSession", documentUrl: location.href }),
+          new Promise(resolve => setTimeout(() => resolve(null), 1500)),
+        ]);
+        archiveToken = resp?.token || "";
+      } catch (_) {}
+    }
+
+    const IMAGE_MAX_SINGLE = 12 * 1024 * 1024;
+    const IMAGE_BUDGET = extractImagesSeparately ? 64 * 1024 * 1024 : 44 * 1024 * 1024;
+    const MAX_IMAGES = 350;
+    const CSS_ASSET_MAX_SINGLE = 6 * 1024 * 1024;
+    const CSS_BUDGET = 12 * 1024 * 1024;
+    const MAX_CSS_ASSETS = 150;
+
     const clone = document.documentElement.cloneNode(true);
     const assets = new Map();
     const extractedImages = [];
     const extractedByUrl = new Map();
+    const pendingAssets = [];
+    const pendingByKey = new Map();
     const styles = new Map();
-    const queue = [];
-    const deadline = Date.now() + 15000;
+    const highQueue = [];
+    const lowQueue = [];
+    const deadline = Date.now() + 45000;
+    const docReferrerPolicy = Array.from(document.querySelectorAll('meta[name="referrer"]')).at(-1)?.content || "";
     let active = 0;
-    let bytes = 0;
+    let imageBytes = 0;
+    let cssBytes = 0;
     let skipped = 0;
 
     function nextRequest() {
-      while (active < 8 && queue.length) {
-        const { url, text, resolve } = queue.shift();
+      while (active < 8 && (highQueue.length || lowQueue.length)) {
+        const item = highQueue.length ? highQueue.shift() : lowQueue.shift();
+        const { url, text, kind, maxBytes, resolve } = item;
         if (Date.now() >= deadline) {
           resolve(null);
           continue;
         }
         active++;
-        fetchArchiveResource(url, text).then(resolve).finally(() => {
+        fetchArchiveResource(url, text, archiveToken, kind, maxBytes).then(resolve).finally(() => {
           active--;
           nextRequest();
         });
       }
     }
 
-    function loadResource(url, text) {
+    function loadResource(url, text, kind = "other", priority = "low", maxBytes = CSS_ASSET_MAX_SINGLE) {
       return new Promise(resolve => {
-        queue.push({ url, text, resolve });
+        const entry = { url, text, kind, maxBytes, resolve };
+        if (priority === "high") highQueue.push(entry);
+        else lowQueue.push(entry);
         nextRequest();
       });
     }
@@ -1214,18 +1794,52 @@
       }
     }
 
+    function registerPendingImage(url, referrerPolicy) {
+      if (!/^https?:/i.test(url)) return "";
+      const key = `${url}::${referrerPolicy || ""}`;
+      if (pendingByKey.has(key)) return pendingByKey.get(key);
+      const token = `mb-pending-asset://img_${pendingAssets.length}`;
+      pendingByKey.set(key, token);
+      pendingAssets.push({
+        token,
+        url,
+        referrerPolicy: referrerPolicy || docReferrerPolicy || "",
+        kind: "image",
+      });
+      return token;
+    }
+
+    function storeInlineOrSeparateDataUrl(key, dataUrl, asSeparateImage) {
+      if (!dataUrl || !dataUrl.startsWith("data:")) return "";
+      if (!asSeparateImage || !extractImagesSeparately) return dataUrl;
+      if (extractedByUrl.has(key)) return extractedByUrl.get(key);
+      if (extractedImages.length >= MAX_IMAGES) {
+        skipped++;
+        return "";
+      }
+      const idx = dataUrl.indexOf(";base64,");
+      if (idx <= 0) return dataUrl;
+      const b64 = dataUrl.slice(idx + 8);
+      if (!b64) return "";
+      const name = `img_${extractedImages.length}`;
+      extractedImages.push({ filename: name, data: b64 });
+      const path = `assets/${name}.asset`;
+      extractedByUrl.set(key, Promise.resolve(path));
+      return path;
+    }
+
     async function blobToRawBase64(blob) {
       const dataUrl = await blobAsDataUrl(blob);
       const comma = dataUrl.indexOf(",");
       return comma >= 0 ? dataUrl.slice(comma + 1) : "";
     }
 
-    async function inlineAsset(value, base, asSeparateImage = false) {
+    async function inlineAsset(value, base, asSeparateImage = false, expectedKind = "other") {
       const url = resolveResource(value, base);
       if (!url || !includeAssets) return "";
       if (asSeparateImage && extractImagesSeparately) {
         if (extractedByUrl.has(url)) return extractedByUrl.get(url);
-        if (extractedImages.length >= 160) {
+        if (extractedImages.length >= MAX_IMAGES) {
           skipped++;
           return "";
         }
@@ -1235,13 +1849,13 @@
             const idx = url.indexOf(";base64,");
             if (idx > 0) b64 = url.slice(idx + 8);
           } else {
-            const response = await loadResource(url, false);
+            const response = await loadResource(url, false, "image", "high", IMAGE_MAX_SINGLE);
             const blob = response?.data;
-            if (!blob?.size || bytes + blob.size > 24 * 1024 * 1024 || !/^image\//.test(blob.type)) {
-              skipped++;
+            const mime = await resolveBlobMime(blob, url, "image");
+            if (!blob?.size || !mime || imageBytes + blob.size > IMAGE_BUDGET) {
               return "";
             }
-            bytes += blob.size;
+            imageBytes += blob.size;
             b64 = await blobToRawBase64(blob);
           }
           if (!b64) return "";
@@ -1253,24 +1867,51 @@
         return promise;
       }
       if (url.startsWith("data:")) return url;
-      if (!assets.has(url)) {
-        if (assets.size >= 220) {
+      const isImageKind = expectedKind === "image";
+      const cacheKey = `${isImageKind ? "img" : "res"}:${url}`;
+      if (!assets.has(cacheKey)) {
+        if (isImageKind ? extractedByUrl.size + assets.size >= MAX_IMAGES + MAX_CSS_ASSETS : assets.size >= MAX_IMAGES + MAX_CSS_ASSETS) {
           skipped++;
           return "";
         }
-        assets.set(url, (async () => {
-          const response = await loadResource(url, false);
+        assets.set(cacheKey, (async () => {
+          const maxSingle = isImageKind ? IMAGE_MAX_SINGLE : CSS_ASSET_MAX_SINGLE;
+          const response = await loadResource(url, false, isImageKind ? "image" : "other", isImageKind ? "high" : "low", maxSingle);
           const blob = response?.data;
-          if (!blob?.size || bytes + blob.size > 20 * 1024 * 1024 ||
-              !/^(image\/|font\/|application\/(font|x-font|vnd\.ms-fontobject|octet-stream))/.test(blob.type)) {
-            skipped++;
+          const mime = await resolveBlobMime(blob, url, isImageKind ? "image" : "other");
+          if (!blob?.size || !mime) {
+            if (!isImageKind) skipped++;
             return "";
           }
-          bytes += blob.size;
-          return blobAsDataUrl(blob);
+          if (isImageKind) {
+            if (imageBytes + blob.size > IMAGE_BUDGET) return "";
+            imageBytes += blob.size;
+          } else {
+            if (cssBytes + blob.size > CSS_BUDGET) {
+              skipped++;
+              return "";
+            }
+            cssBytes += blob.size;
+          }
+          return blobAsTypedDataUrl(blob, mime);
         })());
       }
-      return assets.get(url);
+      return assets.get(cacheKey);
+    }
+
+    async function inlineImageElement(srcEl, value, asSeparateImage) {
+      const url = resolveResource(value, document.baseURI);
+      if (!url || !includeAssets) return "";
+      const inlineResult = await inlineAsset(url, document.baseURI, asSeparateImage, "image");
+      if (inlineResult) return inlineResult;
+      const canvasDataUrl = captureLoadedImgViaCanvas(srcEl);
+      if (canvasDataUrl) {
+        return storeInlineOrSeparateDataUrl(`canvas-img:${url}`, canvasDataUrl, asSeparateImage);
+      }
+      const pendingToken = registerPendingImage(url, srcEl?.referrerPolicy || "");
+      if (pendingToken) return pendingToken;
+      skipped++;
+      return "";
     }
 
     async function replaceAsync(text, pattern, replace) {
@@ -1322,7 +1963,7 @@
     function loadStyle(url) {
       if (!styles.has(url)) {
         if (styles.size >= 60) return Promise.resolve(null);
-        styles.set(url, loadResource(url, true).then(response => {
+        styles.set(url, loadResource(url, true, "other", "low", CSS_ASSET_MAX_SINGLE).then(response => {
           if (!response) skipped++;
           return response;
         }));
@@ -1331,79 +1972,130 @@
     }
 
     const work = [];
-    const originals = document.documentElement.querySelectorAll("*");
-    const copies = clone.querySelectorAll("*");
-    for (let i = 0; i < copies.length; i++) {
-      const el = copies[i];
-      const src = originals[i];
-      const tag = el.localName;
-      if (["script", "iframe", "frame", "object", "embed", "portal", "base"].includes(tag) ||
-          (tag === "meta" && el.hasAttribute("http-equiv"))) {
-        el.remove();
-        continue;
-      }
-      for (const attr of Array.from(el.attributes)) {
-        if (/^on/i.test(attr.name) || ["srcdoc", "ping", "autoplay", "formaction"].includes(attr.name)) {
-          el.removeAttribute(attr.name);
-        }
-      }
-      if (tag === "input" && ["password", "hidden"].includes(src.type)) el.removeAttribute("value");
-      if (el.hasAttribute("style")) {
-        work.push(rewriteCss(el.getAttribute("style"), document.baseURI).then(css => el.setAttribute("style", css)));
-      }
-      if (tag === "style") {
-        work.push(rewriteCss(el.textContent, document.baseURI).then(css => { el.textContent = css.replace(/<\/style/gi, "<\\/style"); }));
-      } else if (tag === "link") {
-        if (includeAssets && src.relList.contains("stylesheet") && !src.disabled && src.href) {
-          const style = document.createElement("style");
-          if (src.media) style.media = src.media;
-          el.replaceWith(style);
-          work.push((async () => {
-            let css;
-            try { css = Array.from(src.sheet.cssRules, rule => rule.cssText).join("\n"); } catch (_) {}
-            const loaded = css === undefined ? await loadStyle(src.href) : { data: css, url: src.sheet?.href || src.href };
-            if (loaded) style.textContent = (await rewriteCss(loaded.data, loaded.url, [loaded.url])).replace(/<\/style/gi, "<\\/style");
-          })());
-        } else {
+    try {
+      const originals = document.documentElement.querySelectorAll("*");
+      const copies = clone.querySelectorAll("*");
+      for (let i = 0; i < copies.length; i++) {
+        const el = copies[i];
+        const src = originals[i];
+        const tag = el.localName;
+        if (["script", "iframe", "frame", "object", "embed", "portal", "base"].includes(tag) ||
+            (tag === "meta" && el.hasAttribute("http-equiv"))) {
           el.remove();
+          continue;
         }
-      } else if (tag === "img" || tag === "image") {
-        const attr = tag === "img" ? "src" : (el.hasAttribute("href") ? "href" : "xlink:href");
-        const value = tag === "img" ? src.currentSrc || src.getAttribute("src") || src.getAttribute("data-src")
-          : src.getAttribute(attr);
-        el.removeAttribute(attr);
-        el.removeAttribute("srcset");
-        el.removeAttribute("loading");
-        if (value) work.push(inlineAsset(value, document.baseURI, tag === "img").then(data => { if (data) el.setAttribute(attr, data); }));
-      } else if (tag === "source") {
-        el.remove();
-      } else if (tag === "video" && src.poster) {
-        el.removeAttribute("src");
-        el.removeAttribute("poster");
-        work.push(inlineAsset(src.poster, document.baseURI).then(data => { if (data) el.setAttribute("poster", data); }));
-      } else if (tag === "a" || tag === "area") {
-        const href = src.getAttribute("href");
-        if (href && !href.startsWith("#")) {
-          const url = resolveResource(href, document.baseURI);
-          if (/^https?:/.test(url)) el.setAttribute("href", url); else el.removeAttribute("href");
+        for (const attr of Array.from(el.attributes)) {
+          if (/^on/i.test(attr.name) || ["srcdoc", "ping", "autoplay", "formaction"].includes(attr.name)) {
+            el.removeAttribute(attr.name);
+          }
         }
-        el.removeAttribute("target");
+        if (tag === "input" && ["password", "hidden"].includes(src.type)) el.removeAttribute("value");
+        if (el.hasAttribute("style")) {
+          work.push(rewriteCss(el.getAttribute("style"), document.baseURI).then(css => el.setAttribute("style", css)));
+        }
+        if (tag === "style") {
+          work.push(rewriteCss(el.textContent, document.baseURI).then(css => { el.textContent = css.replace(/<\/style/gi, "<\\/style"); }));
+        } else if (tag === "link") {
+          if (includeAssets && src.relList.contains("stylesheet") && !src.disabled && src.href) {
+            const style = document.createElement("style");
+            if (src.media) style.media = src.media;
+            el.replaceWith(style);
+            work.push((async () => {
+              let css;
+              try { css = Array.from(src.sheet.cssRules, rule => rule.cssText).join("\n"); } catch (_) {}
+              const loaded = css === undefined ? await loadStyle(src.href) : { data: css, url: src.sheet?.href || src.href };
+              if (loaded) style.textContent = (await rewriteCss(loaded.data, loaded.url, [loaded.url])).replace(/<\/style/gi, "<\\/style");
+            })());
+          } else {
+            el.remove();
+          }
+        } else if (tag === "canvas") {
+          if (src.dataset?.mbImagePreview || src.dataset?.mbCachedPreview) {
+            el.remove();
+            continue;
+          }
+          if (includeAssets && src.width > 0 && src.height > 0) {
+            try {
+              const canvasDataUrl = exportCanvasForArchive(src, src.width, src.height);
+              if (canvasDataUrl && imageBytes + canvasDataUrl.length <= IMAGE_BUDGET) {
+                imageBytes += canvasDataUrl.length;
+                const replacement = document.createElement("img");
+                for (const attrName of ["id", "class", "style", "width", "height"]) {
+                  const val = el.getAttribute(attrName);
+                  if (val) replacement.setAttribute(attrName, val);
+                }
+                const label = src.getAttribute("aria-label") || "";
+                if (label) replacement.setAttribute("alt", label);
+                const srcVal = storeInlineOrSeparateDataUrl(`canvas:${i}`, canvasDataUrl, true);
+                if (srcVal) replacement.setAttribute("src", srcVal);
+                el.replaceWith(replacement);
+              }
+            } catch (_) {}
+          }
+        } else if (tag === "img" || tag === "image") {
+          const attr = tag === "img" ? "src" : (el.hasAttribute("href") ? "href" : "xlink:href");
+          const activeTranslation = tag === "img" ? currentImageTranslation(src) : null;
+          const activeCached = tag === "img" ? currentCachedImage(src) : null;
+          const activeDataUrl = (activeTranslation?.restore && activeTranslation?.dataUrl) ||
+            (activeCached?.restore && activeCached?.dataUrl) || "";
+          if (activeDataUrl && activeDataUrl.startsWith("data:")) {
+            if (el.style?.display === "none") el.style.removeProperty("display");
+            const picParent = el.parentElement;
+            if (picParent?.localName === "picture" && picParent.style?.display === "none") {
+              picParent.style.removeProperty("display");
+            }
+          }
+          for (const cleanupAttr of [attr, "srcset", "loading", "decoding", "data-src", "data-lazy-src", "data-original", "data-srcset"]) {
+            el.removeAttribute(cleanupAttr);
+          }
+          if (activeDataUrl && activeDataUrl.startsWith("data:")) {
+            const key = `active:${i}:${src.dataset?.mbImgId || ""}`;
+            const stored = storeInlineOrSeparateDataUrl(key, activeDataUrl, tag === "img");
+            if (stored) el.setAttribute(attr, stored);
+            continue;
+          }
+          const value = tag === "img"
+            ? (resolveImageCandidateUrl(src) || src.currentSrc || src.getAttribute("src") || src.getAttribute("data-src") || "")
+            : src.getAttribute(attr);
+          if (value) {
+            work.push(inlineImageElement(src, value, tag === "img").then(data => {
+              if (data) el.setAttribute(attr, data);
+            }));
+          }
+        } else if (tag === "source") {
+          el.remove();
+        } else if (tag === "video" && src.poster) {
+          el.removeAttribute("src");
+          el.removeAttribute("poster");
+          work.push(inlineImageElement(src, src.poster, false).then(data => { if (data) el.setAttribute("poster", data); }));
+        } else if (tag === "a" || tag === "area") {
+          const href = src.getAttribute("href");
+          if (href && !href.startsWith("#")) {
+            const url = resolveResource(href, document.baseURI);
+            if (/^https?:/.test(url)) el.setAttribute("href", url); else el.removeAttribute("href");
+          }
+          el.removeAttribute("target");
+        }
+      }
+      let completed = 0;
+      let lastUpdate = 0;
+      const sendProgress = () => {
+        if (operationId) postToApp({ type: "archiveProgress", operationId, completed, total: work.length });
+      };
+      sendProgress();
+      await Promise.all(work.map(promise => promise.finally(() => {
+        completed++;
+        const now = performance.now();
+        if (now - lastUpdate >= 120 || completed === work.length) {
+          lastUpdate = now;
+          sendProgress();
+        }
+      })));
+    } finally {
+      if (archiveToken) {
+        browser.runtime.sendMessage({ type: "endArchiveSession", token: archiveToken }).catch(() => {});
       }
     }
-    let completed = 0;
-    let lastUpdate = 0;
-    const sendProgress = () => {
-      if (operationId) postToApp({ type: "archiveProgress", operationId, completed, total: work.length });
-    };
-    sendProgress();
-    await Promise.all(work.map(promise => promise.finally(() => {
-      completed++;
-      const now = performance.now();
-      if (now - lastUpdate >= 120 || completed === work.length) {
-        lastUpdate = now;
-        sendProgress();
-      }
-    })));
     const head = clone.querySelector("head") || clone.insertBefore(document.createElement("head"), clone.firstChild);
     const policy = document.createElement("meta");
     policy.httpEquiv = "Content-Security-Policy";
@@ -1426,6 +2118,7 @@
       excerpt: (document.body?.innerText || "").trim().slice(0, 20000),
       skippedResources: skipped,
       images: extractedImages,
+      pendingAssets,
       stateJson: JSON.stringify({
         scrollX: window.scrollX,
         scrollY: window.scrollY,
@@ -1436,10 +2129,11 @@
     };
   }
 
-  function extractReaderArticle() {
+  function extractReaderArticle(maxChars = Infinity) {
     const root = document.querySelector("article, main, [role='main']") || document.body;
     const rawBlocks = [];
     const seen = new Set();
+    let length = 0;
     if (root) {
       const nodes = root.querySelectorAll("h1, h2, h3, h4, p, li, blockquote, pre");
       for (const el of nodes) {
@@ -1447,15 +2141,20 @@
         const text = (el.innerText || "").trim();
         if (text.length < 10 || seen.has(text)) continue;
         seen.add(text);
-        rawBlocks.push(text);
-        if (rawBlocks.length >= 200) break;
+        rawBlocks.push(text.slice(0, maxChars - length));
+        length += rawBlocks[rawBlocks.length - 1].length + 2;
+        if (length >= maxChars || rawBlocks.length >= 200) break;
       }
-      if (rawBlocks.length < 2) {
+      if (length < maxChars && rawBlocks.length < 2) {
         const split = (root.innerText || "")
           .split(/\n{2,}/)
           .map((s) => s.trim())
           .filter((s) => s.length >= 16 && !seen.has(s));
-        for (const p of split.slice(0, 200)) rawBlocks.push(p);
+        for (const p of split.slice(0, 200)) {
+          rawBlocks.push(p.slice(0, maxChars - length));
+          length += rawBlocks[rawBlocks.length - 1].length + 2;
+          if (length >= maxChars) break;
+        }
       }
     }
     return {
@@ -1601,7 +2300,7 @@
     window.addEventListener("resize", () => scheduleEnsureFocusedInputVisible(80));
   }
 
-  let offlineScrollActive = location.protocol === "file:";
+  let offlineScrollActive = isOfflineSnapshotLocation();
   let offlineScrollTimer = null;
   function emitOfflineScroll() {
     if (!offlineScrollActive || !topFrame) return;
@@ -1638,7 +2337,7 @@
   }
 
   function tryEmitCapturedCredentials(pwdInput) {
-    if (!pwdInput || !/^https?:$/i.test(location.protocol)) return;
+    if (!pwdInput || !/^https?:$/i.test(location.protocol) || isOfflineSnapshotLocation()) return;
     const password = String(pwdInput.value || "");
     if (!password) return;
     const username = findUsernameForPassword(pwdInput);
@@ -1826,10 +2525,11 @@
     if (!root) return "";
     const cs = getComputedStyle(root);
     parts.push(`bodyStyle: bg=${cs.backgroundColor} color=${cs.color} font=${cs.fontFamily}`);
+    let length = parts[0].length;
     const nodes = root.querySelectorAll("header, nav, main, article, section, aside, footer, h1, h2, h3, form, button, [id], [class]");
     const seen = new Set();
     for (const el of nodes) {
-      if (parts.join("\n").length > 14000) break;
+      if (length > 14000) break;
       if (el.closest("script, style, svg")) continue;
       const d = describe(el);
       const txt = (el.innerText || "").replace(/\s+/g, " ").trim().slice(0, 60);
@@ -1837,6 +2537,7 @@
       if (!seen.has(line)) {
         seen.add(line);
         parts.push(line);
+        length += line.length + 1;
       }
     }
     return parts.join("\n").slice(0, 16000);
@@ -1856,6 +2557,80 @@
     range.insertNode(span);
     sel.removeAllRanges();
     return true;
+  }
+
+  let agentDomRevision = 0;
+  let agentDomLinks = [];
+
+  function agentVisible(element, inViewport = false) {
+    if (!element.isConnected || element.closest("form, input, textarea, select, [contenteditable], [hidden], [inert], [aria-hidden='true']")) return false;
+    if (element.checkVisibility && !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const rect = element.getBoundingClientRect();
+    if (!rect.width || !rect.height || getComputedStyle(element).visibility !== "visible") return false;
+    return !inViewport || (rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth);
+  }
+
+  function agentReadableText(value) {
+    return value.replace(/(?:Bearer\s+|(?:password|passwd|token|api[_-]?key|secret)\s*[:=]\s*)[^\s,;]+/gi, "[скрыто]")
+      .replace(/\s+/g, " ").trim();
+  }
+
+  function agentElementText(element, limit) {
+    const walker = document.createTreeWalker(element, NodeFilter.SHOW_TEXT);
+    let result = "";
+    for (let node = walker.nextNode(); node && result.length < limit; node = walker.nextNode()) {
+      if (node.nodeValue.trim() && agentVisible(node.parentElement)) result += node.nodeValue + " ";
+    }
+    return agentReadableText(result).slice(0, limit);
+  }
+
+  function offlineAgentSnapshot() {
+    const root = document.querySelector("article, main, [role='main']") || document.body;
+    const paragraphs = [];
+    let remaining = 2_000;
+    if (root) {
+      for (const element of Array.from(root.querySelectorAll("h1, h2, h3, h4, p, li, blockquote")).slice(0, 260)) {
+        if (!agentVisible(element) || element.closest("nav, footer, aside") || element.querySelector("input, textarea, [contenteditable]")) continue;
+        const paragraph = agentElementText(element, remaining);
+        if (paragraph.length < 4 || paragraphs.includes(paragraph)) continue;
+        paragraphs.push(paragraph);
+        remaining -= paragraph.length;
+        if (remaining <= 0) break;
+      }
+    }
+    const links = [];
+    for (const element of Array.from(document.querySelectorAll("a[href]")).slice(0, 350)) {
+      if (!agentVisible(element, true)) continue;
+      if (!element.href.startsWith("https://") && !element.href.startsWith("http://")) continue;
+      const label = agentElementText(element, 100) || agentReadableText(element.getAttribute("aria-label") || "").slice(0, 100);
+      if (!label) continue;
+      links.push({ element, href: element.href, label });
+      if (links.length >= 16) break;
+    }
+    agentDomLinks = links;
+    return {
+      documentId, documentUrl: location.href, revision: ++agentDomRevision,
+      scrollY: Math.round(window.scrollY),
+      text: paragraphs.join("\n"),
+      links: links.map(({ label }, index) => ({ id: index + 1, label })),
+    };
+  }
+
+  function offlineAgentDomAction(msg) {
+    if (msg.revision !== agentDomRevision) return { error: "stale_snapshot" };
+    if (msg.action === "resolve_link") {
+      const entry = agentDomLinks[msg.elementId - 1];
+      if (!entry || !agentVisible(entry.element, true) || entry.href !== entry.element.href) {
+        return { error: "element_changed" };
+      }
+      return { href: entry.href };
+    }
+    if (msg.action === "scroll_up" || msg.action === "scroll_down") {
+      const before = window.scrollY;
+      window.scrollBy({ top: innerHeight * (msg.action === "scroll_up" ? -0.8 : 0.8), behavior: "instant" });
+      return { moved: window.scrollY !== before };
+    }
+    return { error: "unsupported_action" };
   }
 
   function restoreSelectedText(id) {
@@ -1909,8 +2684,8 @@
   }
 
   async function handleTabCommand(msg) {
-    if (!topFrame && !["fetchImageBase64", "swapImageSrc"].includes(msg.command)) return { ok: false };
-    if (["extractTextBlocks", "captureSnapshot", "extractReader"].includes(msg.command) &&
+    if (!topFrame && !["fetchImageBase64", "swapImageSrc", "updateImageTranslationBadges"].includes(msg.command)) return { ok: false };
+    if (["extractTextBlocks", "captureSnapshot", "extractReader", "extractAgentContext", "offlineAgentSnapshot"].includes(msg.command) &&
         document.readyState === "loading") {
       await new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
     }
@@ -1924,27 +2699,50 @@
       case "applyTextTranslations":
         return { ok: true, appliedCount: applyTextTranslations(msg.items) };
       case "restoreOriginalText":
+        if (msg.clearBadges) clearAllImageBadges();
         return { ok: true, restoredCount: await showTranslationVersion(true) };
       case "showTranslatedText":
         return { ok: true, appliedCount: await showTranslationVersion(false) };
       case "applyImageOverlays":
         return { ok: true, appliedCount: applyImageOverlays(msg.results) };
+      case "updateImageTranslationBadges":
+        updateImageTranslationBadges(msg.updates, Boolean(msg.clearAll));
+        return { ok: true };
       case "setActiveImageTranslationWatch":
         setActiveImageTranslationWatch(Boolean(msg.enabled), msg.visibleOnly, msg.initialImages);
         return { ok: true };
       case "watchTextTranslation":
         watchTextTranslation(Boolean(msg.enabled), msg.initial);
         return { ok: true };
-      case "ackTranslationDiscovery":
+      case "ackTranslationDiscovery": {
+        const failedSet = new Set(Array.isArray(msg.failedImageIds) ? msg.failedImageIds.filter(Boolean) : []);
+        const isSkipped = Boolean(msg.skipped);
+        if (failedSet.size > 0) {
+          const now = Date.now();
+          for (const failedId of failedSet) {
+            const prevSrc = translatedWatchSources.get(failedId);
+            translatedWatchSources.delete(failedId);
+            if (!isSkipped && prevSrc) {
+              const failKey = `${failedId}::${prevSrc}`;
+              const prev = imageWatchFailures.get(failKey);
+              imageWatchFailures.set(failKey, {
+                count: (prev?.count || 0) + 1,
+                nextRetryAt: now + 2500,
+              });
+            }
+          }
+        }
         if (pendingTextDiscovery?.reportId === msg.reportId) {
           pendingTextDiscovery = null;
           scheduleDiscoveredText();
         }
         if (pendingImageDiscovery?.reportId === msg.reportId) {
           pendingImageDiscovery = null;
-          scheduleDiscoveredImagesReport();
+          pendingImageDiscoveryStartedAt = 0;
+          scheduleDiscoveredImagesReport(failedSet.size > 0 ? 500 : 120);
         }
         return { ok: true };
+      }
       case "swapImageSrc":
         return { ok: await swapImageSrc(msg.imageId, msg.imageUrl, msg.dataUrl, msg.showTranslated, msg.imageVersion) };
       case "applyCachedImages": {
@@ -1965,15 +2763,26 @@
         }
         return { ok: true };
       case "fetchImageBase64":
-        return await fetchImageBase64(msg.imageId, msg.imageUrl, Boolean(msg.bypassCache));
+        return await fetchImageBase64(msg.imageId, msg.imageUrl, Boolean(msg.bypassCache), Boolean(msg.offlineOnly));
+      case "readCachedImage":
+        if (msg.documentId !== documentId) return null;
+        return await readCachedImage(msg.imageUrl, 768 * 1024);
       case "captureSnapshot":
         return await captureFullSnapshot(msg.includeAssets === true, msg.operationId, msg.extractImagesSeparately === true);
       case "captureCacheSnapshot":
         return await captureCacheSnapshot();
       case "extractReader":
         return extractReaderArticle();
+      case "extractAgentContext": {
+        const { text, url } = extractReaderArticle(18_000);
+        return { text, url, domSummary: msg.includeDom ? extractDomSummary() : "" };
+      }
       case "extractDomSummary":
-        return { domSummary: extractDomSummary() };
+        return { url: location.href, domSummary: extractDomSummary() };
+      case "offlineAgentSnapshot":
+        return offlineAgentSnapshot();
+      case "offlineAgentDomAction":
+        return offlineAgentDomAction(msg);
       case "applyAgentPatch":
         applyAgentPatch(msg.css || "", msg.banner || "", msg.domOpsJson || "", msg.js || "");
         return { ok: true };

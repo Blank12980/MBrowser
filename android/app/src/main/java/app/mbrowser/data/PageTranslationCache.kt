@@ -49,7 +49,8 @@ internal class PageTranslationCache(
 
     private val privateEntries = LinkedHashMap<String, PrivateEntry>(16, 0.75f, true)
     private var privateBytes = 0
-    private var generation = 0L
+    private var diskGeneration = 0L
+    private var privateGeneration = 0L
 
     @Synchronized
     fun pageKey(
@@ -62,7 +63,7 @@ internal class PageTranslationCache(
         host,
         sha256(profileId, sourceUrl.substringBefore('#'), language, privateTabId.orEmpty()),
         privateTabId,
-        generation,
+        if (privateTabId != null) privateGeneration else diskGeneration,
     )
 
     fun lookupText(page: PageKey, blocks: List<TextBlockInputDto>): TextPlan {
@@ -113,13 +114,20 @@ internal class PageTranslationCache(
         }
     }
 
-    fun imageScope(profileId: String, language: String, privateTabId: String?): PageKey =
-        pageKey(profileId, IMAGE_HOST, "image-translations", language, privateTabId)
+    fun imageScope(
+        profileId: String,
+        language: String,
+        privateTabId: String? = null,
+        host: String = IMAGE_HOST,
+    ): PageKey = pageKey(profileId, host.ifBlank { IMAGE_HOST }, "image-translations", language, privateTabId)
 
     fun imageKey(mode: TranslationMode, bytes: ByteArray, alt: String, size: Int, quality: Int): String {
         val description = if (mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) alt else ""
         return sha256(mode.name, sha256(content = bytes), description, size.toString(), quality.toString())
     }
+
+    fun urlRenderKey(imageUrl: String, composition: String): String =
+        sha256("translation-url-render-v1", imageUrl.substringBefore('#'), composition)
 
     fun lookupOverlay(page: PageKey, key: String): List<ImageOverlayBlockDto>? =
         read(page, "overlay:$key")?.let {
@@ -159,7 +167,8 @@ internal class PageTranslationCache(
 
     @Synchronized
     fun clear(host: String? = null, clearDisk: () -> Unit) {
-        generation++
+        diskGeneration++
+        privateGeneration++
         privateEntries.entries.removeAll { (_, entry) ->
             (host == null || entry.host == host).also { if (it) privateBytes -= entry.bytes.size }
         }
@@ -171,13 +180,15 @@ internal class PageTranslationCache(
         privateEntries.entries.removeAll { (_, entry) ->
             (entry.tabId == tabId).also { if (it) privateBytes -= entry.bytes.size }
         }
-        // Private work in progress must not recreate this tab's cache on completion.
-        generation++
+        // Private work in progress must not recreate this tab's cache on completion,
+        // without invalidating regular on-disk caches across tabs.
+        privateGeneration++
     }
 
     @Synchronized
     private fun read(page: PageKey, suffix: String): ByteArray? {
-        if (page.generation != generation) return null
+        val expectedGen = if (page.privateTabId != null) privateGeneration else diskGeneration
+        if (page.generation != expectedGen) return null
         val key = "translation:v1:${page.digest}:$suffix"
         val data = if (page.privateTabId != null) privateEntries[key]?.bytes else readDisk(page.host, key)
         return data?.takeIf(ByteArray::isNotEmpty)
@@ -185,7 +196,8 @@ internal class PageTranslationCache(
 
     @Synchronized
     private fun write(page: PageKey, suffix: String, bytes: ByteArray) {
-        if (page.generation != generation || bytes.size > MAX_ENTRY_BYTES) return
+        val expectedGen = if (page.privateTabId != null) privateGeneration else diskGeneration
+        if (page.generation != expectedGen || bytes.size > MAX_ENTRY_BYTES) return
         val key = "translation:v1:${page.digest}:$suffix"
         val tabId = page.privateTabId
         if (tabId == null) {

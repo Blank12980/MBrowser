@@ -2,13 +2,18 @@ package app.mbrowser.engine.ocr
 
 import android.content.Context
 import android.net.Uri
+import app.mbrowser.engine.HttpFileTransfer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
-import java.net.URL
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 
 data class OcrLanguagePackInfo(
     val code: String,
@@ -26,7 +31,16 @@ data class PaddlePackStatus(
     val ready: Boolean get() = detInstalled && recInstalled && dictInstalled
 }
 
-class OcrModelStore(private val context: Context) {
+class OcrModelStore internal constructor(
+    private val context: Context,
+    private val transfer: HttpFileTransfer,
+    private val transferOptions: (String, Proxy) -> HttpFileTransfer.Options,
+) {
+    constructor(context: Context) : this(context, HttpFileTransfer(), { _, proxy ->
+        HttpFileTransfer.Options(proxy = proxy, routeKey = proxy.toString())
+    })
+
+    private val downloads = Mutex()
     private val rootDir: File get() = File(context.filesDir, "ocr_models").apply { mkdirs() }
     val tesseractRootDir: File get() = File(rootDir, "tesseract").apply { mkdirs() }
     val tessdataDir: File get() = File(tesseractRootDir, "tessdata").apply { mkdirs() }
@@ -89,7 +103,7 @@ class OcrModelStore(private val context: Context) {
         val info = availableTesseractLanguages().firstOrNull { it.code == code }
             ?: return@withContext Result.failure(IllegalArgumentException("Неизвестный языковой пакет: $code"))
         val dest = File(tessdataDir, "$code.traineddata")
-        downloadAtomically(info.tesseractUrl, dest, proxy, onProgress)
+        downloads.withLock { downloadAtomically(info.tesseractUrl, dest, proxy, onProgress = onProgress) }
     }
 
     suspend fun downloadPaddleOcrPack(
@@ -97,31 +111,41 @@ class OcrModelStore(private val context: Context) {
         proxy: Proxy = Proxy.NO_PROXY,
         onProgress: (String, Float) -> Unit = { _, _ -> },
     ): Result<PaddlePackStatus> = withContext(Dispatchers.IO) {
-        val detUrl = "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/detection/v5/det.onnx"
-        val (recUrl, dictUrl) = when (languageGroup) {
-            "cjk_en" -> "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/chinese/rec.onnx" to
-                "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/chinese/dict.txt"
-            "english" -> "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/rec.onnx" to
-                "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/english/dict.txt"
-            else -> "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/eslav/rec.onnx" to
-                "https://huggingface.co/monkt/paddleocr-onnx/resolve/main/languages/eslav/dict.txt"
+        downloads.withLock {
+            val repository = "https://huggingface.co/monkt/paddleocr-onnx/resolve/main"
+            val language = when (languageGroup) {
+                "cjk_en" -> "chinese"
+                "english" -> "english"
+                else -> "eslav"
+            }
+            val staging = File(paddleDir, ".download-$language")
+            if (!staging.isDirectory && !staging.mkdir()) {
+                return@withLock Result.failure(IllegalStateException("Не удалось подготовить загрузку PaddleOCR"))
+            }
+            suspend fun downloadStage(path: String, destination: File, label: String, from: Float, weight: Float): Result<File> {
+                val staged = File(staging, destination.name)
+                if (staged.isFile) return Result.success(staged)
+                onProgress(label, from)
+                return downloadAtomically("$repository/$path", staged, proxy, scratch = paddleDir) {
+                    onProgress(label, from + it * weight)
+                }
+            }
+            val det = downloadStage("detection/v5/det.onnx", paddleDetFile, "Детектор текста (det.onnx)", 0f, 0.45f)
+                .getOrElse { return@withLock Result.failure(it) }
+            val rec = downloadStage("languages/$language/rec.onnx", paddleRecFile, "Распознавание (rec.onnx)", 0.45f, 0.45f)
+                .getOrElse { return@withLock Result.failure(it) }
+            val dict = downloadStage("languages/$language/dict.txt", paddleDictFile, "Словарь символов (dict.txt)", 0.9f, 0.1f)
+                .getOrElse { return@withLock Result.failure(it) }
+
+            runCatching {
+                for ((staged, destination) in listOf(det to paddleDetFile, rec to paddleRecFile, dict to paddleDictFile)) {
+                    val ready = staged.copyTo(File(staging, ".${staged.name}.install"), overwrite = true)
+                    Files.move(ready.toPath(), destination.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+                }
+                staging.deleteRecursively()
+                paddleStatus()
+            }
         }
-        onProgress("Детектор текста (det.onnx)", 0.05f)
-        downloadAtomically(detUrl, paddleDetFile, proxy) { p ->
-            onProgress("Детектор текста (det.onnx)", p * 0.45f)
-        }.onFailure { return@withContext Result.failure(it) }
-
-        onProgress("Распознавание (rec.onnx)", 0.45f)
-        downloadAtomically(recUrl, paddleRecFile, proxy) { p ->
-            onProgress("Распознавание (rec.onnx)", 0.45f + p * 0.45f)
-        }.onFailure { return@withContext Result.failure(it) }
-
-        onProgress("Словарь символов (dict.txt)", 0.90f)
-        downloadAtomically(dictUrl, paddleDictFile, proxy) { p ->
-            onProgress("Словарь символов (dict.txt)", 0.90f + p * 0.10f)
-        }.onFailure { return@withContext Result.failure(it) }
-
-        Result.success(paddleStatus())
     }
 
     suspend fun importModelFile(uri: Uri, targetRole: String): Result<File> = withContext(Dispatchers.IO) {
@@ -155,63 +179,37 @@ class OcrModelStore(private val context: Context) {
         paddleDetFile.delete()
         paddleRecFile.delete()
         paddleDictFile.delete()
+        listOf("chinese", "english", "eslav").forEach { File(paddleDir, ".download-$it").deleteRecursively() }
     }
 
     internal fun validateModelUrl(url: String): Boolean =
         url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
 
-    private fun downloadAtomically(
+    private suspend fun downloadAtomically(
         url: String,
         dest: File,
         proxy: Proxy,
+        scratch: File? = null,
         onProgress: (Float) -> Unit,
-    ): Result<File> = runCatching {
+    ): Result<File> = try {
         check(validateModelUrl(url)) { "Недопустимый URL модели" }
-        dest.parentFile?.mkdirs()
-        val tmp = File(dest.parentFile, "${dest.name}.part")
-        var currentUrl = url
-        for (hop in 0..5) {
-            val conn = (URL(currentUrl).openConnection(proxy) as HttpURLConnection).apply {
-                connectTimeout = 15_000
-                readTimeout = 45_000
-                instanceFollowRedirects = false
-                setRequestProperty("User-Agent", "MBrowser/1.0")
-            }
-            try {
-                val code = conn.responseCode
-                if (code in setOf(301, 302, 303, 307, 308)) {
-                    val loc = conn.getHeaderField("Location")?.takeIf { it.isNotBlank() }
-                        ?: error("Пустой редирект при загрузке модели")
-                    currentUrl = URL(URL(currentUrl), loc).toString()
-                    continue
-                }
-                check(code in 200..299) { "HTTP $code при загрузке ${dest.name}" }
-                val total = conn.contentLengthLong
-                conn.inputStream.use { input ->
-                    tmp.outputStream().use { output ->
-                        val buf = ByteArray(16 * 1024)
-                        var readTotal = 0L
-                        while (true) {
-                            val n = input.read(buf)
-                            if (n < 0) break
-                            output.write(buf, 0, n)
-                            readTotal += n
-                            if (total > 0) onProgress((readTotal.toFloat() / total.toFloat()).coerceIn(0f, 1f))
-                        }
-                    }
-                }
-                check(tmp.length() > 32L) { "Загружен пустой файл ${dest.name}" }
-                if (dest.exists()) dest.delete()
-                check(tmp.renameTo(dest)) { "Не удалось переместить ${dest.name}" }
-                onProgress(1f)
-                return@runCatching dest
-            } finally {
-                conn.disconnect()
+        val tmp = File(scratch ?: dest.parentFile, ".${dest.name}.download")
+        if (scratch != null || !tmp.isFile) {
+            transfer.download(url, tmp, transferOptions(url, proxy)) { progress ->
+                if (progress.total > 0) onProgress((progress.bytes.toDouble() / progress.total).toFloat().coerceIn(0f, 1f))
             }
         }
-        error("Слишком много редиректов при загрузке ${dest.name}")
-    }.onFailure {
-        File(dest.parentFile, "${dest.name}.part").delete()
+        if (tmp.length() <= 32L) {
+            tmp.delete()
+            error("Загружен пустой файл ${dest.name}")
+        }
+        Files.move(tmp.toPath(), dest.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        onProgress(1f)
+        Result.success(dest)
+    } catch (cancelled: CancellationException) {
+        throw cancelled
+    } catch (failure: Exception) {
+        Result.failure(failure)
     }
 
     companion object {

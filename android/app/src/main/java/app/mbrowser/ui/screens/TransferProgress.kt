@@ -24,13 +24,22 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.engine.downloadProgress
+import app.mbrowser.engine.downloadEta
 import app.mbrowser.engine.formatTransferBytes
+import app.mbrowser.engine.formatTransferTime
+import app.mbrowser.engine.translation.ModelTransferProgress
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.ArchiveProgress
 
 @Composable
-internal fun TransferProgress(archive: ArchiveProgress?, download: DownloadTaskEntry?, onDownloads: () -> Unit) {
-    if (archive == null && download == null) return
+internal fun TransferProgress(
+    archive: ArchiveProgress?,
+    download: DownloadTaskEntry?,
+    onDownloads: () -> Unit,
+    modelTransfers: Collection<ModelTransferProgress>,
+    onOpenTranslationModels: () -> Unit,
+) {
+    if (archive == null && download == null && modelTransfers.isEmpty()) return
     Column(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
@@ -58,6 +67,7 @@ internal fun TransferProgress(archive: ArchiveProgress?, download: DownloadTaskE
             val byteSummary = buildString {
                 append(formatTransferBytes(entry.downloadedBytes))
                 if (entry.totalBytes > 0) append(" / ${formatTransferBytes(entry.totalBytes)}")
+                downloadEta(entry)?.let { append(" · ~${formatTransferTime(it)}") }
             }
             TransferCard(
                 cardKey = "download-${entry.id}",
@@ -68,6 +78,40 @@ internal fun TransferProgress(archive: ArchiveProgress?, download: DownloadTaskE
                 icon = MBrowserIcons.Download,
                 actionLabel = "Загрузки",
                 onAction = onDownloads,
+            )
+        }
+        if (modelTransfers.size > 1) {
+            TransferCard(
+                cardKey = "models",
+                title = "Загрузка моделей",
+                subtitle = "Операций · ${modelTransfers.size}",
+                detail = "",
+                progress = null,
+                icon = MBrowserIcons.Lang,
+                actionLabel = "Модели",
+                onAction = onOpenTranslationModels,
+            )
+        }
+        modelTransfers.singleOrNull()?.let { transfer ->
+            val detail = buildString {
+                append(transfer.phase.label)
+                if (transfer.totalBytes > 0L) {
+                    append(" · ${formatTransferBytes(transfer.downloadedBytes)} / ${formatTransferBytes(transfer.totalBytes)}")
+                }
+                if (transfer.speedBytesPerSec > 0L) {
+                    append(" · ${formatTransferBytes(transfer.speedBytesPerSec)}/с")
+                }
+                transfer.etaSeconds?.let { append(" · ~${formatTransferTime(it)}") }
+            }
+            TransferCard(
+                cardKey = "model-${transfer.packageId}",
+                title = if (transfer.isImport) "Импорт модели" else "Скачивание модели",
+                subtitle = transfer.label,
+                detail = detail,
+                progress = transfer.fraction,
+                icon = MBrowserIcons.Lang,
+                actionLabel = "Модели",
+                onAction = onOpenTranslationModels,
             )
         }
     }
@@ -172,16 +216,12 @@ private fun TransferCard(
             .fillMaxWidth()
             .padding(horizontal = if (expanded) 16.dp else 0.dp)
             .padding(bottom = if (expanded) 10.dp else 0.dp)
-            .height(if (expanded) 4.dp else 3.dp)
-        if (progress == null) {
-            LinearProgressIndicator(barModifier, color = c.accent, trackColor = c.surfaceQuiet)
-        } else {
-            LinearProgressIndicator(
-                progress = { animated },
-                modifier = barModifier,
-                color = c.accent,
-                trackColor = c.surfaceQuiet,
-            )
-        }
+        MBrowserProgressBar(
+            progress = if (progress == null) null else animated,
+            modifier = barModifier,
+            height = if (expanded) 6.dp else 4.dp,
+            color = c.accent,
+            trackColor = c.surfaceQuiet,
+        )
     }
 }

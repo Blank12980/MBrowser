@@ -264,7 +264,7 @@ fun AppearanceSubScreen(
         ThemePreference.LIGHT.label to "Тёплый светлый фон · стандартный контраст",
         ThemePreference.LIGHT_HIGH_CONTRAST.label to "Светлый фон · повышенный контраст WCAG AAA и усиленные границы",
         ThemePreference.DARK.label to "Тёплый тёмный фон · стандартный контраст",
-        ThemePreference.DARK_HIGH_CONTRAST.label to "Глубокий тёмный фон · максимальный контраст и чёткие границы",
+        ThemePreference.DARK_HIGH_CONTRAST.label to "Чистый чёрный OLED-фон · максимальный контраст и чёткие границы",
     )
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
@@ -745,15 +745,17 @@ fun HomeSettingsSubScreen(
                 }
                 val panelHidden = cust.homeTextPanelStyle == "Скрыта"
                 val alpha = cust.homeTextPanelOpacity.coerceIn(0, 100) / 100f
+                val lightPanelBase = if (c.isHighContrast) MBrowserTokens.LightHcCanvas else MBrowserTokens.LightCanvas
+                val darkPanelBase = if (c.isHighContrast) MBrowserTokens.DarkHcCanvas else MBrowserTokens.DarkCanvas
                 val panelBg = when (cust.homeTextPanelStyle) {
-                    "Светлая" -> Color(0xFFF7F6F1).copy(alpha = alpha)
-                    "Тёмная" -> Color(0xFF171917).copy(alpha = alpha)
+                    "Светлая" -> lightPanelBase.copy(alpha = alpha)
+                    "Тёмная" -> darkPanelBase.copy(alpha = alpha)
                     "Скрыта" -> Color.Transparent
                     else -> c.canvas.copy(alpha = alpha)
                 }
                 val panelInk = when (cust.homeTextPanelStyle) {
-                    "Светлая" -> Color(0xFF242922)
-                    "Тёмная" -> Color(0xFFF3F2E9)
+                    "Светлая" -> if (c.isHighContrast) MBrowserTokens.LightHcInk else MBrowserTokens.LightInk
+                    "Тёмная" -> if (c.isHighContrast) MBrowserTokens.DarkHcInk else MBrowserTokens.DarkInk
                     else -> c.ink
                 }
 
@@ -840,8 +842,14 @@ fun HomeSettingsSubScreen(
             initialTab = AttachmentPickerTab.GALLERY,
             allowGallery = true,
             allowFiles = true,
+            allowCameraPhoto = true,
+            allowCameraVideo = false,
             mimeTypes = listOf("image/*"),
             recentDownloads = state.downloads,
+            cameraPrivacyConfig = state.cameraPrivacyConfig,
+            onCameraPrivacyChange = { updated ->
+                viewModel.updateCameraPrivacy { updated }
+            },
             onConfirmItems = { items ->
                 val uri = items.firstOrNull()?.uri
                 if (uri != null) {
@@ -860,35 +868,7 @@ fun TranslationSettingsSubScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
     onBack: () -> Unit,
-) {
-    val c = MBrowserColors
-    val visible = !state.customization.translationBarHidden
-
-    MBrowserSectionScaffold(onBack = onBack) { hPad ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = hPad, vertical = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            SectionIntroHeader("Перевод страниц")
-            HorizontalDivider(thickness = 1.dp, color = c.divider)
-            MBrowserToggleRow(
-                title = "Показывать плашку перевода",
-                subtitle = "Оригинал, перевод и текущий язык на странице",
-                checked = visible,
-                onCheckedChange = { v -> viewModel.setTranslationBarVisible(v) },
-            )
-            Text(
-                text = "Скрытие плашки сохраняет перевод на текущей странице. Вернуть её можно здесь для всего профиля.",
-                style = MaterialTheme.typography.bodySmall,
-                color = c.inkSecondary,
-            )
-            TranslationModelSettings(state.translationSettings, viewModel)
-        }
-    }
-}
+) = TranslationSettingsScreen(state = state, viewModel = viewModel, onBack = onBack)
 
 // Legacy wrapper if referenced
 @Composable

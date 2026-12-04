@@ -6,6 +6,7 @@ plugins {
 
 android {
     namespace = "app.mbrowser"
+    ndkVersion = "27.2.12479018"
     compileSdk {
         version = release(37) {
             minorApiLevel = 2
@@ -27,6 +28,22 @@ android {
             ?: listOf("arm64-v8a")
         ndk {
             abiFilters += targetAbis
+        }
+        externalNativeBuild {
+            cmake {
+                targets += "mbrowser_offline_llm"
+                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                (findProperty("mbrowserLlamaArchive") as String?)?.let {
+                    arguments += "-DMBROWSER_LLAMA_ARCHIVE=$it"
+                }
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
         }
     }
 
@@ -52,6 +69,17 @@ android {
         compose = true
         buildConfig = true
     }
+    packaging {
+        resources {
+            excludes += listOf(
+                // Таблицы постквантовой криптографии BouncyCastle (SIKE, Picnic), ~7,8 МБ без сжатия.
+                // pdfbox использует BouncyCastle только для шифрования и подписи PDF.
+                "org/bouncycastle/pqc/**",
+                // Метка отладочного агента kotlinx.coroutines, в релизе не нужна.
+                "DebugProbesKt.bin",
+            )
+        }
+    }
 }
 
 kotlin {
@@ -69,6 +97,7 @@ dependencies {
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.6")
+    implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.6")
 
     // Mozilla GeckoView (Zero-telemetry browser rendering engine)
     implementation("org.mozilla.geckoview:geckoview:161.0.20261118180411")

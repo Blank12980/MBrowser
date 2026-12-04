@@ -419,4 +419,46 @@ object MBrowserIcons {
     val Trash: ImageVector by lazy {
         strokeVector("Trash", "M4 7h16M9 7V4h6v3M7 7l1 13h8l1-13M10 11v6M14 11v6")
     }
+
+    val Location: ImageVector by lazy {
+        strokeVector(
+            "Location",
+            "M12 21s-6-5.6-6-10a6 6 0 1 1 12 0c0 4.4-6 10-6 10Z",
+            circlePath(12f, 11f, 2.2f),
+        )
+    }
+
+    val Play: ImageVector by lazy {
+        strokeVector("Play", "M7 5l12 7-12 7z")
+    }
+
+    val Pause: ImageVector by lazy {
+        strokeVector("Pause", "M8 5v14M16 5v14")
+    }
+
+    val SkipNext: ImageVector by lazy {
+        strokeVector("SkipNext", "M6 6l8 6-8 6z", "M18 6v12")
+    }
+
+    val SkipPrev: ImageVector by lazy {
+        strokeVector("SkipPrev", "M18 6l-8 6 8 6z", "M6 6v12")
+    }
+
+    val Headphones: ImageVector by lazy {
+        strokeVector(
+            "Headphones",
+            "M4 14v-2a8 8 0 0 1 16 0v2",
+            rectPath(3f, 13f, 4f, 6f, 1.5f),
+            rectPath(17f, 13f, 4f, 6f, 1.5f),
+        )
+    }
+
+    val Note: ImageVector by lazy {
+        strokeVector(
+            "Note",
+            "M5 4h14v11l-5 5H5z",
+            "M14 15v5M14 15h5",
+            "M8 9h8M8 12.5h5",
+        )
+    }
 }

@@ -10,10 +10,11 @@ mod comic_archive;
 use cache_and_archive::SitePartitionedCache;
 use proxy_and_adblock::{default_adguard_rules, default_ublock_rules, AdBlockDecision, DualAdBlockEngine};
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Mutex, RwLock};
 
 pub struct MBrowserKernel {
-    pub adblock: Mutex<DualAdBlockEngine>,
+    /// Проверки запросов только читают движок и идут параллельно, запись нужна лишь при смене правил.
+    pub adblock: RwLock<DualAdBlockEngine>,
     cache: Mutex<KernelCache>,
 }
 
@@ -55,7 +56,7 @@ impl MBrowserKernel {
             ublock_rules
         };
         Self {
-            adblock: Mutex::new(DualAdBlockEngine::new(&ag, &ub, adguard_enabled, ublock_enabled)),
+            adblock: RwLock::new(DualAdBlockEngine::new(&ag, &ub, adguard_enabled, ublock_enabled)),
             cache: Mutex::new(KernelCache::Pending {
                 bytes: max_cache_bytes,
                 per_site: per_site_quota_bytes,
@@ -71,14 +72,15 @@ impl MBrowserKernel {
         adguard_enabled: bool,
         ublock_enabled: bool,
     ) {
-        if let Ok(mut guard) = self.adblock.lock() {
-            guard.reload(&adguard_rules, &ublock_rules, adguard_enabled, ublock_enabled);
-        }
+        // Разбор правил самый дорогой шаг: движок собирается вне блокировки, под ней только подмена.
+        let rebuilt = DualAdBlockEngine::new(&adguard_rules, &ublock_rules, adguard_enabled, ublock_enabled);
+        let mut guard = self.adblock.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = rebuilt;
     }
 
     pub fn check_adblock(&self, url: &str, source_url: &str, request_type: &str) -> AdBlockDecision {
         self.adblock
-            .lock()
+            .read()
             .map(|g| g.check_request(url, source_url, request_type))
             .unwrap_or(AdBlockDecision {
                 blocked: false,
@@ -89,7 +91,7 @@ impl MBrowserKernel {
 
     pub fn cosmetic_css_for_url(&self, url: &str) -> String {
         self.adblock
-            .lock()
+            .read()
             .map(|g| g.cosmetic_css_for_url(url))
             .unwrap_or_default()
     }
@@ -251,6 +253,7 @@ mod tests {
                 model_name: "test-image".into(),
                 supports_vision: true,
                 proxy_uri: None,
+                connection_scope: None,
                 priority: 1,
                 preferred_sub_provider: None,
                 provider_name: None,
@@ -268,6 +271,66 @@ mod tests {
         assert_eq!(result.logs.len(), 1);
         assert_eq!(result.logs[0].response_images.len(), 1);
         assert!(result.logs[0].response_images[0].data_url.starts_with("data:image/"));
+    }
+
+    #[test]
+    fn reloading_adblock_rules_swaps_the_engine_and_honours_enabled_flags() {
+        let kernel = MBrowserKernel::new(
+            vec!["||old-tracker.example^".into()],
+            vec!["||old-pixel.example^".into()],
+            true,
+            true,
+            32 * 1024 * 1024,
+            8 * 1024 * 1024,
+            None,
+        );
+        let blocked = |url: &str| kernel.check_adblock(url, "https://news.example.org/post", "script").blocked;
+        assert!(blocked("https://old-tracker.example/a.js"));
+        assert!(blocked("https://old-pixel.example/p.js"));
+
+        kernel.reload_adblock(
+            vec!["||new-tracker.example^".into()],
+            vec!["||new-pixel.example^".into()],
+            true,
+            false,
+        );
+        assert!(!blocked("https://old-tracker.example/a.js"), "старые правила остались после перезагрузки");
+        assert!(blocked("https://new-tracker.example/a.js"));
+        assert!(!blocked("https://new-pixel.example/p.js"), "uBlock выключен и не должен блокировать");
+    }
+
+    #[test]
+    fn adblock_checks_run_concurrently_with_a_reload() {
+        let kernel = std::sync::Arc::new(MBrowserKernel::new(
+            default_adguard_rules(),
+            default_ublock_rules(),
+            true,
+            true,
+            32 * 1024 * 1024,
+            8 * 1024 * 1024,
+            None,
+        ));
+        let readers: Vec<_> = (0..4)
+            .map(|_| {
+                let kernel = kernel.clone();
+                std::thread::spawn(move || {
+                    (0..200)
+                        .filter(|_| {
+                            kernel
+                                .check_adblock("https://doubleclick.net/pixel.js", "https://news.example.org/", "script")
+                                .blocked
+                        })
+                        .count()
+                })
+            })
+            .collect();
+        for _ in 0..3 {
+            kernel.reload_adblock(default_adguard_rules(), default_ublock_rules(), true, true);
+        }
+        for reader in readers {
+            // Правила в обеих версиях одинаковы, поэтому блокировка не должна пропадать во время подмены.
+            assert_eq!(reader.join().expect("поток проверки упал"), 200);
+        }
     }
 
     #[test]
@@ -486,6 +549,7 @@ mod tests {
                 model_name: model_name.into(),
                 supports_vision: true,
                 proxy_uri: None,
+                connection_scope: None,
                 priority: 1,
                 preferred_sub_provider: None,
                 provider_name: None,

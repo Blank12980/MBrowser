@@ -16,6 +16,55 @@ import java.nio.ByteOrder
 import java.nio.LongBuffer
 import java.util.Locale
 
+internal fun hasRepetitionLoop(tokens: List<Int>): Boolean {
+    val n = tokens.size
+    if (n >= 5 && (1..4).all { tokens[n - 1 - it] == tokens[n - 1] }) return true
+    if (n >= 8) {
+        val a = tokens[n - 2]
+        val b = tokens[n - 1]
+        if (tokens[n - 4] == a && tokens[n - 3] == b &&
+            tokens[n - 6] == a && tokens[n - 5] == b &&
+            tokens[n - 8] == a && tokens[n - 7] == b
+        ) return true
+    }
+    if (n >= 12) {
+        val a = tokens[n - 3]
+        val b = tokens[n - 2]
+        val c = tokens[n - 1]
+        if (tokens[n - 6] == a && tokens[n - 5] == b && tokens[n - 4] == c &&
+            tokens[n - 9] == a && tokens[n - 8] == b && tokens[n - 7] == c &&
+            tokens[n - 12] == a && tokens[n - 11] == b && tokens[n - 10] == c
+        ) return true
+    }
+    return false
+}
+
+internal fun trimRepetitionLoop(tokens: List<Int>): List<Int> {
+    val n = tokens.size
+    if (n >= 5 && (1..4).all { tokens[n - 1 - it] == tokens[n - 1] }) {
+        val rep = tokens.last()
+        var cut = n - 1
+        while (cut > 0 && tokens[cut - 1] == rep) cut--
+        return tokens.subList(0, cut + 1)
+    }
+    if (n >= 8) {
+        val a = tokens[n - 2]
+        val b = tokens[n - 1]
+        if (tokens[n - 4] == a && tokens[n - 3] == b &&
+            tokens[n - 6] == a && tokens[n - 5] == b
+        ) return tokens.subList(0, n - 4)
+    }
+    if (n >= 12) {
+        val a = tokens[n - 3]
+        val b = tokens[n - 2]
+        val c = tokens[n - 1]
+        if (tokens[n - 6] == a && tokens[n - 5] == b && tokens[n - 4] == c &&
+            tokens[n - 9] == a && tokens[n - 8] == b && tokens[n - 7] == c
+        ) return tokens.subList(0, n - 6)
+    }
+    return tokens
+}
+
 internal class ModelTranslator private constructor(
     private val pack: TranslationModelPackage,
     private val directory: File,
@@ -26,20 +75,29 @@ internal class ModelTranslator private constructor(
     private val tiny = lazy { TinyDecoder(directory, vocabulary) }
     private val onnx = lazy { OrtDecoder(directory, vocabulary, pack.runtime == "nllb") }
 
-    suspend fun translate(blocks: List<TranslationBlock>, target: String): List<String> {
+    suspend fun translate(
+        blocks: List<TranslationBlock>,
+        target: String,
+        explicitSourceLanguage: String = "",
+    ): List<String> {
         return when (pack.runtime) {
             "tflite" -> {
                 val decoder = tiny.value
                 blocks.map { block ->
-                    checkSource(block)
-                    translateSegments(vocabulary, block.text, decoder.inputLimit) { decoder.generate(it) }
+                    checkSource(explicitSourceLanguage)
+                    runCatching {
+                        translateSegments(vocabulary, block.text, decoder.inputLimit) { decoder.generate(it) }
+                    }.getOrElse { err ->
+                        if (err is kotlinx.coroutines.CancellationException) throw err
+                        block.text
+                    }
                 }
             }
             "marian", "nllb" -> {
                 val decoder = onnx.value
                 val languageId = if (pack.runtime == "nllb") LanguageIdentification.getClient() else null
                 try {
-                    translateOnnx(blocks, target, decoder, languageId)
+                    translateOnnx(blocks, target, explicitSourceLanguage, decoder, languageId)
                 } finally {
                     languageId?.close()
                 }
@@ -51,42 +109,61 @@ internal class ModelTranslator private constructor(
     private suspend fun translateOnnx(
         blocks: List<TranslationBlock>,
         target: String,
+        explicitSourceLanguage: String,
         decoder: OrtDecoder,
         identifier: com.google.mlkit.nl.languageid.LanguageIdentifier?,
     ): List<String> {
-        data class Segment(val index: Int, val tokens: IntArray, val language: String)
+        data class Segment(val index: Int, val rawText: String, val tokens: IntArray, val language: String)
         val outputs = Array(blocks.size) { mutableListOf<String>() }
         val pending = mutableListOf<Segment>()
+        if (pack.runtime == "marian") checkSource(explicitSourceLanguage)
         for ((index, block) in blocks.withIndex()) {
             currentCoroutineContext().ensureActive()
             val source = block.sourceLanguage.takeUnless { it == "und" }
                 ?: identifier?.identifyLanguage(block.text)?.await() ?: pack.source
-            if (pack.runtime == "marian") checkSource(block)
             val tokens = vocabulary.encode(block.text)
             if (tokens.isEmpty() || source == target) {
                 outputs[index].add(block.text)
             } else {
                 for (piece in tokens.toList().chunked(254)) {
-                    pending += Segment(index, piece.toIntArray(), source)
+                    pending += Segment(index, block.text, piece.toIntArray(), source)
                 }
             }
         }
         for ((source, segments) in pending.groupBy { it.language }) {
             for (group in segments.chunked(if (pack.runtime == "nllb") 2 else 4)) {
-                val translated = decoder.generate(group.map { it.tokens }, source, target)
-                group.zip(translated).forEach { (segment, tokens) ->
-                    val text = vocabulary.decode(tokens)
-                    check(text.isNotBlank()) { "Модель вернула пустой перевод" }
-                    outputs[segment.index] += text
+                val translated = runCatching {
+                    decoder.generate(group.map { it.tokens }, source, target)
+                }.getOrElse { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
+                    null
+                }
+                if (translated != null) {
+                    group.zip(translated).forEach { (segment, tokens) ->
+                        val text = vocabulary.decode(tokens).takeIf { it.isNotBlank() } ?: segment.rawText
+                        outputs[segment.index] += text
+                    }
+                } else if (group.size > 1) {
+                    for (segment in group) {
+                        val single = runCatching { decoder.generate(listOf(segment.tokens), source, target).firstOrNull() }.getOrNull()
+                        val text = single?.let { vocabulary.decode(it) }?.takeIf { it.isNotBlank() } ?: segment.rawText
+                        outputs[segment.index] += text
+                    }
+                } else {
+                    group.forEach { segment -> outputs[segment.index] += segment.rawText }
                 }
             }
         }
-        return outputs.map { it.joinToString(" ") }
+        return outputs.mapIndexed { idx, list ->
+            list.joinToString(" ").trim().ifBlank { blocks[idx].text }
+        }
     }
 
-    private fun checkSource(block: TranslationBlock) {
-        val source = block.sourceLanguage.substringBefore('-')
-        check(source == "und" || source == pack.source) { "Пакет ${pack.label} не поддерживает язык ${block.sourceLanguage}" }
+    private fun checkSource(explicitSourceLanguage: String) {
+        val source = explicitSourceLanguage.trim().substringBefore('-')
+        check(source.isBlank() || source == "und" || source == pack.source) {
+            "Пакет ${pack.label} не поддерживает язык $explicitSourceLanguage"
+        }
     }
 
     override fun close() {
@@ -114,10 +191,8 @@ private suspend fun translateSegments(
     if (ids.isEmpty()) return text
     return ids.toList().chunked(inputLimit).map {
         currentCoroutineContext().ensureActive()
-        vocabulary.decode(generate(it.toIntArray())).also { result ->
-            check(result.isNotBlank()) { "Модель вернула пустой перевод" }
-        }
-    }.joinToString(" ")
+        vocabulary.decode(generate(it.toIntArray()))
+    }.joinToString(" ").trim().ifBlank { text }
 }
 
 private class Vocabulary(directory: File, private val nllb: Boolean) {
@@ -230,9 +305,10 @@ private class TinyDecoder(directory: File, private val vocabulary: Vocabulary) :
             }
             if (previous == vocabulary.eos) return result
             result += previous
+            if (hasRepetitionLoop(result)) return trimRepetitionLoop(result)
             prior = output
         }
-        error("Модель не завершила перевод в пределах лимита")
+        return trimRepetitionLoop(result)
     }
 
     private fun outputs(signature: String): MutableMap<String, Any> =
@@ -319,6 +395,12 @@ private class OrtDecoder(directory: File, private val vocab: Vocabulary, private
                         completed[row] = true
                     } else if (index > 0 || forced == null) {
                         result[row] += token
+                        if (hasRepetitionLoop(result[row])) {
+                            val trimmed = trimRepetitionLoop(result[row])
+                            result[row].clear()
+                            result[row].addAll(trimmed)
+                            completed[row] = true
+                        }
                     }
                 }
                 if (completed.all { it }) return result
@@ -327,7 +409,7 @@ private class OrtDecoder(directory: File, private val vocab: Vocabulary, private
             if (previousStep !== first) previousStep?.close()
             first?.close()
         }
-        error("Модель не завершила перевод в пределах лимита")
+        return result.map { trimRepetitionLoop(it) }
     }
 
     private fun open(name: String): OrtSession = OrtSession.SessionOptions().use {

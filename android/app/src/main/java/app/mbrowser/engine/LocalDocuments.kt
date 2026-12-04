@@ -39,7 +39,37 @@ data class LocalDocumentSource(
     }
 }
 
-data class DocumentSection(val title: String, val text: String = "", val rows: List<List<String>> = emptyList())
+enum class BookParagraphKind { NORMAL, SUBTITLE, EPIGRAPH, POEM, CITE, IMAGE, EMPTY_LINE }
+
+data class BookParagraph(
+    val text: String,
+    val kind: BookParagraphKind = BookParagraphKind.NORMAL,
+    val imageId: String? = null,
+    val footnoteIds: List<String> = emptyList(),
+)
+
+data class BookMetadata(
+    val title: String = "",
+    val authors: List<String> = emptyList(),
+    val annotation: String = "",
+    val coverImageId: String? = null,
+    val language: String = "",
+    val sequenceName: String = "",
+    val sequenceNumber: String = "",
+    val footnotes: Map<String, String> = emptyMap(),
+    val totalChars: Int = 0,
+)
+
+data class DocumentSection(
+    val title: String,
+    val text: String = "",
+    val rows: List<List<String>> = emptyList(),
+    val level: Int = 0,
+    val id: String = "",
+    val paragraphs: List<BookParagraph> = emptyList(),
+    val charOffsetStart: Int = 0,
+    val charCount: Int = text.length,
+)
 
 data class DocumentImage(
     val id: String,
@@ -67,6 +97,7 @@ data class LocalDocument(
     val simplified: Boolean = false,
     val format: DocumentFormat = DocumentFormat.PLAIN_TEXT,
     val images: List<DocumentImage> = emptyList(),
+    val bookMeta: BookMetadata? = null,
 ) {
     fun plainText(limit: Int): String = buildString {
         for (section in sections) {
@@ -166,15 +197,25 @@ internal fun readLocalDocument(context: Context, source: LocalDocumentSource): L
                 format = DocumentFormat.WORD_DOC,
             )
             ext == "fb2" -> {
-                val raw = input.readBounded(MAX_ENTRY)
-                LocalDocument(fb2(raw), format = DocumentFormat.BOOK, images = extractFb2Images(raw))
+                val raw = input.readBounded(MAX_ARCHIVE_PREVIEW)
+                Fb2Parser.parse(raw)
             }
             ext in setOf("mobi", "prc", "azw", "azw3") -> {
                 val text = readPalmBook(input.readBounded(MAX_ARCHIVE_PREVIEW))
+                val sections = withBookOffsets(
+                    text.chunked(24_000).mapIndexed { i, part ->
+                        DocumentSection(
+                            title = "Раздел ${i + 1}",
+                            text = part,
+                            paragraphs = part.split(Regex("\\n\\s*\\n")).map { it.trim() }.filter { it.isNotEmpty() }.map { BookParagraph(it) },
+                        )
+                    }
+                )
                 LocalDocument(
-                    text.chunked(24_000).mapIndexed { i, part -> DocumentSection("Раздел ${i + 1}", part) },
+                    sections,
                     simplified = true,
                     format = DocumentFormat.BOOK,
+                    bookMeta = BookMetadata(totalChars = sections.sumOf { it.charCount }),
                 )
             }
             ext in documentExtensions || source.name.endsWith(".fb2.zip", true) -> readPackaged(input, ext)
@@ -281,34 +322,30 @@ private fun readPackaged(input: InputStream, ext: String): LocalDocument {
             format = classifyDocumentFormat(ext),
             images = images,
         )
-        "epub" -> LocalDocument(epubSections(entries), format = DocumentFormat.BOOK, images = images)
+        "epub" -> {
+            val sections = withBookOffsets(epubSections(entries))
+            LocalDocument(
+                sections = sections,
+                format = DocumentFormat.BOOK,
+                images = images,
+                bookMeta = BookMetadata(totalChars = sections.sumOf { it.charCount }),
+            )
+        }
         "fbz", "zip" -> {
             val rawFb2 = entries.entries.firstOrNull { it.key.endsWith(".fb2", true) }?.value
                 ?: error("В архиве отсутствует книга FB2")
-            LocalDocument(fb2(rawFb2), format = DocumentFormat.BOOK, images = (extractFb2Images(rawFb2) + images).take(20))
+            Fb2Parser.parse(rawFb2, extraImages = images)
         }
         else -> error("Формат файла не поддерживается")
     }
 }
 
-private val fb2BinaryRegex = Regex("""(?is)<binary\b[^>]*\bid=["']([^"']+)["'][^>]*>([\s\S]*?)</binary>""")
-
-private fun extractFb2Images(data: ByteArray): List<DocumentImage> {
-    val xml = decodeText(data)
-    val out = mutableListOf<DocumentImage>()
-    var total = 0
-    for (m in fb2BinaryRegex.findAll(xml)) {
-        if (out.size >= 20 || total >= 16 * 1024 * 1024) break
-        val id = m.groupValues[1]
-        val b64 = m.groupValues[2].replace(Regex("\\s+"), "")
-        if (b64.length > 4_000_000) continue
-        val bytes = runCatching { android.util.Base64.decode(b64, android.util.Base64.DEFAULT) }.getOrNull() ?: continue
-        if (bytes.size >= 64) {
-            total += bytes.size
-            out += DocumentImage(id = id, bytes = bytes, caption = id)
-        }
+private fun withBookOffsets(raw: List<DocumentSection>): List<DocumentSection> {
+    var offset = 0
+    return raw.map { sec ->
+        val len = maxOf(sec.text.length, sec.title.length)
+        sec.copy(charOffsetStart = offset, charCount = len).also { offset += len }
     }
-    return out
 }
 
 private inline fun elements(data: ByteArray, action: (XmlPullParser, Int) -> Unit) {
@@ -485,64 +522,11 @@ private fun epubSections(entries: Map<String, ByteArray>): List<DocumentSection>
         val html = decodeText(data)
         val text = readableHtmlText(html)
         val title = heading.find(html)?.groupValues?.get(1)?.let(::readableHtmlText).orEmpty().take(100)
-        text.takeIf(String::isNotBlank)?.let { DocumentSection(title.ifBlank { "Глава ${index + 1}" }, it) }
-    }
-}
-
-private fun fb2(data: ByteArray): List<DocumentSection> {
-    class SectionFrame(val title: StringBuilder = StringBuilder(), val body: StringBuilder = StringBuilder())
-    val sections = mutableListOf<DocumentSection>()
-    val stack = mutableListOf<SectionFrame>()
-    var inBody = false
-    var titleDepth = 0
-    fun flushFrame(frame: SectionFrame) {
-        val content = frame.body.toString().trim()
-        if (content.isNotEmpty()) {
-            val heading = frame.title.toString().replace('\n', ' ').trim().take(100)
-                .ifBlank { "Глава ${sections.size + 1}" }
-            sections.add(DocumentSection(heading, content))
-            frame.body.clear()
+        text.takeIf(String::isNotBlank)?.let {
+            val paras = it.split(Regex("\\n\\s*\\n")).map { p -> p.trim() }.filter { p -> p.isNotEmpty() }.map { p -> BookParagraph(p) }
+            DocumentSection(title.ifBlank { "Глава ${index + 1}" }, it, paragraphs = paras)
         }
     }
-    elements(data) { tag, event ->
-        when {
-            event == XmlPullParser.START_TAG && tag.name == "body" -> {
-                inBody = true
-                stack.clear()
-                stack.add(SectionFrame())
-            }
-            event == XmlPullParser.END_TAG && tag.name == "body" -> {
-                while (stack.isNotEmpty()) flushFrame(stack.removeAt(stack.lastIndex))
-                inBody = false
-            }
-            inBody && event == XmlPullParser.START_TAG && tag.name == "section" -> {
-                stack.lastOrNull()?.let(::flushFrame)
-                stack.add(SectionFrame())
-            }
-            inBody && event == XmlPullParser.END_TAG && tag.name == "section" -> {
-                if (stack.size > 1) flushFrame(stack.removeAt(stack.lastIndex))
-            }
-            inBody && event == XmlPullParser.START_TAG && tag.name == "title" -> titleDepth++
-            inBody && event == XmlPullParser.END_TAG && tag.name == "title" -> if (titleDepth > 0) titleDepth--
-            inBody && event == XmlPullParser.TEXT -> {
-                val current = stack.lastOrNull() ?: return@elements
-                if (titleDepth > 0) {
-                    if (current.title.length < 100) current.title.append(tag.text)
-                } else if (current.body.length < MAX_TEXT) {
-                    current.body.append(tag.text)
-                }
-            }
-            inBody && event == XmlPullParser.END_TAG && tag.name in setOf("p", "v", "empty-line") -> {
-                val current = stack.lastOrNull() ?: return@elements
-                if (titleDepth > 0) {
-                    if (current.title.isNotEmpty() && current.title.last() != ' ') current.title.append(' ')
-                } else {
-                    current.body.append('\n')
-                }
-            }
-        }
-    }
-    return sections
 }
 
 internal fun readRtfText(bytes: ByteArray): String {

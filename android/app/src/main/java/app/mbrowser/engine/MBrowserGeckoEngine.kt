@@ -5,6 +5,7 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.Uri
@@ -31,7 +32,11 @@ import app.mbrowser.data.SitePermissionEntry
 import app.mbrowser.data.SiteProxyRule
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.ui.screens.normalizeMimeTypesForPicker
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import org.json.JSONArray
@@ -39,6 +44,7 @@ import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
@@ -168,6 +174,9 @@ class MBrowserGeckoEngine(
     var onNewTabSession: ((parentTabId: String, uri: String, incognito: Boolean) -> GeckoSession?)? = null
     var onCloseTabRequested: ((tabId: String) -> Unit)? = null
     var onFilePromptRequest: ((WebFilePromptRequest) -> Unit)? = null
+    var onWebPromptRequest: ((WebPromptRequest) -> Unit)? = null
+    var onWebPromptDismissed: ((promptId: String) -> Unit)? = null
+    var onWebPromptDismissedByTab: ((tabId: String) -> Unit)? = null
     var onPageImagesObserved: ((tabId: String, documentId: String, documentUrl: String, images: List<Pair<String, String>>) -> Unit)? = null
     var onLookupCachedImages: ((tabId: String, documentId: String, documentUrl: String, images: List<Pair<String, String>>) -> Unit)? = null
     var onPageImagesDiscovered: ((tabId: String, documentId: String, documentUrl: String, reportId: String, images: List<JSONObject>) -> Unit)? = null
@@ -187,7 +196,9 @@ class MBrowserGeckoEngine(
     private val sessionStartedSeq = ConcurrentHashMap<String, Long>()
     @Volatile
     private var lastKnownFingerprint = FingerprintConfig()
-    private val offlineTabFiles = mutableMapOf<String, File>()
+    private val offlineTabFiles = ConcurrentHashMap<String, File>()
+    private val offlineTabUrls = ConcurrentHashMap<String, String>()
+    private val offlineServer = OfflinePageHttpServer()
     private val pendingLoads = mutableMapOf<String, Runnable>()
     private val contentPorts = ConcurrentHashMap<String, WebExtension.Port>()
     private val portWaiters = ConcurrentHashMap<String, CompletableDeferred<WebExtension.Port>>()
@@ -196,7 +207,12 @@ class MBrowserGeckoEngine(
     private val loadRetryCounts = ConcurrentHashMap<Pair<String, String>, Int>()
     private val loadWatchdogs = ConcurrentHashMap<String, Runnable>()
     private val offlineTabHtml = ConcurrentHashMap<String, ByteArray>()
-    private val pendingTabCommands = ConcurrentHashMap<String, CompletableDeferred<JSONObject>>()
+    private data class PendingTabCommand(
+        val deferred: CompletableDeferred<JSONObject>,
+        @Volatile var port: WebExtension.Port? = null,
+    )
+    private val pendingTabCommands = ConcurrentHashMap<String, PendingTabCommand>()
+    private val lastPageBaseUrls = ConcurrentHashMap<String, String>()
     private val imageDocumentPorts = ConcurrentHashMap<Pair<String, String>, WebExtension.Port>()
     private data class RecentImageContext(val tabId: String, val uri: String, val time: Long)
     private var lastContentContextImage: RecentImageContext? = null
@@ -255,6 +271,43 @@ class MBrowserGeckoEngine(
         else ContentBlocking.CookieBehavior.ACCEPT_ALL
 
     private var preferredColorScheme = GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
+    private data class TransportPreferences(val http3: Boolean = false, val doh: String = "")
+    private var transportPreferences = TransportPreferences()
+    private var appliedTransportPreferences: TransportPreferences? = null
+    private var privateTabsOpen = false
+
+    fun configureTransport(http3: Boolean, doh: String, hasPrivateTabs: Boolean) = runOnMain {
+        transportPreferences = TransportPreferences(http3, doh)
+        privateTabsOpen = hasPrivateTabs
+        processRuntime?.let(::applyTransportPreferences)
+    }
+
+    private fun applyTransportPreferences(instance: GeckoRuntime) {
+        if (transportPreferences == TransportPreferences() && appliedTransportPreferences == null) return
+        val cm = context.getSystemService(ConnectivityManager::class.java)
+        val network = cm?.activeNetwork
+        val caps = network?.let { cm.getNetworkCapabilities(it) }
+        val direct = !hasActiveProxyConfig && !privateTabsOpen && cm?.defaultProxy == null &&
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) == true
+        val next = if (direct) transportPreferences else TransportPreferences()
+        if (next == appliedTransportPreferences) return
+        val preceding = appliedTransportPreferences
+        if (next.doh.isNotBlank()) {
+            instance.settings.setTrustedRecursiveResolverUri(next.doh)
+            instance.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_FIRST)
+        } else if (preceding?.doh?.isNotBlank() == true) {
+            instance.settings.setTrustedRecursiveResolverMode(GeckoRuntimeSettings.TRR_MODE_OFF)
+        }
+        if (next.http3 != preceding?.http3) {
+            GeckoPreferenceController.setGeckoPref(
+                "network.http.http3.enable", next.http3, GeckoPreferenceController.PREF_BRANCH_USER,
+            ).accept({}, { error ->
+                Log.w(TAG, "Unable to apply HTTP/3 preference", error)
+                if (appliedTransportPreferences == next) appliedTransportPreferences = null
+            })
+        }
+        appliedTransportPreferences = next
+    }
 
     private fun writeGeckoConfigFile(): File {
         val file = File(context.applicationContext.filesDir, "mbrowser-gecko-config.yaml")
@@ -268,6 +321,8 @@ class MBrowserGeckoEngine(
               network.http.tcp_keepalive.long_lived_connections: true
               network.http.tcp_keepalive.long_lived_idle_time: 30
               network.http.http3.enable: false
+              network.trr.mode: 0
+              network.android_doh.autoselect_enabled: false
               network.dns.disablePrefetch: true
               network.predictor.enabled: false
               network.http.speculative-parallel-limit: 0
@@ -297,6 +352,10 @@ class MBrowserGeckoEngine(
 
             override fun onLost(network: Network) {
                 bumpNetworkEpoch("network-lost")
+            }
+
+            override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                runOnMain { if (!disposed) processRuntime?.let(::applyTransportPreferences) }
             }
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
@@ -355,6 +414,8 @@ class MBrowserGeckoEngine(
             }
         )
         registerNetworkObserver()
+        appliedTransportPreferences = null
+        applyTransportPreferences(instance)
         installBuiltInExtension(instance)
         instance
     }
@@ -373,6 +434,7 @@ class MBrowserGeckoEngine(
         networkEpoch += 1
         runOnMain {
             if (disposed) return@runOnMain
+            processRuntime?.let(::applyTransportPreferences)
             val cur = extensionConfig ?: return@runOnMain
             val cfg = cur.optJSONObject("config") ?: return@runOnMain
             val proxy = cfg.optJSONObject("proxy") ?: return@runOnMain
@@ -413,6 +475,7 @@ class MBrowserGeckoEngine(
         pendingLoads.clear()
         loadWatchdogs.clear()
         loadRetryCounts.clear()
+        onWebPromptDismissedByTab?.invoke("")
         portWaiters.values.forEach { it.cancel() }
         portWaiters.clear()
         deadSessions.clear()
@@ -421,14 +484,17 @@ class MBrowserGeckoEngine(
         sessionStartedSeq.clear()
         savedSessionStates.clear()
         httpsFallbackAttempted.clear()
-        pendingTabCommands.values.forEach { it.cancel() }
+        pendingTabCommands.values.forEach { it.deferred.cancel() }
         pendingTabCommands.clear()
+        lastPageBaseUrls.clear()
         sessions.values.forEach { it.close() }
         sessions.clear()
         contentPorts.clear()
         imageDocumentPorts.clear()
         offlineTabFiles.clear()
+        offlineTabUrls.clear()
         offlineTabHtml.clear()
+        offlineServer.stop()
     }
 
     private fun installBuiltInExtension(rt: GeckoRuntime) {
@@ -494,6 +560,11 @@ class MBrowserGeckoEngine(
                     override fun onDisconnect(port: WebExtension.Port) {
                         contentPorts.remove(tabId, port)
                         imageDocumentPorts.entries.removeAll { it.value == port }
+                        pendingTabCommands.entries.forEach { entry ->
+                            if (entry.value.port === port) {
+                                entry.value.deferred.complete(JSONObject().put("_disconnected", true))
+                            }
+                        }
                     }
                 })
             }
@@ -609,7 +680,7 @@ class MBrowserGeckoEngine(
                 val reqId = json.optString("requestId")
                 if (reqId.isNotBlank()) {
                     val data = json.optJSONObject("data") ?: JSONObject()
-                    pendingTabCommands.remove(reqId)?.complete(data)
+                    pendingTabCommands.remove(reqId)?.deferred?.complete(data)
                 }
             }
             "contextAudio" -> {
@@ -856,32 +927,63 @@ class MBrowserGeckoEngine(
         timeoutMs: Long = 4500L,
         extras: JSONObject.() -> Unit = {},
     ): JSONObject? = withTimeoutOrNull(timeoutMs) {
-        val reqId = "req-${UUID.randomUUID()}"
-        val deferred = CompletableDeferred<JSONObject>()
-        val msg = JSONObject().apply {
-            put("type", "tabCommand")
-            put("command", command)
-            put("requestId", reqId)
-            extras()
-        }
-        try {
-            if (commandPort(tabId, msg) == null) {
-                val waiter = portWaiters.getOrPut(tabId) { CompletableDeferred() }
-                commandPort(tabId, msg)?.let { waiter.complete(it) }
-                waiter.await()
+        val maxAttempts = 3
+        for (attempt in 0 until maxAttempts) {
+            currentCoroutineContext().ensureActive()
+            val reqId = "req-${UUID.randomUUID()}"
+            val deferred = CompletableDeferred<JSONObject>()
+            val pending = PendingTabCommand(deferred)
+            val msg = JSONObject().apply {
+                put("type", "tabCommand")
+                put("command", command)
+                put("requestId", reqId)
+                extras()
             }
-            pendingTabCommands[reqId] = deferred
-            runOnMain {
-                val port = commandPort(tabId, msg)
-                if (port == null || runCatching { port.postMessage(msg) }.isFailure) {
-                    deferred.complete(JSONObject())
+            var shouldRetry = false
+            try {
+                if (commandPort(tabId, msg) == null) {
+                    val waiter = portWaiters.getOrPut(tabId) { CompletableDeferred() }
+                    commandPort(tabId, msg)?.let { waiter.complete(it) }
+                    try {
+                        waiter.await()
+                    } catch (e: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        shouldRetry = true
+                    }
                 }
+                if (!shouldRetry) {
+                    pendingTabCommands[reqId] = pending
+                    runOnMain {
+                        val port = commandPort(tabId, msg)
+                        if (port == null) {
+                            deferred.complete(JSONObject().put("_disconnected", true))
+                        } else {
+                            pending.port = port
+                            if (runCatching { port.postMessage(msg) }.isFailure) {
+                                deferred.complete(JSONObject().put("_disconnected", true))
+                            }
+                        }
+                    }
+                    val result = try {
+                        deferred.await()
+                    } catch (e: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                        JSONObject().put("_disconnected", true)
+                    }
+                    if (!result.optBoolean("_disconnected", false)) {
+                        return@withTimeoutOrNull result
+                    }
+                    shouldRetry = true
+                }
+            } finally {
+                pendingTabCommands.remove(reqId)
+                portWaiters[tabId]?.takeIf { it.isCompleted }?.let { portWaiters.remove(tabId, it) }
             }
-            deferred.await()
-        } finally {
-            pendingTabCommands.remove(reqId)
-            portWaiters[tabId]?.takeIf { it.isCompleted }?.let { portWaiters.remove(tabId, it) }
+            if (shouldRetry && attempt < maxAttempts - 1) {
+                delay(200L)
+            }
         }
+        null
     }
 
     fun updateSitePermissions(perms: List<SitePermissionEntry>) {
@@ -1057,6 +1159,7 @@ class MBrowserGeckoEngine(
         Log.w(TAG, "Session ${tab.id} died ($reason)")
         deadSessions.add(tab.id)
         pendingLoads.remove(tab.id)
+        mainHandler.post { onWebPromptDismissedByTab?.invoke(tab.id) }
         cancelLoadWatchdog(tab.id)
         portWaiters.remove(tab.id)?.cancel()
         contentPorts.remove(tab.id)
@@ -1121,13 +1224,20 @@ class MBrowserGeckoEngine(
                 request: GeckoSession.NavigationDelegate.LoadRequest,
             ): GeckoResult<AllowOrDeny> {
                 val reqUri = request.uri ?: return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+                val isOfflineLoopback = OfflinePageHttpServer.isOfflineUrl(reqUri)
                 val copyFile = offlineTabFiles[tab.id]
                 if (copyFile != null && !request.isDirectNavigation) {
-                    if (request.hasUserGesture && (reqUri.startsWith("http://") || reqUri.startsWith("https://"))) {
+                    if (request.hasUserGesture &&
+                        (reqUri.startsWith("http://", ignoreCase = true) || reqUri.startsWith("https://", ignoreCase = true)) &&
+                        !isOfflineLoopback
+                    ) {
                         mainHandler.post { onOfflineLink?.invoke(tab.id, reqUri) }
                     }
-                    val localUri = Uri.fromFile(copyFile).toString()
+                    val localUri = offlineTabUrls[tab.id] ?: Uri.fromFile(copyFile).toString()
                     if (reqUri.substringBefore('#') != localUri) return GeckoResult.fromValue(AllowOrDeny.DENY)
+                }
+                if (isOfflineLoopback) {
+                    return GeckoResult.fromValue(AllowOrDeny.ALLOW)
                 }
                 val isHttpUrl = reqUri.startsWith("http://", true) || reqUri.startsWith("https://", true)
                 if (isHttpUrl) {
@@ -1184,7 +1294,7 @@ class MBrowserGeckoEngine(
                 perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
                 hasUserGesture: Boolean,
             ) {
-                if (url?.startsWith("http", ignoreCase = true) == true) {
+                if (url?.startsWith("http", ignoreCase = true) == true && !OfflinePageHttpServer.isOfflineUrl(url)) {
                     lastDocumentUrl = url
                     lastKnownTabs[tab.id] = (lastKnownTabs[tab.id] ?: tab).copy(url = url)
                     onPageNavigated?.invoke(tab.id, url, null)
@@ -1218,7 +1328,8 @@ class MBrowserGeckoEngine(
                 error: WebRequestError,
             ): GeckoResult<String>? {
                 cancelLoadWatchdog(tab.id)
-                val isHttp = uri?.startsWith("http", ignoreCase = true) == true
+                val isHttp = uri?.startsWith("http", ignoreCase = true) == true &&
+                    !OfflinePageHttpServer.isOfflineUrl(uri)
                 val isTransient = isHttp && when (error.code) {
                     WebRequestError.ERROR_NET_RESET,
                     WebRequestError.ERROR_NET_INTERRUPT,
@@ -1318,8 +1429,14 @@ class MBrowserGeckoEngine(
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
                 sessionStartedSeq[tab.id] = sessionLoadSeq[tab.id] ?: 0L
+                val baseUrl = url.substringBefore('#')
+                val previousBase = lastPageBaseUrls.put(tab.id, baseUrl)
+                if (previousBase != baseUrl) {
+                    contentPorts.remove(tab.id)
+                    imageDocumentPorts.keys.removeAll { it.first == tab.id }
+                }
                 onPdfPageDetected?.invoke(tab.id, false)
-                if (url.startsWith("http", ignoreCase = true)) {
+                if (url.startsWith("http", ignoreCase = true) && !OfflinePageHttpServer.isOfflineUrl(url)) {
                     onPageStarted?.invoke(tab.id, url)
                 }
             }
@@ -1358,6 +1475,9 @@ class MBrowserGeckoEngine(
                 session: GeckoSession,
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
             ) {
+                if (offlineTabFiles.containsKey(tab.id) || offlineTabUrls.containsKey(tab.id)) {
+                    return
+                }
                 onSecurityChanged?.invoke(tab.id, securityInfo.isSecure, securityInfo.isException, securityInfo.host)
             }
 
@@ -1635,6 +1755,240 @@ class MBrowserGeckoEngine(
         }
 
         session.promptDelegate = object : GeckoSession.PromptDelegate {
+            override fun onChoicePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ChoicePrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(
+                    prompt = prompt,
+                    tabId = tab.id,
+                    onUpdate = { reqId, safeComplete ->
+                        buildChoicePromptRequest(reqId, tab.id, prompt, safeComplete)
+                    },
+                ) { reqId, safeComplete ->
+                    buildChoicePromptRequest(reqId, tab.id, prompt, safeComplete)
+                }
+
+            override fun onDateTimePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.DateTimePrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(prompt = prompt, tabId = tab.id) { reqId, safeComplete ->
+                    val dtType = when (prompt.type) {
+                        GeckoSession.PromptDelegate.DateTimePrompt.Type.TIME -> WebDateTimeType.TIME
+                        GeckoSession.PromptDelegate.DateTimePrompt.Type.DATETIME_LOCAL -> WebDateTimeType.DATETIME_LOCAL
+                        GeckoSession.PromptDelegate.DateTimePrompt.Type.MONTH -> WebDateTimeType.MONTH
+                        GeckoSession.PromptDelegate.DateTimePrompt.Type.WEEK -> WebDateTimeType.WEEK
+                        else -> WebDateTimeType.DATE
+                    }
+                    val defaultTitle = when (dtType) {
+                        WebDateTimeType.DATE -> "Выберите дату"
+                        WebDateTimeType.TIME -> "Выберите время"
+                        WebDateTimeType.DATETIME_LOCAL -> "Выберите дату и время"
+                        WebDateTimeType.MONTH -> "Выберите месяц"
+                        WebDateTimeType.WEEK -> "Выберите неделю"
+                    }
+                    WebPromptRequest.DateTime(
+                        id = reqId,
+                        tabId = tab.id,
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: defaultTitle,
+                        type = dtType,
+                        defaultValue = prompt.defaultValue.orEmpty(),
+                        minValue = prompt.minValue.orEmpty(),
+                        maxValue = prompt.maxValue.orEmpty(),
+                        stepValue = prompt.stepValue.orEmpty(),
+                        onConfirm = { value -> safeComplete { prompt.confirm(value) } },
+                        onDismiss = { safeComplete { prompt.dismiss() } },
+                    )
+                }
+
+            override fun onColorPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ColorPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(prompt = prompt, tabId = tab.id) { reqId, safeComplete ->
+                    WebPromptRequest.Color(
+                        id = reqId,
+                        tabId = tab.id,
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Выберите цвет",
+                        defaultValue = prompt.defaultValue?.takeIf { it.isNotBlank() } ?: "#155b5d",
+                        predefinedValues = prompt.predefinedValues
+                            ?.mapNotNull { normalizeHexColor(it) }
+                            ?.distinct()
+                            .orEmpty(),
+                        onConfirm = { hex -> safeComplete { prompt.confirm(hex) } },
+                        onDismiss = { safeComplete { prompt.dismiss() } },
+                    )
+                }
+
+            override fun onAlertPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AlertPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(prompt = prompt, tabId = tab.id) { reqId, safeComplete ->
+                    WebPromptRequest.Alert(
+                        id = reqId,
+                        tabId = tab.id,
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Сообщение страницы",
+                        message = prompt.message.orEmpty(),
+                        onDismiss = { safeComplete { prompt.dismiss() } },
+                    )
+                }
+
+            override fun onButtonPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.ButtonPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(prompt = prompt, tabId = tab.id) { reqId, safeComplete ->
+                    WebPromptRequest.Confirm(
+                        id = reqId,
+                        tabId = tab.id,
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Подтверждение",
+                        message = prompt.message.orEmpty(),
+                        onConfirm = { positive ->
+                            safeComplete {
+                                prompt.confirm(
+                                    if (positive) GeckoSession.PromptDelegate.ButtonPrompt.Type.POSITIVE
+                                    else GeckoSession.PromptDelegate.ButtonPrompt.Type.NEGATIVE
+                                )
+                            }
+                        },
+                        onDismiss = { safeComplete { prompt.dismiss() } },
+                    )
+                }
+
+            override fun onTextPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.TextPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(prompt = prompt, tabId = tab.id) { reqId, safeComplete ->
+                    WebPromptRequest.TextInput(
+                        id = reqId,
+                        tabId = tab.id,
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Запрос страницы",
+                        message = prompt.message.orEmpty(),
+                        defaultValue = prompt.defaultValue.orEmpty(),
+                        onConfirm = { text -> safeComplete { prompt.confirm(text) } },
+                        onDismiss = { safeComplete { prompt.dismiss() } },
+                    )
+                }
+
+            override fun onAuthPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.AuthPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(prompt = prompt, tabId = tab.id) { reqId, safeComplete ->
+                    val opts = prompt.authOptions
+                    val flags = opts.flags
+                    val isProxy = (flags and GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.PROXY) != 0
+                    val onlyPassword = (flags and GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.ONLY_PASSWORD) != 0
+                    val previousFailed = (flags and GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.PREVIOUS_FAILED) != 0
+                    WebPromptRequest.Auth(
+                        id = reqId,
+                        tabId = tab.id,
+                        title = prompt.title?.takeIf { it.isNotBlank() }
+                            ?: if (isProxy) "Авторизация прокси" else "Вход на сайт",
+                        message = prompt.message.orEmpty(),
+                        hostUri = opts.uri.orEmpty(),
+                        isProxy = isProxy,
+                        onlyPassword = onlyPassword,
+                        previousFailed = previousFailed,
+                        initialUsername = opts.username.orEmpty(),
+                        initialPassword = opts.password.orEmpty(),
+                        onConfirmPasswordOnly = { pwd -> safeComplete { prompt.confirm(pwd) } },
+                        onConfirmCredentials = { user, pwd -> safeComplete { prompt.confirm(user, pwd) } },
+                        onDismiss = { safeComplete { prompt.dismiss() } },
+                    )
+                }
+
+            override fun onBeforeUnloadPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(prompt = prompt, tabId = tab.id) { reqId, safeComplete ->
+                    WebPromptRequest.AllowOrDenyPrompt(
+                        id = reqId,
+                        tabId = tab.id,
+                        kind = WebAllowPromptKind.BEFORE_UNLOAD,
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Покинуть страницу?",
+                        message = "Внесённые изменения могут не сохраниться.",
+                        targetUri = "",
+                        onDecision = { allow ->
+                            safeComplete { prompt.confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY) }
+                        },
+                        onDismiss = { safeComplete { prompt.dismiss() } },
+                    )
+                }
+
+            override fun onRepostConfirmPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.RepostConfirmPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(prompt = prompt, tabId = tab.id) { reqId, safeComplete ->
+                    WebPromptRequest.AllowOrDenyPrompt(
+                        id = reqId,
+                        tabId = tab.id,
+                        kind = WebAllowPromptKind.REPOST_CONFIRM,
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Повторить отправку формы?",
+                        message = "При обновлении данные формы будут отправлены повторно.",
+                        targetUri = "",
+                        onDecision = { allow ->
+                            safeComplete { prompt.confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY) }
+                        },
+                        onDismiss = { safeComplete { prompt.dismiss() } },
+                    )
+                }
+
+            override fun onPopupPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.PopupPrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
+                dispatchWebPrompt(prompt = prompt, tabId = tab.id) { reqId, safeComplete ->
+                    val target = prompt.targetUri.orEmpty()
+                    WebPromptRequest.AllowOrDenyPrompt(
+                        id = reqId,
+                        tabId = tab.id,
+                        kind = WebAllowPromptKind.POPUP,
+                        title = prompt.title?.takeIf { it.isNotBlank() } ?: "Всплывающее окно",
+                        message = if (target.isNotBlank()) "Сайт пытается открыть новое окно: $target"
+                        else "Сайт пытается открыть всплывающее окно.",
+                        targetUri = target,
+                        onDecision = { allow ->
+                            safeComplete { prompt.confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY) }
+                        },
+                        onDismiss = { safeComplete { prompt.dismiss() } },
+                    )
+                }
+
+            override fun onSharePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.SharePrompt,
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val sharedContent = listOfNotNull(
+                    prompt.text?.takeIf { it.isNotBlank() },
+                    prompt.uri?.takeIf { it.isNotBlank() },
+                ).joinToString("\n")
+                if (sharedContent.isBlank()) {
+                    return GeckoResult.fromValue(
+                        prompt.confirm(GeckoSession.PromptDelegate.SharePrompt.Result.ABORT)
+                    )
+                }
+                val launched = runCatching {
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        prompt.title?.takeIf { it.isNotBlank() }?.let { putExtra(Intent.EXTRA_SUBJECT, it) }
+                        putExtra(Intent.EXTRA_TEXT, sharedContent)
+                    }
+                    context.startActivity(
+                        Intent.createChooser(sendIntent, prompt.title?.takeIf { it.isNotBlank() } ?: "Поделиться")
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }.isSuccess
+                val status = if (launched) GeckoSession.PromptDelegate.SharePrompt.Result.SUCCESS
+                else GeckoSession.PromptDelegate.SharePrompt.Result.FAILURE
+                return GeckoResult.fromValue(prompt.confirm(status))
+            }
+
             override fun onFilePrompt(
                 session: GeckoSession,
                 prompt: GeckoSession.PromptDelegate.FilePrompt,
@@ -1701,8 +2055,12 @@ class MBrowserGeckoEngine(
                     } else null
                 if (restoredState != null) savedSessionStates[tab.id] = restoredState
                 when {
-                    offlineFile != null -> session.loadUri(Uri.fromFile(offlineFile).toString())
-                    offlineHtml != null -> session.load(GeckoSession.Loader().data(offlineHtml, "text/html"))
+                    offlineFile != null -> session.loadUri(registerOfflineFileUrl(tab.id, offlineFile))
+                    offlineHtml != null -> runCatching { registerOfflineHtmlUrl(tab.id, offlineHtml) }
+                        .fold(
+                            onSuccess = { session.loadUri(it) },
+                            onFailure = { session.load(GeckoSession.Loader().data(offlineHtml, "text/html")) },
+                        )
                     tab.sleeping || tab.frozen -> session.setActive(false)
                     restoredState != null -> {
                         val restoreUrl = tab.url.takeIf { it.startsWith("http", true) }
@@ -1718,6 +2076,100 @@ class MBrowserGeckoEngine(
             markVisible(tab.id, session)
         }
         return session
+    }
+
+    private fun mapGeckoChoices(
+        raw: Array<out GeckoSession.PromptDelegate.ChoicePrompt.Choice>?,
+    ): List<WebChoiceOption> {
+        if (raw == null || raw.isEmpty()) return emptyList()
+        return raw.map { choice ->
+            val children = mapGeckoChoices(choice.items)
+            WebChoiceOption(
+                id = choice.id.orEmpty(),
+                label = choice.label.orEmpty(),
+                disabled = choice.disabled,
+                selected = choice.selected,
+                separator = choice.separator,
+                children = children,
+                isGroup = choice.items != null,
+            )
+        }
+    }
+
+    private fun buildChoicePromptRequest(
+        reqId: String,
+        tabId: String,
+        prompt: GeckoSession.PromptDelegate.ChoicePrompt,
+        safeComplete: (() -> GeckoSession.PromptDelegate.PromptResponse) -> Unit,
+    ): WebPromptRequest.Choice {
+        val choiceType = when (prompt.type) {
+            GeckoSession.PromptDelegate.ChoicePrompt.Type.MENU -> WebChoiceType.MENU
+            GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE -> WebChoiceType.MULTIPLE
+            else -> WebChoiceType.SINGLE
+        }
+        return WebPromptRequest.Choice(
+            id = reqId,
+            tabId = tabId,
+            title = prompt.title?.takeIf { it.isNotBlank() } ?: "Выберите вариант",
+            message = prompt.message.orEmpty(),
+            type = choiceType,
+            choices = mapGeckoChoices(prompt.choices),
+            onConfirmSingle = { choiceId -> safeComplete { prompt.confirm(choiceId) } },
+            onConfirmMultiple = { ids -> safeComplete { prompt.confirm(ids.toTypedArray()) } },
+            onDismiss = { safeComplete { prompt.dismiss() } },
+        )
+    }
+
+    private fun dispatchWebPrompt(
+        prompt: GeckoSession.PromptDelegate.BasePrompt,
+        tabId: String,
+        onUpdate: ((reqId: String, safeComplete: (() -> GeckoSession.PromptDelegate.PromptResponse) -> Unit) -> WebPromptRequest)? = null,
+        buildRequest: (reqId: String, safeComplete: (() -> GeckoSession.PromptDelegate.PromptResponse) -> Unit) -> WebPromptRequest,
+    ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+        val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+        val completed = AtomicBoolean(false)
+        val reqId = "wp-${UUID.randomUUID()}"
+
+        val safeComplete: (() -> GeckoSession.PromptDelegate.PromptResponse) -> Unit = { responseProvider ->
+            if (completed.compareAndSet(false, true)) {
+                runOnMain {
+                    if (!prompt.isComplete) {
+                        result.complete(responseProvider())
+                    }
+                }
+            }
+        }
+
+        val handler = onWebPromptRequest
+        if (handler == null) {
+            safeComplete { prompt.dismiss() }
+            return result
+        }
+
+        prompt.setDelegate(object : GeckoSession.PromptDelegate.PromptInstanceDelegate {
+            override fun onPromptDismiss(p: GeckoSession.PromptDelegate.BasePrompt) {
+                completed.set(true)
+                mainHandler.post { onWebPromptDismissed?.invoke(reqId) }
+            }
+
+            override fun onPromptUpdate(p: GeckoSession.PromptDelegate.BasePrompt) {
+                if (completed.get() || p.isComplete || onUpdate == null) return
+                val updated = onUpdate(reqId, safeComplete)
+                mainHandler.post {
+                    if (!completed.get() && !p.isComplete) {
+                        onWebPromptRequest?.invoke(updated)
+                    }
+                }
+            }
+        })
+
+        val request = buildRequest(reqId, safeComplete)
+        mainHandler.post {
+            if (!completed.get() && !prompt.isComplete) {
+                handler(request)
+            }
+        }
+        return result
     }
 
     private fun markVisible(tabId: String, session: GeckoSession) {
@@ -1738,6 +2190,17 @@ class MBrowserGeckoEngine(
         }
     }
 
+    private fun registerOfflineFileUrl(tabId: String, file: File): String =
+        runCatching { offlineServer.registerFile(tabId, file) }
+            .onSuccess { offlineTabUrls[tabId] = it }
+            .getOrElse { Uri.fromFile(file).toString() }
+
+    private fun registerOfflineHtmlUrl(tabId: String, bytes: ByteArray): String {
+        val url = offlineServer.registerBytes(tabId, bytes)
+        offlineTabUrls[tabId] = url
+        return url
+    }
+
     fun prepareOfflineFile(tabId: String, file: File) {
         offlineTabFiles[tabId] = file
     }
@@ -1748,7 +2211,8 @@ class MBrowserGeckoEngine(
 
     fun openCachedPage(tabId: String, file: File) = runOnMain {
         contentPorts.remove(tabId)
-        sessions[tabId]?.load(GeckoSession.Loader().uri(Uri.fromFile(file)).flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY))
+        val targetUrl = registerOfflineFileUrl(tabId, file)
+        sessions[tabId]?.load(GeckoSession.Loader().uri(targetUrl).flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY))
     }
 
     fun copyActiveSelection() {
@@ -1812,7 +2276,9 @@ class MBrowserGeckoEngine(
         }
         val activeSession = session
         offlineTabFiles.remove(tabId)
+        offlineTabUrls.remove(tabId)
         offlineTabHtml.remove(tabId)
+        offlineServer.unregister(tabId)
         pendingLoads.remove(tabId)
         cancelLoadWatchdog(tabId)
         val nextSeq = (sessionLoadSeq[tabId] ?: 0L) + 1L
@@ -1908,6 +2374,7 @@ class MBrowserGeckoEngine(
             portWaiters.remove(tabId)?.cancel()
             deadSessions.remove(tabId)
             lastKnownTabs.remove(tabId)
+            lastPageBaseUrls.remove(tabId)
             sessionLoadSeq.remove(tabId)
             sessionStartedSeq.remove(tabId)
             savedSessionStates.remove(tabId)
@@ -1915,8 +2382,11 @@ class MBrowserGeckoEngine(
             contentPorts.remove(tabId)
             imageDocumentPorts.keys.removeAll { it.first == tabId }
             offlineTabFiles.remove(tabId)
+            offlineTabUrls.remove(tabId)
             offlineTabHtml.remove(tabId)
+            offlineServer.unregister(tabId)
             sessions.remove(tabId)?.close()
+            onWebPromptDismissedByTab?.invoke(tabId)
         }
     }
 
@@ -1935,6 +2405,7 @@ class MBrowserGeckoEngine(
                     }
                 }
             }
+            onWebPromptDismissedByTab?.invoke("")
         }
     }
 

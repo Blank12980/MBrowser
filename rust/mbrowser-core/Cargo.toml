@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 jni = "0.21"
 tokio = { version = "1.42", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "fs", "macros"] }
-reqwest = { version = "0.12", default-features = false, features = ["json", "socks", "rustls-tls", "gzip", "brotli", "stream", "multipart"] }
+reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "socks", "rustls-tls", "gzip", "brotli", "stream", "multipart"] }
 adblock = { version = "0.13", default-features = false, features = ["full-regex-handling", "embedded-domain-resolver"] }
 image = { version = "0.25", default-features = false, features = ["webp", "jpeg", "png"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }

@@ -55,14 +55,18 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.AgentAttachment
 import app.mbrowser.data.AgentChatMessage
 import app.mbrowser.data.isModelSelectableForFeature
 import app.mbrowser.rust.AgentToolEventDto
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.resolveFeatureModelConfigs
+import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
+import app.mbrowser.engine.agent.OFFLINE_AGENT_LABEL
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.MBrowserUiState
+import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -353,7 +357,12 @@ fun AgentScreen(
         }
     }
 
-    val starterActions = listOf(
+    val offlineAgentSelected = state.agentSelectedModelId == OFFLINE_AGENT_ID
+    val starterActions = if (offlineAgentSelected) listOf(
+        Triple("Вкладки", "Покажи вкладки", "chat"),
+        Triple("История", "Открой историю", "chat"),
+        Triple("Коротко о странице", "Кратко перескажи текущую страницу.", "summarize"),
+    ) else listOf(
         Triple("Проверить факты", "Проверь достоверность ключевых фактов и утверждений на текущей странице.", "fact_check"),
         Triple("Переписать код страницы", "Перепиши стили/код страницы: сделай чистую читаемую вёрстку и убери лишние блоки.", "modify_code"),
         Triple("Просмотреть источники", "Найди и покажи первоисточники и связанные публикации по теме страницы.", "search_sources"),
@@ -367,7 +376,8 @@ fun AgentScreen(
         state.aiModels.filter { isModelSelectableForFeature(AiRoutingFeature.AGENT, it) }.sortedBy { it.priority }
     }
     val selectedModelLabel = remember(state.agentSelectedModelId, llmModels) {
-        state.agentSelectedModelId?.let { id -> llmModels.firstOrNull { it.id == id }?.displayName } ?: "Авто"
+        if (offlineAgentSelected) OFFLINE_AGENT_LABEL
+        else state.agentSelectedModelId?.let { id -> llmModels.firstOrNull { it.id == id }?.displayName } ?: "Авто"
     }
 
     Column(
@@ -469,7 +479,8 @@ fun AgentScreen(
         } else {
             Column(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 val listState = rememberLazyListState()
-                val live = state.agentLiveReply?.takeIf { it.conversationId == state.activeAgentConversationId }
+                val liveReply by viewModel.agentLiveReply.collectAsStateWithLifecycle()
+                val live = liveReply?.takeIf { it.conversationId == state.activeAgentConversation?.id }
                 val imeBottom = WindowInsets.ime.getBottom(LocalDensity.current)
                 LaunchedEffect(state.activeAgentConversationId, state.agentMessages.size, state.isAgentBusy, imeBottom) {
                     withFrameNanos { }
@@ -716,7 +727,7 @@ fun AgentScreen(
                             val elapsedSec = String.format(Locale.US, "%.1f с", ((nowMs - live.startedAtMs).coerceAtLeast(0L)) / 1000f)
                             val liveMetrics = listOfNotNull(
                                 elapsedSec,
-                                live.ttftMs?.let { "TTFT ${it} мс" },
+                                live.ttftMs?.let { "Первый текст · ${it} мс" },
                                 if (live.inputTokens != null || live.outputTokens != null) {
                                     "${live.inputTokens ?: 0}→${live.outputTokens ?: 0} ток."
                                 } else null,
@@ -1095,9 +1106,18 @@ fun AgentScreen(
             allowGallery = true,
             allowFiles = true,
             allowCamera = true,
+            allowCameraPhoto = true,
+            allowCameraVideo = false,
             startInCamera = (tab == AttachmentPickerTab.CAMERA),
             mimeTypes = if (tab == AttachmentPickerTab.FILES) listOf("*/*") else listOf("image/*"),
             recentDownloads = state.downloads,
+            cameraPrivacyConfig = state.cameraPrivacyConfig,
+            isIncognitoSession = state.activeTab.incognito,
+            onCameraPrivacyChange = { updated ->
+                if (!state.activeTab.incognito) {
+                    viewModel.updateCameraPrivacy { updated }
+                }
+            },
             privateAttachments = state.activeTab.incognito,
             onEditPhoto = { srcUri, memBytes, onResult ->
                 val editTitle = srcUri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Редактирование"
@@ -1135,6 +1155,8 @@ fun AgentScreen(
 
     // Model Picker Sheet (composerModalLayer)
     if (showModelPickerModal) {
+        val revision by viewModel.modelCatalogRevision.collectAsStateWithLifecycle()
+        val offlineInstalled = remember(revision) { viewModel.isOfflineAgentInstalled() }
         val autoAgentResolution = remember(
             state.aiModels,
             state.aiFeatureRouting,
@@ -1159,10 +1181,25 @@ fun AgentScreen(
                         else "По умолчанию: ${it.displayName}"
                     } ?: "По настройкам ассистента",
                     active = state.agentSelectedModelId == null,
-                    showBottomDivider = llmModels.isNotEmpty(),
+                    showBottomDivider = true,
                     showChevron = false,
                     onClick = { viewModel.setAgentSelectedModel(null); showModelPickerModal = false },
                     trailing = if (state.agentSelectedModelId == null) {
+                        { Icon(MBrowserIcons.Check, contentDescription = "Выбрано", tint = c.accent, modifier = Modifier.size(20.dp)) }
+                    } else null,
+                )
+                RuleListRow(
+                    title = OFFLINE_AGENT_LABEL,
+                    detail = if (offlineInstalled) "Работает без облачного провайдера" else "Скачать веса · 580 МБ",
+                    active = offlineAgentSelected,
+                    showBottomDivider = llmModels.isNotEmpty(),
+                    showChevron = !offlineInstalled,
+                    onClick = {
+                        showModelPickerModal = false
+                        if (offlineInstalled) viewModel.setAgentSelectedModel(OFFLINE_AGENT_ID)
+                        else viewModel.navigateScreen(MBrowserScreen.MODELS)
+                    },
+                    trailing = if (offlineAgentSelected) {
                         { Icon(MBrowserIcons.Check, contentDescription = "Выбрано", tint = c.accent, modifier = Modifier.size(20.dp)) }
                     } else null,
                 )

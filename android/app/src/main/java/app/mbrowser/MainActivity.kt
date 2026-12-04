@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import app.mbrowser.data.ThemePreference
 import app.mbrowser.engine.DownloadNotifications
@@ -99,7 +100,7 @@ class MainActivity : ComponentActivity() {
                     else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
                 )
             }
-            DisposableEffect(palette.isDark, theme) {
+            DisposableEffect(palette.isDark, palette.canvas, theme) {
                 val barStyle = if (palette.isDark) {
                     SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                 } else {
@@ -109,6 +110,7 @@ class MainActivity : ComponentActivity() {
                     statusBarStyle = barStyle,
                     navigationBarStyle = barStyle,
                 )
+                window.decorView.setBackgroundColor(palette.canvas.toArgb())
                 viewModel.geckoEngine.setPreferredColorScheme(
                     if (theme == ThemePreference.SYSTEM) null else palette.isDark
                 )
@@ -120,10 +122,15 @@ class MainActivity : ComponentActivity() {
                 accentColorHex = accent,
             ) {
                 val reducedMotion = LocalReducedMotion.current
-                var minSplashElapsed by remember { mutableStateOf(false) }
+                // Заставку держим только при холодном старте. Если ViewModel уже готов (активность
+                // пересоздана при живом процессе), искусственная пауза только задерживает контент.
+                val readyAtLaunch = remember { viewModel.ready.value }
+                var minSplashElapsed by remember { mutableStateOf(readyAtLaunch) }
                 LaunchedEffect(Unit) {
-                    kotlinx.coroutines.delay(760L)
-                    minSplashElapsed = true
+                    if (!readyAtLaunch) {
+                        kotlinx.coroutines.delay(760L)
+                        minSplashElapsed = true
+                    }
                 }
                 val showStartupSplash = !ready || (!reducedMotion && !minSplashElapsed)
                 Box(Modifier.fillMaxSize()) {
@@ -192,6 +199,14 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent?.action == DownloadNotifications.OPEN_OFFLINE_AGENT_MODELS) {
+            viewModel.openOfflineAgentModels()
+            return
+        }
+        if (intent?.action == DownloadNotifications.OPEN_MODEL_CATALOG) {
+            viewModel.openModelCatalogFromNotification()
+            return
+        }
         if (intent?.action == DownloadNotifications.OPEN_DOWNLOADS) {
             viewModel.openDownloadsFromNotification()
             return

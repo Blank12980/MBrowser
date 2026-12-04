@@ -53,14 +53,14 @@ object MBrowserTokens {
     val LightError = Color(0xFF922E2C)
     val LightScrim = Color(0x701C221C)
 
-    // Light High Contrast tokens (WCAG AAA >= 7:1 text, stronger outlines & dividers)
-    val LightHcCanvas = Color(0xFFFAF9F5)
+    // Light High Contrast tokens (neutral crisp paper + WCAG AAA >= 7:1 text, stronger outlines & dividers)
+    val LightHcCanvas = Color(0xFFF7F7F7)
     val LightHcSurface = Color(0xFFFFFFFF)
-    val LightHcSurfaceQuiet = Color(0xFFE5E4DC)
-    val LightHcInk = Color(0xFF0B0E0B)
-    val LightHcInkSecondary = Color(0xFF2B322A)
-    val LightHcDivider = Color(0xFF8A9188)
-    val LightHcControlOutline = Color(0xFF384037)
+    val LightHcSurfaceQuiet = Color(0xFFEAEAEA)
+    val LightHcInk = Color(0xFF0A0A0A)
+    val LightHcInkSecondary = Color(0xFF2B2B2B)
+    val LightHcDivider = Color(0xFF737373)
+    val LightHcControlOutline = Color(0xFF333333)
     val LightHcAccent = Color(0xFF0A4042)
     val LightHcOnAccent = Color(0xFFFFFFFF)
     val LightHcAccentQuiet = Color(0xFFCBE2DA)
@@ -69,7 +69,7 @@ object MBrowserTokens {
     val LightHcPositive = Color(0xFF1A4622)
     val LightHcWarning = Color(0xFF5E3704)
     val LightHcError = Color(0xFF731514)
-    val LightHcScrim = Color(0x940B0E0B)
+    val LightHcScrim = Color(0x94000000)
 
     // Dark theme tokens (DESIGN.md §2)
     val DarkCanvas = Color(0xFF171917)
@@ -89,23 +89,23 @@ object MBrowserTokens {
     val DarkError = Color(0xFFFFB4AA)
     val DarkScrim = Color(0x99101310)
 
-    // Dark High Contrast tokens (deep dark + WCAG AAA >= 7:1 text & sharp outlines)
-    val DarkHcCanvas = Color(0xFF080A08)
-    val DarkHcSurface = Color(0xFF121512)
-    val DarkHcSurfaceQuiet = Color(0xFF1D221C)
+    // Dark High Contrast tokens (pure OLED black + neutral surfaces + WCAG AAA >= 7:1 text & sharp outlines)
+    val DarkHcCanvas = Color(0xFF000000)
+    val DarkHcSurface = Color(0xFF0C0C0C)
+    val DarkHcSurfaceQuiet = Color(0xFF171717)
     val DarkHcInk = Color(0xFFFFFFFF)
-    val DarkHcInkSecondary = Color(0xFFDCE3D8)
-    val DarkHcDivider = Color(0xFF697367)
-    val DarkHcControlOutline = Color(0xFFB4BEB2)
+    val DarkHcInkSecondary = Color(0xFFD8D8D8)
+    val DarkHcDivider = Color(0xFF424242)
+    val DarkHcControlOutline = Color(0xFFA8A8A8)
     val DarkHcAccent = Color(0xFFC4F4EC)
-    val DarkHcOnAccent = Color(0xFF061B1A)
-    val DarkHcAccentQuiet = Color(0xFF1B3B33)
+    val DarkHcOnAccent = Color(0xFF041413)
+    val DarkHcAccentQuiet = Color(0xFF122826)
     val DarkHcPrivate = Color(0xFFE8DCFF)
-    val DarkHcPrivateQuiet = Color(0xFF33254A)
+    val DarkHcPrivateQuiet = Color(0xFF221833)
     val DarkHcPositive = Color(0xFFC4F0CA)
     val DarkHcWarning = Color(0xFFFFE09E)
     val DarkHcError = Color(0xFFFFD0C9)
-    val DarkHcScrim = Color(0xC2000000)
+    val DarkHcScrim = Color(0xCC000000)
 
     // Radii & geometry (DESIGN.md §4 & prototype.css)
     val CardShape = RoundedCornerShape(14.dp)
@@ -455,6 +455,7 @@ object MBrowserTypographyExtra {
         fontSize = 24.sp,
         lineHeight = 29.sp,
         fontWeight = FontWeight.Normal,
+        letterSpacing = (-0.4).sp,
         fontFeatureSettings = "tnum",
     )
     val articleBody = TextStyle(
@@ -672,6 +673,48 @@ fun toneBackground(tone: SemanticTone): Color {
         SemanticTone.ERROR -> c.surfaceQuiet
         SemanticTone.PRIVATE -> c.privateQuiet
     }
+}
+
+/**
+ * WCAG-harmonized 7-color palette for stacked bar charts and category breakdowns.
+ */
+fun analyticsChartColors(c: MBrowserExtendedColors): List<Color> = when {
+    c.isDark && c.isHighContrast -> listOf(
+        c.accent,
+        c.positive,
+        Color(0xFF9AC8FF),
+        c.warning,
+        c.privateInk,
+        c.error,
+        c.inkSecondary,
+    )
+    c.isDark -> listOf(
+        c.accent,
+        c.positive,
+        Color(0xFF8AB8F0),
+        c.warning,
+        c.privateInk,
+        c.error,
+        c.inkSecondary,
+    )
+    c.isHighContrast -> listOf(
+        c.accent,
+        c.positive,
+        Color(0xFF0A4A8F),
+        c.warning,
+        c.privateInk,
+        c.error,
+        c.inkSecondary,
+    )
+    else -> listOf(
+        c.accent,
+        c.positive,
+        Color(0xFF285D96),
+        c.warning,
+        c.privateInk,
+        c.error,
+        c.inkSecondary,
+    )
 }
 
 @Composable

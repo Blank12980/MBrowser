@@ -12,9 +12,9 @@ private fun coveringBubble(text: NormalizedRect, detections: List<ComicDetection
         .minByOrNull { it.width * it.height }
 
 internal fun comicRecognitionAreas(detections: List<ComicDetection>): List<NormalizedRect> {
-    val grouped = detections.filter { it.kind != ComicDetectionKind.BUBBLE }
-        .groupBy { coveringBubble(it.bounds, detections) }
-    return grouped.flatMap { (bubble, texts) ->
+    val nonBubbles = detections.filter { it.kind != ComicDetectionKind.BUBBLE }
+    val grouped = nonBubbles.groupBy { coveringBubble(it.bounds, detections) }
+    val areas = grouped.flatMap { (bubble, texts) ->
         if (bubble == null) {
             texts.map { it.bounds }.fold(mutableListOf<NormalizedRect>()) { kept, next ->
                 if (kept.none { intersectionFraction(it, next) > .8f }) kept.add(next)
@@ -24,7 +24,19 @@ internal fun comicRecognitionAreas(detections: List<ComicDetection>): List<Norma
             listOf(NormalizedRect(texts.minOf { it.bounds.left }, texts.minOf { it.bounds.top },
                 texts.maxOf { it.bounds.right }, texts.maxOf { it.bounds.bottom }))
         }
+    }.toMutableList()
+    val coveredBubbles = grouped.keys.filterNotNull()
+    detections.asSequence().filter { it.kind == ComicDetectionKind.BUBBLE }.forEach { det ->
+        val b = det.bounds
+        val alreadyCovered = coveredBubbles.any { intersectionFraction(it, b) > .7f } ||
+            areas.any { b.contains(it.centerX, it.centerY, 0f) }
+        if (!alreadyCovered) {
+            val insetX = b.width * .12f
+            val insetY = b.height * .12f
+            areas += NormalizedRect(b.left + insetX, b.top + insetY, b.right - insetX, b.bottom - insetY).clamped()
+        }
     }
+    return areas
 }
 
 internal fun attachComicLayout(lines: List<OcrLine>, detections: List<ComicDetection>): List<OcrLine> = lines.map { line ->
@@ -48,10 +60,17 @@ internal fun attachComicLayout(lines: List<OcrLine>, detections: List<ComicDetec
 internal fun bubbleTextArea(bitmap: Bitmap, bubble: NormalizedRect, text: NormalizedRect): NormalizedRect? {
     val columns = 48
     val rows = 32
-    fun sample(x: Int, y: Int): Int = bitmap.getPixel(
-        ((bubble.left + bubble.width * (x + .5f) / columns) * bitmap.width).toInt().coerceIn(0, bitmap.width - 1),
-        ((bubble.top + bubble.height * (y + .5f) / rows) * bitmap.height).toInt().coerceIn(0, bitmap.height - 1),
-    )
+    val rect = imagePixelBounds(bitmap, bubble)
+    val bw = rect.width()
+    val bh = rect.height()
+    if (bw <= 0 || bh <= 0) return null
+    val allPixels = IntArray(bw * bh)
+    bitmap.getPixels(allPixels, 0, bw, rect.left, rect.top, bw, bh)
+    fun sample(x: Int, y: Int): Int {
+        val px = ((x + .5f) / columns * bw).toInt().coerceIn(0, bw - 1)
+        val py = ((y + .5f) / rows * bh).toInt().coerceIn(0, bh - 1)
+        return allPixels[py * bw + px]
+    }
     val center = (columns / 3 until columns * 2 / 3).flatMap { x ->
         (rows / 3 until rows * 2 / 3).map { y -> sample(x, y) }
     }.sortedBy(::brightness)

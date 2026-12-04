@@ -7,6 +7,7 @@ use once_cell::sync::Lazy;
 use reqwest::{multipart, Client, Proxy};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::runtime::Runtime;
@@ -58,6 +59,8 @@ pub struct AiModelEntry {
     pub model_name: String,
     pub supports_vision: bool,
     pub proxy_uri: Option<String>,
+    #[serde(default)]
+    pub connection_scope: Option<String>,
     pub priority: i32,
     #[serde(default)]
     pub preferred_sub_provider: Option<String>,
@@ -784,7 +787,20 @@ pub fn chunk_text_for_translation(
 }
 
 fn build_http_client(proxy_uri: Option<&str>) -> Result<Client, reqwest::Error> {
-    let mut builder = Client::builder().timeout(Duration::from_secs(120));
+    new_http_client(proxy_uri, false)
+}
+
+fn new_http_client(proxy_uri: Option<&str>, translation: bool) -> Result<Client, reqwest::Error> {
+    let mut builder = Client::builder()
+        .timeout(Duration::from_secs(120))
+        .pool_idle_timeout(Duration::from_secs(60))
+        .pool_max_idle_per_host(4)
+        .no_proxy();
+    if translation {
+        builder = builder
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never());
+    }
     if let Some(uri) = proxy_uri
         .map(str::trim)
         .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("direct"))
@@ -792,6 +808,52 @@ fn build_http_client(proxy_uri: Option<&str>) -> Result<Client, reqwest::Error> 
         builder = builder.proxy(Proxy::all(uri)?);
     }
     builder.build()
+}
+
+#[derive(PartialEq, Eq)]
+struct HttpPoolKey {
+    scope: String,
+    origin: String,
+    proxy: Option<String>,
+    translation: bool,
+}
+
+static MODEL_HTTP_CLIENTS: Lazy<Mutex<VecDeque<(HttpPoolKey, Client, Instant)>>> =
+    Lazy::new(|| Mutex::new(VecDeque::new()));
+
+pub(crate) fn model_http_client(
+    model: &AiModelEntry,
+    translation: bool,
+) -> Result<Client, reqwest::Error> {
+    let proxy = model.proxy_uri.as_deref().map(str::trim);
+    let (Some(scope), Ok(url)) = (
+        model.connection_scope.as_deref().filter(|scope| !scope.is_empty()),
+        reqwest::Url::parse(model.base_url.trim()),
+    ) else {
+        return new_http_client(proxy, translation);
+    };
+    let key = HttpPoolKey {
+        scope: scope.into(),
+        origin: url.origin().ascii_serialization(),
+        proxy: proxy.map(str::to_owned),
+        translation,
+    };
+    let Ok(mut clients) = MODEL_HTTP_CLIENTS.lock() else {
+        return new_http_client(proxy, translation);
+    };
+    let now = Instant::now();
+    clients.retain(|(_, _, last_use)| now.duration_since(*last_use) < Duration::from_secs(120));
+    if let Some(index) = clients.iter().position(|(cached, _, _)| cached == &key) {
+        let (key, client, _) = clients.remove(index).expect("cached client index");
+        clients.push_back((key, client.clone(), now));
+        return Ok(client);
+    }
+    let client = new_http_client(proxy, translation)?;
+    if clients.len() >= 16 {
+        clients.pop_front();
+    }
+    clients.push_back((key, client.clone(), now));
+    Ok(client)
 }
 
 pub(crate) fn compute_cost_usd(
@@ -1151,7 +1213,7 @@ async fn run_decision_gate(
     let mut err_msg: Option<String> = None;
     let mut ttft_ms = 0u64;
 
-    match build_http_client(dm.proxy_uri.as_deref()) {
+    match model_http_client(dm, false) {
         Ok(client) => {
             let mut native = is_native_decision_model(dm);
             let mut endpoint = if native { decision_endpoint(&dm.base_url) } else { api_endpoint(&dm.base_url, "chat/completions") };
@@ -1402,9 +1464,8 @@ async fn call_chat_completion(
         return Err("API key or Base URL not configured for model".into());
     }
 
-    let client = build_http_client(model.proxy_uri.as_deref()).map_err(|e| e.to_string())?;
+    let client = model_http_client(model, false).map_err(|e| e.to_string())?;
     let endpoint = api_endpoint(&model.base_url, "chat/completions");
-    let connect_ms = started.elapsed().as_millis() as u64;
 
     let mut body = json!({
         "model": model.model_name,
@@ -1428,6 +1489,7 @@ async fn call_chat_completion(
     let applied_reasoning = apply_reasoning_effort(&mut body, model);
 
     let mut req_start = Instant::now();
+    let preparation_ms = started.elapsed().as_millis() as u64;
     let mut resp = client
         .post(&endpoint)
         .bearer_auth(&model.api_key)
@@ -1450,7 +1512,8 @@ async fn call_chat_completion(
             .await
             .map_err(|e| e.to_string())?;
     }
-    let ttft_ms = req_start.elapsed().as_millis().max(1) as u64;
+    let headers_ms = req_start.elapsed().as_millis() as u64;
+    let body_started = Instant::now();
 
     if !resp.status().is_success() {
         let code = resp.status();
@@ -1501,7 +1564,7 @@ async fn call_chat_completion(
 
     let bench = lookup_model_benchmarks(&model.model_name, &model.role);
     let cost_usd = compute_cost_usd(&bench, input_tokens, cached_tokens, output_tokens);
-    let decode_ms = total_duration_ms.saturating_sub(connect_ms + ttft_ms).max(1);
+    let decode_ms = body_started.elapsed().as_millis().max(1) as u64;
     let tokens_per_sec = (output_tokens as f64) / (decode_ms as f64 / 1000.0);
     let provider_label = effective_provider_label(model, &bench);
 
@@ -1527,20 +1590,20 @@ async fn call_chat_completion(
         total_tokens,
         cost_usd,
         decision_savings_usd: 0.0,
-        ttft_ms,
+        ttft_ms: 0,
         tokens_per_sec,
         total_duration_ms,
         stage_timings: vec![
             StageTiming {
-                stage: "Proxy / TLS".into(),
-                duration_ms: connect_ms,
+                stage: "Подготовка запроса".into(),
+                duration_ms: preparation_ms,
             },
             StageTiming {
-                stage: "TTFT".into(),
-                duration_ms: ttft_ms,
+                stage: "Ожидание заголовков HTTP".into(),
+                duration_ms: headers_ms,
             },
             StageTiming {
-                stage: "Decode Stream".into(),
+                stage: "Чтение и разбор ответа".into(),
                 duration_ms: decode_ms,
             },
         ],
@@ -2431,7 +2494,7 @@ pub fn translate_images_redraw_parallel_with_options(
                                 err_msg = "Image generation model API key / base URL not configured".into();
                                 break;
                             }
-                            match build_http_client(active.proxy_uri.as_deref()) {
+                            match model_http_client(active, false) {
                                 Ok(client) => {
                                     let primary_res = if is_openrouter(active) {
                                         match request_openrouter_image(&client, active, &prompt_t, &[&tile_data_url]).await {
@@ -2686,7 +2749,7 @@ pub fn transcribe_audio_asr(
                     continue;
                 }
                 used_model = (*active).clone();
-                match build_http_client(active.proxy_uri.as_deref()) {
+                match model_http_client(active, false) {
                     Ok(client) => {
                         let endpoint = api_endpoint(&active.base_url, "audio/transcriptions");
                         let part = match multipart::Part::bytes(audio_bytes.clone())
@@ -2772,7 +2835,7 @@ pub fn synthesize_speech_tts(text: String, tts_model: AiModelEntry) -> TtsRespon
 
         if tts_model.base_url.trim().is_empty() || tts_model.api_key.trim().is_empty() {
             err_msg = Some("TTS model API key or Base URL not configured".into());
-        } else if let Ok(client) = build_http_client(tts_model.proxy_uri.as_deref()) {
+        } else if let Ok(client) = model_http_client(&tts_model, false) {
             let endpoint = format!("{}/audio/speech", tts_model.base_url.trim_end_matches('/'));
             let body = json!({
                 "model": tts_model.model_name,
@@ -3026,6 +3089,45 @@ mod tests {
     use super::*;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn model_clients_reuse_connections_within_a_profile() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let mut model: AiModelEntry = serde_json::from_value(json!({
+            "id": "pooled", "name": "Local", "modelName": "local", "role": "llm",
+            "apiKey": "k", "baseUrl": base, "supportsVision": false, "priority": 1,
+            "connectionScope": "pool-test-profile"
+        })).unwrap();
+        let server = std::thread::spawn(move || {
+            for count in [2, 1] {
+                let (socket, _) = listener.accept().unwrap();
+                socket.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+                let mut reader = BufReader::new(socket);
+                for _ in 0..count {
+                    let mut line = String::new();
+                    assert!(reader.read_line(&mut line).unwrap() > 0);
+                    assert!(line.starts_with("GET / HTTP/1.1"));
+                    loop {
+                        line.clear();
+                        assert!(reader.read_line(&mut line).unwrap() > 0);
+                        if line == "\r\n" { break; }
+                    }
+                    reader.get_mut().write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+                }
+            }
+        });
+        TOKIO_RT.block_on(async {
+            for scope in ["pool-test-profile", "pool-test-profile", "another-profile"] {
+                model.connection_scope = Some(scope.into());
+                let body = model_http_client(&model, false).unwrap()
+                    .get(&model.base_url).timeout(Duration::from_secs(5)).send().await.unwrap()
+                    .text().await.unwrap();
+                assert_eq!(body, "ok");
+            }
+        });
+        server.join().unwrap();
+    }
 
     #[test]
     fn native_decision_model_detection_covers_decider_models() {

@@ -28,11 +28,14 @@ import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.translation.decodeOcrBitmap
 import app.mbrowser.rust.ComicPageDto
 import app.mbrowser.rust.RustBridge
+import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserCompactTopBar
 import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserRuleList
 import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.RuleListRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -50,6 +53,8 @@ internal fun LocalComicViewer(
     source: LocalDocumentSource,
     onTranslate: suspend (Bitmap) -> Result<Bitmap>,
     onExit: () -> Unit,
+    isInLibrary: Boolean = false,
+    onAddToLibrary: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -64,6 +69,7 @@ internal fun LocalComicViewer(
     var fullscreen by remember { mutableStateOf(false) }
     var colorFilter by remember { mutableStateOf(loadSavedReaderColorFilter(context)) }
     var showFilterSheet by remember { mutableStateOf(false) }
+    var showComicMenuSheet by remember { mutableStateOf(false) }
     DialogImmersiveFullscreen(fullscreen)
     val cbr = source.extension == "cbr"
     val page = pages.getOrNull(current)
@@ -207,6 +213,11 @@ internal fun LocalComicViewer(
                             contentDescription = "На весь экран",
                             onClick = { fullscreen = true },
                         )
+                        MBrowserIconButton(
+                            icon = MBrowserIcons.More,
+                            contentDescription = "Меню файла",
+                            onClick = { showComicMenuSheet = true },
+                        )
                     },
                 )
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -338,6 +349,42 @@ internal fun LocalComicViewer(
             },
             onDismiss = { showFilterSheet = false },
         )
+    }
+
+    if (showComicMenuSheet) {
+        MBrowserBottomSheet(title = "Меню файла", onDismiss = { showComicMenuSheet = false }) {
+            MBrowserRuleList {
+                if (onAddToLibrary != null) {
+                    RuleListRow(
+                        title = if (isInLibrary) "В библиотеке" else "Добавить в библиотеку",
+                        leadingIcon = MBrowserIcons.Book,
+                        active = isInLibrary,
+                        onClick = {
+                            showComicMenuSheet = false
+                            if (!isInLibrary) onAddToLibrary()
+                        },
+                    )
+                }
+                RuleListRow(
+                    title = "Фильтр чтения",
+                    detail = colorFilter.label,
+                    leadingIcon = MBrowserIcons.Filter,
+                    onClick = {
+                        showComicMenuSheet = false
+                        showFilterSheet = true
+                    },
+                )
+                RuleListRow(
+                    title = "На весь экран",
+                    leadingIcon = MBrowserIcons.Fullscreen,
+                    showBottomDivider = false,
+                    onClick = {
+                        showComicMenuSheet = false
+                        fullscreen = true
+                    },
+                )
+            }
+        }
     }
 }
 

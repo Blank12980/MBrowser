@@ -114,6 +114,9 @@ internal fun AdvancedPdfViewer(
     onOpenOcrSettings: () -> Unit,
     onNotify: (String) -> Unit,
     onClose: () -> Unit,
+    isInLibrary: Boolean = false,
+    onAddToLibrary: (() -> Unit)? = null,
+    onPageProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
 ) {
     val c = MBrowserColors
     val context = LocalContext.current
@@ -123,6 +126,7 @@ internal fun AdvancedPdfViewer(
     var wrongPasswordAttempted by remember { mutableStateOf(false) }
     var enteredPassword by remember { mutableStateOf<String?>(null) }
     var passwordInput by remember { mutableStateOf("") }
+    var showPdfMenuSheet by remember { mutableStateOf(false) }
 
     var session by remember { mutableStateOf<PdfViewerSession?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
@@ -244,6 +248,7 @@ internal fun AdvancedPdfViewer(
 
     LaunchedEffect(activeSession, currentPageIndex) {
         if (activeSession == null) return@LaunchedEffect
+        onPageProgressChanged?.invoke(currentPageIndex, activeSession.pageCount)
         val toPrefetch = listOf(currentPageIndex, currentPageIndex + 1).filter { it in 0 until activeSession.pageCount }
         for (pIdx in toPrefetch) {
             if (!textLayers.containsKey(pIdx)) {
@@ -481,6 +486,11 @@ internal fun AdvancedPdfViewer(
                     contentDescription = "Поделиться PDF",
                     onClick = ::shareCurrentPdf,
                 )
+                MBrowserIconButton(
+                    icon = MBrowserIcons.More,
+                    contentDescription = "Меню файла",
+                    onClick = { showPdfMenuSheet = true },
+                )
             }
 
         // Secondary action strip: Annotations, Dark invert, Zoom controls, Markdown OCR, Print, OCR settings
@@ -604,6 +614,11 @@ internal fun AdvancedPdfViewer(
             }
             PdfToolChip("OCR движок", true) {
                 onOpenOcrSettings()
+            }
+            if (onAddToLibrary != null) {
+                PdfToolChip(if (isInLibrary) "В библиотеке ✓" else "В библиотеку", !isInLibrary) {
+                    onAddToLibrary()
+                }
             }
         }
 
@@ -1252,6 +1267,66 @@ internal fun AdvancedPdfViewer(
                     translationSheetSource = null
                     onAskAi("Объясни этот фрагмент:\n$srcText")
                 })
+            }
+        }
+    }
+
+    if (showPdfMenuSheet) {
+        MBrowserBottomSheet(title = "Меню файла", onDismiss = { showPdfMenuSheet = false }) {
+            MBrowserRuleList {
+                if (onAddToLibrary != null) {
+                    RuleListRow(
+                        title = if (isInLibrary) "В библиотеке" else "Добавить в библиотеку",
+                        leadingIcon = MBrowserIcons.Book,
+                        active = isInLibrary,
+                        onClick = {
+                            showPdfMenuSheet = false
+                            if (!isInLibrary) onAddToLibrary() else onNotify("Книга уже в библиотеке")
+                        },
+                    )
+                }
+                RuleListRow(
+                    title = "Фильтр чтения",
+                    detail = colorFilter.label,
+                    leadingIcon = MBrowserIcons.Filter,
+                    onClick = {
+                        showPdfMenuSheet = false
+                        showFilterSheet = true
+                    },
+                )
+                RuleListRow(
+                    title = "На весь экран",
+                    leadingIcon = MBrowserIcons.Fullscreen,
+                    onClick = {
+                        showPdfMenuSheet = false
+                        fullscreen = true
+                    },
+                )
+                RuleListRow(
+                    title = "Печать",
+                    leadingIcon = MBrowserIcons.Print,
+                    onClick = {
+                        showPdfMenuSheet = false
+                        printCurrentPdf()
+                    },
+                )
+                RuleListRow(
+                    title = "Поделиться PDF",
+                    leadingIcon = MBrowserIcons.Share,
+                    onClick = {
+                        showPdfMenuSheet = false
+                        shareCurrentPdf()
+                    },
+                )
+                RuleListRow(
+                    title = "OCR движок",
+                    leadingIcon = MBrowserIcons.TextScan,
+                    showBottomDivider = false,
+                    onClick = {
+                        showPdfMenuSheet = false
+                        onOpenOcrSettings()
+                    },
+                )
             }
         }
     }

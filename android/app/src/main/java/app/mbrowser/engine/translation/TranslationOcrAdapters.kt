@@ -103,7 +103,7 @@ internal enum class ComicDetectionKind { BUBBLE, DIALOGUE, FREE_TEXT }
 internal data class ComicDetection(val bounds: NormalizedRect, val kind: ComicDetectionKind, val score: Float)
 
 internal suspend fun detectComicRegions(bitmap: Bitmap, directory: File): List<ComicDetection> =
-    ortSession(File(directory, "detector.onnx")).use { session ->
+    OfflineMlRuntimePool.withComicDetector(directory) { session ->
         val env = OrtEnvironment.getEnvironment()
         val imageKey = session.inputNames.first { !it.contains("size") }
         val shape = (session.inputInfo.getValue(imageKey).info as TensorInfo).shape
@@ -127,7 +127,7 @@ internal suspend fun detectComicRegions(bitmap: Bitmap, directory: File): List<C
                                 val y = boxes[i * 4 + 1]
                                 val w = boxes[i * 4 + 2] / 2
                                 val h = boxes[i * 4 + 3] / 2
-                                ComicDetection(NormalizedRect(x-w, y-h, x+w, y+h).clamped(),
+                                ComicDetection(NormalizedRect(x - w, y - h, x + w, y + h).clamped(),
                                     ComicDetectionKind.entries[label], (1f / (1f + kotlin.math.exp(-logit))))
                             }
                         }.filterNotNull()
@@ -148,19 +148,23 @@ internal suspend fun detectComicRegions(bitmap: Bitmap, directory: File): List<C
     }
 
 internal suspend fun mangaOcr(bitmap: Bitmap, boxes: List<NormalizedRect>, directory: File): List<OcrLine> {
+    if (boxes.isEmpty()) return emptyList()
     val env = OrtEnvironment.getEnvironment()
-    val config = JSONObject(File(directory, "generation_config.json").readText())
-    val vocab = File(directory, "vocab.txt").readLines()
-    val end = config.getInt("eos_token_id")
-    val start = config.getInt("decoder_start_token_id")
-    return ortSession(File(directory, "encoder_model.onnx")).use { encoder ->
-        ortSession(File(directory, "decoder_model.onnx")).use { decoder ->
-            buildList {
-                for (box in boxes) {
-                    currentCoroutineContext().ensureActive()
-                    val text = mangaText(bitmap, box, encoder, decoder, env, vocab, start, end)
-                    if (text.isNotBlank()) add(OcrLine(text, box, emptyList()))
-                }
+    return OfflineMlRuntimePool.withMangaOcr(directory) { bundle ->
+        buildList {
+            for (box in boxes) {
+                currentCoroutineContext().ensureActive()
+                val text = mangaText(
+                    bitmap = bitmap,
+                    box = box,
+                    encoder = bundle.encoder,
+                    decoder = bundle.decoder,
+                    env = env,
+                    vocab = bundle.vocab,
+                    start = bundle.start,
+                    end = bundle.end,
+                )
+                if (text.isNotBlank()) add(OcrLine(text, box, emptyList()))
             }
         }
     }
@@ -194,9 +198,11 @@ private suspend fun mangaText(
                     }
                     if (next == end) break
                     ids += next.toLong()
+                    val generated = ids.drop(1).map { it.toInt() }
+                    if (hasRepetitionLoop(generated)) break
                 }
-                ids.drop(1).mapNotNull { vocab.getOrNull(it.toInt()) }.joinToString("") { it.removePrefix("##") }
-                    .replace("[UNK]", "").replace(" ", "")
+                val generated = trimRepetitionLoop(ids.drop(1).map { it.toInt() })
+                decodeMangaTokens(generated.mapNotNull { vocab.getOrNull(it) })
             }
         }
     } finally {
@@ -204,8 +210,29 @@ private suspend fun mangaText(
     }
 }
 
+private fun decodeMangaTokens(tokens: List<String>): String {
+    val out = StringBuilder()
+    var prevWasAsciiAlnum = false
+    for (raw in tokens) {
+        if (raw == "[UNK]" || raw == "[CLS]" || raw == "[SEP]" || raw == "[PAD]" || raw == "<unk>") continue
+        val isSubword = raw.startsWith("##")
+        val piece = if (isSubword) raw.removePrefix("##") else raw
+        if (piece.isEmpty()) continue
+        val firstAscii = piece.first().code in 0x20..0x7E && piece.first().isLetterOrDigit()
+        if (!isSubword && prevWasAsciiAlnum && firstAscii) {
+            out.append(' ')
+        }
+        out.append(piece)
+        val last = piece.last()
+        prevWasAsciiAlnum = last.code in 0x20..0x7E && last.isLetterOrDigit()
+    }
+    return out.toString().replace(Regex("\\s+"), " ").trim()
+}
+
 internal fun ortSession(file: File): OrtSession = OrtSession.SessionOptions().use {
-    it.setIntraOpNumThreads(2)
+    val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(2, 4)
+    it.setIntraOpNumThreads(threads)
+    it.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
     OrtEnvironment.getEnvironment().createSession(file.absolutePath, it)
 }
 

@@ -16,6 +16,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.ProxyProfile
 import app.mbrowser.data.ProxyProtocol
 import app.mbrowser.data.SitePermissionEntry
@@ -31,7 +32,8 @@ fun PrivacyProxyScreen(
     onOpenSiteInfo: () -> Unit,
 ) {
     val c = MBrowserColors
-    val subTabs = listOf("Блокировка", "Прокси", "Отпечаток", "Разрешения")
+    val blockedEvents by viewModel.blockedEvents.collectAsStateWithLifecycle()
+    val subTabs = listOf("Блокировка", "Прокси", "Отпечаток", "Разрешения", "Камера")
     val subTab = state.activePrivacyTab.coerceIn(0, subTabs.lastIndex)
 
     var newCustomRule by remember { mutableStateOf("") }
@@ -107,7 +109,7 @@ fun PrivacyProxyScreen(
                         }
                     }
                     item { SubheadTitle("Последние блокировки") }
-                    if (state.blockedEvents.isEmpty()) {
+                    if (blockedEvents.isEmpty()) {
                         item {
                             Text(
                                 text = "События блокировки появятся при загрузке сайтов с трекерами.",
@@ -117,7 +119,7 @@ fun PrivacyProxyScreen(
                         }
                     } else {
                         item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
-                        items(state.blockedEvents.take(20), key = { it.id }) { evt ->
+                        items(blockedEvents.take(20), key = { it.id }) { evt ->
                             RuleListRow(
                                 title = evt.domain,
                                 detail = "${evt.engine} · ${evt.rule}",
@@ -452,7 +454,7 @@ fun PrivacyProxyScreen(
                     }
                 }
 
-                else -> {
+                3 -> {
                     item {
                         SubheadTitle("Выбор сайта для настройки")
                         MBrowserTextField(
@@ -519,6 +521,17 @@ fun PrivacyProxyScreen(
                                 onClick = { selectedPermissionHost = perm.host },
                             )
                         }
+                    }
+                }
+
+                else -> {
+                    item {
+                        SubheadTitle("Анонимная камера и метаданные")
+                        CameraPrivacyEditorContent(
+                            config = state.cameraPrivacyConfig,
+                            onConfigChange = { updated -> viewModel.updateCameraPrivacy { updated } },
+                            isIncognitoSession = false,
+                        )
                     }
                 }
             }

@@ -56,7 +56,7 @@ fun SettingsHubScreen(
                     )
                     RuleListRow(
                         title = "Перевод страниц",
-                        detail = "Отображение плашки перевода",
+                        detail = "Движки, модели для операций и плашка",
                         leadingIcon = MBrowserIcons.Lang,
                         onClick = { viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) },
                     )
@@ -68,12 +68,18 @@ fun SettingsHubScreen(
                 MBrowserRuleList {
                     RuleListRow(
                         title = "Приватность",
-                        detail = "Блокировка, прокси и разрешения",
+                        detail = "Блокировка, прокси, камера и разрешения",
                         leadingIcon = MBrowserIcons.Shield,
                         onClick = { viewModel.navigateScreen(MBrowserScreen.PRIVACY) },
                     )
                     RuleListRow(
-                        title = "Память и потоки",
+                        title = "Данные и память",
+                        detail = "Хранилище, память и очистка",
+                        leadingIcon = MBrowserIcons.Device,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.DATA_MEMORY) },
+                    )
+                    RuleListRow(
+                        title = "Лимиты и потоки",
                         detail = "Кэш, сжатие и пределы",
                         leadingIcon = MBrowserIcons.Archive,
                         onClick = { viewModel.navigateScreen(MBrowserScreen.STORAGE) },

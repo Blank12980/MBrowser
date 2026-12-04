@@ -23,6 +23,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.MBrowserScreen
@@ -39,7 +40,8 @@ fun DeveloperHubScreen(
     onBack: () -> Unit,
 ) {
     val c = MBrowserColors
-    val latestNonUi = remember(state.appLogs) { state.appLogs.firstOrNull { it.source != "Интерфейс" } }
+    val appLogs by viewModel.appLogs.collectAsStateWithLifecycle()
+    val latestNonUi = remember(appLogs) { appLogs.firstOrNull { it.source != "Интерфейс" } }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
@@ -53,7 +55,7 @@ fun DeveloperHubScreen(
                 MBrowserRuleList {
                     RuleListRow(
                         title = "Журнал приложения",
-                        detail = "${state.appLogs.size} записей · дамп в TXT или JSON",
+                        detail = "${appLogs.size} записей · дамп в TXT или JSON",
                         leadingIcon = MBrowserIcons.History,
                         onClick = { viewModel.navigateScreen(MBrowserScreen.DEVELOPER_LOGS) },
                     )
@@ -117,6 +119,7 @@ fun DeveloperLogsScreen(
 ) {
     val c = MBrowserColors
     val context = LocalContext.current
+    val appLogs by viewModel.appLogs.collectAsStateWithLifecycle()
     var levelFilter by remember { mutableStateOf("Все уровни") }
     var sourceFilter by remember { mutableStateOf("Все источники") }
     var query by remember { mutableStateOf("") }
@@ -126,9 +129,9 @@ fun DeveloperLogsScreen(
     val sources = listOf("Все источники", "Интерфейс", "Операции", "Диагностика", "Стресс-тест", "Ошибки")
     val timeFmt = remember { SimpleDateFormat("dd.MM.yy HH:mm:ss", Locale.US) }
 
-    val filtered = remember(state.appLogs, levelFilter, sourceFilter, query) {
+    val filtered = remember(appLogs, levelFilter, sourceFilter, query) {
         val q = query.trim().lowercase()
-        state.appLogs.filter { ev ->
+        appLogs.filter { ev ->
             val lOk = levelFilter == "Все уровни" || ev.level == levelFilter
             val sOk = sourceFilter == "Все источники" || ev.source == sourceFilter
             val qOk = q.isEmpty() || ev.message.lowercase().contains(q) || ev.source.lowercase().contains(q) || ev.details.toString().lowercase().contains(q)
@@ -210,12 +213,12 @@ fun DeveloperLogsScreen(
                     )
                     MBrowserDangerButton(
                         label = "Очистить",
-                        enabled = state.appLogs.isNotEmpty(),
+                        enabled = appLogs.isNotEmpty(),
                         onClick = { viewModel.clearAppLogs() },
                     )
                 }
                 Text(
-                    text = "Записей: ${filtered.size} из ${state.appLogs.size}",
+                    text = "Записей: ${filtered.size} из ${appLogs.size}",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
@@ -421,6 +424,7 @@ fun DeveloperDiagnosticsScreen(
     val c = MBrowserColors
     val context = LocalContext.current
     val reducedMotion = LocalReducedMotion.current
+    val appLogs by viewModel.appLogs.collectAsStateWithLifecycle()
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
@@ -458,7 +462,7 @@ fun DeveloperDiagnosticsScreen(
                 MBrowserRuleList {
                     RuleListRow("Тема интерфейса", state.customization.theme.label)
                     RuleListRow("Уменьшенное движение", if (reducedMotion) "Включено" else "Выключено")
-                    RuleListRow("Вкладок / событий", "${state.tabs.size} / ${state.appLogs.size}")
+                    RuleListRow("Вкладок / событий", "${state.tabs.size} / ${appLogs.size}")
                 }
             }
             item {

@@ -2,7 +2,11 @@ package app.mbrowser.engine.translation
 
 import android.content.Context
 import app.mbrowser.BuildConfig
+import app.mbrowser.engine.HttpFileTransfer
+import app.mbrowser.engine.TransferRate
+import app.mbrowser.engine.estimateTransferSeconds
 import app.mbrowser.rust.RustBridge
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -13,12 +17,80 @@ import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.io.File
 import java.io.InputStream
-import java.net.HttpURLConnection
 import java.net.Proxy
-import java.net.URL
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipInputStream
+
+enum class ModelPackageCategory(val label: String) {
+    TRANSLATION("Перевод текста"),
+    OCR("Распознавание OCR"),
+    DETECTION("Детекция и макет"),
+    INPAINT("Восстановление фона"),
+    OFFLINE_AGENT("Офлайн-ассистент"),
+}
+
+enum class ModelTransferPhase(val label: String) {
+    CONNECTING("Подключение…"),
+    DOWNLOADING("Скачивание"),
+    EXTRACTING("Распаковка архива"),
+    VERIFYING("Проверка целостности…"),
+    INSTALLING("Установка…"),
+}
+
+data class ModelTransferProgress(
+    val packageId: String,
+    val label: String,
+    val phase: ModelTransferPhase,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val currentFileName: String = "",
+    val currentFileIndex: Int = 0,
+    val totalFiles: Int = 0,
+    val speedBytesPerSec: Long = 0L,
+    val etaSeconds: Long? = null,
+    val isImport: Boolean = false,
+    val indeterminate: Boolean = false,
+    val startedAtMs: Long = System.currentTimeMillis(),
+) {
+    val fraction: Float?
+        get() = when {
+            indeterminate || totalBytes <= 0L -> null
+            else -> (downloadedBytes.toDouble() / totalBytes.toDouble()).toFloat().coerceIn(0f, 1f)
+        }
+
+    val percent: Int?
+        get() = fraction?.let { (it * 100f).toInt().coerceIn(0, 100) }
+}
+
+private val RussianLangNames = mapOf(
+    "ru" to "Русский",
+    "en" to "Английский",
+    "fr" to "Французский",
+    "de" to "Немецкий",
+    "it" to "Итальянский",
+    "nl" to "Нидерландский",
+    "ko" to "Корейский",
+    "ja" to "Японский",
+    "zh" to "Китайский",
+    "ar" to "Арабский",
+    "ca" to "Каталанский",
+    "es" to "Испанский",
+    "el" to "Греческий",
+    "tr" to "Турецкий",
+    "gl" to "Галисийский",
+    "eu" to "Баскский",
+    "uk" to "Украинский",
+)
+
+private fun readableLangName(code: String): String {
+    val norm = code.trim().lowercase(Locale.ROOT)
+    return RussianLangNames[norm] ?: Locale.forLanguageTag(norm)
+        .getDisplayLanguage(Locale.forLanguageTag("ru"))
+        .replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale("ru")) else it.toString() }
+        .ifBlank { norm.uppercase(Locale.ROOT) }
+}
 
 @Serializable
 data class TranslationModelFile(
@@ -40,20 +112,74 @@ data class TranslationModelPackage(
     val files: List<TranslationModelFile>,
     val archiveUrl: String? = null,
 ) {
+    val category: ModelPackageCategory
+        get() = when (runtime) {
+            "ocr" -> ModelPackageCategory.OCR
+            "detector" -> ModelPackageCategory.DETECTION
+            "inpaint" -> ModelPackageCategory.INPAINT
+            "offline_agent" -> ModelPackageCategory.OFFLINE_AGENT
+            else -> ModelPackageCategory.TRANSLATION
+        }
+
     val label: String
         get() = when (runtime) {
             "tflite" -> "OPUS-MT Tiny · $source → $target"
             "marian" -> "MarianMT · $source → $target"
             "nllb" -> "NLLB-200 Distilled 600M"
-            else -> id
+            else -> displayTitle
         }
+
+    val displayTitle: String
+        get() = when (id) {
+            "offline-agent-qwen35" -> "Qwen3.5-0.8B · Q4_K_M"
+            "manga-ocr" -> "Manga OCR · Японский"
+            "comic-detector" -> "Детектор комиксов и манги"
+            "paddle-v6-det" -> "PaddleOCR v6 · Детектор текста"
+            "paddle-v6-rec" -> "PaddleOCR v6 · Латиница и общие"
+            "paddle-v5-ko" -> "PaddleOCR v5 · Корейский"
+            "paddle-v5-cyrillic" -> "PaddleOCR v5 · Кириллица"
+            "lama" -> "LaMa · Восстановление фона"
+            else -> when (runtime) {
+                "tflite" -> "OPUS-MT Tiny · ${readableLangName(source)} → ${readableLangName(target)}"
+                "marian" -> "MarianMT · ${readableLangName(source)} → ${readableLangName(target)}"
+                "nllb" -> "NLLB-200 Distilled 600M"
+                else -> id
+            }
+        }
+
+    val subtitle: String
+        get() = when (id) {
+            "offline-agent-qwen35" -> "Локальный чат, работа со страницей, вкладками и библиотекой"
+            "manga-ocr" -> "Распознавание вертикальных и горизонтальных реплик манги"
+            "comic-detector" -> "Поиск облачков, текста и звуковых эффектов на страницах"
+            "paddle-v6-det" -> "Локальный детектор текстовых областей на изображениях"
+            "paddle-v6-rec" -> "Распознавание английского и европейских языков"
+            "paddle-v5-ko" -> "Распознавание корейского текста (манхва)"
+            "paddle-v5-cyrillic" -> "Распознавание кириллицы и латиницы"
+            "lama" -> "Нейронная очистка исходного текста перед отрисовкой перевода"
+            else -> when (runtime) {
+                "tflite" -> "Компактная нейросеть для быстрого перевода текста ($source → $target)"
+                "marian" -> "Точный локальный переводчик (${readableLangName(source)} → ${readableLangName(target)})"
+                "nllb" -> "Многоязычная модель перевода на 200 языков"
+                else -> repository
+            }
+        }
+
+    val licenseLabel: String
+        get() = when (licenseId.lowercase(Locale.ROOT)) {
+            "apache-2.0" -> "Apache 2.0"
+            "cc-by-nc-4.0" -> "CC BY-NC 4.0"
+            "mit" -> "MIT"
+            "" -> "Условия автора"
+            else -> licenseId.uppercase(Locale.ROOT)
+        }
+
     val bytes: Long get() = files.sumOf { it.bytes }
 }
 
-class TranslationModelStore(context: Context) {
+class TranslationModelStore(context: Context, private val transfer: HttpFileTransfer = HttpFileTransfer()) {
     private val app = context.applicationContext
     private val root = File(app.filesDir, "translation-models")
-    private val transaction = Mutex()
     private val leases = mutableMapOf<File, Int>()
     val packages: List<TranslationModelPackage> by lazy {
         app.assets.open("translation-models.json").bufferedReader().use {
@@ -62,6 +188,11 @@ class TranslationModelStore(context: Context) {
     }
 
     private fun path(pack: TranslationModelPackage): File = File(File(root, pack.id), pack.revision)
+    private fun pendingPath(pack: TranslationModelPackage): File = File(path(pack).parentFile, ".download-${pack.revision}")
+    private val transactions by lazy { packages.associate { it.id to Mutex() } }
+
+    fun hasPendingDownload(pack: TranslationModelPackage): Boolean =
+        pendingPath(pack).list()?.any { it != ".verified" } == true
 
     fun installed(pack: TranslationModelPackage): Boolean {
         val dir = path(pack)
@@ -72,33 +203,109 @@ class TranslationModelStore(context: Context) {
 
     fun hasOlderVersion(pack: TranslationModelPackage): Boolean =
         path(pack).parentFile?.listFiles()?.any { old ->
-            old.name != pack.revision && File(old, ".verified").isFile
+            old.name != pack.revision && !old.name.startsWith('.') && File(old, ".verified").isFile
         } == true
 
     internal fun installedPath(id: String): File? =
         packages.firstOrNull { it.id == id && installed(it) }?.let(::path)
 
+    /** Общий размер установленных пакетов моделей в байтах. */
+    fun totalInstalledBytes(): Long = packages.filter(::installed).sumOf { it.bytes }
+
     suspend fun download(id: String, proxy: Proxy, progress: (Float) -> Unit) =
-        install(id, progress) { pack, staging, update ->
+        downloadDetailed(id, proxy) { state -> state.fraction?.let(progress) }
+
+    suspend fun downloadDetailed(
+        id: String,
+        proxy: Proxy,
+        onProgress: (ModelTransferProgress) -> Unit,
+    ) = downloadDetailed(id, { HttpFileTransfer.Options(proxy = proxy, routeKey = proxy.toString()) }, onProgress)
+
+    internal suspend fun downloadDetailed(
+        id: String,
+        options: (String) -> HttpFileTransfer.Options,
+        onProgress: (ModelTransferProgress) -> Unit,
+    ) =
+        installDetailed(id, isImport = false, onProgress = onProgress) { pack, staging, emit ->
+            val pending = pendingPath(pack)
+            check(pending.isDirectory || pending.mkdir()) { "Не удалось подготовить загрузку модели" }
             if (pack.archiveUrl != null) {
-                openDownload(pack.archiveUrl, proxy) { input -> extractVerified(input, pack, staging, update) }
-                return@install
-            }
-            for (file in pack.files) {
-                currentCoroutineContext().ensureActive()
-                openDownload(file.url, proxy) { input ->
-                    copyVerified(input, File(staging, file.name), file, update)
+                val archive = File(pending, "package.zip")
+                val name = "Архив ZIP"
+                if (!archive.isFile) {
+                    emit(ModelTransferPhase.CONNECTING, name, 1, 1, 0, 0)
+                    transfer.download(pack.archiveUrl, archive, options(pack.archiveUrl)) { progress ->
+                        emit(ModelTransferPhase.DOWNLOADING, name, 1, 1, progress.bytes, progress.total)
+                    }
                 }
+                check(staging.usableSpace >= pack.bytes) { "Недостаточно места для распаковки модели" }
+                try {
+                    var extracted = 0L
+                    emit(ModelTransferPhase.EXTRACTING, name, 1, 1, 0, pack.bytes)
+                    archive.inputStream().buffered().use { input ->
+                        extractVerified(input, pack, staging) { delta ->
+                            extracted += delta
+                            emit(ModelTransferPhase.EXTRACTING, name, 1, 1, extracted, pack.bytes)
+                        }
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (failure: Exception) {
+                    archive.delete()
+                    throw failure
+                }
+                return@installDetailed
+            }
+            var verifiedBytes = 0L
+            pack.files.forEachIndexed { idx, file ->
+                currentCoroutineContext().ensureActive()
+                val fileNum = idx + 1
+                val artifact = File(pending, file.name)
+                if (!artifact.isFile) {
+                    emit(ModelTransferPhase.CONNECTING, file.name, fileNum, pack.files.size, verifiedBytes, pack.bytes)
+                    transfer.download(file.url, artifact, options(file.url), expectedBytes = file.bytes) { progress ->
+                        emit(ModelTransferPhase.DOWNLOADING, file.name, fileNum, pack.files.size,
+                            verifiedBytes + progress.bytes, pack.bytes)
+                    }
+                }
+                emit(ModelTransferPhase.VERIFYING, file.name, fileNum, pack.files.size, verifiedBytes + file.bytes, pack.bytes)
+                try {
+                    artifact.inputStream().buffered().use { copyVerified(it, null, file) {} }
+                } catch (failure: IllegalStateException) {
+                    artifact.delete()
+                    throw failure
+                }
+                verifiedBytes += file.bytes
             }
         }
 
     suspend fun importZip(id: String, input: InputStream, progress: (Float) -> Unit) =
-        install(id, progress) { pack, staging, update ->
-            extractVerified(input, pack, staging, update)
+        importZipDetailed(id, input) { state -> state.fraction?.let(progress) }
+
+    suspend fun importZipDetailed(id: String, input: InputStream, onProgress: (ModelTransferProgress) -> Unit) =
+        installDetailed(id, isImport = true, onProgress = onProgress) { pack, staging, emit ->
+            var extracted = 0L
+            emit(ModelTransferPhase.EXTRACTING, "Архив ZIP", 1, 1, 0, pack.bytes)
+            extractVerified(input, pack, staging) { delta ->
+                extracted += delta
+                emit(ModelTransferPhase.EXTRACTING, "Архив ZIP", 1, 1, extracted, pack.bytes)
+            }
+        }
+
+    internal suspend fun importSingleFileDetailed(id: String, input: InputStream, onProgress: (ModelTransferProgress) -> Unit) =
+        installDetailed(id, isImport = true, onProgress = onProgress) { pack, staging, emit ->
+            val artifact = pack.files.single()
+            var copied = 0L
+            emit(ModelTransferPhase.VERIFYING, artifact.name, 1, 1, copied, artifact.bytes)
+            copyVerified(input, File(staging, artifact.name), artifact) { delta ->
+                copied += delta
+                emit(ModelTransferPhase.VERIFYING, artifact.name, 1, 1, copied, artifact.bytes)
+            }
         }
 
     suspend fun delete(id: String) = withContext(Dispatchers.IO) {
-        transaction.withLock {
+        transactions.getValue(id).withLock {
+            OfflineMlRuntimePool.tryEvictIdle()
             val pack = packages.first { it.id == id }
             val directory = checkNotNull(path(pack).parentFile)
             synchronized(leases) {
@@ -108,37 +315,104 @@ class TranslationModelStore(context: Context) {
         }
     }
 
-    private suspend fun install(
+    private suspend fun installDetailed(
         id: String,
-        progress: (Float) -> Unit,
-        copy: suspend (TranslationModelPackage, File, (Long) -> Unit) -> Unit,
+        isImport: Boolean,
+        onProgress: (ModelTransferProgress) -> Unit,
+        copy: suspend (
+            TranslationModelPackage,
+            File,
+            emit: (phase: ModelTransferPhase, fileName: String, fileIndex: Int, totalFiles: Int, bytes: Long, total: Long) -> Unit,
+        ) -> Unit,
     ) = withContext(Dispatchers.IO) {
-        transaction.withLock {
+        transactions.getValue(id).withLock {
+            OfflineMlRuntimePool.tryEvictIdle()
             val pack = packages.first { it.id == id }
+            val startedAtMs = System.currentTimeMillis()
             if (installed(pack)) {
-                progress(1f)
+                onProgress(
+                    ModelTransferProgress(
+                        packageId = pack.id,
+                        label = pack.displayTitle,
+                        phase = ModelTransferPhase.INSTALLING,
+                        downloadedBytes = pack.bytes,
+                        totalBytes = pack.bytes,
+                        totalFiles = pack.files.size,
+                        isImport = isImport,
+                        startedAtMs = startedAtMs,
+                    )
+                )
                 return@withLock
             }
             val dest = path(pack)
             check(dest.parentFile?.let { it.isDirectory || it.mkdirs() } == true) { "Не удалось создать каталог моделей" }
-            val staging = File(dest.parentFile, ".staging-${UUID.randomUUID()}")
-            check(staging.mkdir()) { "Не удалось подготовить загрузку" }
+            val pending = pendingPath(pack)
+            val installFromPending = !isImport && pack.archiveUrl == null
+            val staging = if (installFromPending) pending else File(dest.parentFile, ".staging-${UUID.randomUUID()}")
+            check(installFromPending && staging.isDirectory || staging.mkdir()) { "Не удалось подготовить загрузку" }
             try {
-                check(staging.usableSpace >= pack.bytes) { "Недостаточно места для модели" }
-                var copied = 0L
-                copy(pack, staging) { count ->
-                    copied += count
-                    progress((copied.toDouble() / pack.bytes).toFloat().coerceIn(0f, 1f))
-                }
+                if (isImport) check(staging.usableSpace >= pack.bytes) { "Недостаточно места для модели" }
+                var lastEmitMs = 0L
+                // Downloaded bytes grow across the files of a package, so one ten-second window
+                // covers file boundaries. A restart from zero clears it inside TransferRate.
+                val rate = TransferRate()
+                var lastPhase: ModelTransferPhase? = null
+                var lastFile = ""
+                val emit: (ModelTransferPhase, String, Int, Int, Long, Long) -> Unit =
+                    { phase, fileName, fileIndex, totalFiles, copied, total ->
+                        val now = System.nanoTime() / 1_000_000
+                        val phaseOrFileChanged = phase != lastPhase || fileName != lastFile
+                        val finished = copied >= total && total > 0L
+                        if (phaseOrFileChanged || finished || now - lastEmitMs >= 100L) {
+                            lastEmitMs = now
+                            lastPhase = phase
+                            lastFile = fileName
+                            val speed = if (phase == ModelTransferPhase.DOWNLOADING) rate.update(now, copied) else 0L
+                            val eta = estimateTransferSeconds(total - copied, speed)
+                            onProgress(
+                                ModelTransferProgress(
+                                    packageId = pack.id,
+                                    label = pack.displayTitle,
+                                    phase = phase,
+                                    downloadedBytes = copied,
+                                    totalBytes = total,
+                                    currentFileName = fileName,
+                                    currentFileIndex = fileIndex,
+                                    totalFiles = totalFiles,
+                                    speedBytesPerSec = speed,
+                                    etaSeconds = eta,
+                                    isImport = isImport,
+                                    indeterminate = total <= 0,
+                                    startedAtMs = startedAtMs,
+                                )
+                            )
+                        }
+                    }
+                copy(pack, staging, emit)
                 currentCoroutineContext().ensureActive()
+                onProgress(
+                    ModelTransferProgress(
+                        packageId = pack.id,
+                        label = pack.displayTitle,
+                        phase = ModelTransferPhase.INSTALLING,
+                        downloadedBytes = pack.bytes,
+                        totalBytes = pack.bytes,
+                        currentFileIndex = pack.files.size,
+                        totalFiles = pack.files.size,
+                        isImport = isImport,
+                        startedAtMs = startedAtMs,
+                    )
+                )
                 File(staging, ".verified").createNewFile()
+                OfflineMlRuntimePool.tryEvictIdle()
                 synchronized(leases) {
                     check(dest !in leases) { "Дождитесь завершения перевода" }
                     check(!dest.exists() || dest.deleteRecursively()) { "Не удалось заменить повреждённый пакет" }
                     check(staging.renameTo(dest)) { "Не удалось установить пакет модели" }
                 }
+                pending.deleteRecursively()
             } finally {
-                staging.deleteRecursively()
+                if (!installFromPending) staging.deleteRecursively()
             }
         }
     }
@@ -154,7 +428,7 @@ class TranslationModelStore(context: Context) {
         } ?: error("Выберите модель для выбранной языковой пары")
         val directory = path(pack)
         synchronized(leases) {
-            check(installed(pack)) { "Скачайте модель «${pack.label}» в настройках перевода" }
+            check(installed(pack)) { "Скачайте модель «${pack.displayTitle}» в настройках перевода" }
             leases[directory] = (leases[directory] ?: 0) + 1
         }
         val release = {
@@ -170,19 +444,6 @@ class TranslationModelStore(context: Context) {
             release()
             throw e
         }
-    }
-}
-
-private suspend fun openDownload(url: String, proxy: Proxy, consume: suspend (InputStream) -> Unit) {
-    val conn = URL(url).openConnection(proxy) as HttpURLConnection
-    try {
-        conn.connectTimeout = 15_000
-        conn.readTimeout = 30_000
-        conn.setRequestProperty("Accept-Encoding", "identity")
-        check(conn.responseCode in 200..299) { "Сервер модели вернул HTTP ${conn.responseCode}" }
-        conn.inputStream.use { consume(it) }
-    } finally {
-        conn.disconnect()
     }
 }
 
@@ -208,14 +469,14 @@ private suspend fun extractVerified(
 
 private suspend fun copyVerified(
     input: InputStream,
-    destination: File,
+    destination: File?,
     file: TranslationModelFile,
     progress: (Long) -> Unit,
 ) {
-    destination.parentFile?.mkdirs()
+    destination?.parentFile?.mkdirs()
     val digest = MessageDigest.getInstance("SHA-256")
     var total = 0L
-    destination.outputStream().buffered().use { output ->
+    destination?.outputStream()?.buffered().use { output ->
         val buffer = ByteArray(64 * 1024)
         while (true) {
             currentCoroutineContext().ensureActive()
@@ -224,7 +485,7 @@ private suspend fun copyVerified(
             total += n
             check(total <= file.bytes) { "Файл модели больше заявленного размера" }
             digest.update(buffer, 0, n)
-            output.write(buffer, 0, n)
+            output?.write(buffer, 0, n)
             progress(n.toLong())
         }
     }

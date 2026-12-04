@@ -1,21 +1,19 @@
-# Startup Baseline Profile for MBrowser Compose UI and core runtime paths
-HSPLapp/mbrowser/MainActivity;->onCreate(Landroid/os/Bundle;)V
-HSPLapp/mbrowser/viewmodel/MBrowserViewModel;-><init>(Landroid/app/Application;)V
-HSPLapp/mbrowser/viewmodel/MBrowserViewModel;->wireEngineCallbacks()V
-HSPLapp/mbrowser/viewmodel/MBrowserViewModel;->syncEngineConfig()V
-HSPLapp/mbrowser/viewmodel/MBrowserViewModel;->navigateToUrl(Ljava/lang/String;Z)V
-HSPLapp/mbrowser/viewmodel/MBrowserViewModel;->onAppForegrounded()V
-Lapp/mbrowser/viewmodel/MBrowserUiState;
-Lapp/mbrowser/viewmodel/MBrowserScreen;
-Lapp/mbrowser/data/MBrowserRepository;
-Lapp/mbrowser/data/ProfileStateWriter;
-Lapp/mbrowser/data/DefaultData;
-Lapp/mbrowser/data/ModelsKt;
-Lapp/mbrowser/engine/MBrowserGeckoEngine;
-HSPLapp/mbrowser/ui/MBrowserRootScreenKt;->MBrowserRootScreen(Lapp/mbrowser/viewmodel/MBrowserViewModel;Landroidx/compose/runtime/Composer;I)V
-HSPLapp/mbrowser/ui/screens/BrowserScreenKt;->BrowserScreen(Lapp/mbrowser/viewmodel/MBrowserUiState;Lapp/mbrowser/viewmodel/MBrowserViewModel;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;Lkotlin/jvm/functions/Function0;ZLandroidx/compose/runtime/Composer;II)V
-Lapp/mbrowser/ui/screens/BrowserScreenKt;
-Lapp/mbrowser/ui/theme/MBrowserThemeKt;
-Lapp/mbrowser/ui/theme/MBrowserComponentsKt;
-Lapp/mbrowser/ui/theme/MBrowserIcons;
-Lapp/mbrowser/ui/theme/MBrowserTokens;
+# Стартовый baseline-профиль MBrowser.
+# Правила с ** покрывают лямбды Compose, ComposableSingletons, сериализаторы kotlinx.serialization
+# и синтетические классы, которые не перечислить вручную. Профиль задаёт путь холодного старта:
+# активность, ViewModel, хранилище, мост Rust, тема и экран сайта. Тяжёлые редкие экраны
+# (фоторедактор, PDF, камера, OCR) намеренно не входят, чтобы не раздувать компиляцию при установке.
+# Когда появится модуль Macrobenchmark, замените файл сгенерированным профилем.
+HSPLapp/mbrowser/MainActivity**;->**(**)**
+HSPLapp/mbrowser/data/**;->**(**)**
+HSPLapp/mbrowser/rust/**;->**(**)**
+HSPLapp/mbrowser/viewmodel/**;->**(**)**
+HSPLapp/mbrowser/engine/MBrowserGeckoEngine**;->**(**)**
+HSPLapp/mbrowser/ui/MBrowserRootScreen**;->**(**)**
+HSPLapp/mbrowser/ui/theme/**;->**(**)**
+HSPLapp/mbrowser/ui/screens/BrowserScreen**;->**(**)**
+HSPLapp/mbrowser/ui/screens/BrowserBrand**;->**(**)**
+HSPLapp/mbrowser/ui/screens/AddressEditorScreen**;->**(**)**
+HSPLapp/mbrowser/ui/screens/TabsScreen**;->**(**)**
+HSPLapp/mbrowser/ui/screens/SettingsHubScreen**;->**(**)**
+HSPLapp/mbrowser/ui/screens/SheetsAndDialogs**;->**(**)**

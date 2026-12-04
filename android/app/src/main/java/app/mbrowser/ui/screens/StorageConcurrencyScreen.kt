@@ -40,6 +40,8 @@ fun StorageConcurrencyScreen(
     var ttlHoursText by remember(cfg.cacheTtlHours) { mutableStateOf(cfg.cacheTtlHours.toString()) }
     var autoSleepMinutesText by remember(cfg.autoSleepTabsMinutes) { mutableStateOf(cfg.autoSleepTabsMinutes.toString()) }
     var cacheLimitError by remember { mutableStateOf<String?>(null) }
+    var dohText by remember(cfg.browserDohResolver) { mutableStateOf(cfg.browserDohResolver) }
+    var dohError by remember { mutableStateOf(false) }
 
     var workersText by remember(cfg.maxParallelAiRequests) { mutableStateOf(cfg.maxParallelAiRequests.toString()) }
     var maxRetriesText by remember(cfg.maxRetries) { mutableStateOf(cfg.maxRetries.toString()) }
@@ -55,7 +57,12 @@ fun StorageConcurrencyScreen(
             contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            item { SectionIntroHeader("Память и потоки") }
+            item {
+                SectionIntroHeader(
+                    title = "Лимиты и потоки",
+                    lead = "Пределы кэша, сжатие и параллельные запросы",
+                )
+            }
 
             item {
                 MBrowserMetricGrid(
@@ -107,6 +114,57 @@ fun StorageConcurrencyScreen(
                         },
                     )
                 }
+            }
+
+            item {
+                SubheadTitle("Скачивание файлов и моделей")
+                MBrowserSelectField(
+                    label = "Параллельные соединения на файл",
+                    options = listOf("1", "2", "4"),
+                    selected = cfg.downloadConnections.toString(),
+                    onSelect = { choice -> viewModel.updateConcurrency { copy(downloadConnections = choice.toInt()) } },
+                )
+                MBrowserToggleRow(
+                    title = "Модели только по нетарифицируемой сети",
+                    subtitle = "Для локальных моделей, которые скачивает MBrowser",
+                    checked = cfg.modelDownloadsUnmeteredOnly,
+                    onCheckedChange = { value -> viewModel.updateConcurrency { copy(modelDownloadsUnmeteredOnly = value) } },
+                )
+                MBrowserToggleRow(
+                    title = "Загружать по Wi-Fi и мобильной сети",
+                    subtitle = "Эксперимент для крупных HTTPS-файлов. Расходует мобильный трафик",
+                    checked = cfg.downloadOverWifiAndMobile,
+                    onCheckedChange = { value -> viewModel.updateConcurrency { copy(downloadOverWifiAndMobile = value) } },
+                )
+            }
+
+            item {
+                SubheadTitle("Сеть браузера")
+                MBrowserToggleRow(
+                    title = "HTTP/3",
+                    subtitle = "Эксперимент для прямых соединений",
+                    checked = cfg.browserHttp3Experiment,
+                    onCheckedChange = { value -> viewModel.updateConcurrency { copy(browserHttp3Experiment = value) } },
+                )
+                Spacer(Modifier.height(10.dp))
+                MBrowserTextField(
+                    label = "HTTPS-адрес DNS-сервера (DoH)",
+                    value = dohText,
+                    onValueChange = { dohText = it; dohError = false },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+                )
+                if (dohError) Text("Укажите действительный HTTPS-адрес", color = c.error)
+                MBrowserActionsRow {
+                    MBrowserTextButton(
+                        label = "Сохранить DNS",
+                        onClick = { dohError = !viewModel.updateBrowserDohResolver(dohText) },
+                    )
+                }
+                Text(
+                    "Пустой адрес использует обычный DNS. Прокси, VPN и вкладки инкогнито приостанавливают обе настройки.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.inkSecondary,
+                )
             }
 
             item {

@@ -163,6 +163,10 @@ function getHostname(urlStr) {
   return u ? u.hostname.toLowerCase() : "";
 }
 
+function isLoopbackHost(host) {
+  return host === "127.0.0.1" || host === "localhost" || host === "::1" || host === "[::1]";
+}
+
 function normalizedDomain(pattern) {
   return String(pattern || "").toLowerCase().trim().replace(/^\*\./, "");
 }
@@ -329,13 +333,25 @@ function getTopLevelHost(details) {
     const topHost = getHostname(ancestors[ancestors.length - 1]?.url);
     if (topHost) return topHost;
   }
-  return getHostname(details.documentUrl || details.originUrl || details.url);
+  const docUrl = details.documentUrl || "";
+  const originUrl = details.originUrl || "";
+  if (details.tabId >= 0 && (originUrl.startsWith("moz-extension://") || !/^https?:/i.test(docUrl))) {
+    pruneArchiveSessions();
+    const archiveEntry = archiveTabHosts.get(details.tabId);
+    if (archiveEntry && archiveEntry.expiresAt > Date.now() && archiveEntry.docHost) {
+      return archiveEntry.docHost;
+    }
+  }
+  return getHostname(docUrl || originUrl || details.url);
 }
 
 function selectProxy(details) {
+  const reqHost = getHostname(details.url);
+  if (isLoopbackHost(reqHost)) {
+    return directRoute;
+  }
   const topLevel = details.type === "main_frame";
   if (siteRoutes.length) {
-    const reqHost = getHostname(details.url);
     const docHost = getTopLevelHost(details);
     for (const rule of siteRoutes) {
       if (topLevel ? hostMatchesDomain(reqHost, rule.domain)
@@ -353,6 +369,51 @@ function selectProxy(details) {
 
 const allRequests = { urls: ["<all_urls>"] };
 const proxyAuthAttempts = new Set();
+const archiveSessions = new Map();
+const archiveTabHosts = new Map();
+
+function pruneArchiveSessions() {
+  const now = Date.now();
+  for (const [token, entry] of archiveSessions) {
+    if (!entry || entry.expiresAt <= now) {
+      archiveSessions.delete(token);
+      if (entry && entry.tabId >= 0) {
+        const tabEntry = archiveTabHosts.get(entry.tabId);
+        if (tabEntry) {
+          tabEntry.count -= 1;
+          if (tabEntry.count <= 0) archiveTabHosts.delete(entry.tabId);
+        }
+      }
+    }
+  }
+  for (const [tabId, tabEntry] of archiveTabHosts) {
+    if (!tabEntry || tabEntry.expiresAt <= now || tabEntry.count <= 0) {
+      archiveTabHosts.delete(tabId);
+    }
+  }
+}
+
+function generateArchiveToken() {
+  try {
+    const bytes = new Uint8Array(16);
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  } catch (_) {
+    return Math.random().toString(36).slice(2) + Date.now().toString(36);
+  }
+}
+
+function computeArchiveReferer(rawReferer, reqUrl, policy) {
+  if (!rawReferer || policy === "no-referrer") return null;
+  const refParsed = parseUrlSafe(rawReferer);
+  const reqParsed = parseUrlSafe(reqUrl);
+  if (!refParsed || !reqParsed || !/^https?:$/i.test(refParsed.protocol)) return null;
+  if (refParsed.protocol === "https:" && reqParsed.protocol !== "https:") return null;
+  const sameOrigin = refParsed.origin === reqParsed.origin;
+  if (policy === "same-origin") return sameOrigin ? refParsed.href : null;
+  if (policy === "origin" || policy === "strict-origin") return refParsed.origin + "/";
+  return sameOrigin ? refParsed.href : refParsed.origin + "/";
+}
 
 function handleProxyRequest(details) {
   if (!nativeConfigApplied && !storageHydrated) {
@@ -403,7 +464,7 @@ function handleBeforeRequest(details) {
   const parsed = parseUrlSafe(details.url);
   if (!parsed) return {};
   const host = parsed.hostname.toLowerCase();
-  if (!host) return {};
+  if (!host || isLoopbackHost(host)) return {};
   const isMainFrame = details.type === "main_frame";
   const topHost = isMainFrame ? host : getTopLevelHost(details);
   const isThirdParty = !isMainFrame && !isSameSiteHost(host, topHost);
@@ -425,14 +486,45 @@ function handleBeforeRequest(details) {
 }
 
 function handleBeforeSendHeaders(details) {
+  if (isLoopbackHost(getHostname(details.url))) return {};
   const fp = state.fingerprint || {};
   const previous = details.requestHeaders || [];
   const next = [];
   const seenOverrides = new Set();
   const reqOrigin = parseUrlSafe(details.url)?.origin || "";
-  let changed = false;
+  let archiveToken = "";
+  let archiveReferer = "";
   for (const header of previous) {
     const name = header.name.toLowerCase();
+    if (name === "x-mb-archive-token") archiveToken = String(header.value || "");
+    else if (name === "x-mb-archive-referer") archiveReferer = String(header.value || "");
+  }
+  let archiveSession = null;
+  if (archiveToken) {
+    pruneArchiveSessions();
+    const candidate = archiveSessions.get(archiveToken);
+    if (candidate && candidate.expiresAt > Date.now()) {
+      archiveSession = candidate;
+    }
+  }
+  const computedArchiveReferer = archiveSession
+    ? computeArchiveReferer(archiveReferer || archiveSession.docUrl, details.url, fp.referrerPolicy)
+    : null;
+  let changed = Boolean(archiveToken || archiveReferer);
+  for (const header of previous) {
+    const name = header.name.toLowerCase();
+    if (name === "x-mb-archive-token" || name === "x-mb-archive-referer") {
+      changed = true;
+      continue;
+    }
+    if (archiveSession && name === "origin" && String(header.value || "").startsWith("moz-extension://")) {
+      changed = true;
+      continue;
+    }
+    if (archiveSession && name === "referer") {
+      changed = true;
+      continue;
+    }
     if (details.incognito && name === "cookie") {
       changed = true;
       continue;
@@ -479,6 +571,10 @@ function handleBeforeSendHeaders(details) {
       }
     }
     next.push(header);
+  }
+  if (archiveSession && computedArchiveReferer) {
+    next.push({ name: "Referer", value: computedArchiveReferer });
+    changed = true;
   }
   for (const [name, header] of requestHeaderOverrides) {
     if (!seenOverrides.has(name)) {
@@ -546,7 +642,9 @@ function syncListeners() {
   }
 
   const fp = state.fingerprint || {};
+  pruneArchiveSessions();
   const needsHeaders = Boolean(state.proxy?.hasIncognitoTabs) ||
+    archiveSessions.size > 0 ||
     !fp.sendClientHints ||
     !fp.sendDnt ||
     !fp.sendGpc ||
@@ -578,6 +676,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   }
   if (msg && msg.type === "getSiteCacheConfig") {
     const host = getHostname(msg.url || "") || String(msg.host || "").toLowerCase().trim();
+    if (isLoopbackHost(host)) return Promise.resolve({ enabled: false });
     return Promise.resolve({
       enabled: Boolean(!sender?.tab?.incognito && isCachedImageHost(host))
     });
@@ -586,6 +685,42 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     return Promise.resolve({
       css: String(state.adblock?.cosmeticCss || "")
     });
+  }
+  if (msg && msg.type === "beginArchiveSession") {
+    pruneArchiveSessions();
+    const token = generateArchiveToken();
+    const docUrl = String(msg.documentUrl || sender?.tab?.url || "");
+    const docHost = getHostname(docUrl);
+    const tabId = typeof sender?.tab?.id === "number" ? sender.tab.id : -1;
+    const expiresAt = Date.now() + 120_000;
+    archiveSessions.set(token, { tabId, docUrl, docHost, expiresAt });
+    if (tabId >= 0 && docHost) {
+      const existing = archiveTabHosts.get(tabId);
+      archiveTabHosts.set(tabId, {
+        docHost,
+        count: (existing?.count || 0) + 1,
+        expiresAt: Math.max(existing?.expiresAt || 0, expiresAt),
+      });
+    }
+    syncListeners();
+    return Promise.resolve({ token });
+  }
+  if (msg && msg.type === "endArchiveSession") {
+    const token = String(msg.token || "");
+    const entry = archiveSessions.get(token);
+    if (entry) {
+      archiveSessions.delete(token);
+      if (entry.tabId >= 0) {
+        const tabEntry = archiveTabHosts.get(entry.tabId);
+        if (tabEntry) {
+          tabEntry.count -= 1;
+          if (tabEntry.count <= 0) archiveTabHosts.delete(entry.tabId);
+        }
+      }
+    }
+    pruneArchiveSessions();
+    syncListeners();
+    return Promise.resolve({ ok: true });
   }
   postToNative({
     ...msg,

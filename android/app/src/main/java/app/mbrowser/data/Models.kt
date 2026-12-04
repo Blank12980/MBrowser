@@ -105,6 +105,93 @@ data class AiModelMetadata(
 )
 
 @Serializable
+data class TtsVoice(
+    val id: String,
+    val name: String,
+    val description: String = "",
+    val voiceId: String,
+    val supportedModelIds: List<String> = emptyList(),
+)
+
+data class ResolvedTtsVoice(
+    val voice: TtsVoice?,
+    val effectiveVoiceId: String,
+    val displayName: String,
+)
+
+fun voicesForTtsModel(voices: List<TtsVoice>, modelConfigId: String): List<TtsVoice> =
+    voices.filter { modelConfigId in it.supportedModelIds }
+
+fun pruneTtsVoices(voices: List<TtsVoice>, models: List<AiModelConfig>): List<TtsVoice> {
+    val validTtsModelIds = models.filter { it.role == AiModelRole.TTS }.map { it.id }.toSet()
+    return voices.map { v ->
+        val cleaned = v.supportedModelIds.filter { it in validTtsModelIds }.distinct()
+        if (cleaned == v.supportedModelIds) v else v.copy(supportedModelIds = cleaned)
+    }
+}
+
+fun resolveEffectiveTtsVoice(
+    model: AiModelConfig,
+    voices: List<TtsVoice>,
+    explicitVoiceEntityId: String? = null,
+): ResolvedTtsVoice {
+    val compatible = voicesForTtsModel(voices, model.id)
+    val explicit = explicitVoiceEntityId?.takeIf { it.isNotBlank() }?.let { id ->
+        compatible.firstOrNull { it.id == id }
+    }
+    val modelDefault = model.ttsConfig.defaultVoiceEntityId?.takeIf { it.isNotBlank() }?.let { id ->
+        compatible.firstOrNull { it.id == id }
+    }
+    val fallbackFirst = if (model.ttsConfig.voiceId.isBlank()) compatible.firstOrNull() else null
+    val picked = explicit ?: modelDefault ?: fallbackFirst
+    val effectiveId = picked?.voiceId?.trim() ?: model.ttsConfig.voiceId.trim()
+    val label = picked?.name?.takeIf { it.isNotBlank() } ?: effectiveId
+    return ResolvedTtsVoice(
+        voice = picked,
+        effectiveVoiceId = effectiveId,
+        displayName = label,
+    )
+}
+
+@Serializable
+data class TtsModelConfig(
+    val apiFormat: String = "auto", // "auto" | "fish_audio" | "openai" | "elevenlabs"
+    val voiceId: String = "",
+    val defaultVoiceEntityId: String? = null,
+    val audioFormat: String = "mp3",
+    val skillName: String = "",
+    val skillFilePath: String = "",
+    val skillContent: String = "",
+    val markupLlmModelId: String? = null,
+    val chunkMinChars: Int = 250,
+    val chunkMaxChars: Int = 600,
+    val bufferAheadMinutes: Int = 3,
+)
+
+const val FISH_AUDIO_DEFAULT_SKILL_MD: String = """# Скилл разметки речи для Fish Audio (TTS)
+
+Ты — режиссёр озвучивания аудиокниг. Твоя задача — подготовить фрагмент книги для синтеза речи моделью Fish Audio, расставив теги эмоций, тона и пауз, и вызвать инструмент `synthesize_tts_chunk`.
+
+## Правила разметки
+1. **Не изменяй, не сокращай и не перефразируй слова исходного текста.** Все слова книги, имена и знаки препинания должны остаться на месте.
+2. Ставь теги строго в круглых скобках на английском языке перед репликой или фразой, к которой они относятся.
+3. Не злоупотребляй тегами: 1–3 уместных тега на чанк достаточно, чтобы речь звучала живо и естественно.
+4. Для авторского повествования используй нейтральный тон без лишних тегов или `(soft tone)` / `(calm)` при лирическом отступлении.
+5. Учитывай контекст предыдущего чанка (если передан), чтобы сохранять интонационную связность, но **никогда не включай текст предыдущего чанка** в `marked_text`.
+
+## Доступные теги Fish Audio
+- Эмоции: `(happy)`, `(sad)`, `(angry)`, `(excited)`, `(surprised)`, `(nervous)`, `(confident)`, `(serious)`, `(calm)`
+- Подача и интонация: `(whispering)`, `(soft tone)`, `(shouting)`, `(empathetic)`
+- Естественные звуки и паузы: `(breath)`, `(sigh)`, `(laughing)`, `(chuckling)`, `(paused)`
+
+## Диалоги
+- Реплики персонажей размечай по смыслу сцены (например: `(whispering)` для шёпота, `(angry)` для резкой реплики, `(soft tone)` для утешения).
+- Перед важной сменой мысли или паузой допустимо `(breath)` или `(paused)`.
+
+## Вызов инструмента
+Всегда вызывай `synthesize_tts_chunk` и передавай полный размеченный текст в `marked_text`, а краткую сводку выбранного тона (на русском, 2–5 слов) в `emotion_summary`."""
+
+@Serializable
 data class AiModelConfig(
     val id: String,
     val modelId: String,
@@ -119,6 +206,7 @@ data class AiModelConfig(
     val reasoningEffort: String = "low",
     val metadata: AiModelMetadata = AiModelMetadata(),
     val benchmark: ModelBenchmarkDto = ModelBenchmarkDto(),
+    val ttsConfig: TtsModelConfig = TtsModelConfig(),
 )
 
 data class ResolvedAiModelRuntime(
@@ -129,6 +217,7 @@ data class ResolvedAiModelRuntime(
     val effectiveSecretKey: String,
     val effectiveProxyProfileId: String,
     val effectiveProxyUri: String?,
+    val connectionScope: String? = null,
 )
 
 @Serializable
@@ -422,6 +511,7 @@ data class DownloadTaskEntry(
     val summary: String? = null,
     val notificationPrivate: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
+    @kotlinx.serialization.Transient val speedBytesPerSec: Long = 0L,
 )
 
 @Serializable
@@ -529,6 +619,23 @@ data class FingerprintConfig(
 }
 
 @Serializable
+enum class CameraLocationMode(val label: String) {
+    NONE("Без геолокации"),
+    PRESET("Выбранный город"),
+    CUSTOM("Свои координаты"),
+}
+
+@Serializable
+data class CameraPrivacyConfig(
+    val locationMode: CameraLocationMode = CameraLocationMode.NONE,
+    val presetId: String = "amsterdam",
+    val customLatitude: Double = 52.3676,
+    val customLongitude: Double = 4.9041,
+    val customPlaceLabel: String = "",
+    val stripDeviceMetadata: Boolean = true,
+)
+
+@Serializable
 data class SitePermissionEntry(
     val host: String,
     val camera: Boolean = false,
@@ -554,6 +661,11 @@ data class ConcurrencyAndCacheSettings(
     val perSiteQuotaMb: Int = 64,
     val cacheTtlHours: Int = 48,
     val autoSleepTabsMinutes: Int = 5,
+    val downloadConnections: Int = 4,
+    val modelDownloadsUnmeteredOnly: Boolean = false,
+    val downloadOverWifiAndMobile: Boolean = false,
+    val browserHttp3Experiment: Boolean = false,
+    val browserDohResolver: String = "",
 )
 
 @Serializable
@@ -867,12 +979,35 @@ data class UndoBannerState(
 )
 
 @Serializable
+data class LibraryBookEntry(
+    val id: String,
+    val bookStateId: String = "",
+    val title: String,
+    val author: String = "",
+    val filename: String,
+    val format: String,
+    val localPath: String,
+    val coverPath: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val shelf: String = "Читаю",
+    val favorite: Boolean = false,
+    val progressFraction: Float = 0f,
+    val currentLocationLabel: String = "",
+    val notesCount: Int = 0,
+    val bookmarksCount: Int = 0,
+    val contentHash: String = "",
+    val addedAtMs: Long = System.currentTimeMillis(),
+    val lastOpenedAtMs: Long = 0L,
+)
+
+@Serializable
 data class PersistedProfileState(
     val tabs: List<BrowserTabState> = emptyList(),
     val closedTabs: List<ClosedTabRecord> = emptyList(),
     val activeTabId: String = "",
     val tabGroups: List<TabGroup> = emptyList(),
     val bookmarks: List<BookmarkEntry> = emptyList(),
+    val libraryBooks: List<LibraryBookEntry> = emptyList(),
     val readingList: List<ReadingListEntry> = emptyList(),
     val history: List<HistoryEntry> = emptyList(),
     val downloads: List<DownloadTaskEntry> = emptyList(),
@@ -882,10 +1017,12 @@ data class PersistedProfileState(
     val incognitoDefaultProxyId: String = "socks-nl",
     val adBlockConfig: AdBlockConfig = AdBlockConfig(),
     val fingerprintConfig: FingerprintConfig = FingerprintConfig(),
+    val cameraPrivacyConfig: CameraPrivacyConfig = CameraPrivacyConfig(),
     val sitePermissions: List<SitePermissionEntry> = emptyList(),
     val aiProviders: List<AiProvider> = emptyList(),
     val aiApiKeys: List<AiApiKey> = emptyList(),
     val aiModels: List<AiModelConfig> = emptyList(),
+    val ttsVoices: List<TtsVoice> = emptyList(),
     val aiFeatureRouting: Map<String, String> = emptyMap(),
     val concurrencySettings: ConcurrencyAndCacheSettings = ConcurrencyAndCacheSettings(),
     val aiLogs: List<AiRequestTelemetryDto> = emptyList(),

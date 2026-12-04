@@ -2,6 +2,8 @@
 
 package app.mbrowser.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -18,16 +20,83 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.*
+import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 
 private const val TAB_MODELS = 0
-private const val TAB_ROUTING = 1
-private const val TAB_KEYS = 2
-private const val TAB_PROVIDERS = 3
+private const val TAB_VOICES = 1
+private const val TAB_ROUTING = 2
+private const val TAB_KEYS = 3
+private const val TAB_PROVIDERS = 4
+
+private fun buildVoiceOptionLabels(voices: List<TtsVoice>): Map<String, String> {
+    val nameCounts = voices.groupingBy { it.name }.eachCount()
+    return voices.associate { v ->
+        val label = if ((nameCounts[v.name] ?: 0) > 1) {
+            "${v.name} (${v.voiceId.take(10)})"
+        } else {
+            v.name
+        }
+        v.id to label
+    }
+}
+
+@Composable
+private fun OfflineAgentModelCard(state: MBrowserUiState, viewModel: MBrowserViewModel) {
+    val pack = viewModel.offlineAgentPack
+    val active by viewModel.modelDownloads.collectAsStateWithLifecycle()
+    val imports by viewModel.modelImports.collectAsStateWithLifecycle()
+    val revision by viewModel.modelCatalogRevision.collectAsStateWithLifecycle()
+    val installed = remember(revision) { viewModel.isOfflineAgentInstalled() }
+    val pending = remember(revision) { viewModel.translationModels.hasPendingDownload(pack) }
+    val transfer = active[OFFLINE_AGENT_ID] ?: imports[OFFLINE_AGENT_ID]
+    val busy = state.isAgentBusy && state.agentSelectedModelId == OFFLINE_AGENT_ID
+    val pickWeights = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) viewModel.importOfflineAgentWeights(uri)
+    }
+    Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SubheadTitle("Офлайн-ассистент")
+        MBrowserRuleList {
+            RuleListRow(
+                title = pack.displayTitle,
+                detail = if (installed) "Готов к работе на устройстве" else "580 МБ · загрузка весов один раз",
+                showChevron = false,
+                showBottomDivider = false,
+            )
+        }
+        if (transfer != null) ModelDownloadProgressTelemetry(transfer)
+        MBrowserActionsRow {
+            when {
+                transfer != null -> MBrowserSecondaryButton(
+                    label = if (transfer.isImport) "Остановить" else "Приостановить",
+                    onClick = { viewModel.pauseModelTransfer(OFFLINE_AGENT_ID) },
+                )
+                installed -> {
+                    MBrowserPrimaryButton(label = "Открыть ассистента", enabled = !state.isAgentBusy, onClick = {
+                        viewModel.setAgentSelectedModel(OFFLINE_AGENT_ID)
+                        viewModel.openAgentSheet()
+                    })
+                    MBrowserDangerButton(
+                        label = "Удалить веса", enabled = !busy, onClick = { viewModel.deleteTranslationModel(OFFLINE_AGENT_ID) },
+                    )
+                }
+                else -> {
+                    MBrowserPrimaryButton(
+                        label = if (pending) "Продолжить" else "Скачать модель",
+                        icon = MBrowserIcons.Download,
+                        onClick = { viewModel.downloadTranslationModel(OFFLINE_AGENT_ID) },
+                    )
+                    MBrowserTextButton(label = "Импорт GGUF", onClick = { pickWeights.launch(arrayOf("*/*")) })
+                }
+            }
+        }
+    }
+}
 
 private fun routingFeatureIcon(feature: AiRoutingFeature): ImageVector = when (feature) {
     AiRoutingFeature.TEXT_TRANSLATION -> MBrowserIcons.Lang
@@ -85,6 +154,11 @@ fun ModelsScreen(
     var showModelDialog by remember { mutableStateOf(false) }
     var editingModel by remember { mutableStateOf<AiModelConfig?>(null) }
 
+    var showVoiceDialog by remember { mutableStateOf(false) }
+    var editingVoice by remember { mutableStateOf<TtsVoice?>(null) }
+    var voicePreselectedModelId by remember { mutableStateOf<String?>(null) }
+    var pendingSelectedVoiceForModel by remember { mutableStateOf<Pair<String, String>?>(null) }
+
     var editingRouteFeature by remember { mutableStateOf<AiRoutingFeature?>(null) }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
@@ -97,7 +171,7 @@ fun ModelsScreen(
             item { SectionIntroHeader("Модели ИИ") }
             item {
                 ActionTabRow(
-                    tabs = listOf("Модели", "Маршрутизация", "Ключи", "Провайдеры"),
+                    tabs = listOf("Модели", "Голоса", "Маршрутизация", "Ключи", "Провайдеры"),
                     selectedIndex = activeTab,
                     onSelect = { activeTab = it },
                 )
@@ -105,6 +179,7 @@ fun ModelsScreen(
 
             when (activeTab) {
                 TAB_MODELS -> {
+                    item(key = "offline-agent") { OfflineAgentModelCard(state, viewModel) }
                     if (state.aiModels.isEmpty()) {
                         item {
                             EmptyStateView(
@@ -135,6 +210,21 @@ fun ModelsScreen(
                                 append(m.role.label)
                                 append(" · ")
                                 append(if (m.priority == 1) "основная" else "резервная")
+                                if (m.role == AiModelRole.TTS) {
+                                    val linkedVoices = voicesForTtsModel(state.ttsVoices, m.id)
+                                    val resolvedVoice = resolveEffectiveTtsVoice(m, state.ttsVoices)
+                                    if (resolvedVoice.displayName.isNotBlank()) {
+                                        append(" · Голос: ")
+                                        append(resolvedVoice.displayName)
+                                    } else if (linkedVoices.isNotEmpty()) {
+                                        append(" · Голосов: ")
+                                        append(linkedVoices.size)
+                                    }
+                                    if (m.ttsConfig.skillName.isNotBlank()) {
+                                        append(" · Скилл: ")
+                                        append(m.ttsConfig.skillName)
+                                    }
+                                }
                                 if (assignedFeatures.isNotEmpty()) {
                                     append(" · ")
                                     append(assignedFeatures.joinToString(", ") { it.title })
@@ -180,6 +270,84 @@ fun ModelsScreen(
                     }
                 }
 
+                TAB_VOICES -> {
+                    val ttsModels = state.aiModels.filter { it.role == AiModelRole.TTS }
+                    if (ttsModels.isEmpty()) {
+                        item {
+                            Spacer(Modifier.height(12.dp))
+                            StatusBox(
+                                title = "Нет TTS-моделей",
+                                detail = "Голос ссылается на поддерживаемые модели озвучки. Вы можете создать голос сейчас и привязать его к модели позже во вкладке «Модели».",
+                                tone = SemanticTone.WARNING,
+                            )
+                        }
+                    }
+                    if (state.ttsVoices.isEmpty()) {
+                        item {
+                            EmptyStateView(
+                                icon = MBrowserIcons.Headphones,
+                                title = "Голоса не добавлены",
+                                detail = "Создайте голос (название, описание и ID провайдера) и выберите поддерживаемые TTS-модели.",
+                                actionLabel = "Добавить голос",
+                                onAction = {
+                                    editingVoice = null
+                                    voicePreselectedModelId = null
+                                    showVoiceDialog = true
+                                },
+                            )
+                        }
+                    } else {
+                        item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
+                        items(state.ttsVoices, key = { it.id }) { voice ->
+                            val supportedModels = ttsModels.filter { it.id in voice.supportedModelIds }
+                            val voiceDetail = buildString {
+                                append("ID: ")
+                                append(voice.voiceId)
+                                append(" · ")
+                                if (supportedModels.isNotEmpty()) {
+                                    append(supportedModels.joinToString(", ") { it.displayName })
+                                } else {
+                                    append("Модели не выбраны")
+                                }
+                                if (voice.description.isNotBlank()) {
+                                    append("\n")
+                                    append(voice.description)
+                                }
+                            }
+                            RuleListRow(
+                                title = voice.name,
+                                detail = voiceDetail,
+                                leadingIcon = MBrowserIcons.Headphones,
+                                onClick = {
+                                    editingVoice = voice
+                                    voicePreselectedModelId = null
+                                    showVoiceDialog = true
+                                },
+                                trailing = {
+                                    MBrowserIconButton(
+                                        icon = MBrowserIcons.Close,
+                                        contentDescription = "Удалить голос",
+                                        onClick = { viewModel.deleteTtsVoice(voice.id) },
+                                    )
+                                },
+                            )
+                        }
+                        item {
+                            MBrowserActionsRow {
+                                MBrowserPrimaryButton(
+                                    label = "Добавить голос",
+                                    icon = MBrowserIcons.Plus,
+                                    onClick = {
+                                        editingVoice = null
+                                        voicePreselectedModelId = null
+                                        showVoiceDialog = true
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
+
                 TAB_ROUTING -> {
                     if (state.aiModels.isEmpty()) {
                         item {
@@ -197,7 +365,7 @@ fun ModelsScreen(
                             if (!state.concurrencySettings.enableFallbackModel) {
                                 StatusBox(
                                     title = "Резервная модель отключена",
-                                    detail = "При сбое основной модели автоматический переход на резервную модель не выполнится. Включить можно в разделе «Память и потоки».",
+                                    detail = "При сбое основной модели автоматический переход на резервную модель не выполнится. Включить можно в разделе «Лимиты и потоки».",
                                     tone = SemanticTone.WARNING,
                                 )
                             } else {
@@ -503,6 +671,42 @@ fun ModelsScreen(
         var proxyOverride by remember(editingModel) { mutableStateOf(editingModel?.proxyProfileIdOverride ?: "") }
         var reasoningEffort by remember(editingModel) { mutableStateOf(editingModel?.reasoningEffort ?: "low") }
 
+        val initialTts = editingModel?.ttsConfig ?: TtsModelConfig()
+        var ttsApiFormat by remember(editingModel) { mutableStateOf(initialTts.apiFormat) }
+        var ttsVoiceId by remember(editingModel) { mutableStateOf(initialTts.voiceId) }
+        var ttsDefaultVoiceEntityId by remember(editingModel) { mutableStateOf(initialTts.defaultVoiceEntityId ?: "") }
+        LaunchedEffect(pendingSelectedVoiceForModel, editingModel?.id) {
+            val pending = pendingSelectedVoiceForModel ?: return@LaunchedEffect
+            if (editingModel?.id == pending.first) {
+                ttsDefaultVoiceEntityId = pending.second
+                pendingSelectedVoiceForModel = null
+            }
+        }
+        var ttsSkillName by remember(editingModel) { mutableStateOf(initialTts.skillName) }
+        var ttsSkillFilePath by remember(editingModel) { mutableStateOf(initialTts.skillFilePath) }
+        var ttsSkillContent by remember(editingModel) {
+            mutableStateOf(
+                if (initialTts.skillFilePath.isNotBlank() || initialTts.skillContent.isNotBlank()) {
+                    viewModel.readTtsSkillMarkdown(initialTts)
+                } else ""
+            )
+        }
+        var ttsMarkupLlmId by remember(editingModel) { mutableStateOf(initialTts.markupLlmModelId ?: "") }
+        var ttsChunkMin by remember(editingModel) { mutableIntStateOf(initialTts.chunkMinChars) }
+        var ttsChunkMax by remember(editingModel) { mutableIntStateOf(initialTts.chunkMaxChars) }
+        var ttsBufferAheadMinutes by remember(editingModel) { mutableIntStateOf(initialTts.bufferAheadMinutes.coerceIn(1, 15)) }
+        var showSkillEditor by remember(editingModel) { mutableStateOf(false) }
+
+        val pickSkillLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) {
+                viewModel.importTtsSkillFile(uri)?.let { (name, path, content) ->
+                    ttsSkillName = name
+                    ttsSkillFilePath = path
+                    ttsSkillContent = content
+                }
+            }
+        }
+
         val reasoningOptions = listOf(
             "low" to "Низкий (по умолчанию)",
             "medium" to "Средний",
@@ -512,6 +716,27 @@ fun ModelsScreen(
         )
         val routeOptions = listOf("" to "Наследовать", "direct" to "Прямой") +
             state.proxyProfiles.filter { it.id != "direct" }.map { it.id to it.name }
+        val ttsFormatOptions = listOf(
+            "auto" to "Авто (рекомендуется)",
+            "openai" to "OpenAI / OpenRouter (/audio/speech)",
+            "fish_audio" to "Fish Audio напрямую (api.fish.audio)",
+            "elevenlabs" to "ElevenLabs",
+        )
+        val llmOptions = listOf("" to "Автовыбор (LLM)") +
+            state.aiModels.filter { it.enabled && it.role == AiModelRole.LLM }.map { it.id to it.displayName }
+        val chunkSizeOptions = listOf(
+            (200 to 450) to "Короткие (200–450 симв.)",
+            (250 to 600) to "Средние (250–600 симв.)",
+            (500 to 1000) to "Длинные (500–1000 симв.)",
+        )
+        val bufferAheadOptions = listOf(
+            1 to "1 минута",
+            2 to "2 минуты",
+            3 to "3 минуты (по умолчанию)",
+            5 to "5 минут",
+            10 to "10 минут",
+            15 to "15 минут",
+        )
 
         MBrowserBottomSheet(
             title = "Настройка модели",
@@ -541,7 +766,12 @@ fun ModelsScreen(
                 },
             )
             MBrowserTextField(label = "Название модели", value = displayName, onValueChange = { displayName = it })
-            MBrowserTextField(label = "Идентификатор модели", value = modelId, onValueChange = { modelId = it }, placeholder = "google/gemini-2.5-flash")
+            MBrowserTextField(
+                label = "Идентификатор модели",
+                value = modelId,
+                onValueChange = { modelId = it },
+                placeholder = if (role == AiModelRole.TTS) "fish-audio/s3-pro:free, s1 или tts-1" else "google/gemini-2.5-flash",
+            )
             MBrowserSelectField(
                 label = "Приоритет",
                 options = listOf("Основная", "Резервная"),
@@ -556,27 +786,176 @@ fun ModelsScreen(
                     proxyOverride = routeOptions.firstOrNull { it.second == chosen }?.first ?: ""
                 },
             )
-            MBrowserTextField(
-                label = "Подпровайдер (опционально)",
-                value = preferredSubProvider,
-                onValueChange = { preferredSubProvider = it },
-            )
-            if (role == AiModelRole.LLM || role == AiModelRole.DECISION || role == AiModelRole.IMAGE_GENERATE) {
+            if (role == AiModelRole.TTS) {
                 MBrowserSelectField(
-                    label = "Уровень рассуждения (Reasoning)",
-                    options = reasoningOptions.map { it.second },
-                    selected = reasoningOptions.firstOrNull { it.first == reasoningEffort }?.second ?: "Низкий (по умолчанию)",
+                    label = "API формат TTS",
+                    options = ttsFormatOptions.map { it.second },
+                    selected = ttsFormatOptions.firstOrNull { it.first == ttsApiFormat }?.second ?: "Авто (рекомендуется)",
                     onSelect = { chosen ->
-                        reasoningEffort = reasoningOptions.firstOrNull { it.second == chosen }?.first ?: "low"
+                        ttsApiFormat = ttsFormatOptions.firstOrNull { it.second == chosen }?.first ?: "auto"
                     },
                 )
+                val effectiveBaseUrl = selectedKey?.baseUrlOverride ?: selectedProv?.baseUrl.orEmpty()
+                if ("openrouter.ai" in effectiveBaseUrl.lowercase() && ttsApiFormat == "fish_audio") {
+                    Text(
+                        text = "Для OpenRouter автоматически используется совместимый эндпоинт /audio/speech (в том числе для моделей Fish Audio).",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary,
+                    )
+                }
+                val compatibleVoices = remember(state.ttsVoices, editingModel?.id) {
+                    editingModel?.let { voicesForTtsModel(state.ttsVoices, it.id) }.orEmpty()
+                }
+                if (compatibleVoices.isNotEmpty()) {
+                    val noneOption = "Не выбран (или ID вручную)"
+                    val voiceLabels = buildVoiceOptionLabels(compatibleVoices)
+                    val voiceOptions = listOf(noneOption) + compatibleVoices.map { voiceLabels.getValue(it.id) }
+                    val voiceSubtitles = compatibleVoices.associate { v ->
+                        val label = voiceLabels.getValue(v.id)
+                        val sub = buildString {
+                            append("ID: ")
+                            append(v.voiceId)
+                            if (v.description.isNotBlank()) {
+                                append(" · ")
+                                append(v.description)
+                            }
+                        }
+                        label to sub
+                    }
+                    val selectedLabel = compatibleVoices
+                        .firstOrNull { it.id == ttsDefaultVoiceEntityId }
+                        ?.let { voiceLabels.getValue(it.id) }
+                        ?: noneOption
+                    MBrowserSelectField(
+                        label = "Голос по умолчанию",
+                        options = voiceOptions,
+                        selected = selectedLabel,
+                        optionSubtitles = voiceSubtitles,
+                        onSelect = { chosen ->
+                            ttsDefaultVoiceEntityId = if (chosen == noneOption) {
+                                ""
+                            } else {
+                                compatibleVoices.firstOrNull { voiceLabels[it.id] == chosen }?.id ?: ""
+                            }
+                        },
+                    )
+                }
+                if (editingModel != null) {
+                    MBrowserActionsRow {
+                        MBrowserTextButton(
+                            label = "Добавить голос для модели",
+                            icon = MBrowserIcons.Plus,
+                            onClick = {
+                                editingVoice = null
+                                voicePreselectedModelId = editingModel?.id
+                                showVoiceDialog = true
+                            },
+                        )
+                    }
+                }
+                if (ttsDefaultVoiceEntityId.isBlank() || ttsVoiceId.isNotBlank()) {
+                    MBrowserTextField(
+                        label = if (compatibleVoices.isNotEmpty()) "Голос / Reference ID (вручную)" else "Голос / Reference ID",
+                        value = ttsVoiceId,
+                        onValueChange = { ttsVoiceId = it },
+                        placeholder = "reference_id для Fish Audio или alloy для OpenAI",
+                    )
+                }
+                StatusBox(
+                    title = "Скилл разметки (*.md)",
+                    detail = if (ttsSkillContent.isNotBlank()) {
+                        "Файл: ${ttsSkillName.ifBlank { "tts_skill.md" }} (${ttsSkillContent.length} симв.) — текстовая модель будет расставлять теги и вызывать TTS как инструмент."
+                    } else {
+                        "Скилл не прикреплён — текст будет отправляться напрямую без разметки тегами."
+                    },
+                    tone = if (ttsSkillContent.isNotBlank()) SemanticTone.POSITIVE else SemanticTone.NEUTRAL,
+                )
+                MBrowserActionsRow {
+                    MBrowserSecondaryButton(
+                        label = "Выбрать .md",
+                        icon = MBrowserIcons.File,
+                        onClick = {
+                            pickSkillLauncher.launch(arrayOf("text/markdown", "text/plain", "application/octet-stream", "*/*"))
+                        },
+                    )
+                    MBrowserTextButton(
+                        label = if (ttsSkillContent.isNotBlank()) "Редактировать" else "Создать .md",
+                        onClick = { showSkillEditor = true },
+                    )
+                    MBrowserTextButton(
+                        label = "Шаблон Fish Audio",
+                        onClick = {
+                            val (savedName, savedPath) = viewModel.saveTtsSkillMarkdown(
+                                ttsSkillName.ifBlank { "fish_audio_skill.md" },
+                                FISH_AUDIO_DEFAULT_SKILL_MD,
+                            )
+                            ttsSkillName = savedName
+                            ttsSkillFilePath = savedPath
+                            ttsSkillContent = FISH_AUDIO_DEFAULT_SKILL_MD
+                        },
+                    )
+                    if (ttsSkillContent.isNotBlank()) {
+                        MBrowserTextButton(
+                            label = "Убрать",
+                            onClick = {
+                                ttsSkillName = ""
+                                ttsSkillFilePath = ""
+                                ttsSkillContent = ""
+                            },
+                        )
+                    }
+                }
+                MBrowserSelectField(
+                    label = "Текстовая модель для разметки (LLM)",
+                    options = llmOptions.map { it.second },
+                    selected = llmOptions.firstOrNull { it.first == ttsMarkupLlmId }?.second ?: "Автовыбор (LLM)",
+                    onSelect = { chosen ->
+                        ttsMarkupLlmId = llmOptions.firstOrNull { it.second == chosen }?.first ?: ""
+                    },
+                )
+                MBrowserSelectField(
+                    label = "Размер чанка озвучки",
+                    options = chunkSizeOptions.map { it.second },
+                    selected = chunkSizeOptions.firstOrNull { it.first == (ttsChunkMin to ttsChunkMax) }?.second
+                        ?: "Средние (250–600 симв.)",
+                    onSelect = { chosen ->
+                        val pair = chunkSizeOptions.firstOrNull { it.second == chosen }?.first ?: (250 to 600)
+                        ttsChunkMin = pair.first
+                        ttsChunkMax = pair.second
+                    },
+                )
+                MBrowserSelectField(
+                    label = "Запас предзагрузки озвучки",
+                    options = bufferAheadOptions.map { it.second },
+                    selected = bufferAheadOptions.firstOrNull { it.first == ttsBufferAheadMinutes }?.second
+                        ?: "$ttsBufferAheadMinutes мин",
+                    onSelect = { chosen ->
+                        ttsBufferAheadMinutes = bufferAheadOptions.firstOrNull { it.second == chosen }?.first ?: 3
+                    },
+                )
+            } else {
+                MBrowserTextField(
+                    label = "Подпровайдер (опционально)",
+                    value = preferredSubProvider,
+                    onValueChange = { preferredSubProvider = it },
+                )
+                if (role == AiModelRole.LLM || role == AiModelRole.DECISION || role == AiModelRole.IMAGE_GENERATE) {
+                    MBrowserSelectField(
+                        label = "Уровень рассуждения (Reasoning)",
+                        options = reasoningOptions.map { it.second },
+                        selected = reasoningOptions.firstOrNull { it.first == reasoningEffort }?.second ?: "Низкий (по умолчанию)",
+                        onSelect = { chosen ->
+                            reasoningEffort = reasoningOptions.firstOrNull { it.second == chosen }?.first ?: "low"
+                        },
+                    )
+                }
+                MBrowserToggleRow(
+                    title = "Поддержка Vision",
+                    checked = supportsVision,
+                    onCheckedChange = { supportsVision = it },
+                    showBottomDivider = false,
+                )
             }
-            MBrowserToggleRow(
-                title = "Поддержка Vision",
-                checked = supportsVision,
-                onCheckedChange = { supportsVision = it },
-                showBottomDivider = false,
-            )
             editingModel?.let { edited ->
                 val latestModel = state.aiModels.firstOrNull { it.id == edited.id } ?: edited
                 val b = latestModel.benchmark
@@ -604,18 +983,44 @@ fun ModelsScreen(
                     label = "Сохранить",
                     enabled = selectedKeyId.isNotBlank() && modelId.isNotBlank(),
                     onClick = {
+                        val finalTtsConfig = if (role == AiModelRole.TTS) {
+                            val persistedSkill = if (ttsSkillContent.isNotBlank()) {
+                                val (sName, sPath) = viewModel.saveTtsSkillMarkdown(
+                                    ttsSkillName.ifBlank { "tts_skill.md" },
+                                    ttsSkillContent,
+                                )
+                                Triple(sName, sPath, ttsSkillContent)
+                            } else {
+                                Triple("", "", "")
+                            }
+                            TtsModelConfig(
+                                apiFormat = ttsApiFormat,
+                                voiceId = ttsVoiceId.trim(),
+                                defaultVoiceEntityId = ttsDefaultVoiceEntityId.ifBlank { null },
+                                audioFormat = "mp3",
+                                skillName = persistedSkill.first,
+                                skillFilePath = persistedSkill.second,
+                                skillContent = persistedSkill.third,
+                                markupLlmModelId = ttsMarkupLlmId.ifBlank { null },
+                                chunkMinChars = ttsChunkMin,
+                                chunkMaxChars = ttsChunkMax,
+                                bufferAheadMinutes = ttsBufferAheadMinutes,
+                            )
+                        } else TtsModelConfig()
+
                         viewModel.addOrUpdateAiModel(
                             modelId = modelId,
                             displayName = displayName,
                             apiKeyId = selectedKeyId,
                             role = role,
-                            supportsVision = supportsVision,
+                            supportsVision = if (role == AiModelRole.TTS) false else supportsVision,
                             preferredSubProvider = preferredSubProvider.ifBlank { null },
                             priority = priority,
                             proxyProfileIdOverride = proxyOverride.ifBlank { null },
                             reasoningEffort = reasoningEffort,
                             metadata = editingModel?.metadata ?: AiModelMetadata(),
                             existingId = editingModel?.id,
+                            ttsConfig = finalTtsConfig,
                         )
                         showModelDialog = false
                     },
@@ -628,9 +1033,181 @@ fun ModelsScreen(
                 }
             }
         }
+
+        if (showSkillEditor) {
+            var draftName by remember(ttsSkillName) { mutableStateOf(ttsSkillName.ifBlank { "fish_audio_skill.md" }) }
+            var draftContent by remember(ttsSkillContent) { mutableStateOf(ttsSkillContent.ifBlank { FISH_AUDIO_DEFAULT_SKILL_MD }) }
+            MBrowserBottomSheet(
+                title = "Редактор скилла (*.md)",
+                onDismiss = { showSkillEditor = false },
+            ) {
+                MBrowserTextField(
+                    label = "Имя файла скилла",
+                    value = draftName,
+                    onValueChange = { draftName = it },
+                    placeholder = "fish_audio_skill.md",
+                )
+                MBrowserTextField(
+                    label = "Инструкция и теги Markdown",
+                    value = draftContent,
+                    onValueChange = { draftContent = it },
+                    singleLine = false,
+                )
+                MBrowserActionsRow {
+                    MBrowserPrimaryButton(
+                        label = "Применить скилл",
+                        enabled = draftContent.isNotBlank(),
+                        onClick = {
+                            val (savedName, savedPath) = viewModel.saveTtsSkillMarkdown(draftName, draftContent)
+                            ttsSkillName = savedName
+                            ttsSkillFilePath = savedPath
+                            ttsSkillContent = draftContent
+                            showSkillEditor = false
+                        },
+                    )
+                    MBrowserTextButton(
+                        label = "Отмена",
+                        onClick = { showSkillEditor = false },
+                    )
+                }
+            }
+        }
     }
 
-    // 4. Feature Routing Picker Sheet
+    // 4. Voice Create/Edit Sheet
+    if (showVoiceDialog) {
+        val ttsModels = remember(state.aiModels) {
+            state.aiModels.filter { it.role == AiModelRole.TTS }
+        }
+        var voiceName by remember(editingVoice, showVoiceDialog) { mutableStateOf(editingVoice?.name ?: "") }
+        var voiceProviderId by remember(editingVoice, showVoiceDialog) { mutableStateOf(editingVoice?.voiceId ?: "") }
+        var voiceDescription by remember(editingVoice, showVoiceDialog) { mutableStateOf(editingVoice?.description ?: "") }
+        var selectedModelIds by remember(editingVoice, voicePreselectedModelId, ttsModels, showVoiceDialog) {
+            val initialIds = when {
+                editingVoice != null -> editingVoice!!.supportedModelIds.filter { id -> ttsModels.any { it.id == id } }.toSet()
+                voicePreselectedModelId != null -> setOf(voicePreselectedModelId!!).filter { id -> ttsModels.any { it.id == id } }.toSet()
+                ttsModels.size == 1 -> setOf(ttsModels.first().id)
+                else -> emptySet()
+            }
+            mutableStateOf(initialIds)
+        }
+
+        MBrowserBottomSheet(
+            title = if (editingVoice != null) "Редактировать голос" else "Новый голос",
+            onDismiss = { showVoiceDialog = false },
+        ) {
+            MBrowserTextField(
+                label = "Название",
+                value = voiceName,
+                onValueChange = { voiceName = it },
+                placeholder = "Например: Диктор Алексей",
+            )
+            MBrowserTextField(
+                label = "ID голоса",
+                value = voiceProviderId,
+                onValueChange = { voiceProviderId = it },
+                placeholder = "reference_id для Fish Audio, alloy для OpenAI…",
+            )
+            MBrowserTextField(
+                label = "Описание",
+                value = voiceDescription,
+                onValueChange = { voiceDescription = it },
+                singleLine = false,
+                placeholder = "Тембр, настроение, язык, для каких книг подходит",
+            )
+
+            if (ttsModels.isEmpty()) {
+                StatusBox(
+                    title = "Нет добавленных TTS-моделей",
+                    detail = "Добавьте модель с ролью «TTS (Текст в речь)» во вкладке «Модели», чтобы привязать к ней этот голос.",
+                    tone = SemanticTone.NEUTRAL,
+                )
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Поддерживаемые модели (${selectedModelIds.size}/${ttsModels.size})",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = c.ink,
+                    )
+                    if (ttsModels.size > 1) {
+                        val allSelected = selectedModelIds.size == ttsModels.size
+                        MBrowserTextButton(
+                            label = if (allSelected) "Снять все" else "Выбрать все",
+                            onClick = {
+                                selectedModelIds = if (allSelected) emptySet() else ttsModels.map { it.id }.toSet()
+                            },
+                        )
+                    }
+                }
+                MBrowserRuleList {
+                    ttsModels.forEachIndexed { idx, model ->
+                        val provName = viewModel.resolveModelRuntime(model)?.provider?.name
+                        val subtitle = buildString {
+                            append(model.modelId)
+                            if (!provName.isNullOrBlank()) {
+                                append(" · ")
+                                append(provName)
+                            }
+                            if (!model.enabled) {
+                                append(" · отключена")
+                            }
+                        }
+                        MBrowserToggleRow(
+                            title = model.displayName,
+                            subtitle = subtitle,
+                            checked = model.id in selectedModelIds,
+                            onCheckedChange = { checked ->
+                                selectedModelIds = if (checked) {
+                                    selectedModelIds + model.id
+                                } else {
+                                    selectedModelIds - model.id
+                                }
+                            },
+                            showBottomDivider = idx < ttsModels.lastIndex,
+                        )
+                    }
+                }
+                if (selectedModelIds.isEmpty()) {
+                    Text(
+                        text = "Выберите хотя бы одну модель, чтобы голос отображался при озвучке.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary,
+                    )
+                }
+            }
+
+            MBrowserActionsRow {
+                MBrowserPrimaryButton(
+                    label = "Сохранить",
+                    enabled = voiceName.isNotBlank() && voiceProviderId.isNotBlank(),
+                    onClick = {
+                        val savedVoice = viewModel.addOrUpdateTtsVoice(
+                            name = voiceName,
+                            description = voiceDescription,
+                            voiceId = voiceProviderId,
+                            supportedModelIds = ttsModels.map { it.id }.filter { it in selectedModelIds },
+                            existingId = editingVoice?.id,
+                        )
+                        val targetModelId = editingModel?.id
+                        if (showModelDialog && targetModelId != null && targetModelId in savedVoice.supportedModelIds) {
+                            pendingSelectedVoiceForModel = targetModelId to savedVoice.id
+                        }
+                        showVoiceDialog = false
+                    },
+                )
+                MBrowserTextButton(
+                    label = "Отмена",
+                    onClick = { showVoiceDialog = false },
+                )
+            }
+        }
+    }
+
+    // 5. Feature Routing Picker Sheet
     editingRouteFeature?.let { feature ->
         RoutingFeaturePickerSheet(
             feature = feature,
@@ -769,7 +1346,7 @@ private fun RoutingFeaturePickerSheet(
                 text = if (state.concurrencySettings.enableFallbackModel) {
                     "Резервный переход (fallback) сохраняется и при ошибке выберет другую доступную модель."
                 } else {
-                    "Резервная модель отключена в разделе «Память и потоки»."
+                    "Резервная модель отключена в разделе «Лимиты и потоки»."
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,

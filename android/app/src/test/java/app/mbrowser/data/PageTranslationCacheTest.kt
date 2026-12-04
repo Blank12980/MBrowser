@@ -141,4 +141,21 @@ class PageTranslationCacheTest {
         cache.storeOverlay(page, before, emptyList())
         assertFalse(disk.isNotEmpty())
     }
+
+    @Test
+    fun hostPartitionedImageScopeUrlRenderKeyAndClosePrivateTabIsolation() {
+        val cache = cache()
+        val scopeSite = cache.imageScope("personal", "ru", null, host = "img-tr-manhwatop.com")
+        val urlKey = cache.urlRenderKey("https://cdn.example/ch1/001.webp#v=2", "sig-v2")
+        val urlKeySame = cache.urlRenderKey("https://cdn.example/ch1/001.webp", "sig-v2")
+        assertEquals(urlKey, urlKeySame)
+
+        val fakeWebp = "data:image/webp;base64,UklGRg=="
+        cache.storeRedraw(scopeSite, urlKey, fakeWebp)
+
+        // Closing a private tab must NOT invalidate regular disk-backed cache reads in progress
+        cache.closePrivateTab("priv-1")
+        assertEquals(fakeWebp, cache.lookupRedraw(scopeSite, urlKey))
+        assertEquals(null, cache.lookupRedraw(cache.imageScope("personal", "ru", null, host = "img-tr-other.com"), urlKey))
+    }
 }

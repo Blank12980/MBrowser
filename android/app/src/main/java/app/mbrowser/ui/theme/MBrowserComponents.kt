@@ -6,14 +6,21 @@
 
 package app.mbrowser.ui.theme
 
+import android.os.Build
+import android.view.View
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -22,6 +29,7 @@ import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
@@ -37,11 +45,14 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -54,6 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.coroutines.delay
 
 /**
@@ -210,14 +222,138 @@ fun SubheadTitle(
     )
 }
 
+internal val LocalInsideSheet = staticCompositionLocalOf { false }
+internal val LocalInsideRuleList = staticCompositionLocalOf { false }
+
+private val PressEaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+
+@Composable
+fun Modifier.pressScale(
+    interactionSource: MutableInteractionSource,
+    enabled: Boolean = true,
+    pressedScale: Float = 0.97f,
+): Modifier {
+    val pressed by interactionSource.collectIsPressedAsState()
+    val reducedMotion = LocalReducedMotion.current
+    val scale by animateFloatAsState(
+        targetValue = if (enabled && pressed) pressedScale else 1f,
+        animationSpec = tween(
+            durationMillis = if (reducedMotion) 0 else 95,
+            easing = PressEaseOut,
+        ),
+        label = "pressScale",
+    )
+    return this.graphicsLayer {
+        scaleX = scale
+        scaleY = scale
+    }
+}
+
+@Composable
+fun MBrowserProgressBar(
+    progress: Float?,
+    modifier: Modifier = Modifier,
+    height: Dp = 7.dp,
+    color: Color = MBrowserColors.accent,
+    trackColor: Color = MBrowserColors.surfaceQuiet,
+) {
+    val c = MBrowserColors
+    val reducedMotion = LocalReducedMotion.current
+    val pill = RoundedCornerShape(999.dp)
+    val trackModifier = modifier
+        .fillMaxWidth()
+        .height(height)
+        .clip(pill)
+        .background(trackColor)
+        .let { if (c.isHighContrast) it.border(0.5.dp, c.divider, pill) else it }
+    if (progress == null) {
+        LinearProgressIndicator(
+            modifier = trackModifier,
+            color = color,
+            trackColor = trackColor,
+        )
+    } else {
+        val animated by animateFloatAsState(
+            targetValue = progress.coerceIn(0f, 1f),
+            animationSpec = tween(durationMillis = if (reducedMotion) 0 else 160, easing = PressEaseOut),
+            label = "mbProgress",
+        )
+        Box(modifier = trackModifier) {
+            if (animated > 0f) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .fillMaxWidth(animated.coerceAtLeast(0.015f))
+                        .clip(pill)
+                        .background(color),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun MBrowserSegmentedBar(
+    segments: List<Pair<Float, Color>>,
+    modifier: Modifier = Modifier,
+    height: Dp = 10.dp,
+    trackColor: Color = MBrowserColors.surfaceQuiet,
+) {
+    val c = MBrowserColors
+    val reducedMotion = LocalReducedMotion.current
+    val pill = RoundedCornerShape(999.dp)
+    val visibleSegments = remember(segments) {
+        segments.filter { it.first > 0.002f }
+    }
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(height)
+            .clip(pill)
+            .background(trackColor)
+            .let { if (c.isHighContrast) it.border(0.5.dp, c.divider, pill) else it },
+        horizontalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        visibleSegments.forEachIndexed { idx, (rawWeight, segColor) ->
+            val weight by animateFloatAsState(
+                targetValue = rawWeight.coerceAtLeast(0.01f),
+                animationSpec = tween(durationMillis = if (reducedMotion) 0 else 220, easing = PressEaseOut),
+                label = "seg-$idx",
+            )
+            Box(
+                modifier = Modifier
+                    .weight(weight)
+                    .fillMaxHeight()
+                    .background(segColor),
+            )
+        }
+        val used = visibleSegments.sumOf { it.first.toDouble() }.toFloat()
+        val remainder = (1f - used).coerceAtLeast(0f)
+        if (remainder > 0.005f) {
+            Spacer(Modifier.weight(remainder))
+        }
+    }
+}
+
 @Composable
 fun MBrowserRuleList(
     modifier: Modifier = Modifier,
+    containerColor: Color? = null,
+    bordered: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
-    Column(modifier = modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = 1.dp, color = MBrowserColors.divider)
-        content()
+    val c = MBrowserColors
+    val shape = RoundedCornerShape(16.dp)
+    val bg = containerColor ?: if (LocalInsideSheet.current) c.canvas else c.surface
+    CompositionLocalProvider(LocalInsideRuleList provides true) {
+        Column(
+            modifier = modifier
+                .fillMaxWidth()
+                .clip(shape)
+                .background(bg)
+                .let { if (bordered) it.border(BorderStroke(c.controlBorderWidth, c.divider), shape) else it },
+            content = content,
+        )
     }
 }
 
@@ -236,6 +372,7 @@ fun RuleListRow(
     trailing: (@Composable () -> Unit)? = null,
 ) {
     val c = MBrowserColors
+    val insideGroup = LocalInsideRuleList.current
     val bg = when {
         active && privateHighlight -> c.privateQuiet
         active -> c.accentQuiet
@@ -250,7 +387,10 @@ fun RuleListRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = if (active) 3.dp else 1.dp)
+                .padding(
+                    horizontal = if (insideGroup && active) 4.dp else 0.dp,
+                    vertical = if (active) 3.dp else 1.dp,
+                )
                 .clip(RoundedCornerShape(12.dp))
                 .background(bg)
                 .let {
@@ -261,7 +401,10 @@ fun RuleListRow(
                     }
                 }
                 .heightIn(min = 54.dp)
-                .padding(horizontal = if (active) 10.dp else 6.dp, vertical = 8.dp),
+                .padding(
+                    horizontal = if (insideGroup) 14.dp else if (active) 10.dp else 6.dp,
+                    vertical = 10.dp,
+                ),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
@@ -301,12 +444,16 @@ fun RuleListRow(
                     imageVector = MBrowserIcons.Next,
                     contentDescription = null,
                     tint = c.inkSecondary,
-                    modifier = Modifier.size(21.dp),
+                    modifier = Modifier.size(20.dp),
                 )
             }
         }
         if (showBottomDivider) {
-            HorizontalDivider(thickness = 1.dp, color = c.divider)
+            HorizontalDivider(
+                modifier = if (insideGroup) Modifier.padding(horizontal = 14.dp) else Modifier,
+                thickness = 1.dp,
+                color = c.divider,
+            )
         }
     }
 }
@@ -319,53 +466,63 @@ fun ActionTabRow(
     modifier: Modifier = Modifier,
 ) {
     val c = MBrowserColors
-    Column(modifier = modifier.fillMaxWidth()) {
+    val reducedMotion = LocalReducedMotion.current
+    val outerShape = RoundedCornerShape(14.dp)
+    val pillShape = RoundedCornerShape(11.dp)
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(outerShape)
+            .background(c.surfaceQuiet)
+            .border(
+                width = if (c.isHighContrast) c.controlBorderWidth else 0.75.dp,
+                color = c.divider,
+                shape = outerShape,
+            )
+            .padding(3.dp),
+    ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             tabs.forEachIndexed { idx, label ->
                 val selected = idx == selectedIndex
+                val pillBg by animateColorAsState(
+                    targetValue = if (selected) c.surface else Color.Transparent,
+                    animationSpec = tween(if (reducedMotion) 0 else 110),
+                    label = "tabPillBg-$idx",
+                )
+                val textColor by animateColorAsState(
+                    targetValue = if (selected) c.ink else c.inkSecondary,
+                    animationSpec = tween(if (reducedMotion) 0 else 110),
+                    label = "tabPillFg-$idx",
+                )
                 Box(
                     modifier = Modifier
-                        .heightIn(min = MBrowserTokens.TouchTarget)
+                        .heightIn(min = 44.dp)
                         .widthIn(min = MBrowserTokens.TouchTarget)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) c.accentQuiet.copy(alpha = 0.55f) else Color.Transparent)
+                        .clip(pillShape)
+                        .background(pillBg)
+                        .let {
+                            if (selected) it.border(1.dp, c.divider, pillShape) else it
+                        }
                         .clickable { onSelect(idx) }
-                        .padding(horizontal = 10.dp),
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
                         text = label,
                         style = MaterialTheme.typography.bodySmall.copy(
-                            fontWeight = FontWeight.SemiBold,
+                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                         ),
-                        color = if (selected) c.accent else c.inkSecondary,
+                        color = textColor,
                         maxLines = 1,
                     )
-                    if (selected) {
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .matchParentSize()
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.BottomCenter)
-                                    .fillMaxWidth()
-                                    .height(2.dp)
-                                    .clip(RoundedCornerShape(2.dp))
-                                    .background(c.accent)
-                            )
-                        }
-                    }
                 }
             }
         }
-        HorizontalDivider(thickness = 1.dp, color = c.divider)
     }
 }
 
@@ -394,12 +551,14 @@ fun MBrowserPrimaryButton(
 ) {
     val c = MBrowserColors
     val alpha = if (enabled) 1f else 0.48f
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
+            .pressScale(interactionSource, enabled = enabled, pressedScale = 0.97f)
             .heightIn(min = MBrowserTokens.TouchTarget)
             .clip(MBrowserTokens.ControlShape)
             .background(c.accent.copy(alpha = alpha))
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = LocalIndication.current, enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -428,13 +587,15 @@ fun MBrowserSecondaryButton(
 ) {
     val c = MBrowserColors
     val alpha = if (enabled) 1f else 0.48f
+    val interactionSource = remember { MutableInteractionSource() }
     Row(
         modifier = modifier
+            .pressScale(interactionSource, enabled = enabled, pressedScale = 0.97f)
             .heightIn(min = MBrowserTokens.TouchTarget)
             .clip(MBrowserTokens.ControlShape)
             .background(c.surface)
             .border(c.controlBorderWidth, c.controlOutline.copy(alpha = alpha), MBrowserTokens.ControlShape)
-            .clickable(enabled = enabled, onClick = onClick)
+            .clickable(interactionSource = interactionSource, indication = LocalIndication.current, enabled = enabled, onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.Center,
@@ -515,11 +676,19 @@ fun MBrowserIconButton(
     iconSize: Dp = 21.dp,
 ) {
     val alpha = if (enabled) 1f else 0.45f
+    val interactionSource = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
+            .pressScale(interactionSource, enabled = enabled, pressedScale = 0.93f)
             .size(MBrowserTokens.TouchTarget)
             .clip(CircleShape)
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick),
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                enabled = enabled,
+                role = Role.Button,
+                onClick = onClick,
+            ),
         contentAlignment = Alignment.Center,
     ) {
         Icon(
@@ -746,21 +915,22 @@ fun MBrowserToggleRow(
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val c = MBrowserColors
+    val insideGroup = LocalInsideRuleList.current
     val reducedMotion = LocalReducedMotion.current
     val trackBg by animateColorAsState(
         targetValue = if (checked) c.accent else c.surfaceQuiet,
-        animationSpec = tween(if (reducedMotion) 0 else 100),
+        animationSpec = tween(if (reducedMotion) 0 else 120, easing = PressEaseOut),
         label = "toggleTrack",
     )
     val trackBorder by animateColorAsState(
         targetValue = if (checked) c.accent else c.controlOutline,
-        animationSpec = tween(if (reducedMotion) 0 else 100),
+        animationSpec = tween(if (reducedMotion) 0 else 120, easing = PressEaseOut),
         label = "toggleBorder",
     )
     val thumbColor = if (checked) c.onAccent else c.inkSecondary
     val thumbOffset by animateDpAsState(
-        targetValue = if (checked) 22.dp else 4.dp,
-        animationSpec = tween(if (reducedMotion) 0 else 100),
+        targetValue = if (checked) 24.dp else 4.dp,
+        animationSpec = tween(if (reducedMotion) 0 else 120, easing = PressEaseOut),
         label = "toggleThumb",
     )
 
@@ -772,7 +942,7 @@ fun MBrowserToggleRow(
                 .clickable(role = Role.Switch) { onCheckedChange(!checked) }
                 .heightIn(min = 54.dp)
                 .semantics { stateDescription = if (checked) "Включено" else "Выключено" }
-                .padding(horizontal = 4.dp, vertical = 6.dp),
+                .padding(horizontal = if (insideGroup) 14.dp else 4.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -799,16 +969,16 @@ fun MBrowserToggleRow(
             ) {
                 Box(
                     modifier = Modifier
-                        .size(width = 42.dp, height = 24.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(width = 46.dp, height = 26.dp)
+                        .clip(RoundedCornerShape(999.dp))
                         .background(trackBg)
-                        .border(c.controlBorderWidth, trackBorder, RoundedCornerShape(14.dp)),
+                        .border(c.controlBorderWidth, trackBorder, RoundedCornerShape(999.dp)),
                     contentAlignment = Alignment.CenterStart,
                 ) {
                     Box(
                         modifier = Modifier
                             .offset(x = thumbOffset)
-                            .size(16.dp)
+                            .size(18.dp)
                             .clip(CircleShape)
                             .background(thumbColor)
                     )
@@ -816,7 +986,11 @@ fun MBrowserToggleRow(
             }
         }
         if (showBottomDivider) {
-            HorizontalDivider(thickness = 1.dp, color = c.divider)
+            HorizontalDivider(
+                modifier = if (insideGroup) Modifier.padding(horizontal = 14.dp) else Modifier,
+                thickness = 1.dp,
+                color = c.divider,
+            )
         }
     }
 }
@@ -842,15 +1016,32 @@ fun StatusTag(
     tone: SemanticTone = SemanticTone.NEUTRAL,
     modifier: Modifier = Modifier,
 ) {
+    val c = MBrowserColors
     val fg = toneForeground(tone)
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelMedium,
-        color = fg,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = modifier,
-    )
+    val bg = when (tone) {
+        SemanticTone.NEUTRAL -> c.surfaceQuiet
+        else -> toneBackground(tone)
+    }
+    val pillShape = RoundedCornerShape(999.dp)
+    Box(
+        modifier = modifier
+            .clip(pillShape)
+            .background(bg)
+            .border(
+                width = if (c.isHighContrast) 1.dp else 0.75.dp,
+                color = if (c.isHighContrast) fg.copy(alpha = 0.65f) else fg.copy(alpha = 0.25f),
+                shape = pillShape,
+            )
+            .padding(horizontal = 8.dp, vertical = 3.dp),
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
 }
 
 @Composable
@@ -1105,48 +1296,153 @@ fun UndoSnackbarBanner(
     modifier = modifier,
 )
 
+@Immutable
+data class MetricTileData(
+    val label: String,
+    val value: String,
+    val caption: String? = null,
+    val icon: ImageVector? = null,
+    val tone: SemanticTone = SemanticTone.NEUTRAL,
+)
+
+@Composable
+fun MBrowserRichMetricGrid(
+    items: List<MetricTileData>,
+    modifier: Modifier = Modifier,
+    labelFirst: Boolean = false,
+) {
+    val c = MBrowserColors
+    val tileShape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        items.chunked(2).forEach { pair ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(IntrinsicSize.Min),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                pair.forEach { item ->
+                    val valueColor = when (item.tone) {
+                        SemanticTone.NEUTRAL -> c.ink
+                        else -> toneForeground(item.tone)
+                    }
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(tileShape)
+                            .background(c.surface)
+                            .border(c.controlBorderWidth, c.divider, tileShape)
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        if (labelFirst) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                if (item.icon != null) {
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = null,
+                                        tint = c.inkSecondary,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.inkSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            Text(
+                                text = item.value,
+                                style = MBrowserTypographyExtra.metricValue,
+                                color = valueColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        } else {
+                            if (item.icon != null) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Text(
+                                        text = item.label,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = c.inkSecondary,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                    Icon(
+                                        imageVector = item.icon,
+                                        contentDescription = null,
+                                        tint = c.accent,
+                                        modifier = Modifier.size(17.dp),
+                                    )
+                                }
+                                Text(
+                                    text = item.value,
+                                    style = MBrowserTypographyExtra.metricValue,
+                                    color = valueColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            } else {
+                                Text(
+                                    text = item.value,
+                                    style = MBrowserTypographyExtra.metricValue,
+                                    color = valueColor,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = item.label,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = c.inkSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        if (!item.caption.isNullOrBlank()) {
+                            Text(
+                                text = item.caption,
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.inkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+                if (pair.size == 1) {
+                    Spacer(Modifier.weight(1f))
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun MBrowserMetricGrid(
     items: List<Pair<String, String>>,
     modifier: Modifier = Modifier,
     labelFirst: Boolean = false,
 ) {
-    val c = MBrowserColors
-    Column(modifier = modifier.fillMaxWidth()) {
-        HorizontalDivider(thickness = 1.dp, color = c.divider)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-        ) {
-            items.chunked(2).forEach { pair ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
-                    pair.forEach { (label, value) ->
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(3.dp),
-                        ) {
-                            if (labelFirst) {
-                                Text(label, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
-                                Text(value, style = MBrowserTypographyExtra.metricValue, color = c.ink)
-                            } else {
-                                Text(value, style = MBrowserTypographyExtra.metricValue, color = c.ink)
-                                Text(label, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
-                            }
-                        }
-                    }
-                    if (pair.size == 1) {
-                        Spacer(Modifier.weight(1f))
-                    }
-                }
-            }
-        }
-        HorizontalDivider(thickness = 1.dp, color = c.divider)
-    }
+    MBrowserRichMetricGrid(
+        items = items.map { (label, value) -> MetricTileData(label = label, value = value) },
+        modifier = modifier,
+        labelFirst = labelFirst,
+    )
 }
 
 @Composable
@@ -1207,6 +1503,19 @@ fun MBrowserBottomSheet(
                 .then(if (overlayKeyboard) Modifier else Modifier.imePadding())
                 .navBarBottomUnlessIme(overlayKeyboard)
         ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 2.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(width = 36.dp, height = 4.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                        .background(c.divider),
+                )
+            }
             SheetHeaderBar(
                 title = title,
                 onClose = onDismiss,
@@ -1241,39 +1550,89 @@ internal fun MBrowserModalSheet(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = MBrowserColors
-    if (!overlayKeyboard) {
-        ModalBottomSheet(
-            onDismissRequest = onDismiss,
-            modifier = Modifier.statusBarsPadding().padding(top = 12.dp),
-            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
-            containerColor = c.surface,
-            scrimColor = c.scrim,
-            shape = MBrowserTokens.SheetTopShape,
-            contentWindowInsets = { WindowInsets(0) },
-            dragHandle = null,
-            content = {
-                DialogKeyboardMode(false)
-                content()
-            },
-        )
-    } else {
-        // Material's sheet applies IME padding to its outer layout.
-        Dialog(
-            onDismissRequest = onDismiss,
-            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
-        ) {
-            DialogKeyboardMode(true)
-            Box(Modifier.fillMaxSize()) {
-                Box(Modifier.matchParentSize().background(c.scrim).clickable(onClick = onDismiss))
-                Surface(
-                    modifier = Modifier.align(Alignment.BottomCenter).statusBarsPadding().padding(top = 12.dp)
-                        .widthIn(max = 480.dp).fillMaxWidth()
-                        .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
-                    shape = MBrowserTokens.SheetTopShape,
-                    color = c.surface,
-                ) {
-                    Column(content = content)
+    CompositionLocalProvider(LocalInsideSheet provides true) {
+        if (!overlayKeyboard) {
+            ModalBottomSheet(
+                onDismissRequest = onDismiss,
+                modifier = Modifier.statusBarsPadding().padding(top = 12.dp),
+                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                containerColor = c.surface,
+                scrimColor = c.scrim,
+                shape = MBrowserTokens.SheetTopShape,
+                contentWindowInsets = { WindowInsets(0) },
+                dragHandle = null,
+                content = {
+                    SheetRefreshRate()
+                    DialogKeyboardMode(false)
+                    if (c.isHighContrast || c.isDark) {
+                        HorizontalDivider(thickness = c.controlBorderWidth, color = c.divider)
+                    }
+                    content()
+                },
+            )
+        } else {
+            // Material's sheet applies IME padding to its outer layout.
+            Dialog(
+                onDismissRequest = onDismiss,
+                properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+            ) {
+                SheetRefreshRate(disableWindowAnimation = true)
+                DialogKeyboardMode(true)
+                val reducedMotion = LocalReducedMotion.current
+                val opening = remember { Animatable(if (reducedMotion) 1f else 0f) }
+                LaunchedEffect(reducedMotion) {
+                    if (reducedMotion) opening.snapTo(1f)
+                    else opening.animateTo(1f, tween(durationMillis = 220, easing = PressEaseOut))
                 }
+                Box(Modifier.fillMaxSize()) {
+                    Box(Modifier.matchParentSize().drawBehind {
+                        drawRect(c.scrim.copy(alpha = c.scrim.alpha * opening.value))
+                    }.clickable(onClick = onDismiss))
+                    Surface(
+                        modifier = Modifier.align(Alignment.BottomCenter).statusBarsPadding().padding(top = 12.dp)
+                            .widthIn(max = 480.dp).fillMaxWidth()
+                            .graphicsLayer {
+                                val fraction = opening.value
+                                translationY = (1f - fraction) * 32.dp.toPx()
+                                alpha = fraction
+                            }
+                            .pointerInput(Unit) { awaitPointerEventScope { while (true) awaitPointerEvent() } },
+                        shape = MBrowserTokens.SheetTopShape,
+                        color = c.surface,
+                        border = if (c.isHighContrast || c.isDark) BorderStroke(c.controlBorderWidth, c.divider) else null,
+                    ) {
+                        Column(content = content)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SheetRefreshRate(disableWindowAnimation: Boolean = false) {
+    val view = LocalView.current
+    val window = (view.parent as? DialogWindowProvider)?.window
+    val reducedMotion = LocalReducedMotion.current
+    DisposableEffect(view, window, reducedMotion, disableWindowAnimation) {
+        if (disableWindowAnimation) window?.setWindowAnimations(0)
+        if (!reducedMotion) {
+            if (Build.VERSION.SDK_INT >= 35) {
+                view.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_HIGH)
+            } else if (window != null) {
+                val display = view.display
+                val mode = display?.mode
+                val fastest = display?.supportedModes?.filter {
+                    it.physicalWidth == mode?.physicalWidth && it.physicalHeight == mode.physicalHeight
+                }?.maxOfOrNull { it.refreshRate }
+                if (fastest != null && fastest > 60f) {
+                    window.attributes = window.attributes.apply { preferredRefreshRate = fastest }
+                }
+            }
+        }
+        onDispose {
+            if (Build.VERSION.SDK_INT >= 35 && !reducedMotion) {
+                view.setRequestedFrameRate(View.REQUESTED_FRAME_RATE_CATEGORY_DEFAULT)
             }
         }
     }

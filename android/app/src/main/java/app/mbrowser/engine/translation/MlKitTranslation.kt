@@ -12,7 +12,6 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
@@ -25,11 +24,7 @@ internal object MlKitTranslation {
     suspend fun download(language: String, wifiOnly: Boolean = true) {
         val conditions = DownloadConditions.Builder().apply { if (wifiOnly) requireWifi() }.build()
         val model = TranslateRemoteModel.Builder(languageTag(language)).build()
-        val completed = withTimeoutOrNull(90_000) {
-            manager.download(model, conditions).await()
-            true
-        }
-        check(completed == true) { "Google ML Kit не завершил загрузку языкового пакета. Проверьте подключение и повторите попытку." }
+        manager.download(model, conditions).await()
     }
 
     suspend fun delete(language: String) {

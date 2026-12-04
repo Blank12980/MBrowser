@@ -6,19 +6,26 @@ import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.OcrSettings
 import app.mbrowser.engine.ocr.OcrEngineKind
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.ui.theme.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.net.Proxy
 
@@ -43,6 +50,7 @@ internal fun OcrSettingsSheet(
     var downloadLabel by remember { mutableStateOf<String?>(null) }
     var downloadProgress by remember { mutableFloatStateOf(0f) }
     var downloadError by remember { mutableStateOf<String?>(null) }
+    var downloadJob by remember { mutableStateOf<Job?>(null) }
     var paddlePackGroup by remember { mutableStateOf("cyrillic_latin") }
     var importRole by remember { mutableStateOf("custom") }
 
@@ -101,18 +109,54 @@ internal fun OcrSettingsSheet(
         )
 
         if (downloadLabel != null) {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = "${downloadLabel.orEmpty()} (${(downloadProgress * 100).toInt()}%)",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.inkSecondary,
-                )
-                LinearProgressIndicator(
-                    progress = { downloadProgress.coerceIn(0f, 1f) },
-                    modifier = Modifier.fillMaxWidth().height(5.dp),
+            val pct = (downloadProgress.coerceIn(0f, 1f) * 100).toInt()
+            val cardShape = RoundedCornerShape(14.dp)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(cardShape)
+                    .background(c.accentQuiet)
+                    .border(1.dp, c.accent, cardShape)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = downloadLabel.orEmpty(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = c.ink,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        text = "$pct%",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = c.accent,
+                    )
+                }
+                MBrowserProgressBar(
+                    progress = if (downloadProgress > 0f) downloadProgress.coerceIn(0f, 1f) else null,
+                    height = 7.dp,
                     color = c.accent,
-                    trackColor = c.surfaceQuiet,
+                    trackColor = c.surface,
                 )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                ) {
+                    MBrowserDangerButton(
+                        label = "Остановить",
+                        icon = MBrowserIcons.Stop,
+                        onClick = {
+                            downloadJob?.cancel()
+                            downloadJob = null
+                            downloadLabel = null
+                        },
+                    )
+                }
             }
         }
 
@@ -173,18 +217,25 @@ internal fun OcrSettingsSheet(
                     downloadError = null
                     downloadLabel = "Подготовка PaddleOCR..."
                     downloadProgress = 0.02f
-                    scope.launch {
-                        ocrManager.store.downloadPaddleOcrPack(paddlePackGroup, proxy) { stage, prog ->
-                            downloadLabel = stage
-                            downloadProgress = prog
-                        }.onSuccess {
+                    downloadJob = scope.launch {
+                        try {
+                            ocrManager.store.downloadPaddleOcrPack(paddlePackGroup, proxy) { stage, prog ->
+                                downloadLabel = stage
+                                downloadProgress = prog
+                            }.onSuccess {
+                                downloadLabel = null
+                                ocrManager.paddle.releaseSessions()
+                                ocrManager.clearCache()
+                                refreshTick++
+                            }.onFailure { err ->
+                                downloadLabel = null
+                                downloadError = err.message ?: "Не удалось скачать PaddleOCR"
+                            }
+                        } catch (cancelled: CancellationException) {
                             downloadLabel = null
-                            ocrManager.paddle.releaseSessions()
-                            ocrManager.clearCache()
-                            refreshTick++
-                        }.onFailure { err ->
-                            downloadLabel = null
-                            downloadError = err.message ?: "Не удалось скачать PaddleOCR"
+                            throw cancelled
+                        } finally {
+                            downloadJob = null
                         }
                     }
                 },
@@ -256,19 +307,26 @@ internal fun OcrSettingsSheet(
                                     downloadError = null
                                     downloadLabel = "Загрузка ${pack.label}..."
                                     downloadProgress = 0.05f
-                                    scope.launch {
-                                        ocrManager.store.downloadTesseractLanguage(pack.code, proxy) { p ->
-                                            downloadProgress = p
-                                        }.onSuccess {
-                                            downloadLabel = null
-                                            if (pack.code !in settings.languages) {
-                                                onUpdate(settings.copy(languages = settings.languages + pack.code))
+                                    downloadJob = scope.launch {
+                                        try {
+                                            ocrManager.store.downloadTesseractLanguage(pack.code, proxy) { p ->
+                                                downloadProgress = p
+                                            }.onSuccess {
+                                                downloadLabel = null
+                                                if (pack.code !in settings.languages) {
+                                                    onUpdate(settings.copy(languages = settings.languages + pack.code))
+                                                }
+                                                ocrManager.clearCache()
+                                                refreshTick++
+                                            }.onFailure { err ->
+                                                downloadLabel = null
+                                                downloadError = err.message ?: "Ошибка загрузки"
                                             }
-                                            ocrManager.clearCache()
-                                            refreshTick++
-                                        }.onFailure { err ->
+                                        } catch (cancelled: CancellationException) {
                                             downloadLabel = null
-                                            downloadError = err.message ?: "Ошибка загрузки"
+                                            throw cancelled
+                                        } finally {
+                                            downloadJob = null
                                         }
                                     }
                                 },

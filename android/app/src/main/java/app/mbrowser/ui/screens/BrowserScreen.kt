@@ -53,6 +53,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.HomeBackgroundType
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.data.ReaderTheme
@@ -62,6 +63,7 @@ import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.io.File
@@ -83,6 +85,8 @@ fun BrowserScreen(
 ) {
     val c = MBrowserColors
     val activeTab = state.activeTab
+    // Меняется только при старте и остановке загрузки; шаги прогресса читают листовые composable-функции.
+    val loadStatus by viewModel.pageLoadStatus.collectAsStateWithLifecycle()
     val isOffline = activeTab.isOffline
     val offlineOriginalUrl = activeTab.offlineSourceUrl ?: state.readingList.firstOrNull { it.id == activeTab.offlineEntryId }?.url
     val offlineItem = remember(activeTab.offlineEntryId, state.readingList) {
@@ -346,7 +350,7 @@ fun BrowserScreen(
                                 session = session,
                                 resumeCounter = state.foregroundResumeCounter,
                                 coveredByAddressEditor = coveredByAddressEditor ||
-                                    state.activePageLoad != null ||
+                                    loadStatus.hasTransition ||
                                     !activeTab.lastLoadError.isNullOrBlank(),
                                 dynamicToolbarMaxHeightPx = 0,
                                 verticalClippingPx = 0,
@@ -424,13 +428,11 @@ fun BrowserScreen(
                                 }
                             }
                         }
-                        state.activePageLoad?.let { loadState ->
-                            PageTransitionLoaderOverlay(
-                                loadState = loadState,
-                                onStop = viewModel::stopLoadingActivePage,
-                                onRetry = viewModel::reloadActivePage,
-                            )
-                        }
+                        ActivePageLoadOverlay(
+                            loadFlow = viewModel.activePageLoad,
+                            onStop = viewModel::stopLoadingActivePage,
+                            onRetry = viewModel::reloadActivePage,
+                        )
                     }
                 }
             }
@@ -525,11 +527,13 @@ fun BrowserScreen(
                     BottomBrowserDock(
                         state = state,
                         isOffline = isOffline,
+                        isLoading = loadStatus.isLoading,
+                        pageProgress = viewModel.pageProgress,
                         overlayKeyboard = overlayKeyboard,
                         onOpenAddressEditor = { viewModel.openAddressEditor() },
                         onOpenSiteInfo = onOpenSiteInfo,
                         onReloadOrStop = {
-                            if (state.activePageLoad != null || state.pageProgress in 1..99) {
+                            if (loadStatus.isLoading) {
                                 viewModel.stopLoadingActivePage()
                             } else {
                                 viewModel.reloadActivePage()
@@ -545,6 +549,7 @@ fun BrowserScreen(
                         onOpenMenu = onOpenMenu,
                         onToggleTranslationOriginal = { viewModel.toggleActiveTabTranslationOriginal() },
                         onOpenTranslator = onOpenTranslator,
+                        onAbortTranslation = { viewModel.abortTranslation() },
                         onHideTranslationBar = { viewModel.hideTranslationBar() },
                     )
                 }
@@ -595,8 +600,10 @@ fun BrowserScreen(
             if (showOfflineTranslation) {
                 TranslationBarStrip(
                     tab = activeTab,
+                    state = state,
                     onToggleOriginal = { viewModel.toggleActiveTabTranslationOriginal() },
                     onOpenTranslator = onOpenTranslator,
+                    onAbortTranslation = { viewModel.abortTranslation() },
                     onHide = { viewModel.hideTranslationBar() },
                     modifier = Modifier.navBarBottomUnlessIme(overlayKeyboard),
                 )
@@ -745,6 +752,32 @@ private fun GeckoViewport(
         onRelease = { view -> if (view.session != null) view.releaseSession() },
         modifier = Modifier.fillMaxSize(),
     )
+}
+
+/** Читает активную загрузку сам, чтобы её шаги не перекомпоновывали весь экран сайта. */
+@Composable
+private fun ActivePageLoadOverlay(
+    loadFlow: StateFlow<PageLoadState?>,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
+) {
+    val loadState by loadFlow.collectAsStateWithLifecycle()
+    loadState?.let { PageTransitionLoaderOverlay(loadState = it, onStop = onStop, onRetry = onRetry) }
+}
+
+/** Полоса прогресса в панели: единственный потребитель шагов прогресса страницы. */
+@Composable
+private fun DockProgressBar(progressFlow: StateFlow<Int>) {
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    if (progress in 1..99) {
+        val c = MBrowserColors
+        MBrowserProgressBar(
+            progress = progress / 100f,
+            height = 3.dp,
+            color = c.accent,
+            trackColor = c.surfaceQuiet,
+        )
+    }
 }
 
 @Composable
@@ -975,67 +1008,125 @@ private fun LoaderMetricTile(
 @Composable
 private fun TranslationBarStrip(
     tab: app.mbrowser.data.BrowserTabState,
+    state: MBrowserUiState,
     onToggleOriginal: () -> Unit,
     onOpenTranslator: () -> Unit,
+    onAbortTranslation: () -> Unit,
     onHide: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val c = MBrowserColors
     val langLabel = translationLanguageLabel(tab.targetLanguage)
-    Row(
+    val prog = state.translationProgress
+    val busy = state.isTranslating || prog.active
+    val workers = prog.activeTextWorkers + prog.activeImageWorkers
+
+    Column(
         modifier = modifier
             .fillMaxWidth()
-            .background(c.surface)
-            .padding(start = 15.dp, end = 4.dp, top = 4.dp, bottom = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+            .background(c.surface),
     ) {
-        Icon(
-            imageVector = MBrowserIcons.Lang,
-            contentDescription = null,
-            tint = c.accent,
-            modifier = Modifier.size(20.dp),
-        )
-        Spacer(Modifier.width(4.dp))
-        Column(modifier = Modifier.weight(1f)) {
-            Text(
-                text = if (tab.translationShowingOriginal) "Оригинал" else "Перевод на странице",
-                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                color = c.ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+        if (busy) {
+            MBrowserProgressBar(
+                progress = prog.overallFraction,
+                height = 3.dp,
             )
-            Text(
-                text = "Язык → $langLabel",
-                style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
-                color = c.inkSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-            if (tab.translationUsesGoogle && !tab.translationShowingOriginal) GoogleTranslationAttribution()
         }
-        MBrowserTextButton(
-            label = if (tab.translationShowingOriginal) "Перевод" else "Оригинал",
-            onClick = onToggleOriginal,
-        )
-        MBrowserIconButton(
-            icon = MBrowserIcons.Settings,
-            contentDescription = "Параметры перевода",
-            onClick = onOpenTranslator,
-        )
-        MBrowserIconButton(
-            icon = MBrowserIcons.Collapse,
-            contentDescription = "Свернуть плашку перевода",
-            onClick = onHide,
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onOpenTranslator)
+                .padding(start = 15.dp, end = 4.dp, top = 4.dp, bottom = 5.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            Icon(
+                imageVector = MBrowserIcons.Lang,
+                contentDescription = null,
+                tint = c.accent,
+                modifier = Modifier.size(20.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Column(modifier = Modifier.weight(1f)) {
+                val titleText = when {
+                    busy -> {
+                        val pct = if (prog.overallFraction != null) " · ${prog.percent}%" else ""
+                        "${state.translationStage?.label ?: prog.stage.label}$pct"
+                    }
+                    tab.translationShowingOriginal -> "Оригинал"
+                    else -> "Перевод на странице"
+                }
+                Text(
+                    text = titleText,
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = c.ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                val detailLine = remember(busy, prog, langLabel, workers) {
+                    if (busy) {
+                        buildList {
+                            if (prog.totalTextBlocks > 0) {
+                                add("Текст ${prog.completedTextBlocks}/${prog.totalTextBlocks}")
+                            }
+                            if (prog.totalImages > 0) {
+                                val imgExtra = if (prog.activeImageWorkers > 0) " (${prog.activeImageWorkers} в работе)" else ""
+                                add("Фото ${prog.completedImages}/${prog.totalImages}$imgExtra")
+                            }
+                            if (workers > 1) add("Потоков: $workers")
+                            add("→ $langLabel")
+                        }.joinToString(" · ")
+                    } else {
+                        buildList {
+                            add("Язык → $langLabel")
+                            if (prog.completedTextBlocks > 0) add("Текст: ${prog.completedTextBlocks}")
+                            if (prog.completedImages > 0) add("Фото: ${prog.completedImages}")
+                        }.joinToString(" · ")
+                    }
+                }
+                Text(
+                    text = detailLine,
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                    color = c.inkSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (tab.translationUsesGoogle && !tab.translationShowingOriginal) GoogleTranslationAttribution()
+            }
+            if (busy) {
+                MBrowserIconButton(
+                    icon = MBrowserIcons.Stop,
+                    contentDescription = "Остановить перевод",
+                    onClick = onAbortTranslation,
+                    tint = c.error,
+                )
+            } else {
+                MBrowserTextButton(
+                    label = if (tab.translationShowingOriginal) "Перевод" else "Оригинал",
+                    onClick = onToggleOriginal,
+                )
+            }
+            MBrowserIconButton(
+                icon = MBrowserIcons.Settings,
+                contentDescription = "Параметры перевода",
+                onClick = onOpenTranslator,
+            )
+            MBrowserIconButton(
+                icon = MBrowserIcons.Collapse,
+                contentDescription = "Свернуть плашку перевода",
+                onClick = onHide,
+            )
+        }
+        HorizontalDivider(thickness = 1.dp, color = c.divider)
     }
-    HorizontalDivider(thickness = 1.dp, color = c.divider)
 }
 
 @Composable
 private fun BottomBrowserDock(
     state: MBrowserUiState,
     isOffline: Boolean,
+    isLoading: Boolean,
+    pageProgress: StateFlow<Int>,
     overlayKeyboard: Boolean,
     onOpenAddressEditor: () -> Unit,
     onOpenSiteInfo: () -> Unit,
@@ -1047,13 +1138,14 @@ private fun BottomBrowserDock(
     onOpenMenu: () -> Unit,
     onToggleTranslationOriginal: () -> Unit,
     onOpenTranslator: () -> Unit,
+    onAbortTranslation: () -> Unit,
     onHideTranslationBar: () -> Unit,
 ) {
     val c = MBrowserColors
     val tab = state.activeTab
     val newTab = state.showNewTabHome
     val showTranslationBar = !newTab &&
-        tab.translationMode != TranslationMode.OFF &&
+        (tab.translationMode != TranslationMode.OFF || state.isTranslating || state.translationProgress.active) &&
         !state.customization.translationBarHidden
 
     val hostLabel = remember(tab.url, newTab, isOffline) {
@@ -1079,20 +1171,15 @@ private fun BottomBrowserDock(
         if (showTranslationBar) {
             TranslationBarStrip(
                 tab = tab,
+                state = state,
                 onToggleOriginal = onToggleTranslationOriginal,
                 onOpenTranslator = onOpenTranslator,
+                onAbortTranslation = onAbortTranslation,
                 onHide = onHideTranslationBar,
             )
         }
 
-        if (state.pageProgress in 1..99 && !newTab) {
-            LinearProgressIndicator(
-                progress = { state.pageProgress / 100f },
-                modifier = Modifier.fillMaxWidth().height(4.dp),
-                color = c.accent,
-                trackColor = c.surfaceQuiet,
-            )
-        }
+        if (!newTab) DockProgressBar(pageProgress)
 
         BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
             val dockHPad = if (maxWidth < 345.dp) 8.dp else 12.dp
@@ -1103,14 +1190,16 @@ private fun BottomBrowserDock(
                     .align(Alignment.Center)
                     .padding(start = dockHPad, end = dockHPad, top = 6.dp),
             ) {
-                // .address-shell (48dp min height, 14dp radius, surfaceQuiet bg, controlOutline border)
+                // .address-shell (48dp min height, 16dp radius, surfaceQuiet bg, refined outline)
+                val shellShape = RoundedCornerShape(16.dp)
+                val shellBorderColor = if (c.isHighContrast) c.controlOutline else c.divider
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = MBrowserTokens.TouchTarget)
-                        .clip(MBrowserTokens.ControlShape)
+                        .clip(shellShape)
                         .background(c.surfaceQuiet)
-                        .border(c.controlBorderWidth, c.controlOutline, MBrowserTokens.ControlShape),
+                        .border(c.controlBorderWidth, shellBorderColor, shellShape),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     if (newTab) {
@@ -1168,7 +1257,6 @@ private fun BottomBrowserDock(
                     }
 
                     if (!newTab && !isOffline) {
-                        val isLoading = state.activePageLoad != null || state.pageProgress in 1..99
                         MBrowserIconButton(
                             icon = if (isLoading) MBrowserIcons.Stop else MBrowserIcons.Refresh,
                             contentDescription = if (isLoading) "Остановить" else "Обновить",
@@ -1280,21 +1368,23 @@ private fun NewTabHomeSurface(
 
     val panelHidden = cust.homeTextPanelStyle == "Скрыта"
     val panelAlpha = cust.homeTextPanelOpacity.coerceIn(0, 100) / 100f
+    val lightPanelBase = if (c.isHighContrast) MBrowserTokens.LightHcCanvas else MBrowserTokens.LightCanvas
+    val darkPanelBase = if (c.isHighContrast) MBrowserTokens.DarkHcCanvas else MBrowserTokens.DarkCanvas
     val panelBg = when {
         panelHidden -> Color.Transparent
         !customBackground && cust.homeTextPanelStyle == "Из темы" -> Color.Transparent
-        cust.homeTextPanelStyle == "Светлая" -> Color(0xFFF7F6F1).copy(alpha = panelAlpha)
-        cust.homeTextPanelStyle == "Тёмная" -> Color(0xFF171917).copy(alpha = panelAlpha)
+        cust.homeTextPanelStyle == "Светлая" -> lightPanelBase.copy(alpha = panelAlpha)
+        cust.homeTextPanelStyle == "Тёмная" -> darkPanelBase.copy(alpha = panelAlpha)
         else -> c.canvas.copy(alpha = panelAlpha)
     }
     val panelInk = when {
-        !panelHidden && cust.homeTextPanelStyle == "Светлая" -> Color(0xFF242922)
-        !panelHidden && cust.homeTextPanelStyle == "Тёмная" -> Color(0xFFF3F2E9)
+        !panelHidden && cust.homeTextPanelStyle == "Светлая" -> if (c.isHighContrast) MBrowserTokens.LightHcInk else MBrowserTokens.LightInk
+        !panelHidden && cust.homeTextPanelStyle == "Тёмная" -> if (c.isHighContrast) MBrowserTokens.DarkHcInk else MBrowserTokens.DarkInk
         else -> c.ink
     }
     val panelMuted = when {
-        !panelHidden && cust.homeTextPanelStyle == "Светлая" -> Color(0xFF374239)
-        !panelHidden && cust.homeTextPanelStyle == "Тёмная" -> Color(0xFFE1E5DC)
+        !panelHidden && cust.homeTextPanelStyle == "Светлая" -> if (c.isHighContrast) MBrowserTokens.LightHcInkSecondary else MBrowserTokens.LightInkSecondary
+        !panelHidden && cust.homeTextPanelStyle == "Тёмная" -> if (c.isHighContrast) MBrowserTokens.DarkHcInkSecondary else MBrowserTokens.DarkInkSecondary
         else -> c.inkSecondary
     }
     val hasShownPanel = !panelHidden && (customBackground || cust.homeTextPanelStyle != "Из темы")
@@ -1377,12 +1467,18 @@ private fun NewTabHomeSurface(
                         val avatarBitmap by produceState<android.graphics.Bitmap?>(null, state.activeProfile.avatarPath) {
                             value = loadSampledBitmap(96, path = state.activeProfile.avatarPath)
                         }
+                        val profileChipShape = RoundedCornerShape(999.dp)
+                        val profileChipBg = if (hasShownPanel) panelInk.copy(alpha = 0.08f) else c.surface
                         Row(
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(14.dp))
+                                .heightIn(min = 44.dp)
+                                .clip(profileChipShape)
+                                .background(profileChipBg)
+                                .let {
+                                    if (!hasShownPanel) it.border(c.controlBorderWidth, c.divider, profileChipShape) else it
+                                }
                                 .clickable { viewModel.navigateScreen(MBrowserScreen.PROFILES) }
-                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                                .padding(start = 8.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
@@ -1412,7 +1508,7 @@ private fun NewTabHomeSurface(
                             Text(
                                 text = state.activeProfile.name,
                                 style = MaterialTheme.typography.labelLarge,
-                                color = if (hasShownPanel) panelInk else c.accent,
+                                color = if (hasShownPanel) panelInk else c.ink,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
@@ -1473,12 +1569,13 @@ private fun NewTabHomeSurface(
                         )
                         val rows = pinnedBookmarks.take(6).chunked(3)
                         val shortcutBg = if (customBackground && panelHidden) c.surface.copy(alpha = 0.92f) else c.surface
+                        val shortcutCardShape = RoundedCornerShape(16.dp)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(MBrowserTokens.ControlShape)
+                                .clip(shortcutCardShape)
                                 .background(shortcutBg)
-                                .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape),
+                                .border(c.controlBorderWidth, c.divider, shortcutCardShape),
                         ) {
                             rows.forEachIndexed { rIdx, chunk ->
                                 Row(
@@ -1494,7 +1591,7 @@ private fun NewTabHomeSurface(
                                                 modifier = Modifier
                                                     .weight(1f)
                                                     .padding(4.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .clip(RoundedCornerShape(12.dp))
                                                     .combinedClickable(
                                                         onClick = { viewModel.navigateToInput(bm.url) },
                                                         onLongClick = {
@@ -1504,20 +1601,20 @@ private fun NewTabHomeSurface(
                                                             homeItemOnRemove = { viewModel.unpinBookmarkFromHome(bm.id) }
                                                         },
                                                     )
-                                                    .padding(horizontal = 4.dp, vertical = 8.dp),
+                                                    .padding(horizontal = 6.dp, vertical = 10.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                                verticalArrangement = Arrangement.spacedBy(5.dp),
+                                                verticalArrangement = Arrangement.spacedBy(6.dp),
                                             ) {
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(32.dp)
-                                                        .clip(RoundedCornerShape(8.dp))
-                                                        .background(c.surfaceQuiet),
+                                                        .size(36.dp)
+                                                        .clip(RoundedCornerShape(11.dp))
+                                                        .background(c.accentQuiet),
                                                     contentAlignment = Alignment.Center,
                                                 ) {
                                                     Text(
                                                         text = letter,
-                                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 14.sp),
+                                                        style = MaterialTheme.typography.titleMedium.copy(fontSize = 15.sp),
                                                         color = c.accent,
                                                     )
                                                 }
@@ -1535,7 +1632,7 @@ private fun NewTabHomeSurface(
                                         }
                                         if (colIdx < 2) {
                                             VerticalDivider(
-                                                modifier = Modifier.fillMaxHeight(),
+                                                modifier = Modifier.fillMaxHeight().padding(vertical = 8.dp),
                                                 thickness = 1.dp,
                                                 color = c.divider,
                                             )
@@ -1543,7 +1640,11 @@ private fun NewTabHomeSurface(
                                     }
                                 }
                                 if (rIdx < rows.lastIndex) {
-                                    HorizontalDivider(thickness = 1.dp, color = c.divider)
+                                    HorizontalDivider(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        thickness = 1.dp,
+                                        color = c.divider,
+                                    )
                                 }
                             }
                         }
@@ -1564,9 +1665,9 @@ private fun NewTabHomeSurface(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .heightIn(min = 70.dp)
-                                        .clip(MBrowserTokens.ControlShape)
+                                        .clip(RoundedCornerShape(16.dp))
                                         .background(c.surface)
-                                        .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape)
+                                        .border(c.controlBorderWidth, c.divider, RoundedCornerShape(16.dp))
                                         .combinedClickable(
                                             onClick = { viewModel.openOfflineReadingItemInBrowser(offlineItem) },
                                             onLongClick = {
@@ -1576,7 +1677,7 @@ private fun NewTabHomeSurface(
                                                 homeItemOnRemove = { viewModel.dismissContinueReadingItem(offlineId = offlineItem.id) }
                                             },
                                         )
-                                        .padding(7.dp),
+                                        .padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 ) {
@@ -1633,10 +1734,10 @@ private fun NewTabHomeSurface(
                             Box(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(MBrowserTokens.ControlShape)
+                                    .clip(RoundedCornerShape(16.dp))
                                     .background(c.surface)
-                                    .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape)
-                                    .padding(horizontal = 6.dp),
+                                    .border(c.controlBorderWidth, c.divider, RoundedCornerShape(16.dp))
+                                    .padding(horizontal = 8.dp),
                             ) {
                                 Column {
                                     openRecent.forEachIndexed { idx, recentTab ->

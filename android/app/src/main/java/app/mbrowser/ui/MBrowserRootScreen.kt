@@ -7,6 +7,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -23,17 +24,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.mbrowser.ui.screens.*
 import app.mbrowser.ui.theme.*
+import app.mbrowser.engine.translation.ModelTransferProgress
+import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
+import app.mbrowser.viewmodel.ArchiveProgress
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserViewModel
+import kotlinx.coroutines.flow.StateFlow
 import org.mozilla.geckoview.GeckoSession
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
-    val state by viewModel.uiState.collectAsState()
+    // Проекция без быстро меняющихся полей: прогресс страницы, стрим ассистента и журналы читают листовые экраны.
+    val state by viewModel.stableUiState.collectAsStateWithLifecycle()
     val c = MBrowserColors
 
-    var showMenuSheet by remember { mutableStateOf(false) }
+    val showMenuSheet = remember { mutableStateOf(false) }
     var showProxySiteDialog by remember { mutableStateOf(false) }
     var showTranslatorSheet by remember { mutableStateOf(false) }
     var showSiteInfoSheet by remember { mutableStateOf(false) }
@@ -45,9 +51,14 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
         if (granted) viewModel.refreshDownloadNotifications()
     }
     var downloadPermissionRequested by rememberSaveable { mutableStateOf(false) }
-    val activeDownload = state.downloads.firstOrNull { it.kind == "file" && !it.completed && !it.paused && it.failedMessage == null }
-    LaunchedEffect(activeDownload?.id) {
-        if (Build.VERSION.SDK_INT >= 33 && !downloadPermissionRequested && activeDownload?.notificationPrivate == false &&
+    val activeDownload = state.downloads.firstOrNull { it.kind == "file" && !it.completed && !it.paused &&
+        it.failedMessage == null && (!it.notificationPrivate || state.activeTab.incognito) }
+    val hasModelDownloads by viewModel.hasModelDownloads.collectAsStateWithLifecycle()
+    val hasNotifiableDownload = hasModelDownloads || state.downloads.any {
+        it.kind == "file" && !it.completed && !it.paused && it.failedMessage == null && !it.notificationPrivate
+    }
+    LaunchedEffect(hasNotifiableDownload) {
+        if (Build.VERSION.SDK_INT >= 33 && !downloadPermissionRequested && hasNotifiableDownload &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             downloadPermissionRequested = true
             downloadPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
@@ -88,9 +99,9 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
         val editingAddress = state.activeScreen == MBrowserScreen.ADDRESS_EDITOR
         if (state.activeScreen == MBrowserScreen.BROWSER || (editingAddress && !state.showNewTabHome)) {
             BrowserScreen(
-                state = if (editingAddress) state.copy(addressInput = "") else state,
+                state = state,
                 viewModel = viewModel,
-                onOpenMenu = { showMenuSheet = true },
+                onOpenMenu = { showMenuSheet.value = true },
                 onOpenSiteInfo = { showSiteInfoSheet = true },
                 onOpenTranslator = { showTranslatorSheet = true },
                 onOpenReaderSettings = { showReaderSettings = true },
@@ -166,6 +177,12 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
                 onBack = onBack,
             )
 
+            MBrowserScreen.DATA_MEMORY -> DataMemoryScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
+
             MBrowserScreen.STORAGE -> StorageConcurrencyScreen(
                 state = state,
                 viewModel = viewModel,
@@ -223,8 +240,12 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
 
         RootBottomStatusOverlay(
             state = state,
+            archiveProgressFlow = viewModel.archiveProgress,
+            modelDownloadFlow = viewModel.modelDownloads,
+            modelImportFlow = viewModel.modelImports,
             activeDownload = activeDownload,
             onOpenDownloads = viewModel::openDownloadsFromNotification,
+            onOpenTranslationModels = viewModel::openCurrentModelDownloads,
             onUndo = viewModel::performUndo,
             onDismissUndo = viewModel::dismissUndoBanner,
             onDismissBanner = viewModel::dismissBanner,
@@ -232,17 +253,15 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
         )
     }
 
-    if (showMenuSheet) {
-        BrowserMenuModalSheet(
-            state = state,
-            viewModel = viewModel,
-            onDismiss = { showMenuSheet = false },
-            onOpenProxyCurrentSite = { showMenuSheet = false; showProxySiteDialog = true },
-            onOpenTranslator = { showMenuSheet = false; showTranslatorSheet = true },
-            onOpenSiteInfo = { showMenuSheet = false; showSiteInfoSheet = true },
-            onOpenReaderSettings = { showMenuSheet = false; showReaderSettings = true },
-        )
-    }
+    BrowserMenuHost(
+        visible = showMenuSheet,
+        state = state,
+        viewModel = viewModel,
+        onOpenProxyCurrentSite = { showMenuSheet.value = false; showProxySiteDialog = true },
+        onOpenTranslator = { showMenuSheet.value = false; showTranslatorSheet = true },
+        onOpenSiteInfo = { showMenuSheet.value = false; showSiteInfoSheet = true },
+        onOpenReaderSettings = { showMenuSheet.value = false; showReaderSettings = true },
+    )
 
     if (state.showAgentSheet) {
         MBrowserModalSheet(
@@ -333,6 +352,18 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
             state = state,
             viewModel = viewModel,
             onDismiss = { showTranslatorSheet = false },
+            onOpenTranslationSettings = {
+                showTranslatorSheet = false
+                viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS)
+            },
+            onOpenModelCatalog = {
+                showTranslatorSheet = false
+                viewModel.openModelCatalogFromNotification()
+            },
+            onOpenAiModels = {
+                showTranslatorSheet = false
+                viewModel.navigateScreen(MBrowserScreen.MODELS)
+            },
         )
     }
 
@@ -383,20 +414,38 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
 
     state.pendingWebFilePrompt?.let { req ->
         val isImageOnly = req.mimeTypes.isNotEmpty() && req.mimeTypes.all { it.startsWith("image/", ignoreCase = true) }
+        val isVideoOnly = req.mimeTypes.isNotEmpty() && req.mimeTypes.all { it.startsWith("video/", ignoreCase = true) }
         val acceptsImages = req.mimeTypes.isEmpty() || req.mimeTypes.any { it == "*/*" || it.startsWith("image/", ignoreCase = true) }
+        val acceptsVideos = req.mimeTypes.isEmpty() || req.mimeTypes.any { it == "*/*" || it.startsWith("video/", ignoreCase = true) }
         val wantsCamera = req.captureMode != GeckoSession.PromptDelegate.FilePrompt.Capture.NONE
         val wantsFront = req.captureMode == GeckoSession.PromptDelegate.FilePrompt.Capture.USER
         MBrowserAttachmentPickerSheet(
-            title = req.title.ifBlank { if (isImageOnly) "Выбор фотографий" else "Прикрепить файл" },
+            title = req.title.ifBlank {
+                when {
+                    isVideoOnly -> "Запись или выбор видео"
+                    isImageOnly -> "Выбор фотографий"
+                    else -> "Прикрепить файл"
+                }
+            },
             allowMultiple = req.allowMultiple,
-            initialTab = if (acceptsImages) AttachmentPickerTab.GALLERY else AttachmentPickerTab.FILES,
-            allowGallery = acceptsImages,
-            allowFiles = !wantsCamera || !isImageOnly,
-            allowCamera = acceptsImages || wantsCamera,
+            initialTab = if (acceptsImages || acceptsVideos) AttachmentPickerTab.GALLERY else AttachmentPickerTab.FILES,
+            allowGallery = acceptsImages || acceptsVideos,
+            allowFiles = !wantsCamera || (!isImageOnly && !isVideoOnly),
+            allowCamera = acceptsImages || acceptsVideos || wantsCamera,
+            allowCameraPhoto = acceptsImages || (!acceptsVideos && wantsCamera),
+            allowCameraVideo = acceptsVideos,
+            initialCameraMode = if (isVideoOnly) CameraCaptureMode.VIDEO else CameraCaptureMode.PHOTO,
             startInCamera = wantsCamera,
             initialFrontCamera = wantsFront,
             mimeTypes = req.mimeTypes,
             recentDownloads = state.downloads,
+            cameraPrivacyConfig = state.cameraPrivacyConfig,
+            isIncognitoSession = state.activeTab.incognito,
+            onCameraPrivacyChange = { updated ->
+                if (!state.activeTab.incognito) {
+                    viewModel.updateCameraPrivacy { updated }
+                }
+            },
             onEditPhoto = { srcUri, memBytes, onResult ->
                 val editTitle = srcUri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Редактирование"
                 viewModel.openLocalMedia(
@@ -500,13 +549,44 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
             )
         }
     }
+
+    WebPromptHost(
+        promptFlow = viewModel.activeWebPrompt,
+        onClearPrompt = viewModel::clearWebPromptIfMatches,
+    )
+}
+
+@Composable
+private fun BrowserMenuHost(
+    visible: MutableState<Boolean>,
+    state: app.mbrowser.viewmodel.MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    onOpenProxyCurrentSite: () -> Unit,
+    onOpenTranslator: () -> Unit,
+    onOpenSiteInfo: () -> Unit,
+    onOpenReaderSettings: () -> Unit,
+) {
+    if (!visible.value) return
+    BrowserMenuModalSheet(
+        state = state,
+        viewModel = viewModel,
+        onDismiss = { visible.value = false },
+        onOpenProxyCurrentSite = onOpenProxyCurrentSite,
+        onOpenTranslator = onOpenTranslator,
+        onOpenSiteInfo = onOpenSiteInfo,
+        onOpenReaderSettings = onOpenReaderSettings,
+    )
 }
 
 @Composable
 private fun RootBottomStatusOverlay(
     state: app.mbrowser.viewmodel.MBrowserUiState,
+    archiveProgressFlow: StateFlow<Map<String, ArchiveProgress>>,
+    modelDownloadFlow: StateFlow<Map<String, ModelTransferProgress>>,
+    modelImportFlow: StateFlow<Map<String, ModelTransferProgress>>,
     activeDownload: app.mbrowser.data.DownloadTaskEntry?,
     onOpenDownloads: () -> Unit,
+    onOpenTranslationModels: () -> Unit,
     onUndo: () -> Unit,
     onDismissUndo: () -> Unit,
     onDismissBanner: () -> Unit,
@@ -523,8 +603,17 @@ private fun RootBottomStatusOverlay(
         ),
         label = "bottom-clearance",
     )
-    val archiveProgress = state.archiveProgress.values.lastOrNull { it.profileId == state.activeProfileId }
-    val shownDownload = activeDownload?.takeIf { !it.notificationPrivate || state.activeTab.incognito }
+    val archiveOperations by archiveProgressFlow.collectAsStateWithLifecycle()
+    val archiveProgress = archiveOperations.values.lastOrNull { it.profileId == state.activeProfileId }
+    val shownModelTransfers = if (state.activeScreen == MBrowserScreen.TRANSLATION_SETTINGS) {
+        emptyList()
+    } else {
+        val downloads by modelDownloadFlow.collectAsStateWithLifecycle()
+        val imports by modelImportFlow.collectAsStateWithLifecycle()
+        (downloads.values + imports.values).filterNot {
+            state.activeScreen == MBrowserScreen.MODELS && it.packageId == OFFLINE_AGENT_ID
+        }
+    }
     Column(
         modifier = modifier
             .navBarBottomUnlessIme(state.customization.keyboardOverlaysContent)
@@ -533,7 +622,13 @@ private fun RootBottomStatusOverlay(
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         if (state.activeScreen != MBrowserScreen.ADDRESS_EDITOR) {
-            TransferProgress(archiveProgress, shownDownload, onDownloads = onOpenDownloads)
+            TransferProgress(
+                archive = archiveProgress,
+                download = activeDownload,
+                onDownloads = onOpenDownloads,
+                modelTransfers = shownModelTransfers,
+                onOpenTranslationModels = onOpenTranslationModels,
+            )
         }
         val activeUndo = state.undoBanner
         val activeToast = state.statusBanner

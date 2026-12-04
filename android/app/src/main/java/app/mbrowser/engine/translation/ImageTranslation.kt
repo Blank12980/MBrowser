@@ -114,9 +114,12 @@ internal fun decodeOcrBitmap(bytes: ByteArray, dimension: Int): Bitmap? {
 internal fun decodeOriginalTranslationBitmap(bytes: ByteArray): Bitmap? {
     val opts = translationBitmapBounds(bytes) ?: return null
     // Leave room for the original, its editable copy and the encoded bridge payload.
-    val maxPixels = minOf(16_000_000L, Runtime.getRuntime().maxMemory() / 20)
-    if (opts.outWidth.toLong() * opts.outHeight > maxPixels) return null
-    return decodeOrientedBitmap(bytes, 1)
+    val maxPixels = minOf(16_000_000L, Runtime.getRuntime().maxMemory() / 20).coerceAtLeast(1_500_000L)
+    var sample = 1
+    while ((opts.outWidth.toLong() / sample) * (opts.outHeight.toLong() / sample) > maxPixels) {
+        sample *= 2
+    }
+    return decodeOrientedBitmap(bytes, sample)
 }
 
 private fun translationBitmapBounds(bytes: ByteArray): BitmapFactory.Options? =
@@ -151,11 +154,12 @@ internal fun encodeWebTranslationBitmap(bitmap: Bitmap): String? {
             encoded.write(bytes, offset, length)
         }
     }
-    val webp = Build.VERSION.SDK_INT >= 30
-    val format = if (webp) Bitmap.CompressFormat.WEBP_LOSSLESS else Bitmap.CompressFormat.PNG
-    val success = try { bitmap.compress(format, if (webp) 70 else 100, output) } catch (_: IOException) { false }
+    val useWebp = Build.VERSION.SDK_INT >= 30 && bitmap.width <= 16_380 && bitmap.height <= 16_380
+    val format = if (useWebp) Bitmap.CompressFormat.WEBP_LOSSY else Bitmap.CompressFormat.JPEG
+    val quality = if (useWebp) 88 else 90
+    val success = try { bitmap.compress(format, quality, output) } catch (_: IOException) { false }
     if (!success) return null
-    val mime = if (webp) "webp" else "png"
+    val mime = if (useWebp) "webp" else "jpeg"
     return "data:image/$mime;base64," + android.util.Base64.encodeToString(encoded.toByteArray(), android.util.Base64.NO_WRAP)
 }
 
@@ -184,12 +188,19 @@ internal suspend fun recognizeImageRegions(
                 val candidate = line.copy(bounds = mapped, speechBubble = line.speechBubble?.let(::toImage)) to
                     ocrLineAngle(line, tile.width, tile.height)
                 val duplicate = lines.indexOfFirst { (prior) ->
-                    prior.text == line.text && intersectionFraction(prior.bounds, mapped) > .55f
+                    val iou = intersectionFraction(prior.bounds, mapped)
+                    (prior.text == line.text && iou > .55f) || iou > .68f
                 }
                 if (duplicate == -1) lines += candidate
-                else if (lines[duplicate].first.confidence < line.confidence ||
-                    (lines[duplicate].first.speechBubble == null && candidate.first.speechBubble != null)
-                ) lines[duplicate] = candidate
+                else {
+                    val existing = lines[duplicate]
+                    val preferNew = when {
+                        existing.first.speechBubble == null && candidate.first.speechBubble != null -> true
+                        line.text.length > existing.first.text.length && intersectionFraction(existing.first.bounds, mapped) > .75f -> true
+                        else -> existing.first.confidence < line.confidence
+                    }
+                    if (preferNew) lines[duplicate] = candidate
+                }
             }
         } finally {
             if (tile !== bitmap) tile.recycle()
@@ -250,8 +261,8 @@ internal suspend fun composeTranslationImage(
             val bubble = if (region.subtitle) null else region.speechBubble?.let { bubbleTextArea(source, it, region.bounds) }
             val bounds = bubble ?: placed
             val originalWidth = (bounds.width * source.width).toInt().coerceAtLeast(1)
-            val minSize = (source.width / 100f).coerceAtLeast(10f)
-            val originalHeight = (bounds.height * source.height).coerceAtLeast(minSize)
+            val minSize = (source.width / 125f).coerceAtLeast(9f)
+            val originalHeight = (bounds.height * source.height).toInt().coerceAtLeast(minSize.toInt()).toFloat()
             var width = originalWidth
             val centerX = (bounds.left + bounds.width / 2) * source.width
             val maxSize = source.width / 16f + minSize
@@ -263,11 +274,19 @@ internal suspend fun composeTranslationImage(
                 textPaint.textSize = (textPaint.textSize * .88f).coerceAtLeast(minSize)
                 fitted = layout()
             }
-            val repaired = if (!region.subtitle && retouch != TranslationRetouch.OVERLAY && fitted.height + 4 <= originalHeight) {
-                val crop = cropImage(source, region.bounds)
+            val rawCropRect = imagePixelBounds(source, region.bounds)
+            val pad = 6
+            val cropRect = Rect(
+                (rawCropRect.left - pad).coerceAtLeast(0),
+                (rawCropRect.top - pad).coerceAtLeast(0),
+                (rawCropRect.right + pad).coerceAtMost(source.width),
+                (rawCropRect.bottom + pad).coerceAtMost(source.height),
+            )
+            val repaired = if (!region.subtitle && retouch != TranslationRetouch.OVERLAY && cropRect.width() > 0 && cropRect.height() > 0) {
+                val crop = Bitmap.createBitmap(source, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
                 try { repair.restore(crop) } finally { if (crop !== source) crop.recycle() }
             } else null
-            if (repaired == null && fitted.height + 4 > originalHeight) {
+            if (fitted.height + 4 > originalHeight) {
                 width = maxOf(originalWidth, (source.width / 3).coerceAtLeast(1))
                 fitted = layout()
                 if (fitted.height + 4 > source.height) {
@@ -283,25 +302,34 @@ internal suspend fun composeTranslationImage(
             val label = RectF(left, top, left + width, (top + fitted.height + 4).coerceAtMost(source.height.toFloat()))
             val dirty = RectF(label)
             val angle = if (bubble == null && !region.subtitle && kotlin.math.abs(region.angle) >= 4f) region.angle else 0f
-            val originalLeft = (region.bounds.left * source.width).toInt()
-            val originalTop = (region.bounds.top * source.height).toInt()
             if (repaired != null) {
-                canvas.drawBitmap(repaired, originalLeft.toFloat(), originalTop.toFloat(), null)
+                canvas.drawBitmap(repaired, cropRect.left.toFloat(), cropRect.top.toFloat(), null)
             }
+            val repairedCoversLabel = repaired != null &&
+                label.left >= cropRect.left - 2f &&
+                label.top >= cropRect.top - 2f &&
+                label.right <= cropRect.right + 2f &&
+                label.bottom <= cropRect.bottom + 2f
             canvas.save()
             canvas.rotate(angle, label.centerX(), label.centerY())
-            if (repaired == null) {
-                textPaint.color = Color.WHITE
-                canvas.drawRoundRect(label, 3f, 3f, background)
+            if (repaired == null || !repairedCoversLabel) {
+                val pillBg = sampleRegionBackgroundColor(repaired ?: source, cropRect, repaired != null)
+                background.color = Color.argb(240, Color.red(pillBg), Color.green(pillBg), Color.blue(pillBg))
+                textPaint.color = if (brightness(pillBg) > 127) Color.BLACK else Color.WHITE
+                canvas.drawRoundRect(label, 6f, 6f, background)
             } else {
-                textPaint.color = if (brightness(repaired.getPixel(0, 0)) > 127) Color.BLACK else Color.WHITE
+                textPaint.color = if (medianBrightness(repaired) > 127) Color.BLACK else Color.WHITE
             }
             canvas.translate(left + 3, top + 2)
             fitted.draw(canvas)
             canvas.restore()
             if (angle != 0f) Matrix().apply { setRotate(angle, label.centerX(), label.centerY()) }.mapRect(dirty)
-            if (repaired != null) dirty.union(originalLeft.toFloat(), originalTop.toFloat(),
-                (originalLeft + repaired.width).toFloat(), (originalTop + repaired.height).toFloat())
+            if (repaired != null) dirty.union(
+                cropRect.left.toFloat(),
+                cropRect.top.toFloat(),
+                cropRect.right.toFloat(),
+                cropRect.bottom.toFloat(),
+            )
             repaired?.recycle()
             onPainted(Rect(
                 kotlin.math.floor(dirty.left).toInt().coerceAtLeast(0),
@@ -317,4 +345,48 @@ internal suspend fun composeTranslationImage(
     } finally {
         repair.close()
     }
+}
+
+private fun medianBrightness(bitmap: Bitmap): Int {
+    val cols = 5
+    val rows = 5
+    val samples = IntArray(cols * rows)
+    var idx = 0
+    for (r in 0 until rows) {
+        val y = ((r + 0.5f) / rows * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
+        for (c in 0 until cols) {
+            val x = ((c + 0.5f) / cols * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
+            samples[idx++] = brightness(bitmap.getPixel(x, y))
+        }
+    }
+    samples.sort()
+    return samples[samples.size / 2]
+}
+
+private fun sampleRegionBackgroundColor(bitmap: Bitmap, cropRect: Rect, isCropBitmap: Boolean): Int {
+    val w = bitmap.width
+    val h = bitmap.height
+    if (w <= 0 || h <= 0) return Color.rgb(26, 26, 25)
+    val left = if (isCropBitmap) 0 else cropRect.left.coerceIn(0, w - 1)
+    val top = if (isCropBitmap) 0 else cropRect.top.coerceIn(0, h - 1)
+    val right = if (isCropBitmap) w - 1 else (cropRect.right - 1).coerceIn(left, w - 1)
+    val bottom = if (isCropBitmap) h - 1 else (cropRect.bottom - 1).coerceIn(top, h - 1)
+    val samples = mutableListOf<Int>()
+    val stepX = ((right - left) / 6).coerceAtLeast(1)
+    val stepY = ((bottom - top) / 6).coerceAtLeast(1)
+    var x = left
+    while (x <= right) {
+        samples += bitmap.getPixel(x, top)
+        samples += bitmap.getPixel(x, bottom)
+        x += stepX
+    }
+    var y = top
+    while (y <= bottom) {
+        samples += bitmap.getPixel(left, y)
+        samples += bitmap.getPixel(right, y)
+        y += stepY
+    }
+    if (samples.isEmpty()) return Color.rgb(26, 26, 25)
+    samples.sortBy(::brightness)
+    return samples[samples.size / 2]
 }

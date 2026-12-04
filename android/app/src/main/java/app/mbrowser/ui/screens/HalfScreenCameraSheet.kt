@@ -17,9 +17,11 @@ import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
-import android.hardware.camera2.CaptureRequest
 import android.hardware.camera2.CaptureFailure
+import android.hardware.camera2.CaptureRequest
 import android.media.ImageReader
+import android.media.MediaMetadataRetriever
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -60,6 +62,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -69,20 +72,30 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.mbrowser.data.CameraLocationMode
+import app.mbrowser.data.CameraPrivacyConfig
+import app.mbrowser.engine.CameraMetadataEngine
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserPrimaryButton
-import app.mbrowser.ui.theme.MBrowserTextButton
 import app.mbrowser.ui.theme.SemanticTone
 import app.mbrowser.ui.theme.StatusBox
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.abs
 
 enum class CameraFlashMode { OFF, ON, AUTO }
+
+enum class CameraCaptureMode { PHOTO, VIDEO }
+
+data class CameraCapturedMedia(
+    val uri: Uri,
+    val isVideo: Boolean = false,
+)
 
 private data class CameraSelectionInfo(
     val cameraId: String,
@@ -91,11 +104,12 @@ private data class CameraSelectionInfo(
     val hasFlash: Boolean,
     val previewSize: Size,
     val captureSize: Size,
+    val videoSize: Size,
 )
 
 private fun currentDisplayRotation(context: Context): Int {
     return if (Build.VERSION.SDK_INT >= 30) {
-        runCatching { context.display?.rotation }.getOrNull() ?: Surface.ROTATION_0
+        runCatching { context.display.rotation }.getOrNull() ?: Surface.ROTATION_0
     } else {
         @Suppress("DEPRECATION")
         (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation ?: Surface.ROTATION_0
@@ -133,6 +147,7 @@ private fun chooseCameraSpec(
 
     val outputSizes = map.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
     val jpegSizes = map.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+    val recorderSizes = map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
 
     val sensorRotated = sensorOrientation == 90 || sensorOrientation == 270
     val targetRatio = if (viewWidth > 0 && viewHeight > 0) {
@@ -155,6 +170,17 @@ private fun chooseCameraSpec(
         .ifEmpty { jpegSizes }
     val captureSize = captureCandidates.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: Size(1920, 1440)
 
+    val previewRatio = previewSize.width.toFloat() / previewSize.height.coerceAtLeast(1)
+    val videoCandidates = recorderSizes.filter {
+        it.width <= 1920 && it.height <= 1080 && minOf(it.width, it.height) >= 480
+    }.ifEmpty { recorderSizes.filter { it.width <= 1920 && it.height <= 1080 } }
+        .ifEmpty { recorderSizes }
+    val videoSize = videoCandidates.maxWithOrNull(
+        compareBy<Size> { if (minOf(it.width, it.height) >= 720) 1 else 0 }
+            .thenBy { -abs(it.width.toFloat() / it.height.coerceAtLeast(1) - previewRatio) }
+            .thenBy { it.width.toLong() * it.height.toLong() }
+    ) ?: Size(1280, 720)
+
     return CameraSelectionInfo(
         cameraId = chosenId,
         facing = facing,
@@ -162,6 +188,7 @@ private fun chooseCameraSpec(
         hasFlash = hasFlash,
         previewSize = previewSize,
         captureSize = captureSize,
+        videoSize = videoSize,
     )
 }
 
@@ -216,9 +243,12 @@ private fun configurePreviewTransform(
 private class HalfScreenCameraController(
     private val context: Context,
     initialFront: Boolean,
+    initialPrivacy: CameraPrivacyConfig,
     private val onStateError: (String?) -> Unit,
     private val onCapabilitiesChanged: (hasFlash: Boolean, canSwitch: Boolean) -> Unit,
     private val onPhotoSaved: (Uri) -> Unit,
+    private val onVideoSaved: (Uri) -> Unit,
+    private val onRecordingChanged: (Boolean) -> Unit,
     private val storePhotoInMemory: ((ByteArray) -> Uri?)?,
     private val onReady: (Boolean) -> Unit,
     private val onCaptureFinished: () -> Unit,
@@ -237,8 +267,20 @@ private class HalfScreenCameraController(
 
     private var isFront = initialFront
     private var flashMode = CameraFlashMode.OFF
+    @Volatile
+    private var privacyConfig = initialPrivacy
+    @Volatile
+    private var pendingPhotoPrivacy = initialPrivacy
     private var openedFront = false
     private var captureTimeout: Runnable? = null
+
+    private var mediaRecorder: MediaRecorder? = null
+    private var recorderSurface: Surface? = null
+    private var activeVideoFile: File? = null
+    private var activeVideoPrivacy: CameraPrivacyConfig = initialPrivacy
+    private var isRecording = false
+    private var isStoppingVideo = false
+    private var recordingStartMs = 0L
 
     private fun ensureBgHandler(): Handler {
         val existing = bgHandler
@@ -250,13 +292,40 @@ private class HalfScreenCameraController(
         return handler
     }
 
-    fun updateSettings(front: Boolean, flash: CameraFlashMode) {
+    private fun computeOutputOrientation(spec: CameraSelectionInfo): Int {
+        val dispRot = currentDisplayRotation(context)
+        val rotDeg = when (dispRot) {
+            Surface.ROTATION_0 -> 0
+            Surface.ROTATION_90 -> 90
+            Surface.ROTATION_180 -> 180
+            Surface.ROTATION_270 -> 270
+            else -> 0
+        }
+        return if (spec.facing == CameraCharacteristics.LENS_FACING_FRONT) {
+            (spec.sensorOrientation + rotDeg) % 360
+        } else {
+            (spec.sensorOrientation - rotDeg + 360) % 360
+        }
+    }
+
+    private fun createCaptureDirectory(): File {
+        val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 2 * 3600_000L
+        dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+        return dir
+    }
+
+    fun updateSettings(front: Boolean, flash: CameraFlashMode, privacy: CameraPrivacyConfig) {
         val lensChanged = isFront != front
+        val flashChanged = flashMode != flash
         isFront = front
         flashMode = flash
+        privacyConfig = privacy
         val tv = activeTextureView
-        if (lensChanged && tv != null && tv.isAvailable) {
+        if (lensChanged && !isRecording && !isStoppingVideo && tv != null && tv.isAvailable) {
             open(tv)
+        } else if (flashChanged && isRecording) {
+            updateRepeatingRecord()
         }
     }
 
@@ -296,6 +365,7 @@ private class HalfScreenCameraController(
         val reader = ImageReader.newInstance(spec.captureSize.width, spec.captureSize.height, ImageFormat.JPEG, 2)
         reader.setOnImageAvailableListener({ r ->
             val img = runCatching { r.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
+            val photoPrivacy = pendingPhotoPrivacy
             var privateBytes: ByteArray? = null
             var savedUri: Uri? = null
             try {
@@ -304,14 +374,14 @@ private class HalfScreenCameraController(
                     val bytes = ByteArray(buf.remaining())
                     buf.get(bytes)
                     if (storePhotoInMemory != null) {
-                        privateBytes = bytes
+                        val effectivePrivacy = photoPrivacy.copy(stripDeviceMetadata = true)
+                        privateBytes = CameraMetadataEngine.sanitizeJpegBytes(bytes, effectivePrivacy)
                     } else if (myGen == generation.get()) {
-                        val dir = File(context.cacheDir, "camera_captures").apply { mkdirs() }
-                        val cutoff = System.currentTimeMillis() - 2 * 3600_000L
-                        dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+                        val dir = createCaptureDirectory()
                         val out = File(dir, "cam_${System.currentTimeMillis()}.jpg")
                         out.writeBytes(bytes)
                         if (out.isFile && out.length() > 0L) {
+                            CameraMetadataEngine.applyPhotoMetadataToFile(out, photoPrivacy)
                             savedUri = Uri.fromFile(out)
                         }
                     }
@@ -458,12 +528,41 @@ private class HalfScreenCameraController(
         }
     }
 
+    private fun updateRepeatingRecord(): Boolean {
+        val device = cameraDevice ?: return false
+        val session = captureSession ?: return false
+        val pSurface = previewSurface ?: return false
+        val rSurface = recorderSurface ?: return false
+        val hasFlash = activeSpec?.hasFlash == true
+        return try {
+            val request = device.createCaptureRequest(CameraDevice.TEMPLATE_RECORD).apply {
+                addTarget(pSurface)
+                addTarget(rSurface)
+                set(CaptureRequest.CONTROL_MODE, CameraMetadata.CONTROL_MODE_AUTO)
+                set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
+                set(CaptureRequest.CONTROL_AE_MODE, CameraMetadata.CONTROL_AE_MODE_ON)
+                set(
+                    CaptureRequest.FLASH_MODE,
+                    if (hasFlash && flashMode == CameraFlashMode.ON) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF,
+                )
+            }.build()
+            session.setRepeatingRequest(request, null, mainHandler)
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     fun resizePreview(view: TextureView) {
         val spec = activeSpec ?: return
         configurePreviewTransform(view, spec.previewSize, spec.sensorOrientation, currentDisplayRotation(context))
     }
 
     fun takePicture() {
+        if (isRecording || isStoppingVideo) {
+            mainHandler.post { onCaptureFinished() }
+            return
+        }
         val device = cameraDevice ?: run {
             mainHandler.post { onCaptureFinished() }
             return
@@ -480,20 +579,9 @@ private class HalfScreenCameraController(
             mainHandler.post { onCaptureFinished() }
             return
         }
+        pendingPhotoPrivacy = privacyConfig
         try {
-            val dispRot = currentDisplayRotation(context)
-            val rotDeg = when (dispRot) {
-                Surface.ROTATION_0 -> 0
-                Surface.ROTATION_90 -> 90
-                Surface.ROTATION_180 -> 180
-                Surface.ROTATION_270 -> 270
-                else -> 0
-            }
-            val jpegOrientation = if (spec.facing == CameraCharacteristics.LENS_FACING_FRONT) {
-                (spec.sensorOrientation + rotDeg) % 360
-            } else {
-                (spec.sensorOrientation - rotDeg + 360) % 360
-            }
+            val jpegOrientation = computeOutputOrientation(spec)
             val captureBuilder = device.createCaptureRequest(CameraDevice.TEMPLATE_STILL_CAPTURE).apply {
                 addTarget(stillSurface)
                 applyFlashAndAe(this, spec.hasFlash)
@@ -531,6 +619,194 @@ private class HalfScreenCameraController(
         }
     }
 
+    fun startVideoRecording(withAudio: Boolean) {
+        if (isRecording || isStoppingVideo) return
+        val device = cameraDevice ?: return
+        val pSurface = previewSurface ?: return
+        val spec = activeSpec ?: return
+        val myGen = generation.get()
+
+        val outFile = File(createCaptureDirectory(), "cam_vid_${System.currentTimeMillis()}.mp4")
+        val privacySnapshot = privacyConfig
+        val orientationHint = computeOutputOrientation(spec)
+
+        val recorder = if (Build.VERSION.SDK_INT >= 31) {
+            MediaRecorder(context)
+        } else {
+            @Suppress("DEPRECATION")
+            MediaRecorder()
+        }
+
+        val prepared = runCatching {
+            if (withAudio) {
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
+            }
+            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            recorder.setOutputFile(outFile.absolutePath)
+            recorder.setVideoEncodingBitRate(6_000_000)
+            recorder.setVideoFrameRate(30)
+            recorder.setVideoSize(spec.videoSize.width, spec.videoSize.height)
+            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+            if (withAudio) {
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                recorder.setAudioEncodingBitRate(128_000)
+                recorder.setAudioSamplingRate(44_100)
+            }
+            recorder.setOrientationHint(orientationHint)
+            CameraMetadataEngine.resolveEffectiveLocation(privacySnapshot)?.let { loc ->
+                recorder.setLocation(loc.latitude.toFloat(), loc.longitude.toFloat())
+            }
+            recorder.prepare()
+            recorder.surface
+        }
+
+        val recSurface = prepared.getOrNull()
+        if (recSurface == null) {
+            runCatching { recorder.reset() }
+            runCatching { recorder.release() }
+            outFile.delete()
+            mainHandler.post { onStateError("Не удалось подготовить запись видео") }
+            return
+        }
+
+        mediaRecorder = recorder
+        recorderSurface = recSurface
+        activeVideoFile = outFile
+        activeVideoPrivacy = privacySnapshot
+
+        runCatching { captureSession?.close() }
+        captureSession = null
+
+        try {
+            @Suppress("DEPRECATION")
+            device.createCaptureSession(
+                listOf(pSurface, recSurface),
+                object : CameraCaptureSession.StateCallback() {
+                    override fun onConfigured(session: CameraCaptureSession) {
+                        if (myGen != generation.get() || mediaRecorder !== recorder) {
+                            session.close()
+                            cleanupRecorderObjects(recorder, recSurface, outFile)
+                            return
+                        }
+                        captureSession = session
+                        if (!updateRepeatingRecord()) {
+                            cleanupRecorderObjects(recorder, recSurface, outFile)
+                            onStateError("Не удалось запустить видеопоток")
+                            restoreStillSession(myGen)
+                            return
+                        }
+                        val started = runCatching {
+                            recorder.start()
+                            true
+                        }.getOrDefault(false)
+                        if (started) {
+                            isRecording = true
+                            recordingStartMs = System.currentTimeMillis()
+                            onStateError(null)
+                            onRecordingChanged(true)
+                        } else {
+                            cleanupRecorderObjects(recorder, recSurface, outFile)
+                            onStateError("Не удалось начать запись видео")
+                            restoreStillSession(myGen)
+                        }
+                    }
+
+                    override fun onConfigureFailed(session: CameraCaptureSession) {
+                        session.close()
+                        if (myGen == generation.get()) {
+                            cleanupRecorderObjects(recorder, recSurface, outFile)
+                            onStateError("Камера не поддерживает этот режим видео")
+                            restoreStillSession(myGen)
+                        }
+                    }
+                },
+                mainHandler,
+            )
+        } catch (_: Exception) {
+            cleanupRecorderObjects(recorder, recSurface, outFile)
+            mainHandler.post { onStateError("Ошибка запуска записи видео") }
+            restoreStillSession(myGen)
+        }
+    }
+
+    private fun cleanupRecorderObjects(recorder: MediaRecorder?, surf: Surface?, file: File?) {
+        if (mediaRecorder === recorder) mediaRecorder = null
+        if (recorderSurface === surf) recorderSurface = null
+        if (activeVideoFile === file) activeVideoFile = null
+        runCatching { recorder?.reset() }
+        runCatching { recorder?.release() }
+        runCatching { surf?.release() }
+        file?.delete()
+    }
+
+    private fun restoreStillSession(expectedGen: Int) {
+        if (expectedGen != generation.get()) return
+        val device = cameraDevice ?: return
+        val pSurface = previewSurface ?: return
+        val stillSurface = imageReader?.surface ?: return
+        createSession(device, pSurface, stillSurface, expectedGen)
+    }
+
+    fun stopVideoRecording(discard: Boolean = false) {
+        if (!isRecording || isStoppingVideo) return
+        isStoppingVideo = true
+        isRecording = false
+
+        val recorder = mediaRecorder
+        val recSurf = recorderSurface
+        val vidFile = activeVideoFile
+        val vidPrivacy = activeVideoPrivacy
+        val elapsedMs = System.currentTimeMillis() - recordingStartMs
+        val myGen = generation.get()
+
+        mediaRecorder = null
+        recorderSurface = null
+        activeVideoFile = null
+
+        runCatching { captureSession?.stopRepeating() }
+        runCatching { captureSession?.close() }
+        captureSession = null
+
+        val handler = ensureBgHandler()
+        handler.post {
+            val stopOk = runCatching {
+                recorder?.stop()
+                true
+            }.getOrDefault(false)
+            runCatching { recorder?.reset() }
+            runCatching { recorder?.release() }
+            runCatching { recSurf?.release() }
+
+            if (!discard && stopOk && vidFile != null && vidFile.isFile && vidFile.length() > 0L) {
+                CameraMetadataEngine.applyVideoMetadata(vidFile, vidPrivacy)
+                mainHandler.post {
+                    isStoppingVideo = false
+                    onRecordingChanged(false)
+                    if (myGen == generation.get()) {
+                        onStateError(null)
+                        onVideoSaved(Uri.fromFile(vidFile))
+                        restoreStillSession(myGen)
+                    } else {
+                        vidFile.delete()
+                    }
+                }
+            } else {
+                vidFile?.delete()
+                mainHandler.post {
+                    isStoppingVideo = false
+                    onRecordingChanged(false)
+                    if (!discard && !stopOk) {
+                        onStateError(if (elapsedMs < 800L) "Запись слишком короткая" else "Не удалось сохранить видео")
+                    }
+                    if (myGen == generation.get()) {
+                        restoreStillSession(myGen)
+                    }
+                }
+            }
+        }
+    }
+
     private fun finishCapture() {
         captureTimeout?.let(mainHandler::removeCallbacks)
         captureTimeout = null
@@ -539,8 +815,26 @@ private class HalfScreenCameraController(
 
     fun closeCameraOnly() {
         generation.incrementAndGet()
+        isRecording = false
+        isStoppingVideo = false
         onReady(false)
+        onRecordingChanged(false)
         finishCapture()
+
+        val recorder = mediaRecorder
+        val recSurf = recorderSurface
+        val vidFile = activeVideoFile
+        mediaRecorder = null
+        recorderSurface = null
+        activeVideoFile = null
+        if (recorder != null) {
+            runCatching { recorder.stop() }
+            runCatching { recorder.reset() }
+            runCatching { recorder.release() }
+        }
+        runCatching { recSurf?.release() }
+        vidFile?.delete()
+
         runCatching { captureSession?.close() }
         captureSession = null
         runCatching { cameraDevice?.close() }
@@ -559,9 +853,18 @@ private class HalfScreenCameraController(
     }
 }
 
-private suspend fun loadLocalCameraThumb(uri: Uri): Bitmap? = withContext(Dispatchers.IO) {
+private suspend fun loadLocalMediaThumb(uri: Uri, isVideo: Boolean): Bitmap? = withContext(Dispatchers.IO) {
     runCatching {
         val path = uri.path ?: return@runCatching null
+        if (isVideo) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(path)
+                return@runCatching retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } finally {
+                runCatching { retriever.release() }
+            }
+        }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
         var sample = 1
@@ -571,13 +874,26 @@ private suspend fun loadLocalCameraThumb(uri: Uri): Bitmap? = withContext(Dispat
     }.getOrNull()
 }
 
+private fun formatRecordingDuration(elapsedSec: Int): String {
+    val mins = elapsedSec / 60
+    val secs = elapsedSec % 60
+    return String.format(Locale.US, "%02d:%02d", mins, secs)
+}
+
 @Composable
 fun HalfScreenCameraSheet(
     allowMultiple: Boolean,
+    allowPhoto: Boolean = true,
+    allowVideo: Boolean = true,
+    initialCaptureMode: CameraCaptureMode = CameraCaptureMode.PHOTO,
     initialFrontCamera: Boolean = false,
-    capturedPhotos: List<Uri>,
+    capturedMedia: List<CameraCapturedMedia>,
     uncompressedUris: Set<Uri>,
+    cameraPrivacyConfig: CameraPrivacyConfig = CameraPrivacyConfig(),
+    isIncognitoSession: Boolean = false,
+    onCameraPrivacyChange: (CameraPrivacyConfig) -> Unit = {},
     onPhotoCaptured: (Uri) -> Unit,
+    onVideoCaptured: (Uri) -> Unit = {},
     onToggleUncompressed: (Uri) -> Unit,
     onConfirmCapture: () -> Unit,
     onBackToGallery: () -> Unit,
@@ -594,27 +910,60 @@ fun HalfScreenCameraSheet(
             ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
         )
     }
+    var hasAudioPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+    var requestedAudioOnce by remember { mutableStateOf(false) }
+
+    var captureMode by remember(initialCaptureMode, allowPhoto, allowVideo) {
+        mutableStateOf(
+            when {
+                initialCaptureMode == CameraCaptureMode.VIDEO && allowVideo -> CameraCaptureMode.VIDEO
+                allowPhoto -> CameraCaptureMode.PHOTO
+                else -> CameraCaptureMode.VIDEO
+            }
+        )
+    }
     var isFrontCamera by remember(initialFrontCamera) { mutableStateOf(initialFrontCamera) }
     var flashMode by remember { mutableStateOf(CameraFlashMode.OFF) }
     var hasFlash by remember { mutableStateOf(false) }
     var canSwitchCamera by remember { mutableStateOf(true) }
     var cameraReady by remember { mutableStateOf(false) }
     var showCameraControls by remember { mutableStateOf(false) }
+    var showLocationSheet by remember { mutableStateOf(false) }
     var cameraError by remember { mutableStateOf<String?>(null) }
     var isCapturing by remember { mutableStateOf(false) }
+    var isRecording by remember { mutableStateOf(false) }
+    var recordingSeconds by remember { mutableIntStateOf(0) }
     var showShutterFlash by remember { mutableStateOf(false) }
     var showPreviewMenu by remember { mutableStateOf(false) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+
+    var activePrivacy by remember(cameraPrivacyConfig) { mutableStateOf(cameraPrivacyConfig) }
 
     val cameraPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasPermission = granted
     }
+    val audioPermLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasAudioPermission = granted
+    }
 
     LaunchedEffect(Unit) {
         if (!hasPermission) {
             cameraPermLauncher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    LaunchedEffect(captureMode, hasPermission) {
+        if (hasPermission && captureMode == CameraCaptureMode.VIDEO && !hasAudioPermission && !requestedAudioOnce) {
+            requestedAudioOnce = true
+            audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
 
@@ -625,11 +974,27 @@ fun HalfScreenCameraSheet(
         }
     }
 
-    val latestPhoto = capturedPhotos.firstOrNull()
-    val latestThumb by produceState<Bitmap?>(null, latestPhoto) {
-        value = latestPhoto?.let { uri ->
-            val bytes = readMemoryPhoto(uri)
-            if (bytes == null) loadLocalCameraThumb(uri) else loadSampledBitmap(360, bytes = bytes)
+    LaunchedEffect(isRecording) {
+        if (!isRecording) {
+            recordingSeconds = 0
+        } else {
+            recordingSeconds = 0
+            while (true) {
+                delay(1_000)
+                recordingSeconds++
+            }
+        }
+    }
+
+    val latestMedia = capturedMedia.firstOrNull()
+    val latestThumb by produceState<Bitmap?>(null, latestMedia) {
+        value = latestMedia?.let { media ->
+            if (media.isVideo) {
+                loadLocalMediaThumb(media.uri, isVideo = true)
+            } else {
+                val bytes = readMemoryPhoto(media.uri)
+                if (bytes == null) loadLocalMediaThumb(media.uri, isVideo = false) else loadSampledBitmap(360, bytes = bytes)
+            }
         }
     }
 
@@ -637,6 +1002,7 @@ fun HalfScreenCameraSheet(
         HalfScreenCameraController(
             context = context,
             initialFront = initialFrontCamera,
+            initialPrivacy = activePrivacy,
             onStateError = { cameraError = it },
             onReady = { cameraReady = it },
             storePhotoInMemory = storePhotoInMemory,
@@ -647,14 +1013,20 @@ fun HalfScreenCameraSheet(
             onPhotoSaved = { uri ->
                 onPhotoCaptured(uri)
             },
+            onVideoSaved = { uri ->
+                onVideoCaptured(uri)
+            },
+            onRecordingChanged = { rec ->
+                isRecording = rec
+            },
             onCaptureFinished = {
                 isCapturing = false
             },
         )
     }
 
-    LaunchedEffect(isFrontCamera, flashMode) {
-        controller.updateSettings(isFrontCamera, flashMode)
+    LaunchedEffect(isFrontCamera, flashMode, activePrivacy) {
+        controller.updateSettings(isFrontCamera, flashMode, activePrivacy)
     }
 
     DisposableEffect(lifecycle, controller, hasPermission, textureViewRef) {
@@ -682,15 +1054,21 @@ fun HalfScreenCameraSheet(
         }
     }
 
+    fun dismissSheet() {
+        if (isRecording) {
+            controller.stopVideoRecording(discard = true)
+        }
+        onBackToGallery()
+    }
+
     Dialog(
-        onDismissRequest = onBackToGallery,
+        onDismissRequest = ::dismissSheet,
         properties = DialogProperties(
             usePlatformDefaultWidth = false,
             decorFitsSystemWindows = false,
         ),
     ) {
         Box(modifier = Modifier.fillMaxSize()) {
-            // Top dimmed backdrop area matching ChatGPT half-screen camera
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -698,16 +1076,15 @@ fun HalfScreenCameraSheet(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null,
-                        onClick = onBackToGallery,
+                        onClick = ::dismissSheet,
                     ),
             )
 
-            // Bottom half-screen rounded camera viewfinder (~58% height)
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .fillMaxHeight(0.58f)
+                    .fillMaxHeight(0.60f)
                     .clip(RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp))
                     .background(Color(0xFF0A0C0B))
                     .clickable(
@@ -728,7 +1105,7 @@ fun HalfScreenCameraSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             StatusBox(
                                 title = "Нужен доступ к камере",
-                                detail = "Разрешите приложению использовать камеру, чтобы делать снимки и прикреплять их без перехода на другой экран.",
+                                detail = "Разрешите приложению использовать камеру, чтобы снимать фото и видео без перехода на другой экран.",
                                 tone = SemanticTone.NEUTRAL,
                             )
                             MBrowserPrimaryButton(
@@ -797,17 +1174,107 @@ fun HalfScreenCameraSheet(
                         }
                     }
 
-                    // Top bar inside viewfinder when one or more photos were taken
-                    if (latestPhoto != null) {
-                        val isUncompressed = latestPhoto in uncompressedUris
+                    // Top bar inside viewfinder: location metadata pill, recording timer, captured preview, attach button
+                    Column(
+                        modifier = Modifier
+                            .align(Alignment.TopCenter)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         Row(
-                            modifier = Modifier
-                                .align(Alignment.TopCenter)
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
+                            if (isRecording) {
+                                Row(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(Color(0xFFB3261E).copy(alpha = 0.90f))
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(7.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.White),
+                                    )
+                                    Text(
+                                        text = formatRecordingDuration(recordingSeconds) +
+                                            if (!hasAudioPermission) " · без звука" else "",
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum",
+                                        ),
+                                    )
+                                }
+                            } else {
+                                val locLabel = CameraMetadataEngine.summarizeCameraPrivacy(activePrivacy)
+                                val hasLocation = activePrivacy.locationMode != CameraLocationMode.NONE &&
+                                    CameraMetadataEngine.resolveEffectiveLocation(activePrivacy) != null
+                                Row(
+                                    modifier = Modifier
+                                        .weight(1f, fill = false)
+                                        .heightIn(min = 38.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.62f))
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (hasLocation) c.accent.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.24f),
+                                            shape = CircleShape,
+                                        )
+                                        .clickable { showLocationSheet = true }
+                                        .semantics { contentDescription = "Место в метаданных: $locLabel" }
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = if (hasLocation) MBrowserIcons.Location else MBrowserIcons.Shield,
+                                        contentDescription = null,
+                                        tint = if (hasLocation) c.accent else Color.White,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = locLabel,
+                                        color = Color.White,
+                                        style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                    )
+                                }
+                            }
+
+                            if (!isRecording && latestMedia != null) {
+                                Spacer(Modifier.width(8.dp))
+                                Box(
+                                    modifier = Modifier
+                                        .heightIn(min = 40.dp)
+                                        .clip(CircleShape)
+                                        .background(c.accent)
+                                        .clickable(onClick = onConfirmCapture)
+                                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Text(
+                                        text = if (capturedMedia.size > 1 && allowMultiple) {
+                                            "Прикрепить (${capturedMedia.size})"
+                                        } else {
+                                            "Прикрепить"
+                                        },
+                                        color = c.onAccent,
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!isRecording && latestMedia != null) {
+                            val isUncompressed = latestMedia.uri in uncompressedUris
                             Box {
                                 Row(
                                     modifier = Modifier
@@ -815,12 +1282,14 @@ fun HalfScreenCameraSheet(
                                         .background(Color.Black.copy(alpha = 0.62f))
                                         .border(
                                             width = 1.5.dp,
-                                            color = if (isUncompressed) c.accent else Color.White.copy(alpha = 0.28f),
+                                            color = if (!latestMedia.isVideo && isUncompressed) c.accent else Color.White.copy(alpha = 0.28f),
                                             shape = RoundedCornerShape(16.dp),
                                         )
                                         .combinedClickable(
                                             onClick = onBackToGallery,
-                                            onLongClick = { showPreviewMenu = true },
+                                            onLongClick = {
+                                                if (!latestMedia.isVideo) showPreviewMenu = true
+                                            },
                                         )
                                         .padding(4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -835,12 +1304,29 @@ fun HalfScreenCameraSheet(
                                         latestThumb?.let { bmp ->
                                             Image(
                                                 bitmap = bmp.asImageBitmap(),
-                                                contentDescription = "Снимок",
+                                                contentDescription = if (latestMedia.isVideo) "Видео" else "Снимок",
                                                 contentScale = ContentScale.Crop,
                                                 modifier = Modifier.fillMaxSize(),
                                             )
                                         }
-                                        if (capturedPhotos.size > 1) {
+                                        if (latestMedia.isVideo) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .align(Alignment.BottomStart)
+                                                    .padding(3.dp)
+                                                    .clip(CircleShape)
+                                                    .background(Color.Black.copy(alpha = 0.72f))
+                                                    .padding(3.dp),
+                                            ) {
+                                                Icon(
+                                                    imageVector = MBrowserIcons.Video,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(11.dp),
+                                                )
+                                            }
+                                        }
+                                        if (capturedMedia.size > 1) {
                                             Box(
                                                 modifier = Modifier
                                                     .align(Alignment.TopEnd)
@@ -851,7 +1337,7 @@ fun HalfScreenCameraSheet(
                                                 contentAlignment = Alignment.Center,
                                             ) {
                                                 Text(
-                                                    text = "${capturedPhotos.size}",
+                                                    text = "${capturedMedia.size}",
                                                     color = c.onAccent,
                                                     fontSize = 10.sp,
                                                     fontWeight = FontWeight.Bold,
@@ -861,160 +1347,215 @@ fun HalfScreenCameraSheet(
                                     }
                                     Column(modifier = Modifier.padding(end = 6.dp)) {
                                         Text(
-                                            text = if (isUncompressed) "Без сжатия" else "Сжато (удерж.)",
+                                            text = when {
+                                                latestMedia.isVideo -> "Видео (MP4)"
+                                                isUncompressed -> "Без сжатия"
+                                                else -> "Сжато (удерж.)"
+                                            },
                                             color = Color.White,
                                             style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                                         )
                                         Text(
-                                            text = if (allowMultiple) "Галерея · ${capturedPhotos.size}" else "Открыть в галерее",
+                                            text = if (allowMultiple) "Галерея · ${capturedMedia.size}" else "Открыть в галерее",
                                             color = Color.White.copy(alpha = 0.72f),
                                             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                                         )
                                     }
                                 }
 
-                                DropdownMenu(
-                                    expanded = showPreviewMenu,
-                                    onDismissRequest = { showPreviewMenu = false },
-                                    containerColor = c.surface,
-                                ) {
-                                    DropdownMenuItem(
-                                        text = {
-                                            Text(
-                                                text = if (isUncompressed) "Применить сжатие" else "Отменить сжатие",
-                                                color = c.ink,
-                                            )
-                                        },
-                                        onClick = {
-                                            onToggleUncompressed(latestPhoto)
-                                            showPreviewMenu = false
-                                        },
-                                    )
-                                    if (onEditLatestPhoto != null) {
+                                if (!latestMedia.isVideo) {
+                                    DropdownMenu(
+                                        expanded = showPreviewMenu,
+                                        onDismissRequest = { showPreviewMenu = false },
+                                        containerColor = c.surface,
+                                    ) {
                                         DropdownMenuItem(
-                                            text = { Text("Редактировать фото", color = c.ink) },
+                                            text = {
+                                                Text(
+                                                    text = if (isUncompressed) "Применить сжатие" else "Отменить сжатие",
+                                                    color = c.ink,
+                                                )
+                                            },
                                             onClick = {
+                                                onToggleUncompressed(latestMedia.uri)
                                                 showPreviewMenu = false
-                                                onEditLatestPhoto(latestPhoto) { newUri ->
-                                                    onPhotoCaptured(newUri)
-                                                }
                                             },
                                         )
+                                        if (onEditLatestPhoto != null) {
+                                            DropdownMenuItem(
+                                                text = { Text("Редактировать фото", color = c.ink) },
+                                                onClick = {
+                                                    showPreviewMenu = false
+                                                    onEditLatestPhoto(latestMedia.uri) { newUri ->
+                                                        onPhotoCaptured(newUri)
+                                                    }
+                                                },
+                                            )
+                                        }
                                     }
                                 }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 40.dp)
-                                    .clip(CircleShape)
-                                    .background(c.accent)
-                                    .clickable(onClick = onConfirmCapture)
-                                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (capturedPhotos.size > 1 && allowMultiple) {
-                                        "Прикрепить (${capturedPhotos.size})"
-                                    } else {
-                                        "Прикрепить"
-                                    },
-                                    color = c.onAccent,
-                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                                )
                             }
                         }
                     }
 
-                    // Bottom controls matching the ChatGPT half-screen camera layout
-                    Box(
+                    // Bottom controls: mode switcher (Photo / Video), back, shutter, flash/switch
+                    Column(
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .fillMaxWidth()
                             .navigationBarsPadding()
-                            .padding(horizontal = 20.dp, vertical = 18.dp),
+                            .padding(horizontal = 20.dp, vertical = 16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        // Bottom-left: back to gallery picker
-                        CameraCircleButton(
-                            icon = MBrowserIcons.ChevronLeft,
-                            contentDescription = "Назад к галерее",
-                            modifier = Modifier.align(Alignment.BottomStart),
-                            onClick = onBackToGallery,
-                        )
-
-                        // Bottom-center: shutter circle
-                        Box(
-                            modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .size(74.dp)
-                                .clip(CircleShape)
-                                .border(3.dp, Color.White, CircleShape)
-                                .clickable(enabled = cameraReady && !isCapturing) {
-                                    isCapturing = true
-                                    showShutterFlash = true
-                                    controller.takePicture()
-                                }
-                                .semantics { contentDescription = "Сделать фото" }
-                                .padding(6.dp),
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            Box(
+                        if (allowPhoto && allowVideo && !isRecording) {
+                            Row(
                                 modifier = Modifier
-                                    .fillMaxSize()
                                     .clip(CircleShape)
-                                    .background(
-                                        if (isCapturing) Color.White.copy(alpha = 0.55f) else Color.White
-                                    ),
-                            )
-                        }
-
-                        // Bottom-right vertical column: flash toggle, switch lens, close X
-                        Column(
-                            modifier = Modifier.align(Alignment.BottomEnd),
-                            verticalArrangement = Arrangement.spacedBy(10.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            if (showCameraControls) {
-                                CameraCircleButton(
-                                    icon = when (flashMode) {
-                                        CameraFlashMode.OFF -> MBrowserIcons.FlashOff
-                                        CameraFlashMode.ON -> MBrowserIcons.FlashOn
-                                        CameraFlashMode.AUTO -> MBrowserIcons.FlashAuto
-                                    },
-                                    contentDescription = when (flashMode) {
-                                        CameraFlashMode.OFF -> "Вспышка выключена"
-                                        CameraFlashMode.ON -> "Вспышка включена"
-                                        CameraFlashMode.AUTO -> "Автовспышка"
-                                    },
-                                    enabled = hasFlash,
-                                    highlighted = hasFlash && flashMode != CameraFlashMode.OFF,
-                                    accentColor = c.accent,
-                                    onClick = {
-                                        flashMode = when (flashMode) {
-                                            CameraFlashMode.OFF -> CameraFlashMode.ON
-                                            CameraFlashMode.ON -> CameraFlashMode.AUTO
-                                            CameraFlashMode.AUTO -> CameraFlashMode.OFF
-                                        }
-                                    },
-                                )
-                                if (canSwitchCamera) {
-                                    CameraCircleButton(
-                                        icon = MBrowserIcons.SwitchCamera,
-                                        contentDescription = "Переключить камеру",
-                                        onClick = { isFrontCamera = !isFrontCamera },
-                                    )
+                                    .background(Color.Black.copy(alpha = 0.56f))
+                                    .border(1.dp, Color.White.copy(alpha = 0.16f), CircleShape)
+                                    .padding(3.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                listOf(
+                                    CameraCaptureMode.PHOTO to "Фото",
+                                    CameraCaptureMode.VIDEO to "Видео",
+                                ).forEach { (mode, label) ->
+                                    val selected = captureMode == mode
+                                    Box(
+                                        modifier = Modifier
+                                            .heightIn(min = 34.dp)
+                                            .clip(CircleShape)
+                                            .background(if (selected) Color.White else Color.Transparent)
+                                            .clickable { captureMode = mode }
+                                            .padding(horizontal = 14.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center,
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            color = if (selected) Color.Black else Color.White,
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+                                            ),
+                                        )
+                                    }
                                 }
                             }
+                        }
+
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            // Bottom-left: back to gallery picker
                             CameraCircleButton(
-                                icon = MBrowserIcons.Close,
-                                contentDescription = if (showCameraControls) "Скрыть настройки камеры" else "Показать настройки камеры",
-                                onClick = { showCameraControls = !showCameraControls },
+                                icon = MBrowserIcons.ChevronLeft,
+                                contentDescription = "Назад к галерее",
+                                enabled = !isRecording,
+                                modifier = Modifier.align(Alignment.BottomStart),
+                                onClick = onBackToGallery,
                             )
+
+                            // Bottom-center: photo shutter or video record/stop button
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .size(74.dp)
+                                    .clip(CircleShape)
+                                    .border(3.dp, Color.White, CircleShape)
+                                    .clickable(enabled = cameraReady && !isCapturing) {
+                                        if (captureMode == CameraCaptureMode.PHOTO) {
+                                            isCapturing = true
+                                            showShutterFlash = true
+                                            controller.takePicture()
+                                        } else if (isRecording) {
+                                            controller.stopVideoRecording(discard = false)
+                                        } else {
+                                            controller.startVideoRecording(withAudio = hasAudioPermission)
+                                        }
+                                    }
+                                    .semantics {
+                                        contentDescription = when {
+                                            captureMode == CameraCaptureMode.PHOTO -> "Сделать фото"
+                                            isRecording -> "Остановить запись видео"
+                                            else -> "Начать запись видео"
+                                        }
+                                    }
+                                    .padding(if (isRecording) 20.dp else 6.dp),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .clip(if (isRecording) RoundedCornerShape(8.dp) else CircleShape)
+                                        .background(
+                                            when {
+                                                captureMode == CameraCaptureMode.VIDEO -> Color(0xFFD9383A)
+                                                isCapturing -> Color.White.copy(alpha = 0.55f)
+                                                else -> Color.White
+                                            }
+                                        ),
+                                )
+                            }
+
+                            // Bottom-right vertical column: flash toggle, switch lens, controls toggle
+                            Column(
+                                modifier = Modifier.align(Alignment.BottomEnd),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                            ) {
+                                if (showCameraControls) {
+                                    CameraCircleButton(
+                                        icon = when (flashMode) {
+                                            CameraFlashMode.OFF -> MBrowserIcons.FlashOff
+                                            CameraFlashMode.ON -> MBrowserIcons.FlashOn
+                                            CameraFlashMode.AUTO -> MBrowserIcons.FlashAuto
+                                        },
+                                        contentDescription = when (flashMode) {
+                                            CameraFlashMode.OFF -> "Вспышка выключена"
+                                            CameraFlashMode.ON -> "Вспышка включена"
+                                            CameraFlashMode.AUTO -> "Автовспышка"
+                                        },
+                                        enabled = hasFlash,
+                                        highlighted = hasFlash && flashMode != CameraFlashMode.OFF,
+                                        accentColor = c.accent,
+                                        onClick = {
+                                            flashMode = when (flashMode) {
+                                                CameraFlashMode.OFF -> CameraFlashMode.ON
+                                                CameraFlashMode.ON -> CameraFlashMode.AUTO
+                                                CameraFlashMode.AUTO -> CameraFlashMode.OFF
+                                            }
+                                        },
+                                    )
+                                    if (canSwitchCamera && !isRecording) {
+                                        CameraCircleButton(
+                                            icon = MBrowserIcons.SwitchCamera,
+                                            contentDescription = "Переключить камеру",
+                                            onClick = { isFrontCamera = !isFrontCamera },
+                                        )
+                                    }
+                                }
+                                CameraCircleButton(
+                                    icon = MBrowserIcons.Close,
+                                    contentDescription = if (showCameraControls) "Скрыть настройки камеры" else "Показать настройки камеры",
+                                    onClick = { showCameraControls = !showCameraControls },
+                                )
+                            }
                         }
                     }
                 }
             }
         }
+    }
+
+    if (showLocationSheet) {
+        CameraPrivacyPickerSheet(
+            config = activePrivacy,
+            isIncognitoSession = isIncognitoSession,
+            onApply = { updated ->
+                activePrivacy = updated
+                onCameraPrivacyChange(updated)
+                showLocationSheet = false
+            },
+            onDismiss = { showLocationSheet = false },
+        )
     }
 }
 

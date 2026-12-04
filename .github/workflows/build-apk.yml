@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -12,23 +15,36 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up JDK 21
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: 21
 
-      - name: Set up Android SDK & NDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install NDK 27
-        run: sdkmanager "ndk;27.2.12479018" "build-tools;37.0.0" "platforms;android-37.2"
+      - name: Install Android SDK components & NDK 27
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "ndk;27.2.12479018" "cmake;3.22.1" "build-tools;37.0.0" "platforms;android-37.2"
 
       - name: Set up Rust & Android Targets
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
 
+      - name: Cache Cargo registry and build output
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rust/mbrowser-core
+
+      - name: Cache cargo-ndk binary
+        id: cargo-ndk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-${{ runner.os }}-v1
+
       - name: Install cargo-ndk
+        if: steps.cargo-ndk-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-ndk
 
       - name: Test & Cross-Compile Rust Core
@@ -60,6 +76,7 @@ jobs:
           objdump="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
           for abi in arm64-v8a x86_64; do
             test -f "$unpacked/lib/$abi/libmbrowser_core.so"
+            test -f "$unpacked/lib/$abi/libmbrowser_offline_llm.so"
             for library in "$unpacked/lib/$abi/"*.so; do
               "$objdump" -p "$library" | awk '/^[[:space:]]*LOAD/ { seen=1; sub(/.*\*\*/, "", $0); if ($1 < 14) bad=1 } END { exit !seen || bad }' || {
                 echo "$library has an unaligned ELF load segment"

@@ -160,6 +160,34 @@ data class AiRequestTelemetryDto(
 
 internal const val PRIVATE_AI_PAYLOAD = "не сохранено в рамках безопасности"
 
+/** Сколько base64-символов изображений журнал ИИ держит в памяти и в state.json (около 6 МБ картинок). */
+internal const val AI_LOG_IMAGE_BUDGET_CHARS = 8_000_000
+
+/**
+ * Журнал идёт от новых записей к старым. Картинки свежих записей сохраняются, пока укладываются в
+ * [budgetChars]; у более старых очищается только [PromptImageRefDto.dataUrl], подпись и размер остаются.
+ * Без этого 250 записей с изображениями раздувают память и перезаписываемый целиком state.json.
+ */
+internal fun List<AiRequestTelemetryDto>.withinImageBudget(
+    budgetChars: Int = AI_LOG_IMAGE_BUDGET_CHARS,
+): List<AiRequestTelemetryDto> {
+    var remaining = budgetChars.toLong()
+    var trimmed = false
+    fun fit(images: List<PromptImageRefDto>): List<PromptImageRefDto> = images.map { image ->
+        val size = image.dataUrl.length
+        when {
+            size == 0 -> image
+            size <= remaining -> image.also { remaining -= size }
+            else -> image.copy(dataUrl = "").also { trimmed = true }
+        }
+    }
+    val result = map { log ->
+        if (log.promptImages.isEmpty() && log.responseImages.isEmpty()) log
+        else log.copy(promptImages = fit(log.promptImages), responseImages = fit(log.responseImages))
+    }
+    return if (trimmed) result else this
+}
+
 internal fun List<AiRequestTelemetryDto>.withoutPrivatePayload(incognito: Boolean): List<AiRequestTelemetryDto> {
     if (!incognito) return this
     return map { log ->

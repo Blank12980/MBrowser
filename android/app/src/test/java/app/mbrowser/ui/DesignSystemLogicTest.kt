@@ -20,6 +20,9 @@ import app.mbrowser.data.SearchEngineEntry
 import app.mbrowser.data.ThemePreference
 import app.mbrowser.data.resolveFeatureModelConfigs
 import app.mbrowser.data.selectableModelsForFeature
+import app.mbrowser.engine.translation.TranslationContentProfile
+import app.mbrowser.engine.translation.TranslationEngineKind
+import app.mbrowser.engine.translation.TranslationSettings
 import kotlinx.serialization.encodeToString
 import app.mbrowser.ui.screens.computeScaledDimensions
 import app.mbrowser.ui.screens.toggleSetItem
@@ -28,6 +31,7 @@ import app.mbrowser.ui.theme.DefaultDarkExtended
 import app.mbrowser.ui.theme.DefaultDarkHighContrastExtended
 import app.mbrowser.ui.theme.DefaultLightExtended
 import app.mbrowser.ui.theme.DefaultLightHighContrastExtended
+import app.mbrowser.ui.theme.analyticsChartColors
 import app.mbrowser.ui.theme.resolveThemePalette
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
@@ -107,6 +111,30 @@ class DesignSystemLogicTest {
             assertTrue(AccentContrastValidator.contrastRatio(p.accent, p.surface) >= 7.0)
             assertTrue(AccentContrastValidator.contrastRatio(p.onAccent, p.accent) >= 7.0)
             assertTrue(AccentContrastValidator.contrastRatio(p.controlOutline, p.surface) >= 4.5)
+        }
+
+        // Dark High Contrast must be pure black with strictly neutral gray surfaces/dividers (no green cast)
+        assertEquals(androidx.compose.ui.graphics.Color(0xFF000000), DefaultDarkHighContrastExtended.canvas)
+        listOf(
+            DefaultDarkHighContrastExtended.canvas,
+            DefaultDarkHighContrastExtended.surface,
+            DefaultDarkHighContrastExtended.surfaceQuiet,
+            DefaultDarkHighContrastExtended.ink,
+            DefaultDarkHighContrastExtended.inkSecondary,
+            DefaultDarkHighContrastExtended.divider,
+            DefaultDarkHighContrastExtended.controlOutline,
+        ).forEach { neutral ->
+            assertEquals(neutral.red, neutral.green, 0.0001f)
+            assertEquals(neutral.green, neutral.blue, 0.0001f)
+        }
+
+        listOf(
+            DefaultLightExtended,
+            DefaultLightHighContrastExtended,
+            DefaultDarkExtended,
+            DefaultDarkHighContrastExtended,
+        ).forEach { palette ->
+            assertEquals(7, analyticsChartColors(palette).distinct().size)
         }
     }
 
@@ -360,5 +388,66 @@ class DesignSystemLogicTest {
         assertEquals(routing, decoded.aiFeatureRouting)
         val legacyProfile = codec.decodeFromString<PersistedProfileState>("""{"activeTabId":"t1"}""")
         assertTrue(legacyProfile.aiFeatureRouting.isEmpty())
+    }
+
+    @Test
+    fun perOperationTranslationSettingsDecodeSafelyAndOverrideImageModels() {
+        val codec = Json { ignoreUnknownKeys = true; encodeDefaults = true }
+        val legacySettings = codec.decodeFromString<TranslationSettings>(
+            """{"nativeEngine":"LLM","imageEngine":"MARIAN","sourceLanguage":"ko","modelId":"opus-mt_tiny_kor-eng"}"""
+        )
+        assertEquals("", legacySettings.imageModelId)
+        assertEquals("", legacySettings.imageLlmModelId)
+        assertEquals("", legacySettings.paddleRecPackageId)
+        assertEquals("opus-mt_tiny_kor-eng", legacySettings.effectiveMarianModelId(images = true))
+        assertEquals("paddle-v5-ko", legacySettings.effectivePaddleRecPack())
+
+        val customized = legacySettings.copy(
+            imageModelId = "opus-mt_tiny_eng-rus",
+            imageLlmModelId = "m-img-llm",
+            paddleRecPackageId = "paddle-v5-cyrillic",
+        )
+        assertEquals("opus-mt_tiny_eng-rus", customized.effectiveMarianModelId(images = true))
+        assertEquals("opus-mt_tiny_kor-eng", customized.effectiveMarianModelId(images = false))
+        assertEquals("paddle-v5-cyrillic", customized.effectivePaddleRecPack())
+
+        val roundTrip = codec.decodeFromString<TranslationSettings>(codec.encodeToString(customized))
+        assertEquals(customized, roundTrip)
+
+        val manhwaProfile = customized.withProfile(TranslationContentProfile.MANHWA)
+        assertEquals("", manhwaProfile.paddleRecPackageId)
+        assertEquals("paddle-v5-ko", manhwaProfile.effectivePaddleRecPack())
+
+        val textLlm = AiModelConfig(
+            id = "m-text",
+            modelId = "deepseek/deepseek-chat",
+            displayName = "DeepSeek",
+            apiKeyId = "k1",
+            role = AiModelRole.LLM,
+            priority = 1,
+        )
+        val imageLlm = AiModelConfig(
+            id = "m-img-llm",
+            modelId = "google/gemini-2.5-flash",
+            displayName = "Gemini Flash",
+            apiKeyId = "k1",
+            role = AiModelRole.LLM,
+            supportsVision = true,
+            priority = 2,
+        )
+        val models = listOf(textLlm, imageLlm)
+        val routing = mapOf(AiRoutingFeature.TEXT_TRANSLATION.wire to textLlm.id)
+
+        val textResolution = resolveFeatureModelConfigs(AiRoutingFeature.TEXT_TRANSLATION, models, routing)
+        assertEquals(textLlm.id, textResolution.primary?.id)
+
+        val imageResolution = resolveFeatureModelConfigs(
+            feature = AiRoutingFeature.TEXT_TRANSLATION,
+            models = models,
+            routing = routing,
+            explicitOverrideModelId = customized.imageLlmModelId.takeIf(String::isNotBlank),
+        )
+        assertEquals(imageLlm.id, imageResolution.primary?.id)
+        assertEquals(textLlm.id, imageResolution.fallback?.id)
     }
 }

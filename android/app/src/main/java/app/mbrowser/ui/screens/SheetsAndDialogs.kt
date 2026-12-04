@@ -5,12 +5,16 @@ package app.mbrowser.ui.screens
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -21,9 +25,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.*
+import app.mbrowser.engine.translation.ImageTranslationStage
+import app.mbrowser.engine.translation.ImageTranslationStatus
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.LibrarySubTab
@@ -31,7 +43,9 @@ import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import java.util.Locale
 
 val TranslationLanguagePresets = listOf(
     "ru" to "Русский",
@@ -62,7 +76,6 @@ fun BrowserMenuModalSheet(
     val tab = state.activeTab
     val isHome = state.showNewTabHome
     val host = remember(tab.url) { runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("") }
-    val cleaned = remember(tab.url) { RustBridge.cleanUrl(tab.url) }
     val proxyActive = viewModel.isProxyActiveForCurrentContext(state)
     val activeSiteRule = state.siteProxyRules.firstOrNull {
         it.enabled && host.isNotBlank() &&
@@ -82,73 +95,97 @@ fun BrowserMenuModalSheet(
         title = "Меню браузера",
         onDismiss = onDismiss,
     ) {
-        // Top 4 quick buttons: Home/NewTab, Translate, Proxy On/Off, Share/Settings
+        // Top 4 tactile quick-action tiles: Home/NewTab, Translate, Proxy On/Off, Share/Settings
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             if (isHome) {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    MBrowserIconButton(MBrowserIcons.Plus, "Новая вкладка", onClick = { viewModel.createTab(false); onDismiss() })
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    MBrowserIconButton(MBrowserIcons.Lang, "Перевод страницы", onClick = {
+                MenuQuickTile(
+                    icon = MBrowserIcons.Plus,
+                    label = "Новая",
+                    contentDescription = "Новая вкладка",
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.createTab(false); onDismiss() },
+                )
+                MenuQuickTile(
+                    icon = MBrowserIcons.Lang,
+                    label = "Перевод",
+                    contentDescription = "Перевод страницы",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
                         viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS)
                         onDismiss()
-                    })
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    MBrowserIconButton(
-                        icon = MBrowserIcons.Route,
-                        contentDescription = if (proxyActive) "Отключить прокси" else "Включить прокси",
-                        tint = if (proxyActive) c.accent else c.ink,
-                        onClick = {
-                            if (!viewModel.toggleQuickProxyForActiveContext()) {
-                                viewModel.selectPrivacyTab(1)
-                                viewModel.navigateScreen(MBrowserScreen.PRIVACY)
-                            }
-                            onDismiss()
-                        },
-                    )
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    MBrowserIconButton(MBrowserIcons.Settings, "Настройки", onClick = {
+                    },
+                )
+                MenuQuickTile(
+                    icon = MBrowserIcons.Route,
+                    label = "Прокси",
+                    contentDescription = if (proxyActive) "Отключить прокси" else "Включить прокси",
+                    active = proxyActive,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        if (!viewModel.toggleQuickProxyForActiveContext()) {
+                            viewModel.selectPrivacyTab(1)
+                            viewModel.navigateScreen(MBrowserScreen.PRIVACY)
+                        }
+                        onDismiss()
+                    },
+                )
+                MenuQuickTile(
+                    icon = MBrowserIcons.Settings,
+                    label = "Настройки",
+                    contentDescription = "Настройки",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
                         viewModel.navigateScreen(MBrowserScreen.SETTINGS_HUB)
                         onDismiss()
-                    })
-                }
+                    },
+                )
             } else {
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    MBrowserIconButton(MBrowserIcons.Home, "Домой", onClick = { viewModel.goHome(); onDismiss() })
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    MBrowserIconButton(MBrowserIcons.Lang, "Перевод страницы", onClick = onOpenTranslator)
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    MBrowserIconButton(
-                        icon = MBrowserIcons.Route,
-                        contentDescription = if (proxyActive) "Отключить прокси" else "Включить прокси",
-                        tint = if (proxyActive) c.accent else c.ink,
-                        onClick = {
-                            if (!viewModel.toggleQuickProxyForActiveContext()) {
-                                onOpenProxyCurrentSite()
-                            } else {
-                                onDismiss()
-                            }
-                        },
-                    )
-                }
-                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                    MBrowserIconButton(MBrowserIcons.Share, "Поделиться ссылкой", onClick = {
-                        viewModel.geckoEngine.shareLink(tab.title, cleaned.cleanUrl)
+                MenuQuickTile(
+                    icon = MBrowserIcons.Home,
+                    label = "Домой",
+                    contentDescription = "Домой",
+                    modifier = Modifier.weight(1f),
+                    onClick = { viewModel.goHome(); onDismiss() },
+                )
+                MenuQuickTile(
+                    icon = MBrowserIcons.Lang,
+                    label = "Перевод",
+                    contentDescription = "Перевод страницы",
+                    active = tab.translationMode != TranslationMode.OFF,
+                    modifier = Modifier.weight(1f),
+                    onClick = onOpenTranslator,
+                )
+                MenuQuickTile(
+                    icon = MBrowserIcons.Route,
+                    label = "Прокси",
+                    contentDescription = if (proxyActive) "Отключить прокси" else "Включить прокси",
+                    active = proxyActive,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        if (!viewModel.toggleQuickProxyForActiveContext()) {
+                            onOpenProxyCurrentSite()
+                        } else {
+                            onDismiss()
+                        }
+                    },
+                )
+                MenuQuickTile(
+                    icon = MBrowserIcons.Share,
+                    label = "Ссылка",
+                    contentDescription = "Поделиться ссылкой",
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        viewModel.geckoEngine.shareLink(tab.title, RustBridge.cleanUrl(tab.url).cleanUrl)
                         onDismiss()
-                    })
-                }
+                    },
+                )
             }
         }
-        HorizontalDivider(thickness = 1.dp, color = c.divider)
 
         // Page actions FIRST (AS-006)
         if (!isHome) {
@@ -310,6 +347,61 @@ fun BrowserMenuModalSheet(
 }
 
 @Composable
+private fun MenuQuickTile(
+    icon: ImageVector,
+    label: String,
+    contentDescription: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    active: Boolean = false,
+) {
+    val c = MBrowserColors
+    val shape = RoundedCornerShape(14.dp)
+    val interactionSource = remember { MutableInteractionSource() }
+    val bg = if (active) c.accentQuiet else c.surfaceQuiet
+    val fg = if (active) c.accent else c.ink
+    Column(
+        modifier = modifier
+            .pressScale(interactionSource, enabled = true, pressedScale = 0.96f)
+            .heightIn(min = 60.dp)
+            .clip(shape)
+            .background(bg)
+            .let {
+                if (active) it.border(1.dp, c.accent, shape)
+                else if (c.isHighContrast) it.border(c.controlBorderWidth, c.divider, shape)
+                else it
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = LocalIndication.current,
+                onClickLabel = contentDescription,
+                onClick = onClick,
+            )
+            .padding(horizontal = 4.dp, vertical = 9.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = fg,
+            modifier = Modifier.size(21.dp),
+        )
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(
+                fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif,
+                fontSize = 11.5.sp,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+            ),
+            color = fg,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
 fun ProxyCurrentSiteDialog(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
@@ -411,6 +503,18 @@ fun TranslatorSheetDialog(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
     onDismiss: () -> Unit,
+    onOpenTranslationSettings: () -> Unit = {
+        onDismiss()
+        viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS)
+    },
+    onOpenModelCatalog: () -> Unit = {
+        onDismiss()
+        viewModel.openModelCatalogFromNotification()
+    },
+    onOpenAiModels: () -> Unit = {
+        onDismiss()
+        viewModel.navigateScreen(MBrowserScreen.MODELS)
+    },
 ) {
     val c = MBrowserColors
     val tab = state.activeTab
@@ -448,6 +552,15 @@ fun TranslatorSheetDialog(
             else -> "Перевод страницы"
         },
         onDismiss = onDismiss,
+        extraHeaderActions = if (!state.isTranslating) {
+            {
+                MBrowserIconButton(
+                    icon = MBrowserIcons.Settings,
+                    contentDescription = "Все настройки перевода",
+                    onClick = onOpenTranslationSettings,
+                )
+            }
+        } else null,
         footer = {
             MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                 when {
@@ -456,6 +569,10 @@ fun TranslatorSheetDialog(
                             label = "Остановить перевод",
                             icon = MBrowserIcons.Stop,
                             onClick = { viewModel.abortTranslation() },
+                        )
+                        MBrowserTextButton(
+                            label = "В фоне",
+                            onClick = onDismiss,
                         )
                     }
                     !state.translationError.isNullOrBlank() -> {
@@ -511,21 +628,164 @@ fun TranslatorSheetDialog(
 
         when {
             state.isTranslating -> {
-                Text(
-                    text = "Язык → $selectedLangLabel",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = c.ink,
+                val prog = state.translationProgress
+                var elapsedMs by remember(prog.startedAtMs) {
+                    mutableLongStateOf(
+                        if (prog.startedAtMs > 0L) (SystemClock.elapsedRealtime() - prog.startedAtMs).coerceAtLeast(0L) else 0L
+                    )
+                }
+                LaunchedEffect(prog.startedAtMs, state.isTranslating) {
+                    while (state.isTranslating) {
+                        elapsedMs = if (prog.startedAtMs > 0L) {
+                            (SystemClock.elapsedRealtime() - prog.startedAtMs).coerceAtLeast(0L)
+                        } else 0L
+                        delay(250L)
+                    }
+                }
+                val elapsedStr = String.format(Locale.US, "%.1f с", elapsedMs / 1000.0)
+                val totalWorkers = prog.activeTextWorkers + prog.activeImageWorkers
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                ) {
+                    Text(
+                        text = "Язык → $selectedLangLabel",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = c.ink,
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = elapsedStr,
+                            style = MaterialTheme.typography.labelMedium.copy(fontFamily = FontFamily.Monospace),
+                            color = c.inkSecondary,
+                        )
+                        StatusTag(
+                            text = if (prog.overallFraction != null) "${prog.percent}%" else "Подготовка",
+                            tone = SemanticTone.NEUTRAL,
+                        )
+                    }
+                }
+
+                MBrowserProgressBar(
+                    progress = prog.overallFraction,
+                    height = 8.dp,
                 )
-                Text(
-                    text = state.translationStage?.label ?: "Переводим текст",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = c.inkSecondary,
-                )
-                LinearProgressIndicator(
-                    modifier = Modifier.fillMaxWidth().height(4.dp),
-                    color = c.accent,
-                    trackColor = c.surfaceQuiet,
-                )
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(c.surfaceQuiet)
+                        .border(1.dp, c.divider, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = state.translationStage?.label ?: prog.stage.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = c.ink,
+                    )
+                    if (prog.currentDetail.isNotBlank()) {
+                        Text(
+                            text = prog.currentDetail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.inkSecondary,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (prog.engineLabel.isNotBlank()) {
+                            StatusTag(text = prog.engineLabel, tone = SemanticTone.NEUTRAL)
+                        }
+                        if (prog.imageEngineLabel.isNotBlank()) {
+                            StatusTag(text = prog.imageEngineLabel, tone = SemanticTone.NEUTRAL)
+                        }
+                        if (totalWorkers > 0) {
+                            StatusTag(
+                                text = "Потоков: $totalWorkers",
+                                tone = SemanticTone.POSITIVE,
+                            )
+                        }
+                    }
+
+                    if (prog.totalTextBlocks > 0) {
+                        HorizontalDivider(thickness = 1.dp, color = c.divider)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Текст: ${prog.completedTextBlocks} / ${prog.totalTextBlocks} блоков",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.ink,
+                            )
+                            val batchNote = buildString {
+                                if (prog.totalTextBatches > 0) {
+                                    append("Пакеты ${prog.completedTextBatches}/${prog.totalTextBatches}")
+                                }
+                                if (prog.cachedTextBlocks > 0) {
+                                    if (isNotEmpty()) append(" · ")
+                                    append("кэш ${prog.cachedTextBlocks}")
+                                }
+                            }
+                            if (batchNote.isNotBlank()) {
+                                Text(
+                                    text = batchNote,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = c.inkSecondary,
+                                )
+                            }
+                        }
+                        MBrowserProgressBar(
+                            progress = prog.textFraction,
+                            height = 5.dp,
+                        )
+                    }
+
+                    if (prog.totalImages > 0) {
+                        HorizontalDivider(thickness = 1.dp, color = c.divider)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "Изображения: ${prog.completedImages} / ${prog.totalImages}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = c.ink,
+                            )
+                            Text(
+                                text = "В работе: ${prog.activeImageWorkers} · Очередь: ${prog.queuedImages}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                color = c.inkSecondary,
+                            )
+                        }
+                        MBrowserProgressBar(
+                            progress = prog.imageFraction,
+                            height = 5.dp,
+                        )
+                        val extraImgDetails = buildList {
+                            if (prog.cachedImages > 0) add("из кэша: ${prog.cachedImages}")
+                            if (prog.noTextImages > 0) add("без текста: ${prog.noTextImages}")
+                            if (prog.failedImages > 0) add("ошибок: ${prog.failedImages}")
+                        }
+                        if (extraImgDetails.isNotEmpty()) {
+                            Text(
+                                text = extraImgDetails.joinToString(" · "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (prog.failedImages > 0) c.warning else c.inkSecondary,
+                            )
+                        }
+                    }
+                }
             }
 
             !state.translationError.isNullOrBlank() -> {
@@ -564,16 +824,22 @@ fun TranslatorSheetDialog(
                 Text("Что перевести", style = MaterialTheme.typography.titleSmall, color = c.ink)
                 modes.forEach { (mode, title, iconVec) ->
                     val checked = selectedMode == mode
+                    val modeShape = RoundedCornerShape(14.dp)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 56.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (checked) c.accentQuiet else Color.Transparent)
+                            .heightIn(min = 58.dp)
+                            .clip(modeShape)
+                            .background(if (checked) c.accentQuiet else c.canvas)
+                            .border(
+                                width = if (checked) 1.5.dp else c.controlBorderWidth,
+                                color = if (checked) c.accent else c.divider,
+                                shape = modeShape,
+                            )
                             .clickable { selectedMode = mode }
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Icon(iconVec, contentDescription = null, tint = c.accent, modifier = Modifier.size(21.dp))
                         Column(modifier = Modifier.weight(1f)) {
@@ -588,11 +854,86 @@ fun TranslatorSheetDialog(
                     }
                 }
 
+                MBrowserRuleList {
+                    MBrowserToggleRow(
+                        title = "Полностью офлайн",
+                        subtitle = "Только модели на устройстве, без отправки данных и повторной загрузки из сети",
+                        checked = state.translationSettings.offlineOnly,
+                        showBottomDivider = false,
+                        onCheckedChange = { offline ->
+                            val cur = state.translationSettings
+                            val nextTextEngine = if (offline && (cur.nativeEngine == app.mbrowser.engine.translation.TranslationEngineKind.LEGACY ||
+                                cur.nativeEngine == app.mbrowser.engine.translation.TranslationEngineKind.LLM)
+                            ) {
+                                if (cur.effectiveMarianModelId(false).isNotBlank()) app.mbrowser.engine.translation.TranslationEngineKind.MARIAN
+                                else app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT
+                            } else cur.nativeEngine
+                            val nextImgEngine = if (offline && (cur.imageEngine == app.mbrowser.engine.translation.TranslationEngineKind.LEGACY ||
+                                cur.imageEngine == app.mbrowser.engine.translation.TranslationEngineKind.LLM)
+                            ) {
+                                if (cur.effectiveMarianModelId(true).isNotBlank()) app.mbrowser.engine.translation.TranslationEngineKind.MARIAN
+                                else app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT
+                            } else cur.imageEngine
+                            val nextOcr = if (offline && cur.ocr == app.mbrowser.engine.translation.TranslationOcr.PADDLE_VL) {
+                                app.mbrowser.engine.translation.TranslationOcr.PADDLE
+                            } else cur.ocr
+                            viewModel.updateTranslationSettings(
+                                cur.copy(
+                                    offlineOnly = offline,
+                                    nativeEngine = nextTextEngine,
+                                    imageEngine = nextImgEngine,
+                                    ocr = nextOcr,
+                                )
+                            )
+                        },
+                    )
+                }
+
+                val packSource = remember(state.translationSettings.imageModelId, state.translationSettings.modelId) {
+                    val mId = state.translationSettings.effectiveMarianModelId(images = true)
+                    viewModel.translationModels.packages.firstOrNull { it.id == mId }?.source.orEmpty()
+                }
+                val declaredSource = state.translationSettings.sourceLanguage.ifBlank { packSource }.lowercase()
+                if (selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS &&
+                    state.translationSettings.effectiveOcr() == app.mbrowser.engine.translation.TranslationOcr.MANGA &&
+                    declaredSource.isNotBlank() && declaredSource != "und" && !declaredSource.startsWith("ja")
+                ) {
+                    StatusBox(
+                        title = "Manga OCR работает только с японским текстом",
+                        detail = "Для выбранного языка ($declaredSource) на изображениях будет автоматически использоваться латинский/многоязычный OCR (PaddleOCR или ML Kit) с сохранением детектора облачков.",
+                        tone = SemanticTone.WARNING,
+                    )
+                }
+
+                SubheadTitle("Модели для операций")
+                TranslationOperationModelsSection(
+                    state = state,
+                    viewModel = viewModel,
+                    selectedMode = selectedMode,
+                    onOpenAiModels = onOpenAiModels,
+                    onOpenModelCatalog = onOpenModelCatalog,
+                )
+
+                val textEngine = state.translationSettings.engine(false)
+                val imageEngine = state.translationSettings.engine(true)
+                val effectiveOcr = state.translationSettings.effectiveOcr()
+                val sendsText = !state.translationSettings.offlineOnly && (
+                    textEngine in setOf(
+                        app.mbrowser.engine.translation.TranslationEngineKind.LEGACY,
+                        app.mbrowser.engine.translation.TranslationEngineKind.LLM,
+                    ) || (selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS &&
+                        imageEngine == app.mbrowser.engine.translation.TranslationEngineKind.LLM)
+                    )
+                val sendsImages = !state.translationSettings.offlineOnly && selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS && (
+                    imageEngine == app.mbrowser.engine.translation.TranslationEngineKind.LEGACY ||
+                        effectiveOcr == app.mbrowser.engine.translation.TranslationOcr.PADDLE_VL
+                    )
                 Text(
-                    text = if (selectedMode == TranslationMode.MODE_C_TEXT_AND_IMAGE_GEN) {
-                        "Провайдеру отправятся текст и изображения страницы."
-                    } else {
-                        "Провайдеру отправится текст страницы."
+                    text = when {
+                        sendsText && sendsImages -> "Провайдеру отправятся текст и изображения страницы."
+                        sendsImages -> "Провайдеру отправятся изображения страницы, текст переводится на устройстве."
+                        sendsText -> "Провайдеру отправится текст страницы."
+                        else -> "Перевод выполняется локально на устройстве без отправки данных провайдеру."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
@@ -803,10 +1144,32 @@ fun PointImageDialog(
     val selectedLangLabel = TranslationLanguagePresets
         .firstOrNull { it.first.equals(contextState.targetLanguage, true) }?.second ?: "Другой код"
 
+    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val liveImageStatus: ImageTranslationStatus? = remember(
+        uiState.imageTranslationStatuses,
+        contextState.imageId,
+        contextState.imageUrl,
+    ) {
+        uiState.imageTranslationStatuses[contextState.imageId]
+            ?: uiState.imageTranslationStatuses.values.firstOrNull {
+                contextState.imageUrl.isNotBlank() && it.imageUrl == contextState.imageUrl
+            }
+    }
+
     MBrowserBottomSheet(
         title = if (downloadMode) "Скачать изображение" else "Изображение",
         onDismiss = { viewModel.dismissPointImageContext() },
     ) {
+        if (!downloadMode && (liveImageStatus != null || contextState.isTranslating)) {
+            val status = liveImageStatus ?: ImageTranslationStatus(
+                imageId = contextState.imageId,
+                imageUrl = contextState.imageUrl,
+                stage = ImageTranslationStage.TRANSLATING,
+                progress = ImageTranslationStage.TRANSLATING.defaultProgress,
+                detail = "Переводим на ${translationLanguageLabel(contextState.targetLanguage)}…",
+            )
+            ImageTranslationProgressCard(status = status)
+        }
         Text(
             text = contextState.imageUrl,
             style = MaterialTheme.typography.labelMedium,
@@ -935,7 +1298,7 @@ fun PointImageDialog(
                     placeholder = "it, pt, uk, tr",
                 )
             }
-            if (contextState.isTranslating) {
+            if (contextState.isTranslating && liveImageStatus == null) {
                 StatusBox(
                     title = "Перевод изображения...",
                     detail = "Переводим на ${translationLanguageLabel(contextState.targetLanguage)}.",
@@ -1057,6 +1420,123 @@ fun PointImageDialog(
                         showBottomDivider = false,
                         onClick = { viewModel.openLinkContextFromImage(contextState.linkUrl) },
                     )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ImageTranslationProgressCard(status: ImageTranslationStatus) {
+    val c = MBrowserColors
+    val stage = status.stage
+    val barColor = when (stage) {
+        ImageTranslationStage.DONE -> c.positive
+        ImageTranslationStage.FAILED -> c.error
+        ImageTranslationStage.NO_TEXT -> c.inkSecondary
+        else -> c.accent
+    }
+    val badgeTone = when (stage) {
+        ImageTranslationStage.DONE -> SemanticTone.POSITIVE
+        ImageTranslationStage.FAILED -> SemanticTone.ERROR
+        ImageTranslationStage.NO_TEXT -> SemanticTone.NEUTRAL
+        else -> SemanticTone.WARNING
+    }
+    val steps = listOf("Очередь", "Загрузка", "OCR", "Перевод", "Отрисовка", "Готово")
+    val activeIdx = stage.stepIndex
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(c.surfaceQuiet)
+            .border(1.dp, c.divider, RoundedCornerShape(14.dp))
+            .padding(horizontal = 13.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = stage.label,
+                style = MaterialTheme.typography.titleSmall,
+                color = if (stage == ImageTranslationStage.FAILED) c.error else c.ink,
+                modifier = Modifier.weight(1f),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.width(8.dp))
+            StatusTag(
+                text = when (stage) {
+                    ImageTranslationStage.DONE -> "Готово · 100%"
+                    ImageTranslationStage.FAILED -> "Ошибка"
+                    ImageTranslationStage.NO_TEXT -> "Без текста"
+                    else -> "${status.progress.coerceIn(0, 100)}%"
+                },
+                tone = badgeTone,
+            )
+        }
+
+        MBrowserProgressBar(
+            progress = if (stage == ImageTranslationStage.FAILED) 0f else (status.progress / 100f).coerceIn(0f, 1f),
+            height = 7.dp,
+            color = barColor,
+        )
+
+        val detailText = buildString {
+            if (status.detail.isNotBlank() && status.detail != stage.label) {
+                append(status.detail)
+            } else if (status.queuePosition > 0 && status.queueTotal > 0) {
+                append("Изображение ${status.queuePosition} из ${status.queueTotal}")
+            }
+        }
+        if (detailText.isNotBlank()) {
+            Text(
+                text = detailText,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (stage == ImageTranslationStage.FAILED) c.error else c.inkSecondary,
+            )
+        }
+
+        if (stage != ImageTranslationStage.FAILED && stage != ImageTranslationStage.NO_TEXT) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                steps.forEachIndexed { idx, label ->
+                    val completed = activeIdx > idx || stage == ImageTranslationStage.DONE
+                    val current = activeIdx == idx && stage != ImageTranslationStage.DONE
+                    val chipBg = when {
+                        current -> c.accent
+                        completed -> c.accentQuiet
+                        else -> c.surface
+                    }
+                    val chipFg = when {
+                        current -> c.onAccent
+                        completed -> c.accent
+                        else -> c.inkSecondary
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(chipBg)
+                            .border(
+                                width = 0.75.dp,
+                                color = if (current || completed) c.accent.copy(alpha = 0.45f) else c.divider,
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                            .padding(horizontal = 7.dp, vertical = 4.dp),
+                    ) {
+                        Text(
+                            text = if (completed && !current) "✓ $label" else label,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Medium,
+                            ),
+                            color = chipFg,
+                        )
+                    }
                 }
             }
         }

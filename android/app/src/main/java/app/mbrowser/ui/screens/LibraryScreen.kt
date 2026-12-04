@@ -85,9 +85,15 @@ fun LibraryScreen(
         }
     }
 
+    val addBookLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) viewModel.importBookFromUriToLibrary(uri)
+    }
+
     MBrowserSectionScaffold(
         onBack = { if (historySelection) selectedHistoryIds = emptySet() else onBack() },
-        wideSplit = state.activeLibraryTab == LibrarySubTab.BOOKMARKS,
+        wideSplit = state.activeLibraryTab == LibrarySubTab.BOOKMARKS || state.activeLibraryTab == LibrarySubTab.BOOKS,
         trailingAction = {
             if (!historySelection) {
                 MBrowserIconButton(
@@ -101,6 +107,11 @@ fun LibraryScreen(
                     icon = MBrowserIcons.More,
                     contentDescription = "Управление закладками",
                     onClick = { showBookmarksMenu = true },
+                )
+                LibrarySubTab.BOOKS -> MBrowserIconButton(
+                    icon = MBrowserIcons.Plus,
+                    contentDescription = "Добавить книгу",
+                    onClick = { addBookLauncher.launch(arrayOf("*/*")) },
                 )
                 LibrarySubTab.HISTORY -> if (!historySelection) {
                     MBrowserIconButton(
@@ -136,6 +147,15 @@ fun LibraryScreen(
                         onDismissBookmarksMenu = { showBookmarksMenu = false },
                         onExport = { exportLauncher.launch("mbrowser-bookmarks.html") },
                         onImport = { importLauncher.launch(arrayOf("text/html", "*/*")) },
+                    )
+                    LibrarySubTab.BOOKS -> LibraryBooksSection(
+                        state = state,
+                        viewModel = viewModel,
+                        hPad = hPad,
+                        tabs = tabs.map { it.label },
+                        selectedTabIdx = selectedIdx,
+                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        onPickFileToAdd = { addBookLauncher.launch(arrayOf("*/*")) },
                     )
                     LibrarySubTab.READING_LIST -> ReadingListSection(
                         state = state,
@@ -907,11 +927,11 @@ private fun DownloadsSection(
             MBrowserActionsRow {
                 if (item.failedMessage != null) {
                     MBrowserPrimaryButton(
-                        label = "Повторить",
+                        label = if (item.kind == "file" && item.resumable && item.downloadedBytes > 0) "Продолжить" else "Повторить",
                         icon = MBrowserIcons.Refresh,
                         onClick = { viewModel.retryDownload(item); selectedItem = null },
                     )
-                } else if (!item.completed && item.resumable) {
+                } else if (!item.completed && item.kind == "file" && (item.resumable || item.paused)) {
                     MBrowserSecondaryButton(
                         label = if (item.paused) "Продолжить" else "Приостановить",
                         onClick = { viewModel.toggleDownloadPause(item); selectedItem = null },
@@ -922,6 +942,13 @@ private fun DownloadsSection(
                         label = "Открыть файл",
                         onClick = { viewModel.openDownloadedArchiveInBrowser(item); selectedItem = null },
                     )
+                    if (app.mbrowser.engine.supportsLocalDocument(item.filename)) {
+                        MBrowserTextButton(
+                            label = "Добавить в библиотеку",
+                            icon = MBrowserIcons.Book,
+                            onClick = { viewModel.addDownloadToLibrary(item); selectedItem = null },
+                        )
+                    }
                     MBrowserTextButton(
                         label = "Отправить в чат",
                         icon = MBrowserIcons.Share,

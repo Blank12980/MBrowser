@@ -90,6 +90,7 @@ object DefaultData {
         ProviderTemplate("Google Gemini", "https://generativelanguage.googleapis.com/v1beta/openai", supportsSubProviders = false),
         ProviderTemplate("Anthropic (OpenAI-compat)", "https://api.anthropic.com/v1", supportsSubProviders = false),
         ProviderTemplate("DeepSeek", "https://api.deepseek.com/v1", supportsSubProviders = false),
+        ProviderTemplate("Fish Audio", "https://api.fish.audio", supportsSubProviders = false),
     )
 
     val defaultAdGuardRules = listOf(

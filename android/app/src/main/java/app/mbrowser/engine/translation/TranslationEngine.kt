@@ -4,15 +4,31 @@ import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.engine.ocr.NormalizedRect
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.RustBridge
+import app.mbrowser.rust.TextTranslationBatchResponseDto
 import app.mbrowser.rust.TranslatedBlockResultDto
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Transient
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.json.JSONObject
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 enum class TranslationStage(val label: String) {
     QUEUED("Перевод в очереди"),
@@ -26,6 +42,102 @@ enum class TranslationStage(val label: String) {
     FAILED("Ошибка перевода"),
     CANCELLED("Перевод остановлен"),
 }
+
+enum class ImageTranslationStage(
+    val wire: String,
+    val label: String,
+    val defaultProgress: Int,
+    val stepIndex: Int,
+) {
+    QUEUED("queued", "В очереди на перевод", 5, 0),
+    CHECKING_CACHE("checking_cache", "Проверка кэша", 12, 0),
+    CAPTURING("capturing", "Загрузка изображения", 24, 1),
+    OCR("ocr", "Распознавание текста (OCR)", 44, 2),
+    ANALYZING("analyzing", "Разбор текстовых блоков", 56, 2),
+    TRANSLATING("translating", "Перевод текста", 72, 3),
+    COMPOSING("composing", "Отрисовка перевода на фото", 88, 4),
+    APPLYING("applying", "Применение на странице", 96, 4),
+    DONE("done", "Изображение переведено", 100, 5),
+    NO_TEXT("no_text", "Текст на изображении не найден", 100, 5),
+    FAILED("failed", "Не удалось перевести", 0, -1);
+
+    val isInFlight: Boolean
+        get() = this != DONE && this != NO_TEXT && this != FAILED
+}
+
+data class ImageTranslationStatus(
+    val imageId: String,
+    val imageUrl: String = "",
+    val stage: ImageTranslationStage,
+    val progress: Int = stage.defaultProgress,
+    val detail: String = "",
+    val queuePosition: Int = 0,
+    val queueTotal: Int = 0,
+    val updatedAtMs: Long = System.currentTimeMillis(),
+)
+
+data class TranslationProgressState(
+    val active: Boolean = false,
+    val stage: TranslationStage = TranslationStage.QUEUED,
+    val startedAtMs: Long = 0L,
+    val engineLabel: String = "",
+    val imageEngineLabel: String = "",
+    val totalTextBlocks: Int = 0,
+    val completedTextBlocks: Int = 0,
+    val cachedTextBlocks: Int = 0,
+    val totalTextBatches: Int = 0,
+    val completedTextBatches: Int = 0,
+    val activeTextWorkers: Int = 0,
+    val totalImages: Int = 0,
+    val completedImages: Int = 0,
+    val cachedImages: Int = 0,
+    val noTextImages: Int = 0,
+    val failedImages: Int = 0,
+    val activeImageWorkers: Int = 0,
+    val inFlightImageProgressSum: Float = 0f,
+    val currentDetail: String = "",
+) {
+    val processedImages: Int
+        get() = (completedImages + noTextImages + failedImages).coerceAtMost(totalImages)
+
+    val queuedImages: Int
+        get() = (totalImages - processedImages - activeImageWorkers).coerceAtLeast(0)
+
+    val textFraction: Float?
+        get() = if (totalTextBlocks > 0) (completedTextBlocks.toFloat() / totalTextBlocks.toFloat()).coerceIn(0f, 1f) else null
+
+    val imageFraction: Float?
+        get() = if (totalImages > 0) {
+            ((processedImages.toFloat() + inFlightImageProgressSum.coerceAtLeast(0f)) / totalImages.toFloat()).coerceIn(0f, 1f)
+        } else null
+
+    val overallFraction: Float?
+        get() {
+            if (stage == TranslationStage.READY) return 1f
+            val hasText = totalTextBlocks > 0
+            val hasImages = totalImages > 0
+            if (!hasText && !hasImages) return null
+            val textWeight = if (hasText) (totalTextBatches.coerceAtLeast(1) * 1.0f) else 0f
+            val imageWeight = if (hasImages) (totalImages * 1.5f) else 0f
+            val totalWeight = textWeight + imageWeight
+            if (totalWeight <= 0f) return null
+            val textPart = (textFraction ?: 0f) * textWeight
+            val imgPart = (imageFraction ?: 0f) * imageWeight
+            return ((textPart + imgPart) / totalWeight).coerceIn(0f, 1f)
+        }
+
+    val percent: Int
+        get() = ((overallFraction ?: 0f) * 100f).toInt().coerceIn(0, 100)
+}
+
+internal data class TranslationBatchProgress(
+    val totalBatches: Int,
+    val completedBatches: Int,
+    val totalBlocks: Int,
+    val completedBlocks: Int,
+    val cachedBlocks: Int,
+    val activeWorkers: Int,
+)
 
 @Serializable
 enum class TranslationEngineKind(val label: String) {
@@ -84,6 +196,9 @@ data class TranslationSettings(
     val imageEngine: TranslationEngineKind = TranslationEngineKind.LEGACY,
     val sourceLanguage: String = "",
     val modelId: String = "",
+    val imageModelId: String = "",
+    val imageLlmModelId: String = "",
+    val paddleRecPackageId: String = "",
     val offlineOnly: Boolean = false,
     val mlKitWifiOnly: Boolean = true,
     val structuredOutput: Boolean = false,
@@ -98,7 +213,25 @@ data class TranslationSettings(
 ) {
     fun engine(images: Boolean): TranslationEngineKind {
         val selected = if (images) imageEngine else nativeEngine
-        return if (offlineOnly && selected == TranslationEngineKind.LEGACY) TranslationEngineKind.ML_KIT else selected
+        if (offlineOnly && (selected == TranslationEngineKind.LEGACY || selected == TranslationEngineKind.LLM)) {
+            return if (effectiveMarianModelId(images).isNotBlank()) TranslationEngineKind.MARIAN
+            else TranslationEngineKind.ML_KIT
+        }
+        return selected
+    }
+
+    fun effectiveOcr(): TranslationOcr =
+        if (offlineOnly && ocr == TranslationOcr.PADDLE_VL) TranslationOcr.PADDLE else ocr
+
+    fun effectiveMarianModelId(images: Boolean): String =
+        if (images && imageModelId.isNotBlank()) imageModelId else modelId
+
+    fun effectivePaddleRecPack(): String = paddleRecPackageId.ifBlank {
+        when (sourceLanguage.substringBefore('-')) {
+            "ko" -> "paddle-v5-ko"
+            "ru" -> "paddle-v5-cyrillic"
+            else -> "paddle-v6-rec"
+        }
     }
 
     fun withProfile(profile: TranslationContentProfile): TranslationSettings {
@@ -106,6 +239,7 @@ data class TranslationSettings(
             nativeEngine = TranslationEngineKind.ML_KIT,
             imageEngine = TranslationEngineKind.ML_KIT,
             sourceLanguage = "",
+            paddleRecPackageId = "",
             ocr = TranslationOcr.PADDLE,
             retouch = TranslationRetouch.AUTO,
             comicDetector = false,
@@ -119,6 +253,22 @@ data class TranslationSettings(
             )
             TranslationContentProfile.MANHWA -> common.copy(sourceLanguage = "ko", retouch = TranslationRetouch.FILL, comicDetector = true)
         }
+    }
+}
+
+internal fun resolveEffectiveOcrForLanguage(
+    settings: TranslationSettings,
+    sourceLanguage: String,
+    hasPaddle: Boolean = true,
+): TranslationOcr {
+    val base = settings.effectiveOcr()
+    if (base != TranslationOcr.MANGA) return base
+    val lang = sourceLanguage.trim().lowercase(java.util.Locale.ROOT).substringBefore('-')
+    val isNonJapanese = lang.isNotBlank() && lang != "und" && lang != "ja" && lang != "jpn"
+    return if (isNonJapanese) {
+        if (hasPaddle) TranslationOcr.PADDLE else TranslationOcr.ML_KIT
+    } else {
+        base
     }
 }
 
@@ -168,7 +318,8 @@ internal data class TranslationReply(
 
 internal class TranslationEngine(
     private val cache: PageTranslationCache,
-    private val models: TranslationModelStore,
+    private val models: TranslationModelStore? = null,
+    private val llmBatchExecutor: suspend (String) -> TextTranslationBatchResponseDto = RustBridge::translateBatch,
 ) {
     suspend fun translate(
         blocks: List<TranslationBlock>,
@@ -178,8 +329,10 @@ internal class TranslationEngine(
         scope: PageTranslationCache.PageKey,
         modelJson: String? = null,
         useCache: Boolean = true,
+        maxParallelRequests: Int = 4,
         onBatch: suspend (List<TranslatedBlockResultDto>) -> Unit = {},
         onLogs: (List<AiRequestTelemetryDto>) -> Unit = {},
+        onProgress: (TranslationBatchProgress) -> Unit = {},
     ): TranslationReply {
         if (blocks.isEmpty()) return TranslationReply()
         check(blocks.map { it.id }.toSet().size == blocks.size) { "Блоки перевода имеют повторяющиеся ID" }
@@ -188,114 +341,402 @@ internal class TranslationEngine(
             check(!settings.offlineOnly) { "В офлайн-режиме выберите локальный движок перевода" }
             checkNotNull(modelJson) { "Добавьте LLM в разделе «Модели ИИ»" }
         }
-        val batches = boundedTranslationBatches(blocks, settings.batchItems)
-        val local = if (kind == TranslationEngineKind.MARIAN || kind == TranslationEngineKind.NLLB) {
-            models.installedTranslator(kind, settings.modelId, target)
+        val batches = boundedTranslationBatches(
+            blocks = blocks,
+            configuredLimit = settings.batchItems,
+            compactForParallelLlm = kind == TranslationEngineKind.LLM && settings.batchItems <= 0,
+        )
+        val modelElement = if (kind == TranslationEngineKind.LLM) {
+            RustBridge.json.parseToJsonElement(checkNotNull(modelJson)) as JsonObject
         } else null
-        val model = modelJson?.let(::JSONObject)
-        val identity = listOf(kind.name, local?.cacheIdentity.orEmpty(), target, settings.sourceLanguage,
-            model?.optString("id").orEmpty(), model?.optString("modelName").orEmpty(),
-            model?.optString("baseUrl").orEmpty(), model?.optString("preferredSubProvider").orEmpty(),
-            settings.structuredOutput.toString(), "translation-prompt-1")
+        val packIdentity = if (kind == TranslationEngineKind.MARIAN || kind == TranslationEngineKind.NLLB) {
+            checkNotNull(models).packages.firstOrNull {
+                when (kind) {
+                    TranslationEngineKind.NLLB -> it.runtime == "nllb"
+                    TranslationEngineKind.MARIAN -> it.runtime in setOf("tflite", "marian") &&
+                        it.id == settings.modelId && it.target == target.substringBefore('-')
+                    else -> false
+                }
+            }?.let { "${it.id}@${it.revision}" }.orEmpty()
+        } else ""
+        fun JsonObject.str(field: String): String = (this[field] as? JsonPrimitive)?.content.orEmpty()
+        val identity = computeCacheIdentity(
+            kind = kind,
+            packIdentity = packIdentity,
+            target = target,
+            settings = settings,
+            modelId = modelElement?.str("id").orEmpty(),
+            modelName = modelElement?.str("modelName").orEmpty(),
+            baseUrl = modelElement?.str("baseUrl").orEmpty(),
+            preferredSubProvider = modelElement?.str("preferredSubProvider").orEmpty(),
+        )
+
+        data class PreparedBatch(
+            val index: Int,
+            val group: List<TranslationPiece>,
+            val source: List<TranslationBlock>,
+            val normalized: List<TranslationBlock>,
+            val cacheKey: String,
+            val cached: List<String>?,
+        )
+
+        val preparedBatches = batches.mapIndexed { batchIdx, group ->
+            currentCoroutineContext().ensureActive()
+            val source = group.map { piece ->
+                piece.block.copy(sourceLanguage = settings.sourceLanguage.ifBlank { piece.block.sourceLanguage })
+            }
+            // Stable result identity across tabs and DOM generations while retaining image grouping.
+            val imageIds = mutableMapOf<String, Int>()
+            val normalized = source.mapIndexed { index, block ->
+                block.copy(id = index.toString(), imageGroup = block.imageGroup?.let { id ->
+                    imageIds.getOrPut(id) { imageIds.size }.toString()
+                })
+            }
+            val key = RustBridge.json.encodeToString(identity) + RustBridge.json.encodeToString(normalized)
+            val cached = if (useCache) cache.lookupBatch(scope, key)
+                ?.takeIf { it.size == source.size && it.none(String::isBlank) } else null
+            PreparedBatch(batchIdx, group, source, normalized, key, cached)
+        }
+
+        val totalBatches = preparedBatches.size
+        val totalBlocks = blocks.size
+        val pieceCounts = batches.flatten().groupingBy { it.originalId }.eachCount()
+        val remaining = pieceCounts.toMutableMap()
+        val partsById = mutableMapOf<String, Array<String?>>()
         val results = mutableListOf<TranslatedBlockResultDto>()
         val logs = mutableListOf<AiRequestTelemetryDto>()
-        val remaining = batches.flatten().groupingBy { it.originalId }.eachCount().toMutableMap()
-        val partsById = mutableMapOf<String, MutableList<String>>()
+        val stateLock = Mutex()
+        val activeWorkers = AtomicInteger(0)
+        var completedBatches = 0
+        var completedBlocks = 0
+        var cachedBlocks = 0
         var hits = 0
-        try {
-            for (group in batches) {
-                currentCoroutineContext().ensureActive()
-                val source = group.map { piece ->
-                    piece.block.copy(sourceLanguage = settings.sourceLanguage.ifBlank { piece.block.sourceLanguage })
-                }
-                // Stable result identity across tabs and DOM generations while retaining image grouping.
-                val imageIds = mutableMapOf<String, Int>()
-                val normalized = source.mapIndexed { index, block ->
-                    block.copy(id = index.toString(), imageGroup = block.imageGroup?.let { id ->
-                        imageIds.getOrPut(id) { imageIds.size }.toString()
-                    })
-                }
-                val key = RustBridge.json.encodeToString(identity) + RustBridge.json.encodeToString(normalized)
-                val cached = if (useCache) cache.lookupBatch(scope, key)
-                    ?.takeIf { it.size == source.size && it.none(String::isBlank) } else null
-                val translated = if (cached != null) {
-                    hits++
-                    cached
-                } else {
-                    val fresh = when (kind) {
-                        TranslationEngineKind.ML_KIT -> MlKitTranslation.translate(source, target)
-                        TranslationEngineKind.MARIAN, TranslationEngineKind.NLLB -> checkNotNull(local).translate(source, target)
-                        TranslationEngineKind.LLM -> {
-                            val response = RustBridge.translateBatch(JSONObject()
-                                .put("batchId", UUID.randomUUID().toString())
-                                .put("targetLanguage", target)
-                                .put("items", org.json.JSONArray(RustBridge.json.encodeToString(normalized)))
-                                .put("model", checkNotNull(model))
-                                .put("structuredOutput", settings.structuredOutput)
-                                .put("outputTokens", BATCH_OUTPUT_TOKENS)
-                                .put("timeoutMs", 60_000)
-                                .toString())
-                            logs += response.logs
-                            onLogs(response.logs)
-                            check(response.error == null) { response.error.orEmpty() }
-                            val byId = response.blocks.associateBy { it.id }
-                            normalized.map { byId[it.id]?.translatedText.orEmpty() }
-                        }
-                        TranslationEngineKind.LEGACY -> error("Выберите движок ядра перевода")
-                    }
-                    currentCoroutineContext().ensureActive()
-                    check(fresh.size == source.size && fresh.none(String::isBlank)) { "Получен неполный батч перевода" }
-                    if (useCache) cache.storeBatch(scope, key, fresh)
-                    fresh
-                }
-                val completed = buildList {
+
+        suspend fun commitTranslatedGroup(
+            group: List<TranslationPiece>,
+            translated: List<String>,
+            fromCache: Boolean,
+        ) {
+            var newlyCompleted: List<TranslatedBlockResultDto> = emptyList()
+            var progressSnapshot: TranslationBatchProgress? = null
+            stateLock.withLock {
+                if (fromCache) hits++
+                newlyCompleted = buildList {
                     group.zip(translated).forEach { (piece, text) ->
                         val id = piece.originalId
-                        val parts = partsById.getOrPut(id) { mutableListOf() }
-                        parts += text
+                        val totalParts = pieceCounts.getValue(id)
+                        val arr = partsById.getOrPut(id) { arrayOfNulls(totalParts) }
+                        arr[piece.partIndex.coerceIn(0, totalParts - 1)] = text
                         val left = remaining.getValue(id) - 1
                         remaining[id] = left
                         if (left == 0) {
-                            add(TranslatedBlockResultDto(id, parts.joinToString(" ")))
+                            val stitched = arr.filterNotNull().joinToString(" ").trim()
+                            add(TranslatedBlockResultDto(id, stitched))
                             partsById.remove(id)
                         }
                     }
                 }
-                results += completed
-                if (completed.isNotEmpty()) onBatch(completed)
+                results += newlyCompleted
+                completedBatches++
+                completedBlocks += newlyCompleted.size
+                if (fromCache) cachedBlocks += newlyCompleted.size
+                progressSnapshot = TranslationBatchProgress(
+                    totalBatches = totalBatches,
+                    completedBatches = completedBatches,
+                    totalBlocks = totalBlocks,
+                    completedBlocks = completedBlocks,
+                    cachedBlocks = cachedBlocks,
+                    activeWorkers = activeWorkers.get(),
+                )
             }
-        } finally {
-            local?.close()
+            if (newlyCompleted.isNotEmpty()) onBatch(newlyCompleted)
+            progressSnapshot?.let(onProgress)
+        }
+
+        // Pass 1: flush every cached batch immediately BEFORE waiting on any network/model call!
+        val cachedBatches = preparedBatches.filter { it.cached != null }
+        val uncachedBatches = preparedBatches.filter { it.cached == null }
+        for (item in cachedBatches) {
+            currentCoroutineContext().ensureActive()
+            commitTranslatedGroup(item.group, checkNotNull(item.cached), fromCache = true)
+        }
+
+        if (uncachedBatches.isEmpty()) {
+            return TranslationReply(results, logs, hits)
+        }
+
+        // Emit initial progress before dispatching network/ML work
+        onProgress(
+            TranslationBatchProgress(
+                totalBatches = totalBatches,
+                completedBatches = completedBatches,
+                totalBlocks = totalBlocks,
+                completedBlocks = completedBlocks,
+                cachedBlocks = cachedBlocks,
+                activeWorkers = 0,
+            )
+        )
+
+        val concurrency = when (kind) {
+            TranslationEngineKind.LLM -> maxParallelRequests.coerceIn(1, 10)
+            TranslationEngineKind.ML_KIT -> maxParallelRequests.coerceIn(1, 3)
+            TranslationEngineKind.MARIAN, TranslationEngineKind.NLLB -> 1
+            TranslationEngineKind.LEGACY -> 1
+        }
+        val semaphore = Semaphore(concurrency)
+
+        suspend fun runSingleUncachedBatch(item: PreparedBatch) {
+            semaphore.withPermit {
+                currentCoroutineContext().ensureActive()
+                val workersNow = activeWorkers.incrementAndGet()
+                stateLock.withLock {
+                    onProgress(
+                        TranslationBatchProgress(
+                            totalBatches = totalBatches,
+                            completedBatches = completedBatches,
+                            totalBlocks = totalBlocks,
+                            completedBlocks = completedBlocks,
+                            cachedBlocks = cachedBlocks,
+                            activeWorkers = workersNow,
+                        )
+                    )
+                }
+                try {
+                    val rawFresh = when (kind) {
+                        TranslationEngineKind.ML_KIT -> translateMlKitWithFallback(item.source, target)
+                        TranslationEngineKind.MARIAN, TranslationEngineKind.NLLB -> {
+                            OfflineMlRuntimePool.withTranslator(checkNotNull(models), kind, settings.modelId, target) { translator ->
+                                translator.translate(item.source, target, settings.sourceLanguage)
+                            }
+                        }
+                        TranslationEngineKind.LLM -> {
+                            var attempt = 0
+                            var lastError: String? = null
+                            var translatedTexts: List<String>? = null
+                            val itemsEl = RustBridge.json.parseToJsonElement(RustBridge.json.encodeToString(item.normalized))
+                            while (attempt < 2 && translatedTexts == null) {
+                                currentCoroutineContext().ensureActive()
+                                val reqJson = buildJsonObject {
+                                    put("batchId", UUID.randomUUID().toString())
+                                    put("targetLanguage", target)
+                                    put("items", itemsEl)
+                                    put("model", checkNotNull(modelElement))
+                                    put("structuredOutput", settings.structuredOutput)
+                                    put("outputTokens", BATCH_OUTPUT_TOKENS)
+                                    put("timeoutMs", 60_000)
+                                }.toString()
+                                val response = llmBatchExecutor(reqJson)
+                                if (response.logs.isNotEmpty()) {
+                                    stateLock.withLock { logs += response.logs }
+                                    onLogs(response.logs)
+                                }
+                                if (response.error == null) {
+                                    val byId = response.blocks.associateBy { it.id }
+                                    val mapped = item.normalized.map { byId[it.id]?.translatedText.orEmpty() }
+                                    if (mapped.size == item.source.size && mapped.none(String::isBlank)) {
+                                        translatedTexts = mapped
+                                    } else {
+                                        lastError = "Получен неполный батч перевода"
+                                    }
+                                } else {
+                                    lastError = response.error
+                                }
+                                attempt++
+                                if (translatedTexts == null && attempt < 2) {
+                                    delay(500L)
+                                }
+                            }
+                            checkNotNull(translatedTexts) { lastError ?: "Ошибка перевода батча" }
+                        }
+                        TranslationEngineKind.LEGACY -> error("Выберите движок ядра перевода")
+                    }
+                    currentCoroutineContext().ensureActive()
+                    val fresh = if (kind != TranslationEngineKind.LLM && rawFresh.size == item.source.size) {
+                        rawFresh.mapIndexed { idx, txt -> txt.ifBlank { item.source[idx].text } }
+                    } else {
+                        rawFresh
+                    }
+                    check(fresh.size == item.source.size && fresh.none(String::isBlank)) { "Получен неполный батч перевода" }
+                    if (useCache) cache.storeBatch(scope, item.cacheKey, fresh)
+                    commitTranslatedGroup(item.group, fresh, fromCache = false)
+                } finally {
+                    val leftWorkers = activeWorkers.decrementAndGet().coerceAtLeast(0)
+                    stateLock.withLock {
+                        onProgress(
+                            TranslationBatchProgress(
+                                totalBatches = totalBatches,
+                                completedBatches = completedBatches,
+                                totalBlocks = totalBlocks,
+                                completedBlocks = completedBlocks,
+                                cachedBlocks = cachedBlocks,
+                                activeWorkers = leftWorkers,
+                            )
+                        )
+                    }
+                }
+            }
+        }
+
+        if (concurrency <= 1 || uncachedBatches.size == 1) {
+            for (item in uncachedBatches) {
+                runSingleUncachedBatch(item)
+            }
+        } else {
+            coroutineScope {
+                uncachedBatches.map { item ->
+                    async(Dispatchers.IO) { runSingleUncachedBatch(item) }
+                }.awaitAll()
+            }
         }
         return TranslationReply(results, logs, hits)
+    }
+
+    private suspend fun translateMlKitWithFallback(
+        source: List<TranslationBlock>,
+        target: String,
+    ): List<String> = try {
+        MlKitTranslation.translate(source, target)
+    } catch (err: Exception) {
+        if (err is kotlinx.coroutines.CancellationException) throw err
+        if (source.size <= 1) {
+            // Do not fail a whole comic/page batch on a single unrecognized OCR symbol like "!!!"
+            val single = source.singleOrNull()
+            if (single != null && single.text.none(Char::isLetter)) listOf(single.text) else throw err
+        } else {
+            source.map { block ->
+                try {
+                    MlKitTranslation.translate(listOf(block), target).firstOrNull()?.takeIf { it.isNotBlank() } ?: block.text
+                } catch (singleErr: Exception) {
+                    if (singleErr is kotlinx.coroutines.CancellationException) throw singleErr
+                    if (block.text.none(Char::isLetter)) block.text else throw singleErr
+                }
+            }
+        }
+    }
+
+    companion object {
+        fun computeCacheIdentity(
+            kind: TranslationEngineKind,
+            packIdentity: String,
+            target: String,
+            settings: TranslationSettings,
+            model: JSONObject? = null,
+        ): List<String> = computeCacheIdentity(
+            kind = kind,
+            packIdentity = packIdentity,
+            target = target,
+            settings = settings,
+            modelId = model?.optString("id").orEmpty(),
+            modelName = model?.optString("modelName").orEmpty(),
+            baseUrl = model?.optString("baseUrl").orEmpty(),
+            preferredSubProvider = model?.optString("preferredSubProvider").orEmpty(),
+        )
+
+        fun computeCacheIdentity(
+            kind: TranslationEngineKind,
+            packIdentity: String,
+            target: String,
+            settings: TranslationSettings,
+            modelId: String = "",
+            modelName: String = "",
+            baseUrl: String = "",
+            preferredSubProvider: String = "",
+        ): List<String> = listOf(
+            kind.name,
+            packIdentity,
+            target,
+            settings.sourceLanguage,
+            if (kind == TranslationEngineKind.LLM) modelId else "",
+            if (kind == TranslationEngineKind.LLM) modelName else "",
+            if (kind == TranslationEngineKind.LLM) baseUrl else "",
+            if (kind == TranslationEngineKind.LLM) preferredSubProvider else "",
+            if (kind == TranslationEngineKind.LLM) settings.structuredOutput.toString() else "false",
+            "translation-prompt-1",
+        )
     }
 }
 
 private const val BATCH_INPUT_BYTES = 7_000
+private const val LLM_PARALLEL_BATCH_INPUT_BYTES = 2_400
 private const val BATCH_OUTPUT_TOKENS = 4_096
 private const val MAX_BLOCKS = 32
+private const val LLM_PARALLEL_MAX_BLOCKS = 10
 
-internal data class TranslationPiece(val originalId: String, val block: TranslationBlock)
+internal data class TranslationPiece(
+    val originalId: String,
+    val block: TranslationBlock,
+    val partIndex: Int = 0,
+)
 
 internal fun boundedTranslationBatches(
     blocks: List<TranslationBlock>,
     configuredLimit: Int = 0,
+    compactForParallelLlm: Boolean = false,
 ): List<List<TranslationPiece>> {
-    val maxBlocks = if (configuredLimit > 0) configuredLimit.coerceAtMost(MAX_BLOCKS) else MAX_BLOCKS
+    val maxBlocks = when {
+        configuredLimit > 0 -> configuredLimit.coerceAtMost(MAX_BLOCKS)
+        compactForParallelLlm -> LLM_PARALLEL_MAX_BLOCKS
+        else -> MAX_BLOCKS
+    }
+    val budgetBytes = if (compactForParallelLlm && configuredLimit <= 0) {
+        LLM_PARALLEL_BATCH_INPUT_BYTES
+    } else {
+        BATCH_INPUT_BYTES
+    }
     val pieces = mutableListOf<TranslationPiece>()
+    val pieceCosts = mutableListOf<Long>()
     val model = blocks.map { block ->
-        val parts = splitLongBlock(block.text)
-        parts.forEach { pieces.add(TranslationPiece(block.id, block.copy(text = it))) }
+        val parts = splitLongBlock(block.text, maxBytes = budgetBytes)
+        val sizes = parts.mapIndexed { idx, part ->
+            pieces.add(TranslationPiece(block.id, block.copy(text = part), partIndex = idx))
+            (part.encodeToByteArray().size.toLong() + 96L).also { pieceCosts.add(it) }
+        }
         val defaultKind = if (block.imageGroup == null) TranslationSourceKind.SELECTION else TranslationSourceKind.RASTER
         LocalTranslationBlock(block.id, block.source ?: TranslationSourceRef("local", "window", defaultKind,
-            block.imageGroup ?: block.id), block.imageGroup, block.region, parts.map { it.encodeToByteArray().size.toLong() + 96L })
+            block.imageGroup ?: block.id), block.imageGroup, block.region, sizes)
     }
-    val ends = RustBridge.planTranslationDocument(RustBridge.json.encodeToString(model), BATCH_INPUT_BYTES.toLong(), maxBlocks)
-    return partitionRanges(ends).map { pieces.subList(it.first, it.last + 1) }
+    val ends = if (RustBridge.isNativeLoaded) {
+        RustBridge.planTranslationDocument(RustBridge.json.encodeToString(model), budgetBytes.toLong(), maxBlocks)
+    } else {
+        partitionWindowFallback(pieceCosts.toLongArray(), budgetBytes.toLong(), maxBlocks)
+    }
+    val rawBatches = partitionRanges(ends).map { pieces.subList(it.first, it.last + 1) }
+    // For parallel LLM mode with many blocks, make the very first viewport batch extra snappy (<= 6 items)
+    // so visible text paints in ~1-2s while the remaining parallel batches complete simultaneously!
+    if (compactForParallelLlm && rawBatches.size >= 2 && rawBatches[0].size > 6) {
+        val first = rawBatches[0]
+        return listOf(first.subList(0, 6), first.subList(6, first.size)) + rawBatches.drop(1)
+    }
+    return rawBatches
 }
 
-internal fun translationWindows(costs: LongArray, budget: Long, maxItems: Int): List<IntRange> =
-    partitionRanges(RustBridge.partitionTranslationWindow(costs, budget, maxItems))
+internal fun translationWindows(costs: LongArray, budget: Long, maxItems: Int): List<IntRange> {
+    val ends = if (RustBridge.isNativeLoaded) {
+        RustBridge.partitionTranslationWindow(costs, budget, maxItems)
+    } else {
+        partitionWindowFallback(costs, budget, maxItems)
+    }
+    return partitionRanges(ends)
+}
+
+internal fun partitionWindowFallback(costs: LongArray, budget: Long, maxItems: Int): IntArray {
+    val safeBudget = budget.coerceAtLeast(1L)
+    val safeMax = maxItems.coerceAtLeast(1)
+    val ends = mutableListOf<Int>()
+    var start = 0
+    var used = 0L
+    for (index in costs.indices) {
+        val cost = costs[index].coerceIn(1L, safeBudget)
+        if (index > start && (index - start >= safeMax || cost > safeBudget - used)) {
+            ends.add(index)
+            start = index
+            used = 0L
+        }
+        used += cost
+    }
+    if (start < costs.size) ends.add(costs.size)
+    return ends.toIntArray()
+}
 
 private fun partitionRanges(ends: IntArray): List<IntRange> {
     var start = 0
@@ -304,8 +745,9 @@ private fun partitionRanges(ends: IntArray): List<IntRange> {
     }
 }
 
-private fun splitLongBlock(text: String): List<String> {
-    if (text.encodeToByteArray().size <= BATCH_INPUT_BYTES - 96) return listOf(text)
+private fun splitLongBlock(text: String, maxBytes: Int = BATCH_INPUT_BYTES): List<String> {
+    val limit = (maxBytes - 96).coerceAtLeast(512)
+    if (text.encodeToByteArray().size <= limit) return listOf(text)
     val lines = java.text.BreakIterator.getLineInstance(java.util.Locale.ROOT)
     lines.setText(text)
     val pieces = mutableListOf<String>()
@@ -316,8 +758,27 @@ private fun splitLongBlock(text: String): List<String> {
         val next = lines.next()
         if (next == java.text.BreakIterator.DONE) break
         val added = text.substring(previous, next).encodeToByteArray().size
-        check(added <= BATCH_INPUT_BYTES - 96) { "В документе найден слишком длинный непрерывный фрагмент" }
-        if (cost + added > BATCH_INPUT_BYTES - 96) {
+        if (added > limit) {
+            if (previous > start) {
+                pieces += text.substring(start, previous).trim()
+                start = previous
+                cost = 0
+            }
+            var chunkStart = previous
+            while (chunkStart < next) {
+                var chunkEnd = (chunkStart + (limit / 3).coerceAtLeast(128)).coerceAtMost(next)
+                while (chunkEnd > chunkStart + 1 && text.substring(chunkStart, chunkEnd).encodeToByteArray().size > limit) {
+                    chunkEnd -= ((chunkEnd - chunkStart) / 2).coerceAtLeast(1)
+                }
+                pieces += text.substring(chunkStart, chunkEnd).trim()
+                chunkStart = chunkEnd
+            }
+            start = next
+            previous = next
+            cost = 0
+            continue
+        }
+        if (cost + added > limit) {
             pieces += text.substring(start, previous).trim()
             start = previous
             cost = 0

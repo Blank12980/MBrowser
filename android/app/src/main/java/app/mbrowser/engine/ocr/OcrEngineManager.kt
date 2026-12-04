@@ -14,8 +14,8 @@ import java.io.File
  * Coordinates multi-engine OCR (PaddleOCR ONNX, Tesseract 5, and Xiaomi-OCR-0 / Vision AI fallback)
  * with an in-memory LRU cache keyed by source cacheKey + requested engine/markdown mode.
  */
-class OcrEngineManager(context: Context) {
-    val store = OcrModelStore(context.applicationContext)
+class OcrEngineManager internal constructor(context: Context, val store: OcrModelStore) {
+    constructor(context: Context) : this(context, OcrModelStore(context.applicationContext))
     val tesseract = TesseractOcrEngine(store)
     val paddle = PaddleOnnxOcrEngine(store)
     val xiaomi = XiaomiOcrEngine()
