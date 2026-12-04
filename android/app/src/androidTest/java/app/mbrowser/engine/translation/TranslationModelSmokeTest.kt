@@ -198,7 +198,7 @@ class TranslationModelSmokeTest {
     }
 
     @Test
-    fun inpaintingPreservesDimensionsAndRepairsAnOpaqueMask() {
+    fun inpaintingPreservesDimensionsAndRepairsAnOpaqueMask() = runBlocking {
         val image = Bitmap.createBitmap(180, 80, Bitmap.Config.ARGB_8888)
         try {
             val canvas = Canvas(image)

@@ -77,13 +77,13 @@ class MainActivity : ComponentActivity() {
 
         handleIncomingIntent(intent)
 
+        val initial = viewModel.uiState.value.customization
         setContent {
             val appearance = remember(viewModel) {
                 viewModel.uiState.map {
                     Triple(it.customization.theme, it.customization.accentColorHex, it.customization.keyboardOverlaysContent)
                 }.distinctUntilChanged()
             }
-            val initial = viewModel.uiState.value.customization
             val (theme, accent, overlayKeyboard) = appearance.collectAsState(
                 Triple(initial.theme, initial.accentColorHex, initial.keyboardOverlaysContent),
             ).value

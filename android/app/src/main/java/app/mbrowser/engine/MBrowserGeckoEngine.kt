@@ -43,6 +43,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
+import org.mozilla.geckoview.ExperimentalGeckoViewApi
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoPreferenceController
 import org.mozilla.geckoview.GeckoRuntime
@@ -282,6 +283,7 @@ class MBrowserGeckoEngine(
         processRuntime?.let(::applyTransportPreferences)
     }
 
+    @androidx.annotation.OptIn(ExperimentalGeckoViewApi::class)
     private fun applyTransportPreferences(instance: GeckoRuntime) {
         if (transportPreferences == TransportPreferences() && appliedTransportPreferences == null) return
         val cm = context.getSystemService(ConnectivityManager::class.java)
