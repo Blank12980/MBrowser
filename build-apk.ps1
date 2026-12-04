@@ -67,6 +67,7 @@ foreach ($t in $RustTargets) {
 $BuildVariant = if ($Release) { "Release" } else { "Debug" }
 $GradleTasks = if ($Release) { @("testDebugUnitTest", "assembleRelease") } else { @("testDebugUnitTest", "assembleDebug") }
 Write-Host "[3/3] Building Android $BuildVariant APK (ABIs: $($SelectedAbis -join ', '))..."
+$PreviousGradleOpts = $env:GRADLE_OPTS
 Push-Location $AndroidDir
 try {
     $GradleBin = if (Test-Path ".\gradlew.bat") {
@@ -81,16 +82,19 @@ try {
     if (-not $GradleBin) { throw "Gradle binary not found" }
     $GradleArgs = @($GradleTasks) + @("-PmbrowserAbis=$($SelectedAbis -join ',')", "--no-daemon")
     if (-not $UseGradleProxy) {
-        $GradleArgs += @(
+        $DirectGradleOpts = @(
             "-Dhttp.nonProxyHosts=*",
             "-Dhttps.nonProxyHosts=*",
             "-DsystemProp.http.nonProxyHosts=*",
             "-DsystemProp.https.nonProxyHosts=*"
         )
+        $GradleArgs += $DirectGradleOpts
+        $env:GRADLE_OPTS = (@($PreviousGradleOpts) + $DirectGradleOpts -join ' ').Trim()
     }
     & $GradleBin @GradleArgs
     if ($LASTEXITCODE -ne 0) { throw "Gradle build failed ($LASTEXITCODE)" }
 } finally {
+    $env:GRADLE_OPTS = $PreviousGradleOpts
     Pop-Location
 }
 

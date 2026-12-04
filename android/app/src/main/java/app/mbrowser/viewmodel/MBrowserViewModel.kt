@@ -5682,7 +5682,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                                 return@withPermit
                             }
 
-                            val encoded = fetched.modelInput(cfg.maxImageDimensionPx)
+                            val encoded = withContext(Dispatchers.Default) {
+                                fetched.modelInput(cfg.maxImageDimensionPx)
+                            }
                             if (encoded == null) {
                                 val msg = "Формат исходного изображения не поддерживается для перевода."
                                 firstError.compareAndSet(null, msg)
@@ -6051,9 +6053,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     }
                     reportSingleStage(ImageTranslationStage.COMPOSING, 88, "Кодируем итоговое изображение…", source)
                     val encoded = try {
-                        java.io.ByteArrayOutputStream().use {
-                            check(rendered.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Не удалось собрать изображение" }
-                            it.toByteArray()
+                        withContext(Dispatchers.Default) {
+                            java.io.ByteArrayOutputStream().use {
+                                check(rendered.compress(Bitmap.CompressFormat.PNG, 100, it)) { "Не удалось собрать изображение" }
+                                it.toByteArray()
+                            }
                         }
                     } finally {
                         rendered.recycle()
@@ -6104,7 +6108,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                         complete(error = "Добавьте модель Image Generate в разделе «Модели ИИ».", source = source)
                         return@launch
                     }
-                    val modelInput = source.modelInput(cfg.maxImageDimensionPx)
+                    val modelInput = withContext(Dispatchers.Default) {
+                        source.modelInput(cfg.maxImageDimensionPx)
+                    }
                     if (modelInput == null) {
                         complete(error = "Формат исходного изображения не поддерживается для перевода.", source = source)
                         return@launch

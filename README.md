@@ -11,8 +11,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/Blank12980/MBrowser/releases/tag/v1.0.0"><img src="https://img.shields.io/badge/Release-v1.0.0-155B5D?style=for-the-badge&logo=github" alt="Release v1.0.0" /></a>
-  <a href="https://github.com/Blank12980/MBrowser/actions/workflows/build-apk.yml"><img src="https://img.shields.io/github/actions/workflow/status/Blank12980/MBrowser/build-apk.yml?branch=main&style=for-the-badge&label=CI%20Build" alt="CI Build" /></a>
+  <a href="https://github.com/Blank12980/MBrowser/releases/latest"><img src="https://img.shields.io/badge/Скачать-APK-155B5D?style=for-the-badge&logo=github" alt="Скачать APK" /></a>
+  <a href="https://github.com/Blank12980/MBrowser/actions/workflows/build-apk.yml"><img src="https://img.shields.io/github/actions/workflow/status/Blank12980/MBrowser/build-apk.yml?branch=main&style=for-the-badge&label=Android%20CI" alt="Android CI" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-365F3D?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/16%20KiB-Page%20Size%20Ready-54436E?style=for-the-badge" alt="16 KiB Ready" />
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-825313?style=for-the-badge" alt="Apache-2.0 License" /></a>
@@ -27,7 +27,7 @@
 </p>
 
 <p>
-  <a href="https://github.com/Blank12980/MBrowser/releases/tag/v1.0.0"><strong>Скачать APK (v1.0.0 · arm64-v8a)</strong></a>
+  <a href="https://github.com/Blank12980/MBrowser/releases/latest"><strong>Скачать APK для arm64-v8a</strong></a>
   &nbsp;·&nbsp;
   <a href="https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1">Пакеты офлайн-перевода</a>
   &nbsp;·&nbsp;
@@ -103,7 +103,7 @@
 - **Двойной блокировщик рекламы в Rust** (`adblock` crate): движки **AdGuard** и **uBlock Origin** (включая EasyList RU), пользовательские правила и удаление трекинг-меток из URL.
 - **Посайтовая маршрутизация SOCKS5 / HTTP**: отдельные правила прокси по доменам, обязательный принудительный прокси для режима **Инкогнито** и проверка маршрута прямо из сведений о сайте.
 - **Анти-фингерпринтинг и защита камеры**: генератор анти-фингерпринт JS в Rust, очистка EXIF-метаданных устройства/GPS в JPEG и ISO-BMFF `©xyz` в MP4 с подменой на пресет города, а также встроенный лист камеры.
-- **Шифрованное локальное хранилище** паролей и API-ключей на базе `androidx.security:security-crypto`.
+- **Шифрованное локальное хранилище** паролей и API-ключей с ключом AES-256 в Android Keystore.
 
 ### ИИ-ассистент и полностью локальный офлайн-агент
 - **Офлайн-агент на устройстве (`llama.cpp` + `Qwen3.5-0.8B` GGUF)**: выполняется локально без интернета, умеет работать с вкладками, историей, офлайн-копиями, поиском по странице, прокруткой, переходами по ссылкам и темой браузера через типизированные команды.
@@ -160,7 +160,7 @@ flowchart TB
 
 | Слой | Технологии |
 | --- | --- |
-| **Android UI & State** | Kotlin, Jetpack Compose (`BOM 2024.10.01`), Material 3, StateFlow, WorkManager, Security Crypto |
+| **Android UI & State** | Kotlin, Jetpack Compose (`BOM 2026.11.01`), Material 3, StateFlow, WorkManager |
 | **Web Engine** | Mozilla GeckoView (`161.0`), встроенное WebExtension (`mbrowser_ext`) |
 | **Native Rust Core** | Rust 2021, `jni`, `tokio`, `reqwest` (`rustls` + `socks`), `adblock`, `image`, `zip`, `rar-reader`, `sentencepiece-rs` |
 | **On-Device LLM** | C++17 JNI-обвязка + `llama.cpp` (`llama-cpp-sys-2 0.1.155`) + `Qwen3.5-0.8B` GGUF (`Q4_K_M`) |
@@ -171,8 +171,8 @@ flowchart TB
 
 ## Установка
 
-1. Перейдите на страницу последнего релиза: [**MBrowser v1.0.0**](https://github.com/Blank12980/MBrowser/releases/tag/v1.0.0).
-2. Скачайте подписанный установочный файл **`MBrowser-v1.0.0-arm64-v8a.apk`** (для устройств Android 8.0+ с архитектурой `arm64-v8a`, поддерживаются страницы памяти 4 KiB и 16 KiB).
+1. Откройте [последний релиз MBrowser](https://github.com/Blank12980/MBrowser/releases/latest).
+2. Скачайте подписанный APK `MBrowser-*-arm64-v8a.apk` для устройств Android 8.0+ с архитектурой `arm64-v8a`. Поддерживаются страницы памяти 4 KiB и 16 KiB.
 3. *(Рекомендуется)* Проверьте контрольную сумму файла по `SHA256SUMS.txt`:
    ```bash
    sha256sum -c SHA256SUMS.txt
@@ -185,8 +185,8 @@ flowchart TB
 ## Сборка из исходников
 
 ### Предварительные требования
-- **JDK 17** или **JDK 21**
-- **Android SDK** (`compileSdk 37.2`, `build-tools 37.0.0`, `CMake 3.22.1`, **NDK `27.2.12479018`**)
+- **JDK 21** и **Gradle Wrapper 9.8.1** из репозитория
+- **Android SDK** (`compileSdk 37.2`, `targetSdk 36`, `minSdk 26`, `build-tools 37.0.0`, `CMake 3.22.1`, **NDK `27.2.12479018`**)
 - **Rust** (`rustup` + цели `aarch64-linux-android`, при необходимости `x86_64-linux-android` / `armv7-linux-androideabi`)
 - На Linux/macOS — [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk)
 
@@ -201,13 +201,21 @@ powershell -ExecutionPolicy Bypass -File .\build-apk.ps1 -Abis arm64-v8a -Releas
 
 ### Linux / macOS
 ```bash
-chmod +x build-apk.sh && ./build-apk.sh
+bash build-apk.sh
 ```
 
 Запуск юнит-тестов Rust вручную:
 ```bash
-cd rust/mbrowser-core && cargo test
+cd rust/mbrowser-core && cargo test --locked
 ```
+
+### Проверки CI
+
+GitHub Actions запускает Rust-тесты, Detekt, Android Lint и модульные Android-тесты для PR в `main` и коммитов в `main`. Инструментальные smoke-тесты на эмуляторе API 36 проверяют запуск приложения, миграцию хранилища, loopback HTTP и JNI без загрузки моделей. Workflow публикует debug APK и отчёты, а у release APK проверяет выравнивание 16 KiB.
+
+Из каталога `android` запустите `./gradlew :app:detekt :app:lintDebug :app:testDebugUnitTest`. В Windows используйте `.\gradlew.bat`. Detekt фиксирует существующие нарушения в baseline и останавливает CI при появлении новых.
+
+`security-crypto:1.1.0` служит для чтения формата старых версий. При обновлении приложение переносит данные в хранилище Android Keystore и удаляет старое после записи нового. Переход на `targetSdk 37` требует поддержки разрешения `ACCESS_LOCAL_NETWORK` и проверки LAN-адресов, прокси и локальных сервисов на Android 17.
 
 ---
 
@@ -215,7 +223,7 @@ cd rust/mbrowser-core && cargo test
 
 ```text
 MBrowser/
-├── .github/workflows/build-apk.yml   # CI-сборка Rust + Android APK + проверка 16 KiB ELF/zipalign
+├── .github/workflows/build-apk.yml   # Сборка, анализ кода, тесты на эмуляторе и проверка 16 KiB
 ├── android/
 │   ├── app/src/main/
 │   │   ├── assets/                   # Каталоги моделей перевода/OCR, лицензии и WebExtension mbrowser_ext

@@ -1,13 +1,10 @@
 package app.mbrowser.data
 
 import android.content.Context
-import android.content.SharedPreferences
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.util.AtomicFile
-import androidx.security.crypto.EncryptedSharedPreferences
-import androidx.security.crypto.MasterKey
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
@@ -25,18 +22,7 @@ class MBrowserRepository(private val context: Context) {
         encodeDefaults = true
     }
 
-    private val encryptedPrefs: SharedPreferences by lazy {
-        val masterKey = MasterKey.Builder(context)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-        EncryptedSharedPreferences.create(
-            context,
-            "mbrowser_secure_vault",
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM
-        )
-    }
+    private val vault by lazy { SecureVault(context) }
 
     private val profilesFile: File
         get() = File(context.filesDir, "profiles_registry.json")
@@ -121,12 +107,12 @@ class MBrowserRepository(private val context: Context) {
     fun saveProfiles(profiles: List<BrowserProfile>, activeProfileId: String) {
         runCatching {
             profilesFile.writeText(json.encodeToString(profiles))
-            encryptedPrefs.edit().putString("active_profile_id", activeProfileId).apply()
+            vault.put("active_profile_id", activeProfileId)
         }
     }
 
     fun loadActiveProfileId(): String =
-        encryptedPrefs.getString("active_profile_id", DefaultData.defaultProfiles.first().id)
+        vault.get("active_profile_id")
             ?: DefaultData.defaultProfiles.first().id
 
     @Synchronized
@@ -230,33 +216,24 @@ class MBrowserRepository(private val context: Context) {
 
     private fun saveApiKeySecret(keyId: String, secret: String) {
         if (secret.isNotBlank() && secret != getApiKeySecret(keyId)) {
-            encryptedPrefs.edit().putString("api_key_secret_$keyId", secret).apply()
+            vault.put("api_key_secret_$keyId", secret)
             apiKeySecretCache[keyId] = secret
         }
     }
 
     /**
      * Сравнение с сохранённым значением идёт при каждой записи профиля. Расшифровка из Keystore
-     * дорогая, поэтому секрет читается из EncryptedSharedPreferences один раз за процесс.
+     * дорогая, поэтому секрет читается из хранилища один раз за процесс.
      */
     private val apiKeySecretCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     private fun getApiKeySecret(keyId: String): String =
         apiKeySecretCache.getOrPut(keyId) {
-            encryptedPrefs.getString("api_key_secret_$keyId", "") ?: ""
+            vault.get("api_key_secret_$keyId").orEmpty()
         }
 
     fun loadPasswords(profileId: String = "profile-personal"): List<PasswordVaultEntry> {
-        val scopedKey = "passwords_vault_json_$profileId"
-        val raw = encryptedPrefs.getString(scopedKey, null) ?: run {
-            if (profileId == "profile-personal") {
-                encryptedPrefs.getString("passwords_vault_json", null)?.also { legacy ->
-                    encryptedPrefs.edit().putString(scopedKey, legacy).apply()
-                }
-            } else {
-                null
-            }
-        } ?: return emptyList()
+        val raw = vault.get("passwords_vault_json_$profileId") ?: return emptyList()
         return runCatching {
             json.decodeFromString<List<PasswordVaultEntry>>(raw)
         }.getOrDefault(emptyList())
@@ -273,9 +250,7 @@ class MBrowserRepository(private val context: Context) {
     }
 
     private fun savePasswords(profileId: String, entries: List<PasswordVaultEntry>) {
-        encryptedPrefs.edit()
-            .putString("passwords_vault_json_$profileId", json.encodeToString(entries))
-            .apply()
+        vault.put("passwords_vault_json_$profileId", json.encodeToString(entries))
     }
 
     private fun openUriInputStream(uri: Uri): InputStream? {
@@ -328,7 +303,7 @@ class MBrowserRepository(private val context: Context) {
             val safeId = profileId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
             File(context.cacheDir, "mbrowser_rust_cache/$safeId").deleteRecursively()
         }
-        runCatching { encryptedPrefs.edit().remove("passwords_vault_json_$profileId").apply() }
+        runCatching { vault.remove("passwords_vault_json_$profileId") }
     }
 
     fun archivesDirectory(): File {

@@ -449,18 +449,18 @@ private fun WebDateTimePromptSheet(
     val timePickerColors = TimePickerDefaults.colors(
         clockDialColor = c.surfaceQuiet,
         clockDialSelectedContentColor = c.onAccent,
-        clockDialUnselectedContentColor = c.ink,
+        clockDialContentColor = c.ink,
         selectorColor = c.accent,
         containerColor = c.surface,
         periodSelectorBorderColor = c.controlOutline,
         periodSelectorSelectedContainerColor = c.accentQuiet,
-        periodSelectorUnselectedContainerColor = c.surface,
+        periodSelectorContainerColor = c.surface,
         periodSelectorSelectedContentColor = c.accent,
-        periodSelectorUnselectedContentColor = c.inkSecondary,
+        periodSelectorContentColor = c.inkSecondary,
         timeSelectorSelectedContainerColor = c.accentQuiet,
-        timeSelectorUnselectedContainerColor = c.surfaceQuiet,
+        timeSelectorContainerColor = c.surfaceQuiet,
         timeSelectorSelectedContentColor = c.accent,
-        timeSelectorUnselectedContentColor = c.ink,
+        timeSelectorContentColor = c.ink,
     )
 
     val dismiss: () -> Unit = {
