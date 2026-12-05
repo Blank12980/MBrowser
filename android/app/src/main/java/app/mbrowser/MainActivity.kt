@@ -183,15 +183,18 @@ class MainActivity : ComponentActivity() {
         if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
         ) return
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
-            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-        ) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE || isRunningTrimLevel(level)) {
             val aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
             viewModel.handleMemoryPressure(aggressive = aggressive)
         }
     }
+
+    @Suppress("DEPRECATION")
+    private fun isRunningTrimLevel(level: Int): Boolean =
+        level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_MODERATE ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
 
     override fun onLowMemory() {
         super.onLowMemory()

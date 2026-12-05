@@ -27,6 +27,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import app.mbrowser.data.ChromeRevealMode
+import app.mbrowser.data.ChromeScrollSensitivity
 import app.mbrowser.data.DefaultData
 import app.mbrowser.data.HomeBackgroundType
 import app.mbrowser.data.ThemePreference
@@ -294,12 +296,79 @@ fun AppearanceSubScreen(
                         },
                     )
                     MBrowserToggleRow(
+                        title = "Скрывать по одиночному нажатию",
+                        subtitle = "Касание пустой области страницы",
+                        checked = cust.chromeHideOnSingleTap,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateCustomization { copy(chromeHideOnSingleTap = enabled) }
+                        },
+                    )
+                    MBrowserToggleRow(
+                        title = "Не показывать при переходах по сайту",
+                        subtitle = "Удобно при чтении глав манги подряд",
+                        checked = cust.keepChromeHiddenOnSameHostNavigation,
+                        onCheckedChange = { enabled ->
+                            viewModel.updateCustomization {
+                                copy(keepChromeHiddenOnSameHostNavigation = enabled)
+                            }
+                        },
+                    )
+                    MBrowserToggleRow(
                         title = "Клавиатура поверх интерфейса",
                         subtitle = "В выключенном режиме экран поднимается над клавиатурой",
                         checked = cust.keyboardOverlaysContent,
                         showBottomDivider = false,
                         onCheckedChange = { enabled ->
                             viewModel.updateCustomization { copy(keyboardOverlaysContent = enabled) }
+                        },
+                    )
+                }
+            }
+            item {
+                val revealSubtitles = remember {
+                    ChromeRevealMode.entries.associate { it.label to it.subtitle }
+                }
+                val cooldownOptions = remember {
+                    listOf(
+                        "Без паузы" to 0,
+                        "0,5 с" to 500,
+                        "0,75 с" to 750,
+                        "1 с" to 1000,
+                        "1,5 с" to 1500,
+                    )
+                }
+                val selectedCooldown = cooldownOptions.firstOrNull {
+                    it.second == cust.chromeToggleCooldownMs
+                }?.first ?: "0,75 с"
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    MBrowserSelectField(
+                        label = "Как возвращать шапку",
+                        options = ChromeRevealMode.entries.map { it.label },
+                        selected = cust.chromeRevealMode.label,
+                        optionSubtitles = revealSubtitles,
+                        onSelect = { label ->
+                            val mode = ChromeRevealMode.entries.firstOrNull { it.label == label }
+                                ?: ChromeRevealMode.SCROLL_OR_DOUBLE_TAP
+                            viewModel.updateCustomization { copy(chromeRevealMode = mode) }
+                        },
+                    )
+                    MBrowserSelectField(
+                        label = "Пауза между скрытием и показом",
+                        options = cooldownOptions.map { it.first },
+                        selected = selectedCooldown,
+                        onSelect = { label ->
+                            val ms = cooldownOptions.firstOrNull { it.first == label }?.second ?: 750
+                            viewModel.updateCustomization { copy(chromeToggleCooldownMs = ms) }
+                        },
+                    )
+                    MBrowserSelectField(
+                        label = "Чувствительность прокрутки",
+                        options = ChromeScrollSensitivity.entries.map { it.label },
+                        selected = cust.chromeScrollSensitivity.label,
+                        onSelect = { label ->
+                            val sens = ChromeScrollSensitivity.entries.firstOrNull { it.label == label }
+                                ?: ChromeScrollSensitivity.MEDIUM
+                            viewModel.updateCustomization { copy(chromeScrollSensitivity = sens) }
                         },
                     )
                 }

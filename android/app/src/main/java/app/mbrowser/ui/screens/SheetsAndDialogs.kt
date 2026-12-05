@@ -270,6 +270,10 @@ fun BrowserMenuModalSheet(
                                     onClick = { viewModel.hideBrowserChrome(); onDismiss() },
                                 )
                             }
+                            MBrowserTextButton(
+                                label = "Возврат: ${state.customization.chromeRevealMode.shortLabel}",
+                                onClick = viewModel::cycleChromeRevealMode,
+                            )
                         }
                         MBrowserTextButton(
                             label = if (tab.desktopMode) "Мобильная версия" else "Версия для ПК",

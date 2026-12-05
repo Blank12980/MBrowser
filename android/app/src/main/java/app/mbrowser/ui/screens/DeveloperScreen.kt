@@ -450,7 +450,7 @@ fun DeveloperDiagnosticsScreen(
             item {
                 SubheadTitle("Сведения о проекте Android")
                 MBrowserRuleList {
-                    RuleListRow("Версия приложения", "1.0.0")
+                    RuleListRow("Версия приложения", app.mbrowser.BuildConfig.VERSION_NAME)
                     RuleListRow("GeckoView", "134.0.20250113121357")
                     RuleListRow("Ядро Rust JNI", if (RustBridge.isNativeLoaded) "libmbrowser_core загружена" else "Kotlin fallback")
                     RuleListRow("Android API", "SDK ${Build.VERSION.SDK_INT} · ${Build.MODEL}")

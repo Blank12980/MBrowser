@@ -598,8 +598,8 @@ private fun RootBottomStatusOverlay(
     val bottomClearance by animateDpAsState(
         targetValue = targetBottomClearance,
         animationSpec = tween(
-            durationMillis = if (LocalReducedMotion.current) 0 else 200,
-            easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f),
+            durationMillis = if (LocalReducedMotion.current) 0 else 340,
+            easing = CubicBezierEasing(0.22f, 1f, 0.36f, 1f),
         ),
         label = "bottom-clearance",
     )

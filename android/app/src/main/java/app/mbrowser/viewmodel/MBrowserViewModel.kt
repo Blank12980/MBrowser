@@ -403,13 +403,16 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     private var pendingContentPermCallback: ((Boolean) -> Unit)? = null
     private var lastUndoSavedPasswordId: String? = null
     private var lastNonDirectGlobalProxyId: String? = null
-    private var lastPageDoubleTapMs = -1000L
+    private var lastPageMultiTapMs = -10_000L
+    private var lastChromeTransitionMs = -10_000L
     private val pageTranslationCache = PageTranslationCache()
     val translationModels = TranslationModelStore(application, fileTransfer)
     val offlineAgentPack get() = translationModels.packages.single { it.id == OFFLINE_AGENT_ID }
     fun isOfflineAgentInstalled(): Boolean = translationModels.installed(offlineAgentPack)
     private val translationEngine = TranslationEngine(pageTranslationCache, translationModels)
-    private val siteImageCacheSemaphore = Semaphore(3)
+    private val siteImageCacheSemaphore = Semaphore(1)
+    private val siteImageCacheJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
+    private val siteImageLookupJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private var activeTranslationJob: Job? = null
     private var discoveredTranslationJob: Job? = null
     private val discoveredTranslationTasks = mutableSetOf<Job>()
@@ -423,6 +426,10 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     private var adBlockFlushJob: Job? = null
     private var backgroundedAtMs = 0L
     private var appLogCounter = 0L
+    private var navigationsSinceMemoryTrim = 0
+    private var lastTranslationActivityAtMs = 0L
+    private var lastMemoryPressureLogAtMs = 0L
+    private var maintenanceTickCount = 0
 
     private val _startupPhase = MutableStateFlow(StartupPhase.PROFILE)
     val startupPhase = _startupPhase.asStateFlow()
@@ -554,8 +561,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         }
         viewModelScope.launch {
             while (isActive) {
-                delay(60_000L)
-                sleepIdleBackgroundTabs()
+                delay(MAINTENANCE_TICK_MS)
+                runPeriodicMaintenanceTick()
             }
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -646,6 +653,67 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         return proxy?.let { "${it.name} (${it.protocol.label})" } ?: "Прямое соединение"
     }
 
+    private fun appendPageLoadLog(
+        baseLogs: List<PageLoadLogEntry>,
+        elapsed: Long,
+        stageLabel: String,
+        entryText: String?,
+        isHttp: Boolean,
+    ): List<PageLoadLogEntry> = if (entryText != null && baseLogs.lastOrNull()?.message != entryText) {
+        (baseLogs + PageLoadLogEntry(elapsed, stageLabel, entryText, isWarning = isHttp)).takeLast(40)
+    } else baseLogs
+
+    private fun nextPageLoadEntryText(
+        existing: PageLoadState?,
+        isSameUrl: Boolean,
+        logMessage: String?,
+        url: String,
+        routeLabel: String,
+    ): String? = logMessage ?: if (existing == null || !isSameUrl) "Переход на $url ($routeLabel)" else null
+
+    private fun nextPageLoadRedirects(existing: PageLoadState?, isSameUrl: Boolean): Int =
+        if (!isSameUrl && !existing?.targetUrl.isNullOrBlank()) {
+            (existing?.redirectedCount ?: 0) + 1
+        } else {
+            existing?.redirectedCount ?: 0
+        }
+
+    private fun buildNextPageLoadState(
+        tabId: String,
+        url: String,
+        host: String,
+        routeLabel: String,
+        stageLabel: String,
+        logMessage: String?,
+        existing: PageLoadState?,
+        now: Long,
+    ): PageLoadState {
+        val isHttp = url.startsWith("http://", true)
+        val recent = existing?.takeIf { now - it.startedAtMs < 15_000L }
+        val startedAt = recent?.startedAtMs ?: now
+        val isSameUrl = existing?.targetUrl == url
+        return PageLoadState(
+            tabId = tabId,
+            targetUrl = url,
+            host = host,
+            routeLabel = routeLabel,
+            startedAtMs = startedAt,
+            progress = if (isSameUrl) max(existing.progress, 5) else 5,
+            stageLabel = stageLabel,
+            protocolLabel = if (isHttp) "HTTP (не защищено)" else "HTTPS",
+            blockedCount = existing?.blockedCount ?: 0,
+            redirectedCount = nextPageLoadRedirects(existing, isSameUrl),
+            isInsecureWarning = isHttp || (existing?.isInsecureWarning == true && isSameUrl),
+            logs = appendPageLoadLog(
+                baseLogs = recent?.logs.orEmpty(),
+                elapsed = (now - startedAt).coerceAtLeast(0L),
+                stageLabel = stageLabel,
+                entryText = nextPageLoadEntryText(existing, isSameUrl, logMessage, url, routeLabel),
+                isHttp = isHttp,
+            ),
+        )
+    }
+
     private fun beginOrUpdatePageLoad(tabId: String, url: String, stageLabel: String, logMessage: String? = null) {
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
         val now = System.currentTimeMillis()
@@ -653,29 +721,15 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         val isHttp = url.startsWith("http://", true)
         _uiState.update { st ->
             val tab = st.tabs.firstOrNull { it.id == tabId } ?: return@update st
-            val existing = st.activePageLoads[tabId]
-            val startedAt = if (existing != null && now - existing.startedAtMs < 15_000L) existing.startedAtMs else now
-            val elapsed = (now - startedAt).coerceAtLeast(0L)
-            val routeLabel = resolveRouteDisplayLabel(url, tab.incognito)
-            val isSameUrl = existing?.targetUrl == url
-            val baseLogs = if (existing != null && now - existing.startedAtMs < 15_000L) existing.logs else emptyList()
-            val entryText = logMessage ?: if (existing == null || !isSameUrl) "Переход на $url ($routeLabel)" else null
-            val nextLogs = if (entryText != null && baseLogs.lastOrNull()?.message != entryText) {
-                (baseLogs + PageLoadLogEntry(elapsed, stageLabel, entryText, isWarning = isHttp)).takeLast(40)
-            } else baseLogs
-            val nextLoad = PageLoadState(
+            val nextLoad = buildNextPageLoadState(
                 tabId = tabId,
-                targetUrl = url,
+                url = url,
                 host = host,
-                routeLabel = routeLabel,
-                startedAtMs = startedAt,
-                progress = if (isSameUrl && existing != null) max(existing.progress, 5) else 5,
+                routeLabel = resolveRouteDisplayLabel(url, tab.incognito),
                 stageLabel = stageLabel,
-                protocolLabel = if (isHttp) "HTTP (не защищено)" else "HTTPS",
-                blockedCount = existing?.blockedCount ?: 0,
-                redirectedCount = if (existing != null && !isSameUrl && existing.targetUrl.isNotBlank()) existing.redirectedCount + 1 else (existing?.redirectedCount ?: 0),
-                isInsecureWarning = isHttp || (existing?.isInsecureWarning == true && isSameUrl),
-                logs = nextLogs,
+                logMessage = logMessage,
+                existing = st.activePageLoads[tabId],
+                now = now,
             )
             val nextTab = tab.copy(
                 url = url,
@@ -693,13 +747,20 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 lastActiveAtMs = now,
             )
             val isActive = st.activeTabId == tabId
+            val keepChromeHidden = ChromeVisibilityPolicy.shouldKeepChromeHiddenOnNavigation(
+                st.customization,
+                st.chromeHidden,
+                st.chromeManualHidden,
+                tab.url,
+                url,
+            )
             st.copy(
                 tabs = st.tabs.map { if (it.id == tabId) nextTab else it },
                 activePageLoads = st.activePageLoads + (tabId to nextLoad),
                 showNewTabHome = if (isActive) false else st.showNewTabHome,
                 missingOfflineEntry = if (isActive) null else st.missingOfflineEntry,
-                chromeHidden = if (isActive) false else st.chromeHidden,
-                chromeManualHidden = if (isActive) false else st.chromeManualHidden,
+                chromeHidden = if (isActive && !keepChromeHidden) false else st.chromeHidden,
+                chromeManualHidden = if (isActive && !keepChromeHidden) false else st.chromeManualHidden,
                 pageProgress = if (isActive) nextLoad.progress else st.pageProgress,
                 addressInput = if (isActive && st.activeScreen != MBrowserScreen.ADDRESS_EDITOR) url else st.addressInput,
                 activeTextSelection = if (isActive) null else st.activeTextSelection,
@@ -765,6 +826,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             if (_uiState.value.activeTabId == tabId && (activeTranslationJob != null || discoveredTranslationJob != null)) {
                 abortTranslation()
             }
+            resetPerNavigationCaches(tabId, clearUiStatuses = true)
             firstPaintTabs.remove(tabId)
             beginOrUpdatePageLoad(tabId, url, "Установка соединения", "Запрос ресурса: $url")
         }
@@ -782,9 +844,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             }
         }
         geckoEngine.onPageNavigated = { tabId, url, title ->
+            var urlChanged = false
             _uiState.update { st ->
                 val old = st.tabs.firstOrNull { it.id == tabId } ?: return@update st
                 val changed = url.isNotBlank() && url != old.url
+                if (changed) urlChanged = true
                 val nextUrl = if (url.isNotBlank() && old.lastLoadError == null) url else old.url
                 val nextTitle = title ?: if (changed) Uri.parse(nextUrl).host.orEmpty() else old.title
                 if (nextUrl == old.url && nextTitle == old.title) return@update st
@@ -820,14 +884,24 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                         logs = (curLoad.logs + PageLoadLogEntry(elapsed, "DOM", "Заголовок: $title")).takeLast(40),
                     ))
                 } else st.activePageLoads
+                val keepChromeHidden = ChromeVisibilityPolicy.shouldKeepChromeHiddenOnNavigation(
+                    customization = st.customization,
+                    currentlyHidden = st.chromeHidden,
+                    manuallyHidden = st.chromeManualHidden,
+                    previousUrl = old.url,
+                    nextUrl = nextUrl,
+                )
                 st.copy(
                     tabs = st.tabs.map { if (it.id == tabId) next else it },
                     history = history,
                     activePageLoads = nextLoads,
-                    chromeHidden = if (active && changed) false else st.chromeHidden,
-                    chromeManualHidden = if (active && changed) false else st.chromeManualHidden,
+                    chromeHidden = if (active && changed && !keepChromeHidden) false else st.chromeHidden,
+                    chromeManualHidden = if (active && changed && !keepChromeHidden) false else st.chromeManualHidden,
                     addressInput = if (active && st.activeScreen != MBrowserScreen.ADDRESS_EDITOR && !st.showNewTabHome) nextUrl else st.addressInput,
                 )
+            }
+            if (urlChanged) {
+                resetPerNavigationCaches(tabId, clearUiStatuses = false)
             }
             scheduleDebouncedPersist()
         }
@@ -1027,7 +1101,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 "down" -> onBrowserVerticalScroll(tabId, scrollingDown = true)
                 "up", "top" -> onBrowserVerticalScroll(tabId, scrollingDown = false)
                 "tap" -> onBrowserPageSingleTap(tabId)
-                "doubleTap" -> restoreChromeFromPageGesture()
+                "doubleTap" -> onBrowserPageMultiTap(2)
+                "tripleTap" -> onBrowserPageMultiTap(TRIPLE_TAP_COUNT)
             }
         }
         geckoEngine.onProgressChanged = { tabId, progress ->
@@ -1383,15 +1458,40 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun restoreChrome() {
+        val nowMs = SystemClock.elapsedRealtime()
+        var changed = false
         _uiState.update {
             if (!it.chromeHidden && !it.chromeManualHidden) it
-            else it.copy(chromeHidden = false, chromeManualHidden = false)
+            else {
+                changed = it.chromeHidden
+                it.copy(chromeHidden = false, chromeManualHidden = false)
+            }
         }
+        if (changed) lastChromeTransitionMs = nowMs
     }
 
     fun restoreChromeFromPageGesture() {
-        lastPageDoubleTapMs = SystemClock.elapsedRealtime()
-        restoreChrome()
+        onBrowserPageMultiTap(2)
+    }
+
+    fun onBrowserPageMultiTap(tapCount: Int) {
+        val nowMs = SystemClock.elapsedRealtime()
+        lastPageMultiTapMs = nowMs
+        var revealed = false
+        _uiState.update { st ->
+            val shouldReveal = ChromeVisibilityPolicy.shouldShowOnMultiTap(
+                customization = st.customization,
+                currentlyHidden = st.chromeHidden,
+                tapCount = tapCount,
+                nowMs = nowMs,
+                lastTransitionMs = lastChromeTransitionMs,
+            )
+            if (shouldReveal) {
+                revealed = true
+                st.copy(chromeHidden = false, chromeManualHidden = false)
+            } else st
+        }
+        if (revealed) lastChromeTransitionMs = nowMs
     }
 
     private fun MBrowserUiState.canAutoHideChromeForTab(tabId: String): Boolean {
@@ -1410,22 +1510,62 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun onBrowserVerticalScroll(tabId: String, scrollingDown: Boolean) {
+        val nowMs = SystemClock.elapsedRealtime()
+        var transitioned = false
         _uiState.update { st ->
             if (!st.canAutoHideChromeForTab(tabId)) return@update st
             if (scrollingDown) {
-                if (st.customization.autoHideChrome && !st.chromeHidden) st.copy(chromeHidden = true) else st
+                val shouldHide = ChromeVisibilityPolicy.shouldHideOnScrollDown(
+                    customization = st.customization,
+                    currentlyHidden = st.chromeHidden,
+                    nowMs = nowMs,
+                    lastTransitionMs = lastChromeTransitionMs,
+                )
+                if (shouldHide) {
+                    transitioned = true
+                    st.copy(chromeHidden = true)
+                } else st
             } else {
-                if (st.chromeHidden && !st.chromeManualHidden) st.copy(chromeHidden = false) else st
+                val shouldShow = ChromeVisibilityPolicy.shouldShowOnScrollUp(
+                    customization = st.customization,
+                    currentlyHidden = st.chromeHidden,
+                    manuallyHidden = st.chromeManualHidden,
+                    nowMs = nowMs,
+                    lastTransitionMs = lastChromeTransitionMs,
+                )
+                if (shouldShow) {
+                    transitioned = true
+                    st.copy(chromeHidden = false)
+                } else st
             }
         }
+        if (transitioned) lastChromeTransitionMs = nowMs
     }
 
     fun onBrowserPageSingleTap(tabId: String) {
-        if (SystemClock.elapsedRealtime() - lastPageDoubleTapMs < 450L) return
+        val nowMs = SystemClock.elapsedRealtime()
+        var transitioned = false
         _uiState.update { st ->
             if (!st.canAutoHideChromeForTab(tabId)) return@update st
-            if (st.customization.autoHideChrome && !st.chromeHidden) st.copy(chromeHidden = true) else st
+            val shouldHide = ChromeVisibilityPolicy.shouldHideOnSingleTap(
+                customization = st.customization,
+                currentlyHidden = st.chromeHidden,
+                nowMs = nowMs,
+                lastTransitionMs = lastChromeTransitionMs,
+                lastMultiTapMs = lastPageMultiTapMs,
+            )
+            if (shouldHide) {
+                transitioned = true
+                st.copy(chromeHidden = true)
+            } else st
         }
+        if (transitioned) lastChromeTransitionMs = nowMs
+    }
+
+    fun cycleChromeRevealMode() {
+        val next = ChromeVisibilityPolicy.nextRevealMode(_uiState.value.customization.chromeRevealMode)
+        updateCustomization { copy(chromeRevealMode = next) }
+        _uiState.update { it.copy(statusBanner = "Возврат шапки: ${next.label}") }
     }
 
     fun selectTabsCollection(collectionIndex: Int) {
@@ -2016,6 +2156,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         cachedPageTabs.remove(tabId)
         lastCachedPageUrls.remove(tabId)
         pendingPageSnapshots.remove(tabId)?.cancel()
+        siteImageCacheJobs.remove(tabId)?.cancel()
+        siteImageLookupJobs.remove(tabId)?.cancel()
         sessionStateSaveJobs.remove(tabId)?.cancel()
         geckoEngine.closeTabSession(tabId, target.incognito)
         if (!target.incognito) {
@@ -2056,6 +2198,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         val closeIds = toClose.map { it.id }.toSet()
         toClose.forEach {
             pendingPageSnapshots.remove(it.id)?.cancel()
+            siteImageCacheJobs.remove(it.id)?.cancel()
+            siteImageLookupJobs.remove(it.id)?.cancel()
             sessionStateSaveJobs.remove(it.id)?.cancel()
             lastCachedPageUrls.remove(it.id)
             geckoEngine.closeTabSession(it.id, false)
@@ -2132,20 +2276,115 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         persistActiveProfile()
     }
 
-    fun handleMemoryPressure(aggressive: Boolean) {
+    private fun resetPerNavigationCaches(tabId: String, clearUiStatuses: Boolean) {
+        pendingPageSnapshots.remove(tabId)?.cancel()
+        siteImageCacheJobs.remove(tabId)?.cancel()
+        siteImageLookupJobs.remove(tabId)?.cancel()
+        if (clearUiStatuses && _uiState.value.activeTabId == tabId && !_uiState.value.isTranslating) {
+            _uiState.update { st ->
+                if (st.activeTabId != tabId || st.isTranslating || st.imageTranslationStatuses.isEmpty()) st
+                else st.copy(imageTranslationStatuses = emptyMap())
+            }
+        }
+        if (discoveryAckOutcomes.size > MAX_DISCOVERY_ACK_CACHE) {
+            discoveryAckOutcomes.clear()
+        }
+        navigationsSinceMemoryTrim += 1
+        if (navigationsSinceMemoryTrim >= NAVIGATIONS_PER_MEMORY_TRIM) {
+            navigationsSinceMemoryTrim = 0
+            geckoEngine.trimMemory(clearImageCache = true, aggressive = false)
+        }
+    }
+
+    private fun shouldEvictIdleMlRuntimes(st: MBrowserUiState, nowMs: Long): Boolean {
+        val idleTimeReached = lastTranslationActivityAtMs > 0L &&
+            nowMs - lastTranslationActivityAtMs >= IDLE_ML_EVICT_MS
+        return !st.isTranslating && !st.isAgentBusy && idleTimeReached
+    }
+
+    private fun evaluateMemoryPressure(snapshot: MemorySnapshot): Pair<Boolean, Boolean> {
+        val lowAvail = snapshot.systemTotalBytes > 0L &&
+            snapshot.systemAvailableBytes < (snapshot.systemTotalBytes * LOW_AVAILABLE_RAM_RATIO).toLong()
+        val shouldTrim = snapshot.systemLowMemory ||
+            lowAvail ||
+            snapshot.engineBytes >= ENGINE_TRIM_THRESHOLD_BYTES ||
+            snapshot.javaHeapFraction >= JAVA_HEAP_TRIM_THRESHOLD
+        val aggressive = snapshot.systemLowMemory ||
+            snapshot.engineBytes >= ENGINE_AGGRESSIVE_TRIM_BYTES ||
+            snapshot.javaHeapFraction >= JAVA_HEAP_AGGRESSIVE_THRESHOLD
+        return shouldTrim to aggressive
+    }
+
+    private suspend fun runPeriodicMaintenanceTick() {
+        maintenanceTickCount += 1
+        sleepIdleBackgroundTabs()
         val st = _uiState.value
+        val now = SystemClock.elapsedRealtime()
+        if (shouldEvictIdleMlRuntimes(st, now)) {
+            app.mbrowser.engine.translation.OfflineMlRuntimePool.tryEvictIdle()
+            ocrManager.paddle.releaseSessions()
+        }
+        if (maintenanceTickCount % MEMORY_CHECK_INTERVAL_TICKS == 0) {
+            val snapshot = withContext(Dispatchers.IO) {
+                DataMemoryMeter.measureMemory(getApplication())
+            }
+            val (shouldTrim, aggressive) = evaluateMemoryPressure(snapshot)
+            if (shouldTrim) {
+                handleMemoryPressure(aggressive = aggressive)
+            }
+        }
+    }
+
+    private fun sleepBackgroundTabsForMemoryPressure(st: MBrowserUiState, aggressive: Boolean): Int {
         val candidates = st.tabs
             .filter { it.id != st.activeTabId && !it.sleeping && !it.frozen && !it.pinned }
             .sortedBy { it.lastActiveAtMs }
         val toSleep = if (aggressive) candidates else candidates.dropLast(2)
-        if (toSleep.isEmpty()) return
-        toSleep.forEach { geckoEngine.suspendAndDiscardSession(it.id) }
-        val sleepIds = toSleep.map { it.id }.toSet()
-        _uiState.update { cur ->
-            cur.copy(tabs = cur.tabs.map { if (it.id in sleepIds) it.copy(sleeping = true) else it })
+        if (toSleep.isNotEmpty()) {
+            toSleep.forEach { geckoEngine.suspendAndDiscardSession(it.id) }
+            val sleepIds = toSleep.map { it.id }.toSet()
+            _uiState.update { cur ->
+                cur.copy(tabs = cur.tabs.map { if (it.id in sleepIds) it.copy(sleeping = true) else it })
+            }
+            persistActiveProfile()
         }
-        logAppEvent("Память", "WARN", "Освобождено фоновых вкладок по сигналу ОС: ${toSleep.size}")
-        persistActiveProfile()
+        return toSleep.size
+    }
+
+    private fun logMemoryPressureEvent(sleptCount: Int) {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastMemoryPressureLogAtMs >= MEMORY_PRESSURE_LOG_THROTTLE_MS) {
+            lastMemoryPressureLogAtMs = now
+            val msg = if (sleptCount > 0) {
+                "Освобождена память и фоновые вкладки: $sleptCount"
+            } else {
+                "Очистка кэша изображений и памяти движка"
+            }
+            logAppEvent("Память", "WARN", msg)
+        }
+    }
+
+    fun handleMemoryPressure(aggressive: Boolean) {
+        val st = _uiState.value
+        val sleptCount = sleepBackgroundTabsForMemoryPressure(st, aggressive)
+        if (aggressive) {
+            viewModelScope.launch {
+                app.mbrowser.engine.translation.OfflineMlRuntimePool.evictHeavyOnMemoryPressure()
+            }
+        } else {
+            app.mbrowser.engine.translation.OfflineMlRuntimePool.tryEvictIdle()
+        }
+        ocrManager.paddle.releaseSessions()
+        ocrManager.clearCache()
+        geckoEngine.trimMemory(clearImageCache = true, aggressive = aggressive)
+        discoveryAckOutcomes.clear()
+        if (!st.isTranslating && st.imageTranslationStatuses.isNotEmpty()) {
+            _uiState.update { cur ->
+                if (cur.isTranslating || cur.imageTranslationStatuses.isEmpty()) cur
+                else cur.copy(imageTranslationStatuses = emptyMap())
+            }
+        }
+        logMemoryPressureEvent(sleptCount)
     }
 
     fun toggleFreezeActiveTab() {
@@ -2675,14 +2914,26 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun hideBrowserChrome() {
+        val nowMs = SystemClock.elapsedRealtime()
+        var hiddenNow = false
         _uiState.update {
             if (it.customization.chromePinned || it.showNewTabHome) it
-            else it.copy(
-                chromeHidden = true,
-                chromeManualHidden = true,
-                statusBanner = "Шапка скрыта · двойное касание вернёт панель",
-            )
+            else {
+                hiddenNow = !it.chromeHidden
+                val hint = when (it.customization.chromeRevealMode) {
+                    ChromeRevealMode.TRIPLE_TAP_ONLY -> "тройной тап или «Назад» вернут панель"
+                    ChromeRevealMode.MANUAL_ONLY -> "кнопка «Назад» вернёт панель"
+                    ChromeRevealMode.DOUBLE_TAP_ONLY,
+                    ChromeRevealMode.SCROLL_OR_DOUBLE_TAP -> "двойное касание вернёт панель"
+                }
+                it.copy(
+                    chromeHidden = true,
+                    chromeManualHidden = true,
+                    statusBanner = "Шапка скрыта · $hint",
+                )
+            }
         }
+        if (hiddenNow) lastChromeTransitionMs = nowMs
     }
 
     fun toggleBrowserChromePin() {
@@ -2808,6 +3059,20 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     private companion object {
         const val MAX_AI_LOG_ENTRIES = 250
+        const val TRIPLE_TAP_COUNT = 3
+        const val MAINTENANCE_TICK_MS = 60_000L
+        const val MEMORY_CHECK_INTERVAL_TICKS = 3
+        const val IDLE_ML_EVICT_MS = 120_000L
+        const val MEMORY_PRESSURE_LOG_THROTTLE_MS = 30_000L
+        const val NAVIGATIONS_PER_MEMORY_TRIM = 10
+        const val MAX_DISCOVERY_ACK_CACHE = 64
+        const val SITE_IMAGE_CACHE_MAX_BYTES = 512 * 1024
+        const val SITE_IMAGE_READ_TIMEOUT_MS = 2500L
+        const val LOW_AVAILABLE_RAM_RATIO = 0.15
+        const val ENGINE_TRIM_THRESHOLD_BYTES = 550L * 1024L * 1024L
+        const val ENGINE_AGGRESSIVE_TRIM_BYTES = 800L * 1024L * 1024L
+        const val JAVA_HEAP_TRIM_THRESHOLD = 0.80f
+        const val JAVA_HEAP_AGGRESSIVE_THRESHOLD = 0.88f
 
         val presetAvatarPalette = listOf(
             0xFF155B5D.toInt() to 0xFFFFFFFF.toInt(),
@@ -3713,6 +3978,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     // 3-Mode AI Translator + Point-Translate Image / Text + ASR Transcript
     fun abortTranslation() {
+        lastTranslationActivityAtMs = SystemClock.elapsedRealtime()
         activeTranslationJob?.cancel()
         activeTranslationJob = null
         val pending = synchronized(discoveredTranslationTasks) {
@@ -4700,6 +4966,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         logs: List<AiRequestTelemetryDto> = emptyList(),
         stage: TranslationStage = TranslationStage.READY,
     ) {
+        lastTranslationActivityAtMs = SystemClock.elapsedRealtime()
         val nextStage = if (error == null) stage else TranslationStage.FAILED
         _uiState.update { st ->
             if (st.activeProfileId != tab.profileId || st.activeTabId != tab.id) return@update st
@@ -6637,10 +6904,20 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         if (host.isBlank() || !isSiteCachedImagesEnabled(host)) return
 
         val ttlMs = cacheTtlMs()
-        viewModelScope.launch(Dispatchers.IO) {
+        val docBaseUrl = documentUrl.substringBefore('#')
+        siteImageLookupJobs.remove(tabId)?.cancel()
+        val job = viewModelScope.launch(Dispatchers.IO) {
             val hits = JSONArray()
             for ((imgId, url) in images) {
-                if (_uiState.value.activeProfileId != tab.profileId) return@launch
+                ensureActive()
+                val curState = _uiState.value
+                val curTab = curState.tabs.firstOrNull { it.id == tabId }
+                if (curState.activeProfileId != tab.profileId ||
+                    curTab == null ||
+                    curTab.url.substringBefore('#') != docBaseUrl
+                ) {
+                    return@launch
+                }
                 val raw = RustBridge.cacheGet(host, siteImageCacheKey(url), ttlMs)
                 val decoded = if (raw.isNotEmpty()) decodeCachedSiteImage(raw) else null
                 if (decoded != null) {
@@ -6660,6 +6937,87 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 }
             }
         }
+        siteImageLookupJobs[tabId] = job
+        job.invokeOnCompletion { siteImageLookupJobs.remove(tabId, job) }
+    }
+
+    private fun extractValidCachedImageBytes(
+        cached: JSONObject,
+        documentId: String,
+        url: String,
+    ): ByteArray? {
+        if (cached.optString("documentId") != documentId || cached.optString("sourceUrl") != url) {
+            return null
+        }
+        val data = cached.optString("dataUrl").takeIf { it.startsWith("data:image/", ignoreCase = true) }
+        return data?.let {
+            fetchBytesWithProxy(it, maxBytes = SITE_IMAGE_CACHE_MAX_BYTES)?.first?.takeIf(ByteArray::isNotEmpty)
+        }
+    }
+
+    private fun compressObservedSiteImage(
+        rawBytes: ByteArray,
+        cfg: ConcurrencyAndCacheSettings,
+    ): Pair<String, ByteArray>? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
+        val origMime = bounds.outMimeType?.takeIf { it.startsWith("image/", true) } ?: return null
+        var storeBytes = rawBytes
+        var storeMime = origMime
+        if (cfg.imageCompressionEnabled && origMime != "image/gif" && RustBridge.isNativeLoaded) {
+            val comp = RustBridge.compressImageWithOptions(
+                rawBytes = rawBytes,
+                maxDim = cfg.maxImageDimensionPx,
+                quality = cfg.webpQuality,
+                compressionEnabled = true,
+                formatPref = cfg.imageCompressionFormat,
+            )
+            val compDecoded = comp.dataBase64.takeIf { it.isNotBlank() }?.let {
+                runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull()
+            }
+            if (compDecoded != null && compDecoded.isNotEmpty() && compDecoded.size <= rawBytes.size) {
+                storeBytes = compDecoded
+                storeMime = comp.mimeType
+            }
+        }
+        return storeMime to storeBytes
+    }
+
+    private suspend fun cacheObservedSiteImage(
+        tab: BrowserTabState,
+        host: String,
+        documentId: String,
+        documentUrl: String,
+        url: String,
+        ttlMs: Long,
+        cfg: ConcurrencyAndCacheSettings,
+    ): Boolean {
+        val key = siteImageCacheKey(url)
+        return siteImageCacheSemaphore.withPermit {
+            var stored = false
+            if (decodeCachedSiteImage(RustBridge.cacheGet(host, key, ttlMs)) == null) {
+                val cached = geckoEngine.requestTabCommand("readCachedImage", tab.id, timeoutMs = SITE_IMAGE_READ_TIMEOUT_MS) {
+                    put("documentId", documentId)
+                    put("documentUrl", documentUrl)
+                    put("imageUrl", url)
+                }
+                val expiresAt = cached?.optLong("expiresAt") ?: 0L
+                val rawBytes = if (cached != null && expiresAt > System.currentTimeMillis()) {
+                    extractValidCachedImageBytes(cached, documentId, url)
+                } else null
+                val compressed = rawBytes?.let { compressObservedSiteImage(it, cfg) }
+                if (compressed != null && _uiState.value.activeProfileId == tab.profileId) {
+                    RustBridge.cachePut(
+                        host,
+                        key,
+                        "site_image",
+                        encodeCachedSiteImage(compressed.first, compressed.second, expiresAt),
+                    )
+                    stored = true
+                }
+            }
+            stored
+        }
     }
 
     private fun handlePageImagesObserved(
@@ -6675,55 +7033,28 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
         val ttlMs = cacheTtlMs()
         val cfg = _uiState.value.concurrencySettings
-        viewModelScope.launch(Dispatchers.IO) {
+        val docBaseUrl = documentUrl.substringBefore('#')
+        siteImageCacheJobs.remove(tabId)?.cancel()
+        val job = viewModelScope.launch(Dispatchers.IO) {
             var storedAny = false
             for ((_, url) in images) {
                 ensureActive()
-                if (_uiState.value.activeProfileId != tab.profileId) return@launch
-                val key = siteImageCacheKey(url)
-                siteImageCacheSemaphore.withPermit {
-                    if (decodeCachedSiteImage(RustBridge.cacheGet(host, key, ttlMs)) != null) return@withPermit
-                    val cached = geckoEngine.requestTabCommand("readCachedImage", tabId, timeoutMs = 2500L) {
-                        put("documentId", documentId)
-                        put("documentUrl", documentUrl)
-                        put("imageUrl", url)
-                    } ?: return@withPermit
-                    if (cached.optString("documentId") != documentId || cached.optString("sourceUrl") != url) return@withPermit
-                    val expiresAt = cached.optLong("expiresAt")
-                    if (expiresAt <= System.currentTimeMillis()) return@withPermit
-                    val data = cached.optString("dataUrl").takeIf { it.startsWith("data:image/", ignoreCase = true) }
-                        ?: return@withPermit
-                    val fetched = fetchBytesWithProxy(data, maxBytes = 768 * 1024) ?: return@withPermit
-                    val rawBytes = fetched.first
-                    if (rawBytes.isEmpty()) return@withPermit
-                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, bounds)
-                    val origMime = bounds.outMimeType?.takeIf { it.startsWith("image/", true) } ?: return@withPermit
-                    var storeBytes = rawBytes
-                    var storeMime = origMime
-                    if (cfg.imageCompressionEnabled && origMime != "image/gif" && RustBridge.isNativeLoaded) {
-                        val comp = RustBridge.compressImageWithOptions(
-                            rawBytes = rawBytes,
-                            maxDim = cfg.maxImageDimensionPx,
-                            quality = cfg.webpQuality,
-                            compressionEnabled = true,
-                            formatPref = cfg.imageCompressionFormat,
-                        )
-                        val compDecoded = comp.dataBase64.takeIf { it.isNotBlank() }?.let {
-                            runCatching { Base64.decode(it, Base64.DEFAULT) }.getOrNull()
-                        }
-                        if (compDecoded != null && compDecoded.isNotEmpty() && compDecoded.size <= rawBytes.size) {
-                            storeBytes = compDecoded
-                            storeMime = comp.mimeType
-                        }
-                    }
-                    if (_uiState.value.activeProfileId != tab.profileId) return@withPermit
-                    RustBridge.cachePut(host, key, "site_image", encodeCachedSiteImage(storeMime, storeBytes, expiresAt))
+                val curState = _uiState.value
+                val curTab = curState.tabs.firstOrNull { it.id == tabId }
+                val tabAlive = curState.activeProfileId == tab.profileId &&
+                    curTab != null &&
+                    curTab.url.substringBefore('#') == docBaseUrl
+                if (!tabAlive) return@launch
+                if (cacheObservedSiteImage(tab, host, documentId, documentUrl, url, ttlMs, cfg)) {
                     storedAny = true
                 }
             }
-            if (storedAny) refreshCacheStats()
+            if (storedAny && _uiState.value.activeScreen == MBrowserScreen.STORAGE) {
+                refreshCacheStats()
+            }
         }
+        siteImageCacheJobs[tabId] = job
+        job.invokeOnCompletion { siteImageCacheJobs.remove(tabId, job) }
     }
 
     fun refreshPointImageFromNetwork() {
@@ -8016,6 +8347,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             .put("availableSearchEngines", engines)
             .put("autoHideChrome", cfg.autoHideChrome)
             .put("chromePinned", cfg.chromePinned)
+            .put("chromeRevealMode", cfg.chromeRevealMode.name)
+            .put("chromeToggleCooldownMs", cfg.chromeToggleCooldownMs)
             .put("keyboardOverlaysContent", cfg.keyboardOverlaysContent)
             .put("adGuardEnabled", st.adBlockConfig.adGuardEnabled)
             .put("uBlockEnabled", st.adBlockConfig.uBlockEnabled)
@@ -9467,7 +9800,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         return """
             {
               "application": "MBrowser",
-              "version": "1.0.0",
+              "version": "${app.mbrowser.BuildConfig.VERSION_NAME}",
               "generatedAtMs": ${System.currentTimeMillis()},
               "count": ${events.size},
               "events": [
@@ -9593,7 +9926,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         return """
             {
               "application": "MBrowser",
-              "version": "1.0.0",
+              "version": "${app.mbrowser.BuildConfig.VERSION_NAME}",
               "generatedAtMs": ${System.currentTimeMillis()},
               "android": {
                 "sdkInt": ${Build.VERSION.SDK_INT},

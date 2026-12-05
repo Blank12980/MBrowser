@@ -45,6 +45,8 @@
   let imageDomReadyListenerAttached = false;
   let imageFrameConnected = false;
   let lastLongPressedAudioUrl = "";
+  let lastTrackedBaseUrl = location.href.split("#")[0];
+  let memoryPruneInterval = null;
 
   const documentId = Math.random().toString(36).slice(2);
   let nativePort;
@@ -120,11 +122,106 @@
       setTimeout(connectToApp, 500);
     }
   }
+  function startMemoryPruneTicker() {
+    if (memoryPruneInterval || !pageVisible) return;
+    memoryPruneInterval = setInterval(() => {
+      if (!pageVisible) return;
+      if (cachedImages.size || imageTranslations.size || imageOverlays.size ||
+          imageBadgeStates.size || originalBlockText.size || originalImageBytes.size) {
+        pruneDetachedState(false);
+      }
+    }, 30_000);
+  }
+
+  function stopMemoryPruneTicker() {
+    if (memoryPruneInterval) {
+      clearInterval(memoryPruneInterval);
+      memoryPruneInterval = null;
+    }
+  }
+
+  function releaseCanvasEntry(entry) {
+    if (!entry) return;
+    if (entry.canvas) {
+      try {
+        entry.canvas.width = 0;
+        entry.canvas.height = 0;
+        entry.canvas.remove();
+      } catch (_) {}
+      entry.canvas = null;
+    }
+  }
+
+  function pruneDetachedState(aggressive = false) {
+    const currentBase = location.href.split("#")[0];
+    if (currentBase !== lastTrackedBaseUrl) {
+      lastTrackedBaseUrl = currentBase;
+      observedImageUrls.clear();
+      checkedCacheUrls.clear();
+      imageWatchFailures.clear();
+    }
+    for (const [id, entry] of cachedImages.entries()) {
+      const target = findImageElement(id, entry?.source);
+      const connected = Boolean(entry?.canvas?.isConnected || target?.isConnected);
+      if (!connected) {
+        releaseCanvasEntry(entry);
+        cachedImages.delete(id);
+      } else if (aggressive) {
+        try { entry?.restore?.(); } catch (_) {}
+        releaseCanvasEntry(entry);
+        cachedImages.delete(id);
+      }
+    }
+    for (const [id, entry] of imageTranslations.entries()) {
+      const target = findImageElement(id, entry?.source);
+      if (!target || !target.isConnected) {
+        releaseCanvasEntry(entry);
+        imageTranslations.delete(id);
+        translatedWatchSources.delete(id);
+      }
+    }
+    for (const [id, entry] of imageOverlays.entries()) {
+      if (!entry?.wrapper?.isConnected) {
+        imageOverlays.delete(id);
+      }
+    }
+    for (const [id, entry] of imageBadgeStates.entries()) {
+      const target = getDisplayElementForImage(id, entry?.imageUrl);
+      if (!entry?.badgeEl?.isConnected || !target || !target.isConnected) {
+        try { entry?.badgeEl?.remove(); } catch (_) {}
+        imageBadgeStates.delete(id);
+      }
+    }
+    for (const [id, orig] of originalBlockText.entries()) {
+      if (!orig?.node?.isConnected) {
+        originalBlockText.delete(id);
+        translatedBlockText.delete(id);
+        watchedText.delete(id);
+      }
+    }
+    for (const img of originalImageBytes.keys()) {
+      if (aggressive || !img?.isConnected) {
+        originalImageBytes.delete(img);
+      }
+    }
+    if (aggressive) {
+      imageWatchFailures.clear();
+      if (observedImageUrls.size > 80) observedImageUrls.clear();
+      if (checkedCacheUrls.size > 80) checkedCacheUrls.clear();
+    } else {
+      if (observedImageUrls.size > 200) observedImageUrls.clear();
+      if (checkedCacheUrls.size > 200) checkedCacheUrls.clear();
+    }
+  }
+
   connectToApp();
+  startMemoryPruneTicker();
   window.addEventListener("pagehide", () => {
     pageVisible = false;
     stopImageObservers();
     stopImageBadgesTicker();
+    stopMemoryPruneTicker();
+    pruneDetachedState(true);
     releaseTextDiscovery();
     releaseImageDiscovery();
     nativePort?.disconnect();
@@ -133,6 +230,7 @@
   window.addEventListener("pageshow", () => {
     pageVisible = true;
     connectToApp();
+    startMemoryPruneTicker();
     if (siteUseCachedImages) startImageObservers();
   });
 
@@ -464,7 +562,8 @@
       }
       const target = getDisplayElementForImage(imageId, entry.imageUrl);
       if (!target || !target.isConnected) {
-        el.style.display = "none";
+        try { el.remove(); } catch (_) {}
+        imageBadgeStates.delete(imageId);
         continue;
       }
       const rect = target.getBoundingClientRect();
@@ -688,7 +787,10 @@
 
   function findImageElement(imageId, imageUrl) {
     if (imageId) {
-      const byId = queryElementsDeep(`[data-mb-img-id="${CSS.escape(imageId)}"]`, document, [], true)[0];
+      const escaped = CSS.escape(imageId);
+      const fast = document.querySelector(`[data-mb-img-id="${escaped}"]`);
+      if (fast) return fast;
+      const byId = queryElementsDeep(`[data-mb-img-id="${escaped}"]`, document, [], true)[0];
       if (byId) return byId;
     }
     if (imageUrl) {
@@ -767,6 +869,8 @@
       anchor.style.setProperty("display", "none", "important");
       state.canvas = canvas;
       state.restore = () => {
+        canvas.width = 0;
+        canvas.height = 0;
         canvas.remove();
         anchor.style.setProperty("display", display, priority);
         state.canvas = null;
@@ -961,11 +1065,24 @@
     checkedCacheUrls.clear();
   }
 
+  function syncSpaBaseUrlForImageSets() {
+    const currentBase = location.href.split("#")[0];
+    if (currentBase !== lastTrackedBaseUrl) {
+      lastTrackedBaseUrl = currentBase;
+      observedImageUrls.clear();
+      checkedCacheUrls.clear();
+    }
+    if (observedImageUrls.size >= 200) observedImageUrls.clear();
+    if (checkedCacheUrls.size >= 200) checkedCacheUrls.clear();
+  }
+
   function scheduleObserveLoadedImages() {
+    syncSpaBaseUrlForImageSets();
     if (!topFrame || document.hidden || !/^https?:$/i.test(location.protocol) || observedImageUrls.size >= 120) return;
     clearTimeout(observeImagesTimer);
     observeImagesTimer = setTimeout(() => {
       if (document.hidden) return;
+      syncSpaBaseUrlForImageSets();
       const batch = [];
       for (const img of document.querySelectorAll("img")) {
         const src = sourceImageUrl(img);
@@ -988,10 +1105,12 @@
   }
 
   function scheduleCacheLookup() {
+    syncSpaBaseUrlForImageSets();
     if (!topFrame || document.hidden || !siteUseCachedImages || !/^https?:$/i.test(location.protocol)) return;
     clearTimeout(lookupCacheTimer);
     lookupCacheTimer = setTimeout(() => {
       if (document.hidden) return;
+      syncSpaBaseUrlForImageSets();
       const batch = [];
       for (const img of document.querySelectorAll("img")) {
         const src = sourceImageUrl(img);
@@ -1302,9 +1421,11 @@
     }
     const rememberResult = (dataUrl, mimeType) => {
       const result = { dataUrl, mimeType };
-      if (img && dataUrl.length <= 4 * 1024 * 1024) {
+      if (img && dataUrl.length <= 2 * 1024 * 1024) {
         originalImageBytes.set(img, { url: compactSource || targetUrl, version: imageVersion, result });
-        if (originalImageBytes.size > 16) originalImageBytes.delete(originalImageBytes.keys().next().value);
+        while (originalImageBytes.size > 4) {
+          originalImageBytes.delete(originalImageBytes.keys().next().value);
+        }
       }
       return { ...info, ...result };
     };
@@ -2168,10 +2289,13 @@
   async function captureCacheSnapshot() {
     await new Promise(resolve => requestIdleCallback(resolve, { timeout: 1000 }));
     if (!document.body) return { url: location.href, htmlSnapshot: "" };
-    const snap = await captureFullSnapshot(false, null, false);
-    const html = (snap?.htmlSnapshot || "").trim();
-    if (html.length > 0 && html.length <= 260_000) {
-      return { url: location.href, htmlSnapshot: html };
+    const heavyDom = document.querySelectorAll("img").length > 25 || document.getElementsByTagName("*").length > 2500;
+    if (!heavyDom) {
+      const snap = await captureFullSnapshot(false, null, false);
+      const html = (snap?.htmlSnapshot || "").trim();
+      if (html.length > 0 && html.length <= 260_000) {
+        return { url: location.href, htmlSnapshot: html };
+      }
     }
     const root = document.querySelector("article, main, [role='main']") || document.body;
     const page = document.implementation.createHTMLDocument(document.title);
@@ -2209,6 +2333,7 @@
     window.addEventListener("touchmove", () => {
       clearTimeout(tapTimer);
       tapTimer = null;
+      lastTap = null;
     }, { passive: true, capture: true });
     document.addEventListener("click", (event) => {
       if (!event.isTrusted || event.detail === 0 ||
@@ -2217,11 +2342,10 @@
       const now = performance.now();
       const x = event.clientX;
       const y = event.clientY;
-      if (lastTap && now - lastTap.time <= 260 && Math.hypot(x - lastTap.x, y - lastTap.y) <= 32) {
+      if (lastTap && now - lastTap.time <= 420 && Math.hypot(x - lastTap.x, y - lastTap.y) <= 48) {
         clearTimeout(tapTimer);
         tapTimer = null;
-        lastTap = null;
-        postToApp({ type: "pageScroll", direction: "doubleTap" });
+        lastTap = { x, y, time: now };
         return;
       }
       clearTimeout(tapTimer);
@@ -2230,7 +2354,7 @@
         tapTimer = null;
         lastTap = null;
         postToApp({ type: "pageScroll", direction: "tap" });
-      }, 220);
+      }, 260);
     }, { passive: true, capture: true });
   }
 
@@ -2818,6 +2942,9 @@
         return { text: String(window.getSelection() || "").trim() };
       case "ensureFocusedInputVisible":
         return { ok: ensureFocusedInputVisible() };
+      case "trimMemory":
+        pruneDetachedState(Boolean(msg.aggressive));
+        return { ok: true };
       default:
         return { ok: false };
     }

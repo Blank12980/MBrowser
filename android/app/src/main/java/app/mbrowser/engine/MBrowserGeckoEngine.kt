@@ -145,6 +145,8 @@ class MBrowserGeckoEngine(
         private const val PROXY_READY_TIMEOUT_MS = 4000L
         private const val LOAD_WATCHDOG_MS = 18_000L
         private const val MAX_AUTO_LOAD_RETRIES = 2
+        private const val IMAGE_CACHE_TRIM_INTERVAL_MS = 90_000L
+        private const val FALLBACK_ENTRY_TTL_MS = 60_000L
         private var processRuntime: GeckoRuntime? = null
     }
 
@@ -256,6 +258,7 @@ class MBrowserGeckoEngine(
     private var lastSyncedProxyProfiles: List<ProxyProfile> = emptyList()
     private var connectivityCallback: ConnectivityManager.NetworkCallback? = null
     private var visibleTabId: String? = null
+    private var lastImageCacheClearMs = 0L
     private var disposed = false
 
     private fun runOnMain(block: () -> Unit) {
@@ -330,6 +333,19 @@ class MBrowserGeckoEngine(
               network.http.speculative-parallel-limit: 0
               privacy.donottrackheader.enabled: false
               privacy.globalprivacycontrol.enabled: false
+              browser.sessionhistory.max_total_viewers: 0
+              browser.sessionhistory.max_entries: 25
+              image.mem.discardable: true
+              image.mem.animated.discardable: true
+              image.mem.surfacecache.max_size_kb: 65536
+              image.mem.surfacecache.discard_factor: 2
+              image.mem.surfacecache.min_expiration_ms: 15000
+              image.mem.shared.unmap.min_expiration_ms: 15000
+              browser.cache.memory.capacity: 32768
+              browser.cache.memory.max_entry_size: 4096
+              media.memory_cache_max_size: 16384
+              media.memory_caches_combined_limit_kb: 65536
+              javascript.options.mem.high_water_mark: 64
         """.trimIndent()
         runCatching {
             if (!file.exists() || file.readText() != yaml) {
@@ -2441,6 +2457,32 @@ class MBrowserGeckoEngine(
     fun clearAllGeckoCaches() {
         runCatching {
             runtime.storageController.clearData(StorageController.ClearFlags.ALL_CACHES)
+        }
+    }
+
+    fun trimMemory(clearImageCache: Boolean = false, aggressive: Boolean = false) = runOnMain {
+        if (disposed) return@runOnMain
+        val trimMsg = JSONObject()
+            .put("type", "tabCommand")
+            .put("command", "trimMemory")
+            .put("aggressive", aggressive)
+        contentPorts.values.forEach { port ->
+            runCatching { port.postMessage(trimMsg) }
+        }
+        val now = SystemClock.elapsedRealtime()
+        httpsFallbackAttempted.entries.removeAll { now - it.value > FALLBACK_ENTRY_TTL_MS }
+        loadRetryCounts.keys.removeAll { it.first !in sessions.keys }
+        imageDocumentPorts.keys.removeAll { it.first !in sessions.keys }
+        savedSessionStates.keys.removeAll { id ->
+            id !in lastKnownTabs.keys || (aggressive && id != visibleTabId)
+        }
+        if (clearImageCache || aggressive) {
+            if (aggressive || now - lastImageCacheClearMs >= IMAGE_CACHE_TRIM_INTERVAL_MS) {
+                lastImageCacheClearMs = now
+                runCatching {
+                    processRuntime?.storageController?.clearData(StorageController.ClearFlags.IMAGE_CACHE)
+                }
+            }
         }
     }
 

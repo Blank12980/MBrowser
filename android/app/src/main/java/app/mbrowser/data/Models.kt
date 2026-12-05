@@ -726,6 +726,52 @@ data class ReaderPreferences(
 )
 
 @Serializable
+enum class ChromeRevealMode(
+    val label: String,
+    val shortLabel: String,
+    val subtitle: String,
+) {
+    SCROLL_OR_DOUBLE_TAP(
+        label = "Прокрутка вверх или двойной тап",
+        shortLabel = "Прокрутка / 2× тап",
+        subtitle = "Шапка возвращается при прокрутке вверх, двойном нажатии или кнопке «Назад»",
+    ),
+    DOUBLE_TAP_ONLY(
+        label = "Только двойной тап",
+        shortLabel = "2× тап",
+        subtitle = "Прокрутка вверх не открывает шапку — удобно для манги и длинных лент",
+    ),
+    TRIPLE_TAP_ONLY(
+        label = "Только тройной тап",
+        shortLabel = "3× тап",
+        subtitle = "Шапка возвращается только по тройному тапу или кнопке «Назад»",
+    ),
+    MANUAL_ONLY(
+        label = "Только кнопка «Назад»",
+        shortLabel = "Кнопка «Назад»",
+        subtitle = "Жесты по странице не открывают шапку; вернуть можно кнопкой «Назад»",
+    ),
+}
+
+private const val SCROLL_LOW_HIDE_DP = 112
+private const val SCROLL_LOW_SHOW_DP = 136
+private const val SCROLL_MEDIUM_HIDE_DP = 72
+private const val SCROLL_MEDIUM_SHOW_DP = 92
+private const val SCROLL_HIGH_HIDE_DP = 48
+private const val SCROLL_HIGH_SHOW_DP = 60
+
+@Serializable
+enum class ChromeScrollSensitivity(
+    val label: String,
+    val hideThresholdDp: Int,
+    val showThresholdDp: Int,
+) {
+    LOW("Низкая (для чтения)", SCROLL_LOW_HIDE_DP, SCROLL_LOW_SHOW_DP),
+    MEDIUM("Обычная", SCROLL_MEDIUM_HIDE_DP, SCROLL_MEDIUM_SHOW_DP),
+    HIGH("Высокая", SCROLL_HIGH_HIDE_DP, SCROLL_HIGH_SHOW_DP),
+}
+
+@Serializable
 data class CustomizationConfig(
     val homepageUrl: String = "https://www.google.com",
     val theme: ThemePreference = ThemePreference.SYSTEM,
@@ -751,6 +797,11 @@ data class CustomizationConfig(
     val bannerDurationSeconds: Int = 5,
     val autoHideChrome: Boolean = true,
     val chromePinned: Boolean = false,
+    val chromeRevealMode: ChromeRevealMode = ChromeRevealMode.SCROLL_OR_DOUBLE_TAP,
+    val chromeToggleCooldownMs: Int = 750,
+    val chromeScrollSensitivity: ChromeScrollSensitivity = ChromeScrollSensitivity.MEDIUM,
+    val chromeHideOnSingleTap: Boolean = true,
+    val keepChromeHiddenOnSameHostNavigation: Boolean = true,
     val keyboardOverlaysContent: Boolean = false,
     val openHomepageUrlOnHomeButton: Boolean = false,
     val cacheSiteImagesByDefault: Boolean = true,
