@@ -462,6 +462,7 @@ class MBrowserGeckoEngine(
             .debugLogging(false)
             .consoleOutput(false)
             .build()
+        DataBackupEngine.applyPendingRestoreIfPresent(context.applicationContext)
         val instance = processRuntime ?: GeckoRuntime.create(context.applicationContext, settings).also { processRuntime = it }
         instance.delegate = GeckoRuntime.Delegate {
             processRuntime = null

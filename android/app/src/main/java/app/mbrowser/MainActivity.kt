@@ -60,6 +60,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        app.mbrowser.engine.DataBackupEngine.applyPendingRestoreIfPresent(applicationContext)
         enableEdgeToEdge()
 
         viewModel.geckoEngine.onRequestAndroidPermissions = { permissions, callback ->

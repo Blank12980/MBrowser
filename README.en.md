@@ -100,6 +100,7 @@
 - **Design System ([DESIGN.md](DESIGN.md))**: 5 themes (System, Light, Light High Contrast WCAG AAA, Dark, Dark OLED High Contrast), 6 accent presets plus custom HEX input with automatic contrast verification.
 - **Profiles & Tab Management**: isolated profiles, separate standard and Incognito tab collections, pinning, sleeping, freezing, tab groups, undo close, Reader mode, and a smooth collapsible bottom toolbar (with double/triple-tap or Back reveal modes).
 - **Update Center (GitHub Releases)**: checks official and optional pre-release builds directly via GitHub Releases with zero telemetry, selects the matching ABI APK, supports resumable proxy-aware downloads, verifies `SHA256SUMS.txt`, renders Markdown release notes, and launches the Android package installer.
+- **Backup & Migration**: full export and import via the Android SAF folder picker supporting multi-gigabyte ML models, GeckoView sessions/cookies, automatic package path rewriting between `debug` and release builds, and passphrase-encrypted `SecureVault` secrets (PBKDF2-HMAC-SHA256 + AES-256-GCM).
 - **Customizable Start Page**: theme-matched, solid color, or built-in/local background image with dimming and independent text scrim settings.
 
 ### Privacy, AdBlock & Per-Site Proxy

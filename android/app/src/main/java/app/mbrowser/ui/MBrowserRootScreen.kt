@@ -217,6 +217,11 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
                 onBack = onBack,
             )
 
+            MBrowserScreen.BACKUP -> DataBackupScreen(
+                viewModel = viewModel,
+                onBack = onBack,
+            )
+
             MBrowserScreen.DEVELOPER_HUB -> DeveloperHubScreen(
                 state = state,
                 viewModel = viewModel,

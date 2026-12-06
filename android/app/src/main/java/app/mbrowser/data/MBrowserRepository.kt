@@ -253,6 +253,13 @@ class MBrowserRepository(private val context: Context) {
         vault.put("passwords_vault_json_$profileId", json.encodeToString(entries))
     }
 
+    fun exportVaultEntries(): Map<String, String> = vault.exportAllEntries()
+
+    fun replaceVaultEntries(entries: Map<String, String>) {
+        vault.replaceAllEntries(entries)
+        apiKeySecretCache.clear()
+    }
+
     private fun openUriInputStream(uri: Uri): InputStream? {
         if (uri.scheme.equals("file", ignoreCase = true)) {
             val path = uri.path ?: return null

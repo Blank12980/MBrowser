@@ -24,7 +24,13 @@ import app.mbrowser.engine.AppReleaseInfo
 import app.mbrowser.engine.AppUpdateEngine
 import app.mbrowser.engine.AppUpdateInstaller
 import app.mbrowser.engine.ArchiveWorkInput
+import app.mbrowser.engine.BackupManifest
+import app.mbrowser.engine.BackupOptions
+import app.mbrowser.engine.BackupProgress
+import app.mbrowser.engine.BackupSizeEstimate
+import app.mbrowser.engine.DataBackupEngine
 import app.mbrowser.engine.DataMemoryMeter
+import app.mbrowser.engine.SafBackupTree
 import app.mbrowser.engine.DownloadManagerEngine
 import app.mbrowser.engine.DownloadNotifications
 import app.mbrowser.engine.GITHUB_RELEASES_API_URL
@@ -176,6 +182,7 @@ enum class MBrowserScreen(val title: String) {
     HOME_SETTINGS("Стартовая страница"),
     TRANSLATION_SETTINGS("Перевод страниц"),
     DATA_MEMORY("Данные и память"),
+    BACKUP("Резервная копия и перенос"),
     STORAGE("Лимиты и потоки"),
     MODELS("Модели ИИ"),
     AI_STATS("Статистика ИИ"),
@@ -247,6 +254,20 @@ data class AppUpdateUiState(
     val sha256Verified: Boolean = false,
     val sha256Hash: String? = null,
     val needsInstallPermission: Boolean = false,
+)
+
+data class DataBackupUiState(
+    val options: BackupOptions = BackupOptions(),
+    val estimate: BackupSizeEstimate? = null,
+    val isBusy: Boolean = false,
+    val activeOperation: String? = null,
+    val progress: BackupProgress? = null,
+    val inspectedFolderName: String? = null,
+    val inspectedTreeUri: Uri? = null,
+    val inspectedManifest: BackupManifest? = null,
+    val lastSuccessMessage: String? = null,
+    val errorMessage: String? = null,
+    val restartRequired: Boolean = false,
 )
 
 data class MBrowserUiState(
@@ -423,6 +444,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
     private var updateCheckJob: Job? = null
     private var updateDownloadJob: Job? = null
+    private val _dataBackupState = MutableStateFlow(DataBackupUiState())
+    val dataBackupState: StateFlow<DataBackupUiState> = _dataBackupState.asStateFlow()
+    private var backupJob: Job? = null
+    @Volatile
+    private var suppressPersistenceForPendingRestart: Boolean = false
 
     private data class OfflineOrigin(
         val tabId: String,
@@ -665,7 +691,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun onAppBackgrounded() {
         geckoEngine.setAppForeground(false)
         backgroundedAtMs = SystemClock.elapsedRealtime()
-        if (!_ready.value) return
+        if (!_ready.value || suppressPersistenceForPendingRestart) return
         debouncedPersistJob?.cancel()
         flushPendingSessionStates()
         persistActiveProfile(immediate = true)
@@ -1365,6 +1391,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     @Synchronized
     private fun persistActiveProfile(immediate: Boolean = false) {
+        if (suppressPersistenceForPendingRestart) return
         val st = _uiState.value
         val snapshot = PersistedProfileState(
             tabs = st.tabs.filterNot { it.incognito },
@@ -2885,7 +2912,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         syncEngineConfig()
         geckoEngine.bumpNetworkEpoch("profile-switch")
         refreshCacheStats()
-        repo.saveProfiles(_uiState.value.profiles, profile.id)
+        if (!suppressPersistenceForPendingRestart) {
+            repo.saveProfiles(_uiState.value.profiles, profile.id)
+        }
         viewModelScope.launch(Dispatchers.IO) {
             repo.pruneTabSessionStates(profile.id, tabs.map { it.id }.toSet())
         }
@@ -2908,7 +2937,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 statusBanner = "Профиль «${target.name}» удалён",
             )
         }
-        repo.saveProfiles(_uiState.value.profiles, _uiState.value.activeProfileId)
+        if (!suppressPersistenceForPendingRestart) {
+            repo.saveProfiles(_uiState.value.profiles, _uiState.value.activeProfileId)
+        }
         geckoEngine.clearProfileSessionContext(profileId)
         viewModelScope.launch(Dispatchers.IO) {
             repo.deleteProfileFiles(profileId)
@@ -2953,7 +2984,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             themePreference = theme,
         )
         _uiState.update { it.copy(profiles = it.profiles + profile) }
-        repo.saveProfiles(_uiState.value.profiles, _uiState.value.activeProfileId)
+        if (!suppressPersistenceForPendingRestart) {
+            repo.saveProfiles(_uiState.value.profiles, _uiState.value.activeProfileId)
+        }
         switchProfile(profile.id)
     }
 
@@ -3027,7 +3060,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 else state.copy(profiles = state.profiles.map { if (it.id == profile) it.copy(avatarPath = path) else it },
                     statusBanner = "Аватар профиля обновлён")
             }
-            if (path != null) repo.saveProfiles(_uiState.value.profiles, profile)
+            if (path != null && !suppressPersistenceForPendingRestart) {
+                repo.saveProfiles(_uiState.value.profiles, profile)
+            }
         }
     }
 
@@ -3086,7 +3121,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     statusBanner = "Аватар профиля обновлён",
                 )
             }
-            if (path != null) repo.saveProfiles(_uiState.value.profiles, profile.id)
+            if (path != null && !suppressPersistenceForPendingRestart) {
+                repo.saveProfiles(_uiState.value.profiles, profile.id)
+            }
         }
     }
 
@@ -3098,7 +3135,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 statusBanner = "Аватар сброшен",
             )
         }
-        repo.saveProfiles(_uiState.value.profiles, profile)
+        if (!suppressPersistenceForPendingRestart) repo.saveProfiles(_uiState.value.profiles, profile)
     }
 
     private companion object {
@@ -10655,6 +10692,175 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     fun openReleaseUrlInBrowser(url: String) {
         navigateToInput(url)
+    }
+
+    fun refreshBackupEstimate() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val est = runCatching {
+                DataBackupEngine.estimateSizes(getApplication(), repo)
+            }.getOrNull()
+            if (est != null) {
+                _dataBackupState.update { it.copy(estimate = est) }
+            }
+        }
+    }
+
+    fun updateBackupOptions(options: BackupOptions) {
+        _dataBackupState.update { it.copy(options = options, errorMessage = null) }
+    }
+
+    fun exportBrowserData(treeUri: Uri, passphrase: String) {
+        if (_dataBackupState.value.isBusy) return
+        val options = _dataBackupState.value.options
+        backupJob?.cancel()
+        _dataBackupState.update {
+            it.copy(
+                isBusy = true,
+                activeOperation = "export",
+                progress = BackupProgress("Подготовка данных"),
+                errorMessage = null,
+                lastSuccessMessage = null,
+            )
+        }
+        logAppEvent("Бэкап", "INFO", "Старт экспорта резервной копии")
+        backupJob = viewModelScope.launch {
+            runCatching {
+                persistActiveProfile(immediate = true)
+                val app = getApplication<Application>()
+                withContext(Dispatchers.IO) {
+                    val parentTree = SafBackupTree(app.contentResolver, treeUri)
+                    DataBackupEngine.exportBackup(app, repo, parentTree, options, passphrase) { prog ->
+                        _dataBackupState.update { it.copy(progress = prog) }
+                    }
+                }
+            }.onSuccess { summary ->
+                val count = summary.manifest.totalFiles
+                val msg = "Копия «${summary.folderName}» создана ($count файлов)."
+                logAppEvent("Бэкап", "INFO", "Экспорт завершён: ${summary.folderName}")
+                _dataBackupState.update {
+                    it.copy(isBusy = false, activeOperation = null, progress = null, lastSuccessMessage = msg)
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val msg = err.message ?: "Не удалось создать резервную копию"
+                logAppEvent("Бэкап", "ERROR", "Ошибка экспорта: $msg")
+                _dataBackupState.update {
+                    it.copy(isBusy = false, activeOperation = null, progress = null, errorMessage = msg)
+                }
+            }
+        }
+    }
+
+    fun inspectBackupFolder(treeUri: Uri) {
+        if (_dataBackupState.value.isBusy) return
+        _dataBackupState.update {
+            it.copy(
+                isBusy = true,
+                activeOperation = "inspect",
+                progress = BackupProgress("Чтение manifest.json"),
+                errorMessage = null,
+                lastSuccessMessage = null,
+            )
+        }
+        viewModelScope.launch {
+            runCatching {
+                val app = getApplication<Application>()
+                withContext(Dispatchers.IO) {
+                    DataBackupEngine.inspectBackup(SafBackupTree(app.contentResolver, treeUri))
+                }
+            }.onSuccess { (folderName, manifest) ->
+                _dataBackupState.update {
+                    it.copy(
+                        isBusy = false,
+                        activeOperation = null,
+                        progress = null,
+                        inspectedFolderName = folderName,
+                        inspectedTreeUri = treeUri,
+                        inspectedManifest = manifest,
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                _dataBackupState.update {
+                    it.copy(
+                        isBusy = false,
+                        activeOperation = null,
+                        progress = null,
+                        inspectedFolderName = null,
+                        inspectedTreeUri = null,
+                        inspectedManifest = null,
+                        errorMessage = err.message ?: "Не удалось прочитать папку резервной копии",
+                    )
+                }
+            }
+        }
+    }
+
+    fun importBrowserData(passphrase: String) {
+        val current = _dataBackupState.value
+        val treeUri = current.inspectedTreeUri ?: return
+        if (current.isBusy) return
+        backupJob?.cancel()
+        _dataBackupState.update {
+            it.copy(
+                isBusy = true,
+                activeOperation = "import",
+                progress = BackupProgress("Проверка архива"),
+                errorMessage = null,
+                lastSuccessMessage = null,
+            )
+        }
+        logAppEvent("Бэкап", "INFO", "Старт импорта резервной копии")
+        backupJob = viewModelScope.launch {
+            runCatching {
+                val app = getApplication<Application>()
+                withContext(Dispatchers.IO) {
+                    val tree = SafBackupTree(app.contentResolver, treeUri)
+                    DataBackupEngine.importBackup(app, repo, tree, passphrase) { prog ->
+                        _dataBackupState.update { it.copy(progress = prog) }
+                    }
+                }
+            }.onSuccess { manifest ->
+                suppressPersistenceForPendingRestart = true
+                debouncedPersistJob?.cancel()
+                val msg = "Импортированы данные из ${manifest.sourcePackageName} " +
+                    "(v${manifest.appVersionName}, ${manifest.totalFiles} файлов). Перезапустите браузер."
+                logAppEvent("Бэкап", "INFO", "Импорт завершён; требуется перезапуск")
+                _dataBackupState.update {
+                    it.copy(
+                        isBusy = false,
+                        activeOperation = null,
+                        progress = null,
+                        restartRequired = true,
+                        lastSuccessMessage = msg,
+                    )
+                }
+            }.onFailure { err ->
+                if (err is CancellationException) throw err
+                val msg = err.message ?: "Не удалось импортировать резервную копию"
+                logAppEvent("Бэкап", "ERROR", "Ошибка импорта: $msg")
+                _dataBackupState.update {
+                    it.copy(isBusy = false, activeOperation = null, progress = null, errorMessage = msg)
+                }
+            }
+        }
+    }
+
+    fun cancelBackupOperation() {
+        backupJob?.cancel()
+        backupJob = null
+        _dataBackupState.update {
+            it.copy(
+                isBusy = false,
+                activeOperation = null,
+                progress = null,
+                errorMessage = "Операция резервного копирования отменена.",
+            )
+        }
+    }
+
+    fun restartForRestoredData(context: Context) {
+        DataBackupEngine.restartApplication(context.applicationContext)
     }
 
     private fun modelTransferOptions(url: String, state: MBrowserUiState): HttpFileTransfer.Options {

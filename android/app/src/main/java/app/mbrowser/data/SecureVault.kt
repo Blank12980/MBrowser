@@ -26,6 +26,10 @@ internal class SecureVault(private val context: Context) {
 
     fun remove(key: String) = update(key, null)
 
+    fun exportAllEntries(): Map<String, String> = synchronized(lock) { read().toMap() }
+
+    fun replaceAllEntries(entries: Map<String, String>) = synchronized(lock) { write(entries.toMap()) }
+
     private fun update(key: String, value: String?) = synchronized(lock) {
         val entries = read().toMutableMap()
         if (entries[key] == value) return@synchronized
@@ -44,7 +48,11 @@ internal class SecureVault(private val context: Context) {
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, keyStoreKey(), GCMParameterSpec(TAG_BITS, bytes, 0, NONCE_BYTES))
         val clear = cipher.doFinal(bytes, NONCE_BYTES, bytes.size - NONCE_BYTES)
-        return Json.decodeFromString<Map<String, String>>(clear.decodeToString()).also { deleteLegacy() }
+        return Json.decodeFromString<Map<String, String>>(clear.decodeToString()).also {
+            if (context.getSharedPreferences(LEGACY_NAME, Context.MODE_PRIVATE).all.isNotEmpty()) {
+                context.deleteSharedPreferences(LEGACY_NAME)
+            }
+        }
     }
 
     @Suppress("TooGenericExceptionCaught") // Abort the atomic write on any exception before the commit.
@@ -83,7 +91,7 @@ internal class SecureVault(private val context: Context) {
 
     @Suppress("DEPRECATION") // Only called for an existing pre-migration vault.
     private fun migrateLegacy(): Map<String, String> {
-        if (!hasLegacy()) return emptyMap()
+        if (context.getSharedPreferences(LEGACY_NAME, Context.MODE_PRIVATE).all.isEmpty()) return emptyMap()
         val masterKey = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
         val legacy = EncryptedSharedPreferences.create(
             context,
@@ -97,14 +105,8 @@ internal class SecureVault(private val context: Context) {
         }
         entries.remove("passwords_vault_json")?.let { entries.putIfAbsent("passwords_vault_json_profile-personal", it) }
         write(entries)
-        deleteLegacy()
+        context.deleteSharedPreferences(LEGACY_NAME)
         return entries
-    }
-
-    private fun hasLegacy(): Boolean = context.getSharedPreferences(LEGACY_NAME, Context.MODE_PRIVATE).all.isNotEmpty()
-
-    private fun deleteLegacy() {
-        if (hasLegacy()) context.deleteSharedPreferences(LEGACY_NAME)
     }
 
     private companion object {

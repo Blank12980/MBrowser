@@ -126,7 +126,16 @@ fun DeveloperLogsScreen(
     var expandedEventId by remember { mutableStateOf<String?>(null) }
 
     val levels = listOf("Все уровни", "INFO", "WARN", "ERROR")
-    val sources = listOf("Все источники", "Интерфейс", "Операции", "Обновления", "Диагностика", "Стресс-тест", "Ошибки")
+    val sources = listOf(
+        "Все источники",
+        "Интерфейс",
+        "Операции",
+        "Обновления",
+        "Бэкап",
+        "Диагностика",
+        "Стресс-тест",
+        "Ошибки",
+    )
     val timeFmt = remember { SimpleDateFormat("dd.MM.yy HH:mm:ss", Locale.US) }
 
     val filtered = remember(appLogs, levelFilter, sourceFilter, query) {

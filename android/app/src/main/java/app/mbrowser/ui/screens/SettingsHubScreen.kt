@@ -89,6 +89,12 @@ fun SettingsHubScreen(
                         onClick = { viewModel.navigateScreen(MBrowserScreen.DATA_MEMORY) },
                     )
                     RuleListRow(
+                        title = "Резервная копия и перенос",
+                        detail = "Экспорт и импорт профилей, сессий и моделей",
+                        leadingIcon = MBrowserIcons.Archive,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.BACKUP) },
+                    )
+                    RuleListRow(
                         title = "Лимиты и потоки",
                         detail = "Кэш, сжатие и пределы",
                         leadingIcon = MBrowserIcons.Archive,
