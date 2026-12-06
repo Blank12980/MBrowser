@@ -107,8 +107,13 @@ internal fun buildGeckoConfigYaml(): String = """
       network.http.tls-handshake-timeout: 30
       network.http.keep-alive.timeout: 115
       network.http.tcp_keepalive.short_lived_connections: true
+      network.http.tcp_keepalive.short_lived_time: 60
+      network.http.tcp_keepalive.short_lived_idle_time: 30
       network.http.tcp_keepalive.long_lived_connections: true
       network.http.tcp_keepalive.long_lived_idle_time: 120
+      network.http.http2.ping-timeout: 45
+      network.http.http2.ping-threshold: 120
+      network.http.max-persistent-connections-per-proxy: 32
       network.http.http3.enable: false
       network.trr.mode: 0
       network.android_doh.autoselect_enabled: false
@@ -152,7 +157,11 @@ internal fun shouldClearLiveImageCache(
     clearImageCache: Boolean,
     aggressive: Boolean,
     appInForeground: Boolean,
-): Boolean = aggressive || (clearImageCache && !appInForeground)
+    hasActiveForegroundLoad: Boolean = false,
+): Boolean = when {
+    appInForeground && hasActiveForegroundLoad -> false
+    else -> aggressive || (clearImageCache && !appInForeground)
+}
 
 internal data class SlowScriptTracker(
     val windowStartMs: Long = 0L,
@@ -218,8 +227,7 @@ class MBrowserGeckoEngine(
         const val EXTRA_SHORTCUT_PROFILE_ID = "app.mbrowser.EXTRA_SHORTCUT_PROFILE_ID"
         const val EXTRA_SHORTCUT_INCOGNITO = "app.mbrowser.EXTRA_SHORTCUT_INCOGNITO"
         private const val PROXY_READY_TIMEOUT_MS = 4000L
-        private const val LOAD_WATCHDOG_MS = 18_000L
-        private const val MAX_AUTO_LOAD_RETRIES = 2
+        private const val NETWORK_RESTORE_SETTLE_MS = 400L
         private const val IMAGE_CACHE_TRIM_INTERVAL_MS = 90_000L
         private const val FALLBACK_ENTRY_TTL_MS = 60_000L
         private var processRuntime: GeckoRuntime? = null
@@ -284,6 +292,10 @@ class MBrowserGeckoEngine(
     private val httpsFallbackAttempted = ConcurrentHashMap<Pair<String, String>, Long>()
     private val loadRetryCounts = ConcurrentHashMap<Pair<String, String>, Int>()
     private val loadWatchdogs = ConcurrentHashMap<String, Runnable>()
+    private val loadPhases = ConcurrentHashMap<String, PageLoadPhaseState>()
+    private val pendingOnlineRetries = ConcurrentHashMap<String, String>()
+    @Volatile
+    private var isNetworkOnline = true
     private val offlineTabHtml = ConcurrentHashMap<String, ByteArray>()
     private data class PendingTabCommand(
         val deferred: CompletableDeferred<JSONObject>,
@@ -403,19 +415,23 @@ class MBrowserGeckoEngine(
     private fun registerNetworkObserver() {
         if (connectivityCallback != null) return
         val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        isNetworkOnline = cm.activeNetwork != null
         val cb = object : ConnectivityManager.NetworkCallback() {
             private var observerState = NetworkObserverState()
             override fun onAvailable(network: Network) {
+                val wasOffline = !isNetworkOnline
+                isNetworkOnline = true
                 val (next, shouldBump) = evaluateNetworkTransition(observerState, network.toString(), null)
                 observerState = next
-                if (shouldBump) {
-                    bumpNetworkEpoch("network-available")
+                if (shouldBump || wasOffline) {
+                    bumpNetworkEpoch(if (wasOffline) "network-restored" else "network-available")
+                    mainHandler.postDelayed({ handleNetworkRestored() }, NETWORK_RESTORE_SETTLE_MS)
                 }
             }
 
             override fun onLost(network: Network) {
+                isNetworkOnline = false
                 observerState = NetworkObserverState()
-                bumpNetworkEpoch("network-lost")
             }
 
             override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
@@ -540,6 +556,8 @@ class MBrowserGeckoEngine(
         pendingLoads.clear()
         loadWatchdogs.clear()
         loadRetryCounts.clear()
+        loadPhases.clear()
+        pendingOnlineRetries.clear()
         onWebPromptDismissedByTab?.invoke("")
         portWaiters.values.forEach { it.cancel() }
         portWaiters.clear()
@@ -785,6 +803,44 @@ class MBrowserGeckoEngine(
                     json.optString("direction"),
                     json.optInt("scrollY", 0)
                 )
+            }
+            "pageContentVisible" -> handlePageContentVisible(tabId, json)
+        }
+    }
+
+    private fun handlePageContentVisible(tabId: String?, json: JSONObject) {
+        if (tabId != null) {
+            val expectedUrl = lastPageBaseUrls[tabId] ?: lastKnownTabs[tabId]?.url
+            val curSeq = sessionLoadSeq[tabId] ?: 0L
+            val seqMatches = (sessionStartedSeq[tabId] ?: -1L) == curSeq
+            if (seqMatches && isSameBaseHttpUrl(json.optString("documentUrl"), expectedUrl)) {
+                loadPhases[tabId] = onContentVisiblyRendered(loadPhases[tabId])
+                    ?: PageLoadPhaseState(seq = curSeq, url = expectedUrl.orEmpty(), committed = true, painted = true)
+                cancelLoadWatchdog(tabId)
+                loadRetryCounts.keys.removeAll { it.first == tabId }
+                pendingOnlineRetries.remove(tabId)
+                onFirstPaint?.invoke(tabId)
+            }
+        }
+    }
+
+    fun isDocumentCommitted(tabId: String): Boolean = loadPhases[tabId]?.committed == true
+
+    private fun hasActiveForegroundLoad(): Boolean {
+        val id = visibleTabId ?: return false
+        val inProgress = loadPhases[id]?.lastProgress?.let { it in 1..PRE_COMMIT_PROGRESS_MAX } == true
+        return loadWatchdogs.containsKey(id) || inProgress
+    }
+
+    private fun handleNetworkRestored() {
+        if (!disposed && isNetworkOnline) {
+            val msg = JSONObject().put("type", "tabCommand").put("command", "networkRestored")
+            contentPorts.values.forEach { port -> runCatching { port.postMessage(msg) } }
+            val activeId = if (appInForeground) visibleTabId else null
+            val retryUrl = activeId?.let { pendingOnlineRetries.remove(it) }
+            if (activeId != null && retryUrl != null && sessions[activeId] != null) {
+                loadRetryCounts.keys.removeAll { it.first == activeId }
+                loadUrl(tabId = activeId, url = retryUrl, replaceHistory = true, bypassCache = false)
             }
         }
     }
@@ -1095,6 +1151,8 @@ class MBrowserGeckoEngine(
                 deadSessions.remove(tab.id)
                 pendingLoads.remove(tab.id)
                 cancelLoadWatchdog(tab.id)
+                loadPhases.remove(tab.id)
+                pendingOnlineRetries.remove(tab.id)
                 portWaiters.remove(tab.id)?.cancel()
                 contentPorts.remove(tab.id)
                 imageDocumentPorts.keys.removeAll { it.first == tab.id }
@@ -1197,29 +1255,40 @@ class MBrowserGeckoEngine(
 
     private fun scheduleLoadWatchdog(tabId: String, url: String) {
         cancelLoadWatchdog(tabId)
-        val seq = sessionLoadSeq[tabId] ?: 0L
+        val phase = loadPhases[tabId]
+        if (!shouldArmPreCommitWatchdog(phase)) return
+        val seq = phase!!.seq
+        val attempt = loadRetryCounts[tabId to url] ?: 0
+        val timeoutMs = computeWatchdogTimeoutMs(attempt)
         val watchdog = Runnable {
             loadWatchdogs.remove(tabId)
             if (disposed || !appInForeground) return@Runnable
-            if ((sessionLoadSeq[tabId] ?: 0L) != seq) return@Runnable
-            val key = tabId to url
-            val attempt = loadRetryCounts[key] ?: 0
-            if (attempt < MAX_AUTO_LOAD_RETRIES) {
-                loadRetryCounts[key] = attempt + 1
-                Log.w(TAG, "Load watchdog triggered for $tabId ($url), attempt=${attempt + 1}")
-                bumpNetworkEpoch("load-watchdog")
-                onLoadRetryAttempt?.invoke(tabId, url, attempt + 1, MAX_AUTO_LOAD_RETRIES, "Таймаут ответа сервера")
-                loadUrl(
-                    tabId = tabId,
-                    url = url,
-                    replaceHistory = true,
-                    bypassCache = true,
-                    forceRecycleSession = attempt >= 1,
-                )
+            val curPhase = loadPhases[tabId]
+            if (curPhase == null || curPhase.seq != seq) return@Runnable
+            val curAttempt = loadRetryCounts[tabId to url] ?: 0
+            when (val decision = decideWatchdogRetry(curPhase, isNetworkOnline, curAttempt)) {
+                is AutoRetryDecision.Retry -> {
+                    loadRetryCounts[tabId to url] = decision.nextAttempt
+                    Log.w(TAG, "Load watchdog triggered for $tabId ($url), attempt=${decision.nextAttempt}")
+                    if (decision.bumpEpoch) bumpNetworkEpoch("load-watchdog")
+                    onLoadRetryAttempt?.invoke(tabId, url, decision.nextAttempt, decision.maxAttempts, decision.reason)
+                    loadUrl(
+                        tabId = tabId,
+                        url = url,
+                        replaceHistory = true,
+                        bypassCache = decision.bypassCache,
+                        forceRecycleSession = decision.recycleSession,
+                    )
+                }
+                is AutoRetryDecision.DeferUntilOnline -> {
+                    pendingOnlineRetries[tabId] = url
+                    onLoadRetryAttempt?.invoke(tabId, url, 1, MAX_AUTO_LOAD_RETRIES, decision.reason)
+                }
+                AutoRetryDecision.None -> Unit
             }
         }
         loadWatchdogs[tabId] = watchdog
-        mainHandler.postDelayed(watchdog, LOAD_WATCHDOG_MS)
+        mainHandler.postDelayed(watchdog, timeoutMs)
     }
 
     private fun handleSessionDeath(tab: BrowserTabState, deadSession: GeckoSession, reason: String) {
@@ -1228,6 +1297,8 @@ class MBrowserGeckoEngine(
         pendingLoads.remove(tab.id)
         mainHandler.post { onWebPromptDismissedByTab?.invoke(tab.id) }
         cancelLoadWatchdog(tab.id)
+        loadPhases.remove(tab.id)
+        pendingOnlineRetries.remove(tab.id)
         portWaiters.remove(tab.id)?.cancel()
         contentPorts.remove(tab.id)
         imageDocumentPorts.keys.removeAll { it.first == tab.id }
@@ -1346,13 +1417,6 @@ class MBrowserGeckoEngine(
                         }
                     }
                 }
-                if (request.target != GeckoSession.NavigationDelegate.TARGET_WINDOW_NEW &&
-                    !request.isRedirect &&
-                    reqUri.substringBefore('#') != lastDocumentUrl.substringBefore('#') &&
-                    isHttpUrl
-                ) {
-                    onPageStarted?.invoke(tab.id, reqUri)
-                }
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             }
 
@@ -1365,6 +1429,14 @@ class MBrowserGeckoEngine(
                 if (url?.startsWith("http", ignoreCase = true) == true && !OfflinePageHttpServer.isOfflineUrl(url)) {
                     lastDocumentUrl = url
                     lastKnownTabs[tab.id] = (lastKnownTabs[tab.id] ?: tab).copy(url = url)
+                    if (sessionStartedSeq[tab.id] == (sessionLoadSeq[tab.id] ?: 0L)) {
+                        val seq = sessionLoadSeq[tab.id] ?: 0L
+                        loadPhases[tab.id] = onDocumentCommitted(loadPhases[tab.id], url)
+                            ?: PageLoadPhaseState(seq = seq, url = url, committed = true)
+                        cancelLoadWatchdog(tab.id)
+                        loadRetryCounts.keys.removeAll { it.first == tab.id }
+                        pendingOnlineRetries.remove(tab.id)
+                    }
                     onPageNavigated?.invoke(tab.id, url, null)
                     if (hasComplexCustomAdblock) {
                         uploadStagingExecutor.execute {
@@ -1396,52 +1468,59 @@ class MBrowserGeckoEngine(
                 error: WebRequestError,
             ): GeckoResult<String>? {
                 cancelLoadWatchdog(tab.id)
+                loadPhases.remove(tab.id)
                 val isHttp = uri?.startsWith("http", ignoreCase = true) == true &&
                     !OfflinePageHttpServer.isOfflineUrl(uri)
-                val isTransient = isHttp && when (error.code) {
-                    WebRequestError.ERROR_NET_RESET,
-                    WebRequestError.ERROR_NET_INTERRUPT,
-                    WebRequestError.ERROR_NET_TIMEOUT,
-                    WebRequestError.ERROR_CONNECTION_REFUSED,
-                    WebRequestError.ERROR_UNKNOWN_HOST,
-                    WebRequestError.ERROR_PROXY_CONNECTION_REFUSED,
-                    WebRequestError.ERROR_UNKNOWN_PROXY_HOST,
-                    WebRequestError.ERROR_CONTENT_CRASHED,
-                    WebRequestError.ERROR_SECURITY_SSL -> true
-                    else -> false
-                }
-                if (isTransient && uri != null && appInForeground) {
-                    val key = tab.id to uri
-                    val attempt = loadRetryCounts[key] ?: 0
-                    if (attempt < MAX_AUTO_LOAD_RETRIES) {
-                        val nextAttempt = attempt + 1
-                        loadRetryCounts[key] = nextAttempt
-                        val delayMs = if (nextAttempt == 1) 350L else 900L
-                        val recycle = nextAttempt >= 2 && (
-                            error.category == WebRequestError.ERROR_CATEGORY_PROXY ||
-                            error.code == WebRequestError.ERROR_CONTENT_CRASHED ||
-                            error.code == WebRequestError.ERROR_NET_TIMEOUT
-                        )
-                        val reason = when (error.code) {
-                            WebRequestError.ERROR_SECURITY_SSL -> "сбой рукопожатия TLS"
-                            WebRequestError.ERROR_UNKNOWN_HOST -> "ожидание DNS"
-                            WebRequestError.ERROR_NET_TIMEOUT -> "таймаут соединения"
-                            else -> "обрыв соединения (${error.code})"
-                        }
-                        mainHandler.postDelayed({
-                            if (disposed || sessions[tab.id] !== session) return@postDelayed
-                            bumpNetworkEpoch("auto-retry-$nextAttempt")
-                            onLoadRetryAttempt?.invoke(tab.id, uri, nextAttempt, MAX_AUTO_LOAD_RETRIES, reason)
-                            loadUrl(
-                                tabId = tab.id,
-                                url = uri,
-                                replaceHistory = true,
-                                bypassCache = true,
-                                forceRecycleSession = recycle,
+                val curAttempt = if (uri != null) loadRetryCounts[tab.id to uri] ?: 0 else 0
+                val retryDecision = decideLoadErrorRetry(
+                    errorCode = error.code,
+                    errorCategory = error.category,
+                    isHttp = isHttp,
+                    appInForeground = appInForeground,
+                    isNetworkOnline = isNetworkOnline,
+                    currentAttempt = curAttempt,
+                )
+                if (uri != null && retryDecision is AutoRetryDecision.Retry) {
+                    loadRetryCounts[tab.id to uri] = retryDecision.nextAttempt
+                    mainHandler.postDelayed({
+                        if (disposed || sessions[tab.id] !== session) return@postDelayed
+                        if (!isNetworkOnline) {
+                            pendingOnlineRetries[tab.id] = uri
+                            onLoadError?.invoke(
+                                tab.id,
+                                uri,
+                                "Нет подключения к сети. Страница загрузится автоматически при восстановлении связи.",
+                                false,
                             )
-                        }, delayMs)
-                        return GeckoResult.fromValue(null)
-                    }
+                            return@postDelayed
+                        }
+                        if (retryDecision.bumpEpoch) bumpNetworkEpoch("auto-retry-${retryDecision.nextAttempt}")
+                        onLoadRetryAttempt?.invoke(
+                            tab.id,
+                            uri,
+                            retryDecision.nextAttempt,
+                            retryDecision.maxAttempts,
+                            retryDecision.reason,
+                        )
+                        loadUrl(
+                            tabId = tab.id,
+                            url = uri,
+                            replaceHistory = true,
+                            bypassCache = retryDecision.bypassCache,
+                            forceRecycleSession = retryDecision.recycleSession,
+                        )
+                    }, retryDecision.delayMs)
+                    return GeckoResult.fromValue(null)
+                }
+                if (uri != null && retryDecision is AutoRetryDecision.DeferUntilOnline) {
+                    pendingOnlineRetries[tab.id] = uri
+                    onLoadError?.invoke(
+                        tab.id,
+                        uri,
+                        "Нет подключения к сети. Страница загрузится автоматически при восстановлении связи.",
+                        false,
+                    )
+                    return GeckoResult.fromValue(null)
                 }
 
                 val isSecurityErr = error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
@@ -1496,7 +1575,12 @@ class MBrowserGeckoEngine(
 
         session.progressDelegate = object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                sessionStartedSeq[tab.id] = sessionLoadSeq[tab.id] ?: 0L
+                val curSeq = sessionLoadSeq[tab.id] ?: 0L
+                val prevStarted = sessionStartedSeq[tab.id] ?: -1L
+                val activeSeq = if (prevStarted == curSeq) curSeq + 1L else curSeq
+                sessionLoadSeq[tab.id] = activeSeq
+                sessionStartedSeq[tab.id] = activeSeq
+                pendingOnlineRetries.remove(tab.id)
                 val baseUrl = url.substringBefore('#')
                 val previousBase = lastPageBaseUrls.put(tab.id, baseUrl)
                 if (previousBase != baseUrl) {
@@ -1505,16 +1589,20 @@ class MBrowserGeckoEngine(
                 }
                 onPdfPageDetected?.invoke(tab.id, false)
                 if (url.startsWith("http", ignoreCase = true) && !OfflinePageHttpServer.isOfflineUrl(url)) {
+                    loadPhases[tab.id] = PageLoadPhaseState(seq = activeSeq, url = url)
+                    scheduleLoadWatchdog(tab.id, url)
                     onPageStarted?.invoke(tab.id, url)
                 }
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
                 cancelLoadWatchdog(tab.id)
+                loadPhases.remove(tab.id)
                 val curSeq = sessionLoadSeq[tab.id] ?: 0L
                 val startedSeq = sessionStartedSeq[tab.id] ?: 0L
                 if (success) {
                     loadRetryCounts.keys.removeAll { it.first == tab.id }
+                    pendingOnlineRetries.remove(tab.id)
                     onPageLoaded?.invoke(tab.id)
                     onProgressChanged?.invoke(tab.id, 100)
                     runCatching {
@@ -1530,11 +1618,16 @@ class MBrowserGeckoEngine(
             }
 
             override fun onProgressChange(session: GeckoSession, progress: Int) {
-                if (progress in 1..99 && loadWatchdogs.containsKey(tab.id)) {
-                    val url = lastKnownTabs[tab.id]?.url
-                    if (url != null && url.startsWith("http", true)) {
-                        scheduleLoadWatchdog(tab.id, url)
+                val (nextPhase, action) = onNavigationProgress(loadPhases[tab.id], progress)
+                if (nextPhase != null) loadPhases[tab.id] = nextPhase
+                when (action) {
+                    WatchdogAction.CANCEL -> cancelLoadWatchdog(tab.id)
+                    WatchdogAction.RESCHEDULE -> {
+                        if (loadWatchdogs.containsKey(tab.id) && nextPhase != null) {
+                            scheduleLoadWatchdog(tab.id, nextPhase.url)
+                        }
                     }
+                    WatchdogAction.KEEP -> Unit
                 }
                 onProgressChanged?.invoke(tab.id, progress)
             }
@@ -1594,8 +1687,12 @@ class MBrowserGeckoEngine(
             }
 
             override fun onFirstContentfulPaint(session: GeckoSession) {
+                val curSeq = sessionLoadSeq[tab.id] ?: 0L
+                loadPhases[tab.id] = onContentVisiblyRendered(loadPhases[tab.id])
+                    ?: PageLoadPhaseState(seq = curSeq, url = lastDocumentUrl, committed = true, painted = true)
                 cancelLoadWatchdog(tab.id)
                 loadRetryCounts.keys.removeAll { it.first == tab.id }
+                pendingOnlineRetries.remove(tab.id)
                 onFirstPaint?.invoke(tab.id)
             }
 
@@ -2356,12 +2453,7 @@ class MBrowserGeckoEngine(
             onSessionRecreated?.invoke(tabId)
         }
         val activeSession = session
-        offlineTabFiles.remove(tabId)
-        offlineTabUrls.remove(tabId)
-        offlineTabHtml.remove(tabId)
-        offlineServer.unregister(tabId)
-        pendingLoads.remove(tabId)
-        cancelLoadWatchdog(tabId)
+        clearTabLoadTracking(tabId)
         val nextSeq = (sessionLoadSeq[tabId] ?: 0L) + 1L
         sessionLoadSeq[tabId] = nextSeq
         val effectiveTab = tabHint ?: lastKnownTabs[tabId]
@@ -2372,20 +2464,46 @@ class MBrowserGeckoEngine(
             incognito = effectiveTab?.incognito ?: false,
             incognitoProxyEnabled = effectiveTab?.incognitoProxyEnabled ?: true,
         ) {
-            val current = sessions[tabId]
-            if (current == activeSession && current.isOpen) {
-                current.stop()
-                current.setPriorityHint(GeckoSession.PRIORITY_HIGH)
-                current.setActive(true)
-                current.setFocused(true)
-                val loader = GeckoSession.Loader().uri(url)
-                var flags = 0
-                if (replaceHistory) flags = flags or GeckoSession.LOAD_FLAGS_REPLACE_HISTORY
-                if (bypassCache || replaceHistory) flags = flags or GeckoSession.LOAD_FLAGS_BYPASS_CACHE
-                if (flags != 0) loader.flags(flags)
-                if (isHttp) scheduleLoadWatchdog(tabId, url)
-                current.load(loader)
+            dispatchSessionLoad(tabId, activeSession, url, replaceHistory, bypassCache, isHttp, nextSeq)
+        }
+    }
+
+    private fun clearTabLoadTracking(tabId: String) {
+        offlineTabFiles.remove(tabId)
+        offlineTabUrls.remove(tabId)
+        offlineTabHtml.remove(tabId)
+        offlineServer.unregister(tabId)
+        pendingLoads.remove(tabId)
+        cancelLoadWatchdog(tabId)
+        loadPhases.remove(tabId)
+        pendingOnlineRetries.remove(tabId)
+    }
+
+    private fun dispatchSessionLoad(
+        tabId: String,
+        activeSession: GeckoSession,
+        url: String,
+        replaceHistory: Boolean,
+        bypassCache: Boolean,
+        isHttp: Boolean,
+        seq: Long,
+    ) {
+        val current = sessions[tabId]
+        if (current == activeSession && current.isOpen) {
+            current.stop()
+            current.setPriorityHint(GeckoSession.PRIORITY_HIGH)
+            current.setActive(true)
+            current.setFocused(true)
+            val loader = GeckoSession.Loader().uri(url)
+            var flags = 0
+            if (replaceHistory) flags = flags or GeckoSession.LOAD_FLAGS_REPLACE_HISTORY
+            if (bypassCache) flags = flags or GeckoSession.LOAD_FLAGS_BYPASS_CACHE
+            if (flags != 0) loader.flags(flags)
+            if (isHttp) {
+                loadPhases[tabId] = PageLoadPhaseState(seq = seq, url = url)
+                scheduleLoadWatchdog(tabId, url)
             }
+            current.load(loader)
         }
     }
 
@@ -2394,6 +2512,8 @@ class MBrowserGeckoEngine(
     fun stopLoading(tabId: String) = runOnMain {
         pendingLoads.remove(tabId)
         cancelLoadWatchdog(tabId)
+        loadPhases.remove(tabId)
+        pendingOnlineRetries.remove(tabId)
         sessions[tabId]?.stop()
     }
 
@@ -2437,6 +2557,9 @@ class MBrowserGeckoEngine(
     fun suspendAndDiscardSession(tabId: String) {
         runOnMain {
             pendingLoads.remove(tabId)
+            cancelLoadWatchdog(tabId)
+            loadPhases.remove(tabId)
+            pendingOnlineRetries.remove(tabId)
             portWaiters.remove(tabId)?.cancel()
             contentPorts.remove(tabId)
             imageDocumentPorts.keys.removeAll { it.first == tabId }
@@ -2452,6 +2575,10 @@ class MBrowserGeckoEngine(
     fun closeTabSession(tabId: String, isIncognito: Boolean) {
         runOnMain {
             pendingLoads.remove(tabId)
+            cancelLoadWatchdog(tabId)
+            loadPhases.remove(tabId)
+            pendingOnlineRetries.remove(tabId)
+            loadRetryCounts.keys.removeAll { it.first == tabId }
             portWaiters.remove(tabId)?.cancel()
             deadSessions.remove(tabId)
             lastKnownTabs.remove(tabId)
@@ -2476,6 +2603,9 @@ class MBrowserGeckoEngine(
             val allIds = sessions.keys.toList()
             allIds.forEach { id ->
                 pendingLoads.remove(id)
+                cancelLoadWatchdog(id)
+                loadPhases.remove(id)
+                pendingOnlineRetries.remove(id)
                 portWaiters.remove(id)?.cancel()
                 contentPorts.remove(id)
                 imageDocumentPorts.keys.removeAll { it.first == id }
@@ -2539,7 +2669,7 @@ class MBrowserGeckoEngine(
         savedSessionStates.keys.removeAll { id ->
             id !in lastKnownTabs.keys || (aggressive && id != visibleTabId)
         }
-        if (shouldClearLiveImageCache(clearImageCache, aggressive, appInForeground)) {
+        if (shouldClearLiveImageCache(clearImageCache, aggressive, appInForeground, hasActiveForegroundLoad())) {
             if (aggressive || now - lastImageCacheClearMs >= IMAGE_CACHE_TRIM_INTERVAL_MS) {
                 lastImageCacheClearMs = now
                 runCatching {

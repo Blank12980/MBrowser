@@ -47,7 +47,10 @@ import app.mbrowser.engine.agent.OfflineCommand
 import app.mbrowser.engine.agent.OfflineInference
 import app.mbrowser.engine.agent.OfflineObservation
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.RECENT_PAGE_LOAD_WINDOW_MS
 import app.mbrowser.engine.WebPromptRequest
+import app.mbrowser.engine.shouldBumpEpochOnForegroundResume
+import app.mbrowser.engine.shouldReloadOnForegroundResume
 import app.mbrowser.engine.OfflinePageFiles
 import app.mbrowser.engine.PageArchiveWorker
 import app.mbrowser.engine.LocalDocumentSource
@@ -656,7 +659,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun onAppForegrounded() {
         geckoEngine.setAppForeground(true)
         if (!_ready.value) return
-        if (backgroundedAtMs > 0L && SystemClock.elapsedRealtime() - backgroundedAtMs > 10_000L) {
+        if (backgroundedAtMs > 0L && shouldBumpEpochOnForegroundResume(SystemClock.elapsedRealtime() - backgroundedAtMs)) {
             geckoEngine.bumpNetworkEpoch("foreground-resume")
         }
         val st = _uiState.value
@@ -671,9 +674,12 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             } else {
                 val stalledLoad = st.activePageLoads[tab.id]
                 if (stalledLoad != null &&
-                    tab.id !in firstPaintTabs &&
-                    stalledLoad.progress < 90 &&
-                    System.currentTimeMillis() - stalledLoad.startedAtMs > 15_000L
+                    shouldReloadOnForegroundResume(
+                        stalledProgress = stalledLoad.progress,
+                        elapsedMs = System.currentTimeMillis() - stalledLoad.startedAtMs,
+                        hasFirstPaint = tab.id in firstPaintTabs,
+                        isCommitted = geckoEngine.isDocumentCommitted(tab.id),
+                    )
                 ) {
                     geckoEngine.loadUrl(
                         tabId = tab.id,
@@ -681,7 +687,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                         replaceHistory = false,
                         tabHint = tab,
                         fingerprintHint = st.fingerprintConfig,
-                        bypassCache = true,
+                        bypassCache = false,
                     )
                 }
             }
@@ -759,7 +765,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         now: Long,
     ): PageLoadState {
         val isHttp = url.startsWith("http://", true)
-        val recent = existing?.takeIf { now - it.startedAtMs < 15_000L }
+        val recent = existing?.takeIf { now - it.startedAtMs < RECENT_PAGE_LOAD_WINDOW_MS }
         val startedAt = recent?.startedAtMs ?: now
         val isSameUrl = existing?.targetUrl == url
         return PageLoadState(
@@ -2010,6 +2016,10 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
+    fun dismissActivePageLoadOverlay() {
+        finishPageLoad(_uiState.value.activeTabId, "UserDismissed")
+    }
+
     fun dismissInsecureWarningForHost(host: String) {
         val clean = host.trim().lowercase(Locale.ROOT)
         if (clean.isEmpty()) return
@@ -2381,7 +2391,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             snapshot.engineBytes >= ENGINE_TRIM_THRESHOLD_BYTES ||
             snapshot.javaHeapFraction >= JAVA_HEAP_TRIM_THRESHOLD
         val aggressive = snapshot.systemLowMemory ||
-            snapshot.engineBytes >= ENGINE_AGGRESSIVE_TRIM_BYTES ||
+            (lowAvail && snapshot.engineBytes >= ENGINE_AGGRESSIVE_TRIM_BYTES) ||
             snapshot.javaHeapFraction >= JAVA_HEAP_AGGRESSIVE_THRESHOLD
         return shouldTrim to aggressive
     }

@@ -25,6 +25,15 @@
   const checkedCacheUrls = new Set();
   const blockedElementUrls = new Map();
   let blockedCollapseRetryTimer = null;
+  const TRANSIENT_IMAGE_RETRY_DELAYS_MS = [1500, 3500, 7000];
+  const TRANSIENT_IMAGE_URL_TTL_MS = 45_000;
+  const transientFailedImageUrls = new Map();
+  const imageRetryState = new WeakMap();
+  const activeImageRetryTimers = new Set();
+  let cachedDataUriImageAllowed = null;
+  let contentVisibleReported = false;
+  let contentVisibleTimer = null;
+  let contentVisibleTicks = 0;
   const translatedWatchSources = new Map();
   const imageWatchFailures = new Map();
   let activeImageTranslationWatch = false;
@@ -118,6 +127,7 @@
         }
         setTimeout(connectToApp, 500);
       });
+      startContentVisibleWatch();
       scheduleDiscoveredText();
       scheduleDiscoveredImagesReport();
     } catch (_) {
@@ -162,6 +172,7 @@
       checkedCacheUrls.clear();
       imageWatchFailures.clear();
       blockedElementUrls.clear();
+      transientFailedImageUrls.clear();
     }
     for (const [id, entry] of cachedImages.entries()) {
       const target = findImageElement(id, entry?.source);
@@ -217,13 +228,77 @@
     }
   }
 
+  function clearActiveImageRetryTimers() {
+    for (const timer of activeImageRetryTimers) {
+      clearTimeout(timer);
+    }
+    activeImageRetryTimers.clear();
+  }
+
+  function hasVisibleRenderedContent() {
+    for (const img of document.images) {
+      if (img.naturalWidth > 0 && img.naturalHeight > 0) return true;
+    }
+    if (document.readyState !== "loading" && document.body) {
+      const txt = (document.body.innerText || "").trim();
+      if (txt.length >= 20) return true;
+      for (const el of document.querySelectorAll("canvas, svg, video")) {
+        const rect = el.getBoundingClientRect();
+        if (rect.width > 8 && rect.height > 8) return true;
+      }
+    }
+    return false;
+  }
+
+  function stopContentVisibleWatch() {
+    if (contentVisibleTimer) {
+      clearInterval(contentVisibleTimer);
+      contentVisibleTimer = null;
+    }
+  }
+
+  function maybeReportContentVisible() {
+    if (contentVisibleReported || !topFrame || !nativePort || !pageVisible || document.hidden) return false;
+    if (!/^https?:$/i.test(location.protocol) || isOfflineSnapshotLocation()) return false;
+    if (!hasVisibleRenderedContent()) return false;
+    contentVisibleReported = true;
+    stopContentVisibleWatch();
+    postToApp({ type: "pageContentVisible", documentId, documentUrl: location.href });
+    return true;
+  }
+
+  function startContentVisibleWatch() {
+    if (contentVisibleReported || !topFrame || !pageVisible || !/^https?:$/i.test(location.protocol) || isOfflineSnapshotLocation()) return;
+    if (maybeReportContentVisible()) return;
+    if (contentVisibleTimer) return;
+    contentVisibleTicks = 0;
+    contentVisibleTimer = setInterval(() => {
+      contentVisibleTicks += 1;
+      if (maybeReportContentVisible() || contentVisibleTicks >= 40 || !pageVisible) {
+        stopContentVisibleWatch();
+      }
+    }, 350);
+  }
+
   connectToApp();
   startMemoryPruneTicker();
+  if (topFrame && /^https?:$/i.test(location.protocol) && !isOfflineSnapshotLocation()) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", () => {
+        maybeReportContentVisible();
+        startContentVisibleWatch();
+      }, { once: true });
+    } else {
+      startContentVisibleWatch();
+    }
+  }
   window.addEventListener("pagehide", () => {
     pageVisible = false;
     stopImageObservers();
     stopImageBadgesTicker();
     stopMemoryPruneTicker();
+    stopContentVisibleWatch();
+    clearActiveImageRetryTimers();
     clearTimeout(blockedCollapseRetryTimer);
     blockedCollapseRetryTimer = null;
     pruneDetachedState(true);
@@ -236,7 +311,11 @@
     pageVisible = true;
     connectToApp();
     startMemoryPruneTicker();
+    startContentVisibleWatch();
     if (siteUseCachedImages) startImageObservers();
+  });
+  window.addEventListener("online", () => {
+    triggerTransientImageRecoveryWave();
   });
 
   function injectStyleRule(id, cssText) {
@@ -363,22 +442,134 @@
     }
   }
 
+  function recordTransientImageFailure(url, reason, statusCode) {
+    if (!url) return;
+    if (transientFailedImageUrls.size >= 200) {
+      transientFailedImageUrls.delete(transientFailedImageUrls.keys().next().value);
+    }
+    transientFailedImageUrls.set(url, { at: Date.now(), reason: reason || "", statusCode: statusCode || 0 });
+  }
+
+  function hasRecentTransientFailure(url) {
+    if (!url) return false;
+    if (navigator.onLine === false) return true;
+    const entry = transientFailedImageUrls.get(url);
+    if (!entry) return false;
+    if (Date.now() - entry.at > TRANSIENT_IMAGE_URL_TTL_MS) {
+      transientFailedImageUrls.delete(url);
+      return false;
+    }
+    return true;
+  }
+
+  function executeTransientImageRetry(img, rawSrc, resolvedUrl) {
+    if (!pageVisible || document.hidden) return;
+    if (navigator.onLine === false) {
+      const st = imageRetryState.get(img);
+      if (st) st.deferredOffline = true;
+      return;
+    }
+    if (!img || !img.isConnected || img.dataset?.mbAdCollapsed === "1") return;
+    if (img.getAttribute("src") !== rawSrc) return;
+    if (!img.complete || img.naturalWidth > 0) return;
+    if (blockedElementUrls.has(resolvedUrl)) return;
+    const prevSrcset = img.getAttribute("srcset");
+    img.removeAttribute("srcset");
+    img.removeAttribute("src");
+    requestAnimationFrame(() => {
+      if (!img.isConnected || img.dataset?.mbAdCollapsed === "1") return;
+      if (img.getAttribute("src") !== null) return;
+      if (prevSrcset !== null) img.setAttribute("srcset", prevSrcset);
+      img.setAttribute("src", rawSrc);
+    });
+  }
+
+  function scheduleTransientImageRetry(img, rawSrc, resolvedUrl) {
+    let st = imageRetryState.get(img);
+    if (!st || st.url !== resolvedUrl) {
+      if (st?.timer) clearTimeout(st.timer);
+      if (st?.waitingCheckTimer) clearTimeout(st.waitingCheckTimer);
+      st = { url: resolvedUrl, attempts: 0, timer: null, waitingCheckTimer: null, deferredOffline: false };
+      imageRetryState.set(img, st);
+    }
+    if (st.timer || st.attempts >= TRANSIENT_IMAGE_RETRY_DELAYS_MS.length) return;
+    if (navigator.onLine === false) {
+      st.deferredOffline = true;
+      return;
+    }
+    st.deferredOffline = false;
+    const delay = TRANSIENT_IMAGE_RETRY_DELAYS_MS[st.attempts];
+    st.attempts += 1;
+    const timer = setTimeout(() => {
+      activeImageRetryTimers.delete(timer);
+      st.timer = null;
+      executeTransientImageRetry(img, rawSrc, resolvedUrl);
+    }, delay);
+    st.timer = timer;
+    activeImageRetryTimers.add(timer);
+  }
+
+  function triggerTransientImageRecoveryWave() {
+    if (!pageVisible || !/^https?:$/i.test(location.protocol) || isOfflineSnapshotLocation()) return;
+    if (navigator.onLine === false) return;
+    let scheduled = 0;
+    for (const img of document.querySelectorAll("img")) {
+      if (scheduled >= 12) break;
+      if (!img.isConnected || img.dataset?.mbAdCollapsed === "1") continue;
+      if (!img.complete || img.naturalWidth > 0) continue;
+      const rawSrc = img.getAttribute("src");
+      if (!rawSrc || isPlaceholderImageUrl(rawSrc)) continue;
+      const resolvedUrl = resolveElementUrl(rawSrc, img.baseURI);
+      if (!/^https?:\/\//i.test(resolvedUrl) || blockedElementUrls.has(resolvedUrl)) continue;
+      const st = imageRetryState.get(img);
+      if (!st?.deferredOffline && !hasRecentTransientFailure(resolvedUrl)) continue;
+      if (st?.attempts >= TRANSIENT_IMAGE_RETRY_DELAYS_MS.length && !st?.deferredOffline) continue;
+      if (st) st.deferredOffline = false;
+      const delayMs = scheduled * 300;
+      scheduled += 1;
+      const timer = setTimeout(() => {
+        activeImageRetryTimers.delete(timer);
+        executeTransientImageRetry(img, rawSrc, resolvedUrl);
+      }, delayMs);
+      activeImageRetryTimers.add(timer);
+    }
+  }
+
   if (/^https?:$/i.test(location.protocol) && !isOfflineSnapshotLocation()) {
     browser.runtime.onMessage.addListener((msg) => {
-      if (msg?.type !== "collapseBlockedElements" || !Array.isArray(msg.items)) return;
-      for (const item of msg.items) {
-        if (!item?.url || !item?.type) continue;
-        if (blockedElementUrls.size >= 300) {
-          blockedElementUrls.delete(blockedElementUrls.keys().next().value);
+      if (msg?.type === "collapseBlockedElements" && Array.isArray(msg.items)) {
+        for (const item of msg.items) {
+          if (!item?.url || !item?.type) continue;
+          if (blockedElementUrls.size >= 300) {
+            blockedElementUrls.delete(blockedElementUrls.keys().next().value);
+          }
+          blockedElementUrls.set(item.url, item.type);
         }
-        blockedElementUrls.set(item.url, item.type);
-      }
-      sweepBlockedElements();
-      clearTimeout(blockedCollapseRetryTimer);
-      blockedCollapseRetryTimer = setTimeout(() => {
-        blockedCollapseRetryTimer = null;
         sweepBlockedElements();
-      }, 250);
+        clearTimeout(blockedCollapseRetryTimer);
+        blockedCollapseRetryTimer = setTimeout(() => {
+          blockedCollapseRetryTimer = null;
+          sweepBlockedElements();
+        }, 250);
+      } else if (msg?.type === "transientImageErrors" && Array.isArray(msg.items)) {
+        const urls = new Set();
+        for (const item of msg.items) {
+          if (!item?.url) continue;
+          recordTransientImageFailure(item.url, item.reason, item.statusCode);
+          urls.add(item.url);
+        }
+        if (urls.size) {
+          for (const img of document.querySelectorAll("img")) {
+            if (!img.isConnected || img.dataset?.mbAdCollapsed === "1") continue;
+            if (!img.complete || img.naturalWidth > 0) continue;
+            const rawSrc = img.getAttribute("src");
+            if (!rawSrc || isPlaceholderImageUrl(rawSrc)) continue;
+            const resolvedUrl = resolveElementUrl(rawSrc, img.baseURI);
+            if (!urls.has(resolvedUrl) || blockedElementUrls.has(resolvedUrl)) continue;
+            scheduleTransientImageRetry(img, rawSrc, resolvedUrl);
+          }
+        }
+      }
     });
   }
 
@@ -1059,7 +1250,6 @@
 
     const pictureSources = Array.from(img.closest("picture")?.querySelectorAll("source") || []);
     const src = img.getAttribute("src");
-    if (!force && img.tagName === "IMG" && (!src || isPlaceholderImageUrl(src))) return false;
     const srcset = img.getAttribute("srcset");
     const sourceSets = pictureSources.map(node => node.getAttribute("srcset"));
     const restore = () => {
@@ -1101,10 +1291,28 @@
     return drawn;
   }
 
+  function canLoadDataImageUri() {
+    if (cachedDataUriImageAllowed !== null) return Promise.resolve(cachedDataUriImageAllowed);
+    return new Promise((resolve) => {
+      const probe = new Image();
+      let settled = false;
+      const finish = (allowed) => {
+        if (settled) return;
+        settled = true;
+        cachedDataUriImageAllowed = allowed;
+        resolve(allowed);
+      };
+      const timer = setTimeout(() => finish(false), 300);
+      probe.onload = () => { clearTimeout(timer); finish(true); };
+      probe.onerror = () => { clearTimeout(timer); finish(false); };
+      probe.src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    });
+  }
+
   async function applyCachedImageSwap(imageId, imageUrl, dataUrl, force) {
     const img = findImageElement(imageId, imageUrl);
     if (!img || !dataUrl) return false;
-    if (!force && img.tagName === "IMG" && img.complete && img.naturalWidth > 0) return false;
+    if (!force && img.tagName === "IMG" && img.naturalWidth > 0) return false;
     const tr = currentImageTranslation(img);
     if (tr?.restore) {
       if (!force) return false;
@@ -1125,28 +1333,33 @@
     const pictureSources = Array.from(img.closest("picture")?.querySelectorAll("source") || []);
     const src = img.getAttribute("src");
     if (!force && img.tagName === "IMG" && (!src || isPlaceholderImageUrl(src))) return false;
-    const srcset = img.getAttribute("srcset");
-    const sourceSets = pictureSources.map(node => node.getAttribute("srcset"));
-    const restore = () => {
-      restoringOriginal.set(img, state.source);
-      pictureSources.forEach((node, i) => restoreAttribute(node, "srcset", sourceSets[i]));
-      restoreAttribute(img, "srcset", srcset);
-      restoreAttribute(img, "src", src);
-    };
-    loadingTranslation.add(img);
-    try {
-      pictureSources.forEach(node => node.removeAttribute("srcset"));
-      img.removeAttribute("srcset");
-      img.src = dataUrl;
-      await img.decode();
-      if (img.isConnected && img.getAttribute("src") === dataUrl) {
-        state.restore = restore;
-        return true;
-      }
-    } catch (_) {}
-    finally { loadingTranslation.delete(img); }
-    if (!img.isConnected || img.getAttribute("src") !== dataUrl) return false;
-    restore();
+    const allowDataUri = await canLoadDataImageUri();
+    if (!img.isConnected) return false;
+    if (!force && img.tagName === "IMG" && img.naturalWidth > 0) return false;
+    if (allowDataUri) {
+      const srcset = img.getAttribute("srcset");
+      const sourceSets = pictureSources.map(node => node.getAttribute("srcset"));
+      const restore = () => {
+        restoringOriginal.set(img, state.source);
+        pictureSources.forEach((node, i) => restoreAttribute(node, "srcset", sourceSets[i]));
+        restoreAttribute(img, "srcset", srcset);
+        restoreAttribute(img, "src", src);
+      };
+      loadingTranslation.add(img);
+      try {
+        pictureSources.forEach(node => node.removeAttribute("srcset"));
+        img.removeAttribute("srcset");
+        img.src = dataUrl;
+        await img.decode();
+        if (img.isConnected && img.getAttribute("src") === dataUrl) {
+          state.restore = restore;
+          return true;
+        }
+      } catch (_) {}
+      finally { loadingTranslation.delete(img); }
+      if (!img.isConnected || img.getAttribute("src") !== dataUrl) return false;
+      restore();
+    }
     state.imageVersion = imageVersions.get(img) || 0;
     const ok = await drawImageReplacement(img, state);
     if (ok && state.canvas) {
@@ -1171,6 +1384,7 @@
       observedImageUrls.clear();
       checkedCacheUrls.clear();
       blockedElementUrls.clear();
+      transientFailedImageUrls.clear();
     }
     if (observedImageUrls.size >= 200) observedImageUrls.clear();
     if (checkedCacheUrls.size >= 200) checkedCacheUrls.clear();
@@ -1187,7 +1401,7 @@
       for (const img of document.querySelectorAll("img")) {
         const src = sourceImageUrl(img);
         if (!src || !/^https?:\/\//i.test(src)) continue;
-        if (img.naturalWidth < 24 || img.naturalHeight < 24) continue;
+        if (!img.complete || img.naturalWidth < 24 || img.naturalHeight < 24) continue;
         if (observedImageUrls.has(src)) continue;
         observedImageUrls.add(src);
         batch.push({ imageId: ensureImageId(img), url: src });
@@ -1213,7 +1427,7 @@
       syncSpaBaseUrlForImageSets();
       const batch = [];
       for (const img of document.querySelectorAll("img")) {
-        if (img.complete && img.naturalWidth > 0) continue;
+        if (img.naturalWidth > 0) continue;
         const direct = img.currentSrc || img.src;
         if (!direct || isPlaceholderImageUrl(direct) || !/^https?:\/\//i.test(direct)) continue;
         if (currentCachedImage(img)?.restore || currentImageTranslation(img)?.restore) continue;
@@ -1307,8 +1521,14 @@
   }
 
   document.addEventListener("load", (event) => {
-    if (!siteUseCachedImages && !imageTranslations.size && !cachedImages.size) return;
     const img = event.target;
+    if (img instanceof HTMLImageElement && !loadingTranslation.has(img)) {
+      imageRetryState.delete(img);
+      const loadedUrl = img.currentSrc || img.src || "";
+      if (loadedUrl) transientFailedImageUrls.delete(loadedUrl);
+      maybeReportContentVisible();
+    }
+    if (!siteUseCachedImages && !imageTranslations.size && !cachedImages.size) return;
     if (!(img instanceof HTMLImageElement) || loadingTranslation.has(img)) return;
     const state = imageTranslations.get(img.dataset.mbImgId);
     if (state?.dataUrl === img.getAttribute("src")) return;
@@ -1332,6 +1552,45 @@
       scheduleObserveLoadedImages();
     }
   }, true);
+
+  if (/^https?:$/i.test(location.protocol) && !isOfflineSnapshotLocation()) {
+    document.addEventListener("error", (event) => {
+      const img = event.target;
+      if (!(img instanceof HTMLImageElement) || loadingTranslation.has(img)) return;
+      if (!img.isConnected || img.dataset?.mbAdCollapsed === "1") return;
+      if (!img.complete || img.naturalWidth > 0) return;
+      const rawSrc = img.getAttribute("src");
+      if (!rawSrc || isPlaceholderImageUrl(rawSrc)) return;
+      const resolvedUrl = resolveElementUrl(rawSrc, img.baseURI);
+      if (!/^https?:\/\//i.test(resolvedUrl) || blockedElementUrls.has(resolvedUrl)) return;
+      if (siteUseCachedImages) {
+        checkedCacheUrls.delete(resolvedUrl);
+        scheduleCacheLookup();
+      }
+      if (hasRecentTransientFailure(resolvedUrl)) {
+        scheduleTransientImageRetry(img, rawSrc, resolvedUrl);
+        return;
+      }
+      let st = imageRetryState.get(img);
+      if (!st || st.url !== resolvedUrl) {
+        st = { url: resolvedUrl, attempts: 0, timer: null, waitingCheckTimer: null, deferredOffline: false };
+        imageRetryState.set(img, st);
+      }
+      if (st.waitingCheckTimer || st.timer) return;
+      const waitTimer = setTimeout(() => {
+        activeImageRetryTimers.delete(waitTimer);
+        st.waitingCheckTimer = null;
+        if (!img.isConnected || img.dataset?.mbAdCollapsed === "1") return;
+        if (!img.complete || img.naturalWidth > 0) return;
+        if (img.getAttribute("src") !== rawSrc || blockedElementUrls.has(resolvedUrl)) return;
+        if (hasRecentTransientFailure(resolvedUrl)) {
+          scheduleTransientImageRetry(img, rawSrc, resolvedUrl);
+        }
+      }, 280);
+      st.waitingCheckTimer = waitTimer;
+      activeImageRetryTimers.add(waitTimer);
+    }, true);
+  }
 
   function fetchImageResource(url, XMLHttpRequestClass, timeout, useCookies) {
     return new Promise(resolve => {
@@ -3048,6 +3307,9 @@
         return { ok: ensureFocusedInputVisible() };
       case "trimMemory":
         pruneDetachedState(Boolean(msg.aggressive));
+        return { ok: true };
+      case "networkRestored":
+        triggerTransientImageRecoveryWave();
         return { ok: true };
       default:
         return { ok: false };

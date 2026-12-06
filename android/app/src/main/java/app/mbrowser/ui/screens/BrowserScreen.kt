@@ -89,6 +89,8 @@ private const val DOCK_SHOW_MS = 360
 private const val DOCK_COLLAPSE_ALPHA_WEIGHT = 0.45f
 private const val DOCK_SETTLED_EPSILON = 0.01f
 private const val DOCK_HIDDEN_ALPHA_THRESHOLD = 0.99f
+private const val LOADER_REVEAL_MIN_PROGRESS = 20
+private const val LOADER_REVEAL_MIN_ELAPSED_MS = 3_000L
 
 @Composable
 fun BrowserScreen(
@@ -471,6 +473,7 @@ fun BrowserScreen(
                             loadFlow = viewModel.activePageLoad,
                             onStop = viewModel::stopLoadingActivePage,
                             onRetry = viewModel::reloadActivePage,
+                            onRevealPage = viewModel::dismissActivePageLoadOverlay,
                         )
                     }
                 }
@@ -901,9 +904,17 @@ private fun ActivePageLoadOverlay(
     loadFlow: StateFlow<PageLoadState?>,
     onStop: () -> Unit,
     onRetry: () -> Unit,
+    onRevealPage: () -> Unit,
 ) {
     val loadState by loadFlow.collectAsStateWithLifecycle()
-    loadState?.let { PageTransitionLoaderOverlay(loadState = it, onStop = onStop, onRetry = onRetry) }
+    loadState?.let {
+        PageTransitionLoaderOverlay(
+            loadState = it,
+            onStop = onStop,
+            onRetry = onRetry,
+            onRevealPage = onRevealPage,
+        )
+    }
 }
 
 /** Полоса прогресса в панели: единственный потребитель шагов прогресса страницы. */
@@ -926,6 +937,7 @@ private fun PageTransitionLoaderOverlay(
     loadState: PageLoadState,
     onStop: () -> Unit,
     onRetry: () -> Unit,
+    onRevealPage: () -> Unit,
 ) {
     val c = MBrowserColors
     var nowMs by remember(loadState.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
@@ -1109,6 +1121,12 @@ private fun PageTransitionLoaderOverlay(
                     icon = MBrowserIcons.Refresh,
                     onClick = onRetry,
                 )
+                if (loadState.progress >= LOADER_REVEAL_MIN_PROGRESS || elapsedMs >= LOADER_REVEAL_MIN_ELAPSED_MS) {
+                    MBrowserTextButton(
+                        label = "Показать страницу",
+                        onClick = onRevealPage,
+                    )
+                }
             }
         }
     }

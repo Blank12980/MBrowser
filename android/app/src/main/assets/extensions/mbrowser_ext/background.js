@@ -639,6 +639,55 @@ let authListenerActive = false;
 let adblockListenerActive = false;
 let headerListenerActive = false;
 let responseCookieListenerActive = false;
+let imageResilienceListenerActive = false;
+
+const TRANSIENT_IMAGE_ERROR_RE = /(?:NET_RESET|NET_INTERRUPT|NET_TIMEOUT|PARTIAL_TRANSFER|CONNECTION_REFUSED|UNKNOWN_HOST|UNKNOWN_PROXY_HOST|PROXY_CONNECTION_REFUSED|PROXY_GATEWAY_TIMEOUT|PROXY_BAD_GATEWAY|OFFLINE|NET_EMPTY_RESPONSE|SOCKS)/i;
+const TRANSIENT_IMAGE_STATUS_CODES = new Set([408, 429, 500, 502, 503, 504, 520, 521, 522, 523, 524]);
+const IMAGE_RESILIENCE_FILTER = { urls: ["http://*/*", "https://*/*"], types: ["image", "imageset"] };
+const pendingTransientImageErrors = new Map();
+
+function queueTransientImageError(details, reason, statusCode) {
+  if (!details || details.tabId < 0 || !details.url) return;
+  const frameId = typeof details.frameId === "number" && details.frameId >= 0 ? details.frameId : 0;
+  const key = `${details.tabId}:${frameId}`;
+  let batch = pendingTransientImageErrors.get(key);
+  if (!batch) {
+    batch = { tabId: details.tabId, frameId, items: new Map(), timer: null };
+    pendingTransientImageErrors.set(key, batch);
+  }
+  if (batch.items.size < 40) {
+    batch.items.set(details.url, { url: details.url, reason, statusCode });
+  }
+  if (!batch.timer) {
+    batch.timer = setTimeout(() => {
+      pendingTransientImageErrors.delete(key);
+      const items = Array.from(batch.items.values());
+      if (!items.length) return;
+      try {
+        browser.tabs.sendMessage(
+          batch.tabId,
+          { type: "transientImageErrors", items },
+          { frameId: batch.frameId }
+        ).catch(() => {});
+      } catch (_) {}
+    }, 80);
+  }
+}
+
+function handleImageErrorOccurred(details) {
+  if (!details || details.tabId < 0 || !details.error) return;
+  if (/ABORT/i.test(details.error)) return;
+  if (TRANSIENT_IMAGE_ERROR_RE.test(details.error)) {
+    queueTransientImageError(details, details.error, 0);
+  }
+}
+
+function handleImageCompleted(details) {
+  if (!details || details.tabId < 0) return;
+  if (TRANSIENT_IMAGE_STATUS_CODES.has(details.statusCode)) {
+    queueTransientImageError(details, "HTTP_" + details.statusCode, details.statusCode);
+  }
+}
 
 function routeNeedsHttpAuth(route) {
   return Boolean(route?.raw && route.raw.protocol === "http" && route.raw.username);
@@ -700,6 +749,12 @@ function syncListeners() {
     } else {
       browser.webRequest.onHeadersReceived.removeListener(handleHeadersReceived);
     }
+  }
+
+  if (!imageResilienceListenerActive) {
+    imageResilienceListenerActive = true;
+    browser.webRequest.onErrorOccurred.addListener(handleImageErrorOccurred, IMAGE_RESILIENCE_FILTER);
+    browser.webRequest.onCompleted.addListener(handleImageCompleted, IMAGE_RESILIENCE_FILTER);
   }
 }
 
