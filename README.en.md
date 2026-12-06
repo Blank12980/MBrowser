@@ -32,6 +32,14 @@
   <a href="https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1">Offline Translation Packs</a>
   &nbsp;·&nbsp;
   <a href="DESIGN.md">Design System</a>
+  &nbsp;·&nbsp;
+  <a href="ARCHITECTURE.md">Architecture (RU)</a>
+  &nbsp;·&nbsp;
+  <a href="PASSPORT.md">Tech Passport (RU)</a>
+  &nbsp;·&nbsp;
+  <a href="DEPLOY.md">Deploy &amp; Releases (RU)</a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">Changelog (RU)</a>
 </p>
 
 </div>
@@ -139,6 +147,8 @@
 
 ## Architecture
 
+See [ARCHITECTURE.md](ARCHITECTURE.md) (in Russian) for module boundaries, contracts, data flows, and storage schemas.
+
 ```mermaid
 flowchart TB
     UI["Jetpack Compose UI · Material 3 · DESIGN.md"]
@@ -188,6 +198,8 @@ flowchart TB
 ---
 
 ## Building from Source
+
+See [PASSPORT.md](PASSPORT.md) for the full developer command reference, [DEPLOY.md](DEPLOY.md) for release signing, 16 KiB verification, and rollback procedures, and [CHANGELOG.md](CHANGELOG.md) for release history (documents in Russian).
 
 ### Prerequisites
 - **JDK 21** and the repository's **Gradle Wrapper 9.8.1**
@@ -245,7 +257,11 @@ MBrowser/
 │   └── src/                          # AdGuard/uBlock, proxy, cache/ZIP, OCR/translation, AI orchestrator, JNI
 ├── tools/translation/                # MarianMT ONNX export, verification, and catalog scripts
 ├── docs/                             # Brand SVG assets and live app screenshots
+├── ARCHITECTURE.md                   # System architecture, boundaries, and storage schemas (RU)
+├── CHANGELOG.md                      # Release history and notable changes (RU)
+├── DEPLOY.md                         # Release build, signing, 16 KiB verification, and rollback (RU)
 ├── DESIGN.md                         # MBrowser v1.3 design system specification
+├── PASSPORT.md                       # Technical passport and developer commands (RU)
 ├── build-apk.ps1 / build-apk.sh      # Cross-compilation and APK build scripts
 └── LICENSE                           # Apache-2.0 License
 ```

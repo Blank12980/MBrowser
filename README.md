@@ -32,6 +32,14 @@
   <a href="https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1">Пакеты офлайн-перевода</a>
   &nbsp;·&nbsp;
   <a href="DESIGN.md">Дизайн-система</a>
+  &nbsp;·&nbsp;
+  <a href="ARCHITECTURE.md">Архитектура</a>
+  &nbsp;·&nbsp;
+  <a href="PASSPORT.md">Техпаспорт</a>
+  &nbsp;·&nbsp;
+  <a href="DEPLOY.md">Релизы и деплой</a>
+  &nbsp;·&nbsp;
+  <a href="CHANGELOG.md">История изменений</a>
 </p>
 
 </div>
@@ -137,6 +145,8 @@
 
 ## Архитектура
 
+Подробное описание модулей, границ, потоков данных и схем хранения см. в [ARCHITECTURE.md](ARCHITECTURE.md).
+
 ```mermaid
 flowchart TB
     UI["Jetpack Compose UI · Material 3 · DESIGN.md"]
@@ -186,6 +196,8 @@ flowchart TB
 ---
 
 ## Сборка из исходников
+
+Подробные команды разработки и проверки перечислены в [PASSPORT.md](PASSPORT.md), а процедуры релизной сборки, подписи, проверки 16 KiB и отката — в [DEPLOY.md](DEPLOY.md). История релизов ведётся в [CHANGELOG.md](CHANGELOG.md).
 
 ### Предварительные требования
 - **JDK 21** и **Gradle Wrapper 9.8.1** из репозитория
@@ -243,7 +255,11 @@ MBrowser/
 │   └── src/                          # AdGuard/uBlock, прокси, кэш/ZIP, OCR/перевод, AI-оркестратор, JNI
 ├── tools/translation/                # Утилиты экспорта и валидации MarianMT ONNX и каталога моделей
 ├── docs/                             # Ассеты бренда и скриншоты интерфейса
+├── ARCHITECTURE.md                   # Архитектура модулей, контракты и схемы хранения
+├── CHANGELOG.md                      # История релизов и изменений
+├── DEPLOY.md                         # Релизная сборка, подпись, 16 KiB и откат
 ├── DESIGN.md                         # Спецификация дизайн-системы MBrowser v1.3
+├── PASSPORT.md                       # Технический паспорт и команды разработчика
 ├── build-apk.ps1 / build-apk.sh      # Скрипты кросс-компиляции и сборки APK
 └── LICENSE                           # Лицензия Apache-2.0
 ```

@@ -20,6 +20,26 @@ env:
   CARGO_NDK_VERSION: '4.1.2'
 
 jobs:
+  repo-hygiene:
+    name: Repository hygiene check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Reject tracked /dev/ and local AI agent files
+        shell: bash
+        run: |
+          set -euo pipefail
+          banned_pattern='(^dev/|(^|/)(AGENTS|CLAUDE|QWEN|GEMINI)(\.local)?\.md$|(^|/)\.mcp\.json$|(^|/)\.(codex|qwen|claude|agents|agent|gemini|cursor|cursorrules|windsurf|windsurfrules|roo|roorules|cline|clinerules|continue|junie|openhands)(/|$)|(^|/)\.aider(\.conf\.yml|ignore|\.input\.history|\.chat\.history\.md)$|^\.github/(copilot-instructions\.md|instructions/|prompts/|agents/))'
+          if matches=$(git ls-files | grep -E "$banned_pattern"); then
+            echo "Forbidden local or /dev/ files are tracked in Git:"
+            echo "$matches"
+            exit 1
+          fi
+
   build:
     name: Build, lint and emulator smoke tests
     runs-on: ubuntu-24.04

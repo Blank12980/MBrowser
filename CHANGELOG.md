@@ -1,0 +1,64 @@
+# История изменений (Changelog)
+
+Все заметные изменения в MBrowser документируются в этом файле. Формат основан на [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/), а версионирование следует [Semantic Versioning](https://semver.org/lang/ru/).
+
+## [Unreleased]
+
+### Добавлено
+- Инженерная документация репозитория: [PASSPORT.md](PASSPORT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DEPLOY.md](DEPLOY.md) и `CHANGELOG.md`, а также перекрёстные ссылки в [README.md](README.md) и [README.en.md](README.en.md).
+- Полный перечень исключений для локальной рабочей директории разработки и служебных файлов AI-инструментов в [.gitignore](.gitignore).
+- Задача `repo-hygiene` в [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) для проверки `git ls-files` на отсутствие локальных рабочих директорий и конфигураций/инструкций AI-агентов.
+
+---
+
+## [1.1.2] - 2026-12-06
+
+### Добавлено
+- Полноценное резервное копирование и миграция данных через системный выбор папки Android (SAF) в [`DataBackupEngine`](android/app/src/main/java/app/mbrowser/engine/DataBackupEngine.kt) и экране [`DataBackupScreen`](android/app/src/main/java/app/mbrowser/ui/screens/DataBackupScreen.kt): профили, закладки, книги, медиа, сессии и cookies GeckoView, многогигабайтные модели перевода/OCR и `SharedPreferences`.
+- Шифрованный экспорт и импорт секретов `SecureVault` (`vault.enc`, PBKDF2-HMAC-SHA256 + AES-256-GCM) с автоматическим переписыванием путей пакета при переносе между `debug`- и релизной сборкой и поэтапным применением при следующем запуске (`pending_data_restore`).
+
+---
+
+## [1.1.1] - 2026-12-06
+
+### Исправлено
+- Правила R8 full-mode в [proguard-rules.pro](android/app/proguard-rules.pro): сохранены конструкторы и reflection-классы для `RoomDatabase`, `WorkManager` (`InputMerger`), Firebase/ML Kit (`ComponentRegistrar`), а также `SnakeYAML` и `GeckoView DebugConfig`.
+
+---
+
+## [1.1.0] - 2026-12-06
+
+### Добавлено
+- Центр обновлений через GitHub Releases ([`AppUpdateEngine`](android/app/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt), [`UpdateCenterScreen`](android/app/src/main/java/app/mbrowser/ui/screens/UpdateCenterScreen.kt)): просмотр стабильных и предварительных сборок, выбор APK по ABI устройства, загрузка с докачкой через прокси, проверка контрольной суммы `SHA256SUMS.txt` и запуск системного установщика.
+- Оптимальные конвейеры перевода изображений и комиксов (`FastVisionPipeline`, `HybridAtlasVlmClient`) с глоссарием серии (`SeriesGlossaryCache`).
+
+### Исправлено
+- Устойчивость загрузки длинных лент изображений при чтении манги и комиксов.
+
+---
+
+## [1.0.1] - 2026-12-05
+
+### Изменено и исправлено
+- Плавное скрытие и возврат гибкой нижней панели браузера при прокрутке (`ChromeVisibilityPolicy`).
+- Исправления утечек и удержания памяти при длительных браузерных сессиях.
+
+---
+
+## [1.0.0] - 2026-12-04
+
+### Добавлено
+- Нативный Android-браузер на базе Mozilla GeckoView, Jetpack Compose и ядра на Rust (`libmbrowser_core.so` через JNI) с нулевой телеметрией.
+- Дизайн-система [DESIGN.md](DESIGN.md) (версия 1.3): 5 тем (включая повышенный контраст WCAG AAA и тёмную OLED), 6 акцентных пресетов и произвольный HEX с проверкой контрастности.
+- Двойной блокировщик рекламы в Rust (`AdGuard` + `uBlock Origin`, косметический CSS), удаление трекинг-меток из URL, анти-фингерпринт JS и посайтовая маршрутизация SOCKS5/HTTP (включая принудительный прокси для режима Инкогнито).
+- Встроенный ИИ-ассистент с поддержкой облачных OpenAI-совместимых провайдеров, телеметрией расходов/токенов и полностью локальным офлайн-агентом на `llama.cpp` + `Qwen3.5-0.8B` (`libmbrowser_offline_llm.so`).
+- Офлайн-перевод текста и страниц (`MarianMT ONNX INT8`, `LiteRT`, `ML Kit`, локальный SLM), перевод комиксов/изображений с ретушью через OpenCV и многодвижковый OCR (`PaddleOCR ONNX`, `Tesseract 5`, `ML Kit`).
+- Встроенная библиотека, просмотрщики PDF (`pdfbox-android`), книг (`EPUB`, `FB2`/`FB2.ZIP`, `MOBI`/`PRC`/`AZW`/`AZW3`), комиксов (`CBZ`/`CBR`), офисных/текстовых документов и фоновая TTS-озвучка книг (`BookNarrationService`).
+- Очистка EXIF и `©xyz` метаданных камеры (`CameraMetadataEngine`), раздел «Данные и память» с замером RAM PSS и выгрузкой фоновых вкладок, шифрованное хранилище секретов `SecureVault` на Android Keystore с миграцией старого формата, поддержка 16 KiB Page Size, лицензия Apache-2.0 и CI-пайплайн с Detekt, Android Lint, Rust/Android unit-тестами и smoke-тестами на эмуляторе API 36.
+
+[Unreleased]: https://github.com/Blank12980/MBrowser/compare/v1.1.2...HEAD
+[1.1.2]: https://github.com/Blank12980/MBrowser/compare/v1.1.1...v1.1.2
+[1.1.1]: https://github.com/Blank12980/MBrowser/compare/v1.1.0...v1.1.1
+[1.1.0]: https://github.com/Blank12980/MBrowser/compare/v1.0.1...v1.1.0
+[1.0.1]: https://github.com/Blank12980/MBrowser/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/Blank12980/MBrowser/releases/tag/v1.0.0
