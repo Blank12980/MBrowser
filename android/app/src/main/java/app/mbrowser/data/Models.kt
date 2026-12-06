@@ -805,6 +805,10 @@ data class CustomizationConfig(
     val keyboardOverlaysContent: Boolean = false,
     val openHomepageUrlOnHomeButton: Boolean = false,
     val cacheSiteImagesByDefault: Boolean = true,
+    val autoCheckUpdates: Boolean = true,
+    val includePrereleaseUpdates: Boolean = false,
+    val lastUpdateCheckAtMs: Long = 0L,
+    val lastKnownRemoteVersion: String = "",
 )
 
 @Serializable

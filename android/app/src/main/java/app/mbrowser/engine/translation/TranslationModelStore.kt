@@ -118,6 +118,7 @@ data class TranslationModelPackage(
             "detector" -> ModelPackageCategory.DETECTION
             "inpaint" -> ModelPackageCategory.INPAINT
             "offline_agent" -> ModelPackageCategory.OFFLINE_AGENT
+            "slm_gguf" -> ModelPackageCategory.TRANSLATION
             else -> ModelPackageCategory.TRANSLATION
         }
 
@@ -134,11 +135,15 @@ data class TranslationModelPackage(
             "offline-agent-qwen35" -> "Qwen3.5-0.8B · Q4_K_M"
             "manga-ocr" -> "Manga OCR · Японский"
             "comic-detector" -> "Детектор комиксов и манги"
+            "comic-detector-v4-int8" -> "Детектор RT-DETRv4 INT8 (быстрый)"
             "paddle-v6-det" -> "PaddleOCR v6 · Детектор текста"
             "paddle-v6-rec" -> "PaddleOCR v6 · Латиница и общие"
+            "paddle-v6-tiny-rec" -> "PP-OCRv6 Tiny · Быстрый Crop OCR"
             "paddle-v5-ko" -> "PaddleOCR v5 · Корейский"
             "paddle-v5-cyrillic" -> "PaddleOCR v5 · Кириллица"
             "lama" -> "LaMa · Восстановление фона"
+            "migan" -> "MI-GAN · Быстрая нейро-очистка"
+            "hy-mt2-1.8b-q4" -> "Hy-MT2-1.8B · Q4_K_M (полировка)"
             else -> when (runtime) {
                 "tflite" -> "OPUS-MT Tiny · ${readableLangName(source)} → ${readableLangName(target)}"
                 "marian" -> "MarianMT · ${readableLangName(source)} → ${readableLangName(target)}"
@@ -152,11 +157,15 @@ data class TranslationModelPackage(
             "offline-agent-qwen35" -> "Локальный чат, работа со страницей, вкладками и библиотекой"
             "manga-ocr" -> "Распознавание вертикальных и горизонтальных реплик манги"
             "comic-detector" -> "Поиск облачков, текста и звуковых эффектов на страницах"
+            "comic-detector-v4-int8" -> "Сверхбыстрый INT8-поиск баблов и реплик для Гибрида и Офлайна"
             "paddle-v6-det" -> "Локальный детектор текстовых областей на изображениях"
             "paddle-v6-rec" -> "Распознавание английского и европейских языков"
+            "paddle-v6-tiny-rec" -> "Компактная быстрая OCR-модель (EN/ZH) для вырезок из баблов"
             "paddle-v5-ko" -> "Распознавание корейского текста (манхва)"
             "paddle-v5-cyrillic" -> "Распознавание кириллицы и латиницы"
             "lama" -> "Нейронная очистка исходного текста перед отрисовкой перевода"
+            "migan" -> "Быстрая нейро-реставрация фона на текстурах и градиентах (26 МБ)"
+            "hy-mt2-1.8b-q4" -> "Контекстная офлайн-полировка диалогов и терминов для каскада"
             else -> when (runtime) {
                 "tflite" -> "Компактная нейросеть для быстрого перевода текста ($source → $target)"
                 "marian" -> "Точный локальный переводчик (${readableLangName(source)} → ${readableLangName(target)})"
@@ -208,6 +217,19 @@ class TranslationModelStore(context: Context, private val transfer: HttpFileTran
 
     internal fun installedPath(id: String): File? =
         packages.firstOrNull { it.id == id && installed(it) }?.let(::path)
+
+    internal fun installedComicDetectorPath(): File? =
+        installedPath("comic-detector-v4-int8") ?: installedPath("comic-detector")
+
+    internal fun installedMiganPath(): File? = installedPath("migan")
+
+    internal fun installedHyMt2ModelFile(): File? =
+        installedPath("hy-mt2-1.8b-q4")?.let { dir ->
+            File(dir, "Hy-MT2-1.8B-Q4_K_M.gguf").takeIf(File::isFile)
+        }
+
+    fun recommendedCorePackageIds(): List<String> =
+        listOf("comic-detector-v4-int8", "migan", "paddle-v6-tiny-rec")
 
     /** Общий размер установленных пакетов моделей в байтах. */
     fun totalInstalledBytes(): Long = packages.filter(::installed).sumOf { it.bytes }

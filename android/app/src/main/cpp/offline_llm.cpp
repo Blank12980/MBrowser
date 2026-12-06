@@ -90,6 +90,72 @@ void report(JNIEnv *env, jlongArray stats, jlong promptTokens, jlong outputToken
     const jlong values[5] = {promptTokens, outputTokens, prefillMs, firstTokenMs, totalMs};
     env->SetLongArrayRegion(stats, 0, 5, values);
 }
+
+jbyteArray runCompletion(
+    JNIEnv *env, Session &session, jbyteArray input, int outputLimit,
+    llama_sampler *chain, jobject callback, jlongArray stats
+) {
+    const auto started = Clock::now();
+    const auto stop = stopCheck(env, callback);
+    if (!stop.active()) return nullptr;
+    const auto *vocab = llama_model_get_vocab(session.model.get());
+    const auto size = env->GetArrayLength(input);
+    std::vector<char> prompt(size);
+    env->GetByteArrayRegion(input, 0, size, reinterpret_cast<jbyte *>(prompt.data()));
+    if (env->ExceptionCheck()) return nullptr;
+    std::vector<llama_token> tokens(size + 16);
+    const int count = llama_tokenize(vocab, prompt.data(), size, tokens.data(), tokens.size(), false, true);
+    if (count <= 0) {
+        fail(env, "Не удалось разобрать запрос для локальной модели");
+        return nullptr;
+    }
+    if (count + outputLimit > static_cast<int>(llama_n_ctx(session.context.get()))) {
+        report(env, stats, count, 0, 0, 0, elapsedMs(started, Clock::now()));
+        return env->NewByteArray(0);
+    }
+    AbortCheck abortCheck{&stop, Clock::now()};
+    llama_set_abort_callback(session.context.get(), shouldAbort, &abortCheck);
+    const AbortScope abortScope{session.context.get()};
+    llama_memory_clear(llama_get_memory(session.context.get()), false);
+    for (int offset = 0; offset < count; offset += 128) {
+        if (!stop.active()) return nullptr;
+        auto batch = llama_batch_get_one(tokens.data() + offset, std::min(128, count - offset));
+        const int status = llama_decode(session.context.get(), batch);
+        if (abortCheck.aborted) return nullptr;
+        if (status != 0) {
+            fail(env, "Не удалось обработать контекст локальной модели");
+            return nullptr;
+        }
+    }
+    const jlong prefillMs = elapsedMs(started, Clock::now());
+    jlong firstTokenMs = 0;
+    int generated = 0;
+    std::string completed;
+    for (int step = 0; step < outputLimit; ++step) {
+        if (!stop.active()) return nullptr;
+        auto token = llama_sampler_sample(chain, session.context.get(), -1);
+        if (step == 0) firstTokenMs = elapsedMs(started, Clock::now());
+        if (llama_vocab_is_eog(vocab, token)) break;
+        ++generated;
+        char piece[256];
+        const int length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
+        if (length < 0) {
+            fail(env, "Локальная модель вернула слишком длинный токен");
+            return nullptr;
+        }
+        completed.append(piece, length);
+        const int status = llama_decode(session.context.get(), llama_batch_get_one(&token, 1));
+        if (abortCheck.aborted) return nullptr;
+        if (status != 0) {
+            fail(env, "Не удалось завершить ответ локальной модели");
+            return nullptr;
+        }
+    }
+    report(env, stats, count, generated, prefillMs, firstTokenMs, elapsedMs(started, Clock::now()));
+    auto result = env->NewByteArray(static_cast<jsize>(completed.size()));
+    if (result) env->SetByteArrayRegion(result, 0, completed.size(), reinterpret_cast<const jbyte *>(completed.data()));
+    return result;
+}
 }
 
 extern "C" JNIEXPORT jlong JNICALL
@@ -135,41 +201,8 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_app_mbrowser_engine_agent_OfflineAgentNative_complete(
     JNIEnv *env, jobject, jlong handle, jbyteArray input, jstring rules, jobject callback, jlongArray stats
 ) {
-    const auto started = Clock::now();
     auto &session = *reinterpret_cast<Session *>(handle);
-    const auto stop = stopCheck(env, callback);
-    if (!stop.active()) return nullptr;
     const auto *vocab = llama_model_get_vocab(session.model.get());
-    const auto size = env->GetArrayLength(input);
-    std::vector<char> prompt(size);
-    env->GetByteArrayRegion(input, 0, size, reinterpret_cast<jbyte *>(prompt.data()));
-    if (env->ExceptionCheck()) return nullptr;
-    std::vector<llama_token> tokens(size + 16);
-    const int count = llama_tokenize(vocab, prompt.data(), size, tokens.data(), tokens.size(), false, true);
-    constexpr int outputLimit = 400;
-    if (count <= 0) {
-        fail(env, "Не удалось разобрать запрос для локальной модели");
-        return nullptr;
-    }
-    if (count + outputLimit > static_cast<int>(llama_n_ctx(session.context.get()))) {
-        // An empty answer is never valid JSON, so it tells the caller to shorten the prompt.
-        report(env, stats, count, 0, 0, 0, elapsedMs(started, Clock::now()));
-        return env->NewByteArray(0);
-    }
-    AbortCheck abortCheck{&stop, Clock::now()};
-    llama_set_abort_callback(session.context.get(), shouldAbort, &abortCheck);
-    const AbortScope abortScope{session.context.get()};
-    llama_memory_clear(llama_get_memory(session.context.get()), false);
-    for (int offset = 0; offset < count; offset += 128) {
-        if (!stop.active()) return nullptr;
-        auto batch = llama_batch_get_one(tokens.data() + offset, std::min(128, count - offset));
-        const int status = llama_decode(session.context.get(), batch);
-        if (abortCheck.aborted) return nullptr;
-        if (status != 0) {
-            fail(env, "Не удалось обработать контекст локальной модели");
-            return nullptr;
-        }
-    }
     const std::string grammar = text(env, rules);
     Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
     auto *constrained = llama_sampler_init_grammar(vocab, grammar.c_str(), "root");
@@ -179,34 +212,27 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_complete(
     }
     llama_sampler_chain_add(chain.get(), constrained);
     llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
-    const jlong prefillMs = elapsedMs(started, Clock::now());
-    jlong firstTokenMs = 0;
-    int generated = 0;
-    std::string completed;
-    for (int step = 0; step < outputLimit; ++step) {
-        if (!stop.active()) return nullptr;
-        auto token = llama_sampler_sample(chain.get(), session.context.get(), -1);
-        if (step == 0) firstTokenMs = elapsedMs(started, Clock::now());
-        if (llama_vocab_is_eog(vocab, token)) break;
-        ++generated;
-        char piece[256];
-        const int length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
-        if (length < 0) {
-            fail(env, "Локальная модель вернула слишком длинный токен");
-            return nullptr;
-        }
-        completed.append(piece, length);
-        const int status = llama_decode(session.context.get(), llama_batch_get_one(&token, 1));
-        if (abortCheck.aborted) return nullptr;
-        if (status != 0) {
-            fail(env, "Не удалось завершить ответ локальной модели");
-            return nullptr;
-        }
+    return runCompletion(env, session, input, 400, chain.get(), callback, stats);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_app_mbrowser_engine_agent_OfflineAgentNative_completeText(
+    JNIEnv *env, jobject, jlong handle, jbyteArray input, jint maxTokens, jfloat temperature, jobject callback, jlongArray stats
+) {
+    auto &session = *reinterpret_cast<Session *>(handle);
+    const auto *vocab = llama_model_get_vocab(session.model.get());
+    const int outputLimit = std::clamp<int>(maxTokens, 32, 2048);
+    Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+    if (temperature <= 0.01f) {
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
+    } else {
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_top_k(20));
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_top_p(0.6f, 1));
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f));
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_temp(temperature));
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_dist(42));
     }
-    report(env, stats, count, generated, prefillMs, firstTokenMs, elapsedMs(started, Clock::now()));
-    auto result = env->NewByteArray(static_cast<jsize>(completed.size()));
-    if (result) env->SetByteArrayRegion(result, 0, completed.size(), reinterpret_cast<const jbyte *>(completed.data()));
-    return result;
+    return runCompletion(env, session, input, outputLimit, chain.get(), callback, stats);
 }
 
 extern "C" JNIEXPORT void JNICALL

@@ -1,5 +1,6 @@
 package app.mbrowser.engine.translation
 
+import ai.onnxruntime.OnnxJavaType
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import android.graphics.Bitmap
@@ -11,13 +12,28 @@ import org.opencv.core.Mat
 import org.opencv.imgproc.Imgproc
 import org.opencv.photo.Photo
 import java.io.File
+import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
 private const val LAMA_SIZE = 512
+private const val MIGAN_SIZE = 512
+private const val AUTO_MIGAN_MIN_RATIO = 0.22f
+private const val AUTO_MIGAN_MIN_AREA = 20_000L
+private const val AUTO_LAMA_MIN_RATIO = 0.25f
+private const val AUTO_LAMA_MIN_AREA = 40_000L
+private const val RGB_CHANNELS = 3
+private const val CHANNEL_MASK = 0xFF
+private const val RED_SHIFT = 16
+private const val GREEN_SHIFT = 8
+private const val KNOWN_BG_U8 = 255
 
-internal class TranslationRetouching(private val mode: TranslationRetouch, private val directory: File?) : AutoCloseable {
+internal class TranslationRetouching(
+    private val mode: TranslationRetouch,
+    private val directory: File?,
+    private val miganDir: File? = null,
+) : AutoCloseable {
     private val openCv by lazy { runCatching { OpenCVLoader.initLocal() }.getOrDefault(false) }
 
     suspend fun restore(bitmap: Bitmap): Bitmap? {
@@ -25,10 +41,14 @@ internal class TranslationRetouching(private val mode: TranslationRetouch, priva
             bitmap.width.toLong() * bitmap.height > 1_048_576
         ) return null
         val mask = deriveTextMask(bitmap) ?: return null
+        val area = bitmap.width.toLong() * bitmap.height.toLong()
+        val maskRatio = mask.values.count { it != 0.toByte() }.toFloat() / mask.values.size.coerceAtLeast(1)
         return when (mode) {
             TranslationRetouch.AUTO -> when {
                 mask.uniformBackground -> fill(bitmap, mask)
-                directory != null && mask.values.count { it != 0.toByte() } > mask.values.size / 6 ->
+                miganDir != null && maskRatio > AUTO_MIGAN_MIN_RATIO && area >= AUTO_MIGAN_MIN_AREA ->
+                    restoreMiganWithFallback(bitmap, mask)
+                directory != null && maskRatio > AUTO_LAMA_MIN_RATIO && area >= AUTO_LAMA_MIN_AREA ->
                     restoreLamaWithFallback(bitmap, mask)
                 openCv -> restoreOpenCv(bitmap, mask.values)
                 else -> fill(bitmap, mask)
@@ -36,12 +56,25 @@ internal class TranslationRetouching(private val mode: TranslationRetouch, priva
             TranslationRetouch.FILL -> if (mask.uniformBackground) fill(bitmap, mask) else null
             TranslationRetouch.TELEA, TranslationRetouch.NAVIER_STOKES ->
                 if (openCv) restoreOpenCv(bitmap, mask.values) else fill(bitmap, mask)
+            TranslationRetouch.MIGAN -> when {
+                mask.uniformBackground -> fill(bitmap, mask)
+                else -> restoreMiganWithFallback(bitmap, mask)
+            }
             TranslationRetouch.LAMA -> when {
                 mask.uniformBackground -> fill(bitmap, mask)
                 else -> restoreLamaWithFallback(bitmap, mask)
             }
             TranslationRetouch.OVERLAY -> null
         }
+    }
+
+    private suspend fun restoreMiganWithFallback(bitmap: Bitmap, mask: TextMask): Bitmap? {
+        val dir = miganDir
+        if (dir != null) {
+            val restored = runCatching { restoreMigan(bitmap, mask.values, dir) }.getOrNull()
+            if (restored != null) return restored
+        }
+        return restoreLamaWithFallback(bitmap, mask)
     }
 
     private suspend fun restoreLamaWithFallback(bitmap: Bitmap, mask: TextMask): Bitmap? {
@@ -53,7 +86,7 @@ internal class TranslationRetouching(private val mode: TranslationRetouch, priva
         if (openCv) {
             return runCatching { restoreOpenCv(bitmap, mask.values) }.getOrNull() ?: fill(bitmap, mask)
         }
-        return if (mask.uniformBackground) fill(bitmap, mask) else fill(bitmap, mask)
+        return fill(bitmap, mask)
     }
 
     private fun fill(bitmap: Bitmap, mask: TextMask): Bitmap =
@@ -85,6 +118,57 @@ internal class TranslationRetouching(private val mode: TranslationRetouch, priva
             selected.release()
         }
     }
+
+    private suspend fun restoreMigan(img: Bitmap, mask: ByteArray, dir: File): Bitmap =
+        OfflineMlRuntimePool.withMigan(dir) { session ->
+            val env = OrtEnvironment.getEnvironment()
+            val side = MIGAN_SIZE
+            val area = side * side
+            val scaled = Bitmap.createScaledBitmap(img, side, side, true)
+            val pixels = IntArray(area)
+            try {
+                scaled.getPixels(pixels, 0, side, 0, 0, side, side)
+            } finally {
+                if (scaled !== img) scaled.recycle()
+            }
+            val imgBuf = ByteBuffer.allocateDirect(area * RGB_CHANNELS)
+            val maskBuf = ByteBuffer.allocateDirect(area)
+            for (i in 0 until area) {
+                val p = pixels[i]
+                imgBuf.put(i, ((p ushr RED_SHIFT) and CHANNEL_MASK).toByte())
+                imgBuf.put(area + i, ((p ushr GREEN_SHIFT) and CHANNEL_MASK).toByte())
+                imgBuf.put(area * 2 + i, (p and CHANNEL_MASK).toByte())
+                val sx = (i % side) * img.width / side
+                val sy = (i / side) * img.height / side
+                // migan_pipeline_v2.onnx UINT8 convention: 0 = hole to inpaint, 255 = known background
+                maskBuf.put(i, if (mask[sy * img.width + sx] == 0.toByte()) KNOWN_BG_U8.toByte() else 0.toByte())
+            }
+            imgBuf.rewind()
+            maskBuf.rewind()
+            val imgShape = longArrayOf(1L, RGB_CHANNELS.toLong(), side.toLong(), side.toLong())
+            val maskShape = longArrayOf(1L, 1L, side.toLong(), side.toLong())
+            OnnxTensor.createTensor(env, imgBuf, imgShape, OnnxJavaType.UINT8).use { imgT ->
+                OnnxTensor.createTensor(env, maskBuf, maskShape, OnnxJavaType.UINT8).use { maskT ->
+                    val imgName = session.inputNames.firstOrNull { it.contains("image") } ?: "image"
+                    val maskName = session.inputNames.firstOrNull { it.contains("mask") } ?: "mask"
+                    session.run(mapOf(imgName to imgT, maskName to maskT)).use { output ->
+                        val outBuf = (output.get(0) as OnnxTensor).byteBuffer
+                        val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
+                        val outPixels = IntArray(area) { index ->
+                            Color.rgb(
+                                outBuf.get(index).toInt() and CHANNEL_MASK,
+                                outBuf.get(area + index).toInt() and CHANNEL_MASK,
+                                outBuf.get(area * 2 + index).toInt() and CHANNEL_MASK,
+                            )
+                        }
+                        out.setPixels(outPixels, 0, side, 0, 0, side, side)
+                        Bitmap.createScaledBitmap(out, img.width, img.height, true).also {
+                            if (it !== out) out.recycle()
+                        }
+                    }
+                }
+            }
+        }
 
     private suspend fun restoreLama(img: Bitmap, mask: ByteArray, dir: File): Bitmap =
         OfflineMlRuntimePool.withLama(dir) { session ->

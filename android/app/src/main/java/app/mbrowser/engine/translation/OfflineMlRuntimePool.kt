@@ -1,6 +1,7 @@
 package app.mbrowser.engine.translation
 
 import ai.onnxruntime.OrtSession
+import app.mbrowser.engine.agent.OfflineAgentNative
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -37,6 +38,12 @@ internal object OfflineMlRuntimePool {
     private var lamaKey: String? = null
     private var lamaSession: OrtSession? = null
 
+    private var miganKey: String? = null
+    private var miganSession: OrtSession? = null
+
+    private var slmKey: String? = null
+    private var slmHandle: Long = 0L
+
     private fun closeComicDetector() {
         comicDetectorKey = null
         runCatching { comicDetectorSession?.close() }
@@ -64,23 +71,43 @@ internal object OfflineMlRuntimePool {
         lamaSession = null
     }
 
+    private fun closeMigan() {
+        miganKey = null
+        runCatching { miganSession?.close() }
+        miganSession = null
+    }
+
+    private fun closeSlm() {
+        slmKey = null
+        if (slmHandle != 0L) {
+            runCatching { OfflineAgentNative.close(slmHandle) }
+            slmHandle = 0L
+        }
+    }
+
     private fun closeAllLocked() {
         closeComicDetector()
         closeMangaOcr()
         closeTranslator()
         closeLama()
+        closeMigan()
+        closeSlm()
     }
 
     suspend fun <T> withComicDetector(directory: File, block: suspend (OrtSession) -> T): T =
         mutex.withLock {
             closeTranslator()
             closeLama()
+            closeMigan()
+            closeSlm()
             val key = directory.absolutePath
+            val modelFile = File(directory, "detector-v4-s_int8.onnx").takeIf(File::isFile)
+                ?: File(directory, "detector.onnx")
             val session = if (comicDetectorKey == key && comicDetectorSession != null) {
                 comicDetectorSession!!
             } else {
                 closeComicDetector()
-                ortSession(File(directory, "detector.onnx")).also {
+                ortSession(modelFile).also {
                     comicDetectorKey = key
                     comicDetectorSession = it
                 }
@@ -97,6 +124,8 @@ internal object OfflineMlRuntimePool {
         mutex.withLock {
             closeTranslator()
             closeLama()
+            closeMigan()
+            closeSlm()
             val key = directory.absolutePath
             val bundle = if (mangaOcrKey == key && mangaOcrBundle != null) {
                 mangaOcrBundle!!
@@ -136,6 +165,8 @@ internal object OfflineMlRuntimePool {
         closeComicDetector()
         closeMangaOcr()
         closeLama()
+        closeMigan()
+        closeSlm()
         val key = "${kind.name}|${preferredId.trim()}|${target.substringBefore('-').lowercase()}"
         val translator = if (translatorKey == key && translatorInstance != null) {
             translatorInstance!!
@@ -159,6 +190,8 @@ internal object OfflineMlRuntimePool {
             closeComicDetector()
             closeMangaOcr()
             closeTranslator()
+            closeMigan()
+            closeSlm()
             val key = directory.absolutePath
             val session = if (lamaKey == key && lamaSession != null) {
                 lamaSession!!
@@ -176,6 +209,63 @@ internal object OfflineMlRuntimePool {
                 throw oom
             }
         }
+
+    suspend fun <T> withMigan(directory: File, block: suspend (OrtSession) -> T): T =
+        mutex.withLock {
+            closeComicDetector()
+            closeMangaOcr()
+            closeTranslator()
+            closeLama()
+            closeSlm()
+            val key = directory.absolutePath
+            val file = File(directory, "migan_pipeline_v2.onnx").takeIf(File::isFile)
+                ?: error("Отсутствует migan_pipeline_v2.onnx в ${directory.name}")
+            val session = if (miganKey == key && miganSession != null) {
+                miganSession!!
+            } else {
+                closeMigan()
+                ortSession(file).also {
+                    miganKey = key
+                    miganSession = it
+                }
+            }
+            try {
+                block(session)
+            } catch (oom: OutOfMemoryError) {
+                closeAllLocked()
+                throw oom
+            }
+        }
+
+    suspend fun <T> withLocalSlm(
+        modelFile: File,
+        cancellation: OfflineAgentNative.Cancellation,
+        block: suspend (Long) -> T,
+    ): T = mutex.withLock {
+        closeComicDetector()
+        closeMangaOcr()
+        closeTranslator()
+        closeLama()
+        closeMigan()
+        val key = "${modelFile.absolutePath}|${modelFile.lastModified()}"
+        val handle = if (slmKey == key && slmHandle != 0L) {
+            slmHandle
+        } else {
+            closeSlm()
+            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
+            val opened = OfflineAgentNative.open(modelFile.absolutePath, threads, cancellation)
+            check(opened != 0L) { "Не удалось запустить локальную модель ${modelFile.name}" }
+            slmKey = key
+            slmHandle = opened
+            opened
+        }
+        try {
+            block(handle)
+        } catch (oom: OutOfMemoryError) {
+            closeAllLocked()
+            throw oom
+        }
+    }
 
     suspend fun evictAll() {
         mutex.withLock { closeAllLocked() }

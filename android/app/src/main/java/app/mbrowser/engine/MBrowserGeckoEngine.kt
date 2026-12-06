@@ -97,6 +97,81 @@ internal fun domainMatchesPatternApex(host: String, pattern: String): Boolean {
     return bareHost == barePattern || bareHost.endsWith(".$barePattern")
 }
 
+private const val DEFAULT_SLOW_SCRIPT_WINDOW_MS = 30_000L
+private const val DEFAULT_MAX_SLOW_SCRIPT_CONTINUES = 2
+
+internal fun buildGeckoConfigYaml(): String = """
+    prefs:
+      network.http.connection-timeout: 90
+      network.http.response.timeout: 300
+      network.http.tls-handshake-timeout: 30
+      network.http.keep-alive.timeout: 115
+      network.http.tcp_keepalive.short_lived_connections: true
+      network.http.tcp_keepalive.long_lived_connections: true
+      network.http.tcp_keepalive.long_lived_idle_time: 120
+      network.http.http3.enable: false
+      network.trr.mode: 0
+      network.android_doh.autoselect_enabled: false
+      network.dns.disablePrefetch: true
+      network.predictor.enabled: false
+      network.http.speculative-parallel-limit: 0
+      privacy.donottrackheader.enabled: false
+      privacy.globalprivacycontrol.enabled: false
+      browser.sessionhistory.max_total_viewers: 0
+      browser.sessionhistory.max_entries: 25
+      image.mem.discardable: true
+      image.mem.animated.discardable: true
+      image.mem.surfacecache.max_size_kb: 262144
+      image.mem.surfacecache.min_expiration_ms: 60000
+      image.mem.shared.unmap.min_expiration_ms: 60000
+      browser.cache.memory.capacity: 98304
+      browser.cache.memory.max_entry_size: 16384
+      media.memory_cache_max_size: 16384
+      media.memory_caches_combined_limit_kb: 65536
+      javascript.options.mem.high_water_mark: 64
+""".trimIndent()
+
+internal data class NetworkObserverState(
+    val networkId: String? = null,
+    val hasVpn: Boolean? = null,
+)
+
+internal fun evaluateNetworkTransition(
+    previous: NetworkObserverState,
+    networkId: String,
+    hasVpn: Boolean?,
+): Pair<NetworkObserverState, Boolean> {
+    val effectiveVpn = hasVpn ?: previous.hasVpn
+    val next = NetworkObserverState(networkId = networkId, hasVpn = effectiveVpn)
+    val networkChanged = previous.networkId != null && previous.networkId != networkId
+    val vpnChanged = hasVpn != null && previous.hasVpn?.let { it != hasVpn } == true
+    return next to (networkChanged || vpnChanged)
+}
+
+internal fun shouldClearLiveImageCache(
+    clearImageCache: Boolean,
+    aggressive: Boolean,
+    appInForeground: Boolean,
+): Boolean = aggressive || (clearImageCache && !appInForeground)
+
+internal data class SlowScriptTracker(
+    val windowStartMs: Long = 0L,
+    val hits: Int = 0,
+)
+
+internal fun nextSlowScriptDecision(
+    previous: SlowScriptTracker?,
+    nowMs: Long,
+    windowMs: Long = DEFAULT_SLOW_SCRIPT_WINDOW_MS,
+    maxContinues: Int = DEFAULT_MAX_SLOW_SCRIPT_CONTINUES,
+): Pair<SlowScriptTracker, Boolean> {
+    if (previous == null || nowMs - previous.windowStartMs > windowMs) {
+        return SlowScriptTracker(windowStartMs = nowMs, hits = 1) to false
+    }
+    val nextHits = previous.hits + 1
+    return previous.copy(hits = nextHits) to (nextHits > maxContinues)
+}
+
 /**
  * Zero-telemetry Mozilla GeckoView rendering engine with:
  * - Built-in WebExtension (`mbrowser-core@mbrowser.app`) for per-site & Incognito SOCKS5/HTTP proxy isolation,
@@ -316,37 +391,7 @@ class MBrowserGeckoEngine(
 
     private fun writeGeckoConfigFile(): File {
         val file = File(context.applicationContext.filesDir, "mbrowser-gecko-config.yaml")
-        val yaml = """
-            prefs:
-              network.http.connection-timeout: 15
-              network.http.response.timeout: 30
-              network.http.tls-handshake-timeout: 15
-              network.http.keep-alive.timeout: 30
-              network.http.tcp_keepalive.short_lived_connections: true
-              network.http.tcp_keepalive.long_lived_connections: true
-              network.http.tcp_keepalive.long_lived_idle_time: 30
-              network.http.http3.enable: false
-              network.trr.mode: 0
-              network.android_doh.autoselect_enabled: false
-              network.dns.disablePrefetch: true
-              network.predictor.enabled: false
-              network.http.speculative-parallel-limit: 0
-              privacy.donottrackheader.enabled: false
-              privacy.globalprivacycontrol.enabled: false
-              browser.sessionhistory.max_total_viewers: 0
-              browser.sessionhistory.max_entries: 25
-              image.mem.discardable: true
-              image.mem.animated.discardable: true
-              image.mem.surfacecache.max_size_kb: 65536
-              image.mem.surfacecache.discard_factor: 2
-              image.mem.surfacecache.min_expiration_ms: 15000
-              image.mem.shared.unmap.min_expiration_ms: 15000
-              browser.cache.memory.capacity: 32768
-              browser.cache.memory.max_entry_size: 4096
-              media.memory_cache_max_size: 16384
-              media.memory_caches_combined_limit_kb: 65536
-              javascript.options.mem.high_water_mark: 64
-        """.trimIndent()
+        val yaml = buildGeckoConfigYaml()
         runCatching {
             if (!file.exists() || file.readText() != yaml) {
                 file.writeText(yaml)
@@ -359,16 +404,17 @@ class MBrowserGeckoEngine(
         if (connectivityCallback != null) return
         val cm = context.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         val cb = object : ConnectivityManager.NetworkCallback() {
-            private var lastNetworkKey: String? = null
+            private var observerState = NetworkObserverState()
             override fun onAvailable(network: Network) {
-                val key = network.toString()
-                if (lastNetworkKey != null && lastNetworkKey != key) {
+                val (next, shouldBump) = evaluateNetworkTransition(observerState, network.toString(), null)
+                observerState = next
+                if (shouldBump) {
                     bumpNetworkEpoch("network-available")
                 }
-                lastNetworkKey = key
             }
 
             override fun onLost(network: Network) {
+                observerState = NetworkObserverState()
                 bumpNetworkEpoch("network-lost")
             }
 
@@ -378,11 +424,11 @@ class MBrowserGeckoEngine(
 
             override fun onCapabilitiesChanged(network: Network, networkCapabilities: NetworkCapabilities) {
                 val hasVpn = networkCapabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                val key = "${network}_${hasVpn}"
-                if (lastNetworkKey != null && lastNetworkKey != key) {
+                val (next, shouldBump) = evaluateNetworkTransition(observerState, network.toString(), hasVpn)
+                observerState = next
+                if (shouldBump) {
                     bumpNetworkEpoch("network-caps-changed")
                 }
-                lastNetworkKey = key
             }
         }
         if (runCatching { cm.registerDefaultNetworkCallback(cb) }.isSuccess) {
@@ -828,6 +874,7 @@ class MBrowserGeckoEngine(
             "${cosmeticSelectors.joinToString(", ")} { display: none !important; }"
         } else ""
         lastGlobalCosmeticCss = cosmeticCss
+        val hasAnyIncognitoTabs = tabs.any { it.incognito }
         val hasIncognitoProxyTabs = tabs.any { it.incognito && it.incognitoProxyEnabled }
         val activeIncognitoTab = visibleTabId?.let { vid -> tabs.firstOrNull { it.id == vid && it.incognito } }
             ?: tabs.firstOrNull { it.incognito }
@@ -876,6 +923,7 @@ class MBrowserGeckoEngine(
                 put("proxy", JSONObject().apply {
                     put("globalProxy", proxyJson(globalProxy) ?: JSONObject.NULL)
                     put("incognitoDefaultProxy", proxyJson(incogProxy) ?: JSONObject.NULL)
+                    put("hasAnyIncognitoTabs", hasAnyIncognitoTabs)
                     put("hasIncognitoTabs", hasIncognitoProxyTabs)
                     put("incognitoActiveProxyEnabled", incognitoActiveProxyEnabled)
                     put("networkEpoch", networkEpoch)
@@ -1235,6 +1283,7 @@ class MBrowserGeckoEngine(
 
         val session = GeckoSession(sessionSettings)
         var lastDocumentUrl = tab.url
+        var slowScriptTracker: SlowScriptTracker? = null
 
         session.navigationDelegate = object : GeckoSession.NavigationDelegate {
             override fun onLoadRequest(
@@ -1526,8 +1575,21 @@ class MBrowserGeckoEngine(
             }
 
             override fun onSlowScript(session: GeckoSession, scriptFileName: String): GeckoResult<SlowScriptResponse> {
-                Log.w(TAG, "Stopping slow script in ${tab.id}: $scriptFileName")
-                return GeckoResult.fromValue(SlowScriptResponse.STOP)
+                val (nextTracker, shouldStop) = nextSlowScriptDecision(
+                    slowScriptTracker,
+                    SystemClock.elapsedRealtime(),
+                )
+                slowScriptTracker = nextTracker
+                return if (shouldStop) {
+                    Log.w(TAG, "Stopping slow script in ${tab.id}: $scriptFileName")
+                    GeckoResult.fromValue(SlowScriptResponse.STOP)
+                } else {
+                    Log.w(
+                        TAG,
+                        "Allowing slow script to continue in ${tab.id} (${nextTracker.hits}): $scriptFileName",
+                    )
+                    GeckoResult.fromValue(SlowScriptResponse.CONTINUE)
+                }
             }
 
             override fun onFirstContentfulPaint(session: GeckoSession) {
@@ -2476,7 +2538,7 @@ class MBrowserGeckoEngine(
         savedSessionStates.keys.removeAll { id ->
             id !in lastKnownTabs.keys || (aggressive && id != visibleTabId)
         }
-        if (clearImageCache || aggressive) {
+        if (shouldClearLiveImageCache(clearImageCache, aggressive, appInForeground)) {
             if (aggressive || now - lastImageCacheClearMs >= IMAGE_CACHE_TRIM_INTERVAL_MS) {
                 lastImageCacheClearMs = now
                 runCatching {

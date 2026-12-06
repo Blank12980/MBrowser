@@ -47,6 +47,55 @@ class PaddleOnnxOcrEngine(
         runCatching { recognizeWithSessions(bitmap, ensureSessions(detFile, recFile, dict)) }
     }
 
+    /** Runs PP-OCR recognition directly on pre-detected text/bubble crops, avoiding full-frame DBNet. */
+    internal suspend fun recognizeCrops(
+        bitmap: Bitmap,
+        boxes: List<NormalizedRect>,
+        recFile: File,
+        dict: List<String>,
+        detFallbackFile: File? = null,
+    ): Result<List<OcrLine>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (boxes.isEmpty()) return@runCatching emptyList()
+            val (env, det, rec, loadedDict) = ensureRecAndOptionalDet(recFile, dict, detFallbackFile)
+            val recHeight = inferRecInputHeight(rec)
+            val out = mutableListOf<OcrLine>()
+            for (box in boxes) {
+                currentCoroutineContext().ensureActive()
+                val crop = cropNormalized(bitmap, box) ?: continue
+                try {
+                    val strips = splitCropIntoLineBitmaps(crop) { bmp ->
+                        det?.let { runDetection(env, it, bmp) }.orEmpty()
+                    }
+                    val texts = mutableListOf<String>()
+                    var confSum = 0f
+                    var confCount = 0
+                    for (strip in strips) {
+                        val (raw, conf) = try {
+                            runRecognition(env, rec, strip, recHeight, loadedDict)
+                        } finally {
+                            if (strip !== crop) strip.recycle()
+                        }
+                        val norm = Normalizer.normalize(raw, Normalizer.Form.NFC).trim()
+                        if (norm.isNotEmpty()) {
+                            texts += norm
+                            confSum += conf
+                            confCount++
+                        }
+                    }
+                    val combined = texts.joinToString(" ").trim()
+                    if (combined.isNotEmpty()) {
+                        val avgConf = if (confCount > 0) (confSum / confCount).coerceIn(0.1f, 1f) else 0.8f
+                        out += buildProportionalLine(combined, box, avgConf)
+                    }
+                } finally {
+                    if (crop !== bitmap) crop.recycle()
+                }
+            }
+            sortLinesReadingOrder(out)
+        }
+    }
+
     internal fun detectTranslationRegions(bitmap: Bitmap, detector: File): List<NormalizedRect> {
         val env = OrtEnvironment.getEnvironment()
         return OrtSession.SessionOptions().use { options ->
@@ -125,6 +174,41 @@ class PaddleOnnxOcrEngine(
         LoadedSessions(env, detSession!!, recSession!!, cachedDict)
     }
 
+    private fun ensureRecAndOptionalDet(
+        recFile: File,
+        dictionary: List<String>,
+        detFallbackFile: File?,
+    ): LoadedRecSession = synchronized(lock) {
+        val env = OrtEnvironment.getEnvironment()
+        val detKey = detFallbackFile?.takeIf(File::isFile)?.let { "${it.absolutePath}|${it.lastModified()}" } ?: ""
+        val stamp = "rec:${recFile.absolutePath}|${recFile.lastModified()}|$detKey|${dictionary.hashCode()}"
+        val activeRec = recSession
+        if (activeRec != null && cachedStamp == stamp && cachedDict.isNotEmpty()) {
+            return@synchronized LoadedRecSession(env, detSession, activeRec, cachedDict)
+        }
+        runCatching { detSession?.close() }
+        runCatching { recSession?.close() }
+        detSession = null
+        recSession = null
+        OrtSession.SessionOptions().use { opts ->
+            opts.setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
+            recSession = env.createSession(recFile.absolutePath, opts)
+            if (detFallbackFile != null && detFallbackFile.isFile) {
+                detSession = env.createSession(detFallbackFile.absolutePath, opts)
+            }
+        }
+        cachedDict = dictionary
+        cachedStamp = stamp
+        LoadedRecSession(env, detSession, recSession!!, cachedDict)
+    }
+
+    private data class LoadedRecSession(
+        val env: OrtEnvironment,
+        val det: OrtSession?,
+        val rec: OrtSession,
+        val dict: List<String>,
+    )
+
     private fun runDetection(env: OrtEnvironment, session: OrtSession, bitmap: Bitmap): List<NormalizedRect> {
         val maxSide = 960
         val srcW = bitmap.width.coerceAtLeast(1)
@@ -174,26 +258,6 @@ class PaddleOnnxOcrEngine(
                 extractDbNetBoxes(probMap, outW, outH)
             }
         }
-    }
-
-    private fun inferRecInputHeight(session: OrtSession): Int {
-        val node = session.inputInfo.values.firstOrNull()?.info as? TensorInfo
-        val shape = node?.shape
-        val h = shape?.getOrNull(2)?.toInt() ?: -1
-        return if (h in 16..128) h else 48
-    }
-
-    private fun cropNormalized(bitmap: Bitmap, box: NormalizedRect): Bitmap? {
-        val w = bitmap.width
-        val h = bitmap.height
-        val x1 = (box.left * w).roundToInt().coerceIn(0, w - 1)
-        val y1 = (box.top * h).roundToInt().coerceIn(0, h - 1)
-        val x2 = (box.right * w).roundToInt().coerceIn(x1 + 1, w)
-        val y2 = (box.bottom * h).roundToInt().coerceIn(y1 + 1, h)
-        val cw = x2 - x1
-        val ch = y2 - y1
-        if (cw < 4 || ch < 4) return null
-        return Bitmap.createBitmap(bitmap, x1, y1, cw, ch)
     }
 
     private fun runRecognition(
@@ -384,4 +448,108 @@ class PaddleOnnxOcrEngine(
             )
         }
     }
+}
+
+private const val MAX_SINGLE_LINE_HEIGHT_PX = 42
+private const val INK_DELTA_THRESHOLD = 36
+private const val MIN_INK_RATIO = 0.03f
+private const val MIN_GAP_ROWS = 3
+private const val BAND_PAD_PX = 2
+private const val MIN_BAND_HEIGHT_PX = 10
+private const val DBNET_SPLIT_MIN_HEIGHT_PX = 76
+private const val REC_MIN_HEIGHT_PX = 16
+private const val REC_MAX_HEIGHT_PX = 128
+private const val REC_DEFAULT_HEIGHT_PX = 48
+private const val MIN_CROP_DIM_PX = 4
+private const val RED_SHIFT = 16
+private const val GREEN_SHIFT = 8
+private const val BYTE_MASK = 0xFF
+private const val LUM_R = 299
+private const val LUM_G = 587
+private const val LUM_B = 114
+private const val LUM_DIV = 1000
+
+private fun inferRecInputHeight(session: OrtSession): Int {
+    val node = session.inputInfo.values.firstOrNull()?.info as? TensorInfo
+    val h = node?.shape?.getOrNull(2)?.toInt() ?: -1
+    return if (h in REC_MIN_HEIGHT_PX..REC_MAX_HEIGHT_PX) h else REC_DEFAULT_HEIGHT_PX
+}
+
+private fun cropNormalized(bitmap: Bitmap, box: NormalizedRect): Bitmap? {
+    val w = bitmap.width
+    val h = bitmap.height
+    val x1 = (box.left * w).roundToInt().coerceIn(0, w - 1)
+    val y1 = (box.top * h).roundToInt().coerceIn(0, h - 1)
+    val x2 = (box.right * w).roundToInt().coerceIn(x1 + 1, w)
+    val y2 = (box.bottom * h).roundToInt().coerceIn(y1 + 1, h)
+    val cw = x2 - x1
+    val ch = y2 - y1
+    return if (cw >= MIN_CROP_DIM_PX && ch >= MIN_CROP_DIM_PX) Bitmap.createBitmap(bitmap, x1, y1, cw, ch) else null
+}
+
+private fun splitCropIntoLineBitmaps(
+    crop: Bitmap,
+    fallbackDetect: (Bitmap) -> List<NormalizedRect>,
+): List<Bitmap> {
+    var result: List<Bitmap> = listOf(crop)
+    if (crop.height > MAX_SINGLE_LINE_HEIGHT_PX) {
+        val validBands = findHorizontalInkBands(crop)
+        if (validBands.size > 1) {
+            result = validBands.map { (y1, y2) -> Bitmap.createBitmap(crop, 0, y1, crop.width, y2 - y1) }
+        } else if (crop.height > DBNET_SPLIT_MIN_HEIGHT_PX) {
+            val localBoxes = fallbackDetect(crop)
+            val detCrops = if (localBoxes.size > 1) localBoxes.mapNotNull { cropNormalized(crop, it) } else emptyList()
+            if (detCrops.isNotEmpty()) result = detCrops
+        }
+    }
+    return result
+}
+
+private fun findHorizontalInkBands(crop: Bitmap): List<Pair<Int, Int>> {
+    val w = crop.width
+    val h = crop.height
+    val pixels = IntArray(w * h)
+    crop.getPixels(pixels, 0, w, 0, 0, w, h)
+    val bg = medianEdgeLuma(pixels, w, h)
+    val bands = mutableListOf<Pair<Int, Int>>()
+    var start: Int? = null
+    var gap = 0
+    for (y in 0 until h) {
+        val rowActive = countRowInk(pixels, y * w, w, bg).toFloat() / w.coerceAtLeast(1) > MIN_INK_RATIO
+        if (rowActive) {
+            if (start == null) start = y
+            gap = 0
+        } else if (start != null && ++gap >= MIN_GAP_ROWS) {
+            bands += (start - BAND_PAD_PX).coerceAtLeast(0) to (y - gap + MIN_GAP_ROWS).coerceAtMost(h)
+            start = null
+            gap = 0
+        }
+    }
+    if (start != null) bands += (start - BAND_PAD_PX).coerceAtLeast(0) to h
+    return bands.filter { (y1, y2) -> (y2 - y1) >= MIN_BAND_HEIGHT_PX }
+}
+
+private fun medianEdgeLuma(pixels: IntArray, w: Int, h: Int): Int {
+    val border = IntArray(w * 2)
+    for (x in 0 until w) {
+        border[x] = pixelLuma(pixels[x])
+        border[w + x] = pixelLuma(pixels[(h - 1) * w + x])
+    }
+    border.sort()
+    return border[border.size / 2]
+}
+
+private fun countRowInk(pixels: IntArray, rowOffset: Int, w: Int, bg: Int): Int {
+    var ink = 0
+    for (x in 0 until w) {
+        if (kotlin.math.abs(pixelLuma(pixels[rowOffset + x]) - bg) > INK_DELTA_THRESHOLD) ink++
+    }
+    return ink
+}
+
+private fun pixelLuma(px: Int): Int {
+    val r = ((px ushr RED_SHIFT) and BYTE_MASK) * LUM_R
+    val g = ((px ushr GREEN_SHIFT) and BYTE_MASK) * LUM_G
+    val b = (px and BYTE_MASK) * LUM_B
+    return (r + g + b) / LUM_DIV
 }

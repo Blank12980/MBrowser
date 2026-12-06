@@ -297,5 +297,13 @@ internal object OfflineAgentNative {
      * [stats] receives prompt tokens, output tokens, prefill, first token and total time in ms.
      */
     external fun complete(handle: Long, prompt: ByteArray, grammar: String, cancellation: Cancellation, stats: LongArray): ByteArray?
+    external fun completeText(
+        handle: Long,
+        prompt: ByteArray,
+        maxTokens: Int,
+        temperature: Float,
+        cancellation: Cancellation,
+        stats: LongArray,
+    ): ByteArray?
     external fun close(handle: Long)
 }

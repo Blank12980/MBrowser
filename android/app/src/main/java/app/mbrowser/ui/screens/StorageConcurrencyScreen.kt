@@ -321,7 +321,8 @@ fun StorageConcurrencyScreen(
                 val parsedWorkers = workersText.toIntOrNull()
                 val workersWarning = when {
                     parsedWorkers == null || parsedWorkers <= 0 -> "Введите положительное целое число."
-                    parsedWorkers > 8 -> "Выше рекомендованного диапазона. Одновременные запросы могут расходовать больше памяти и заряда, увеличить нагрев и чаще упираться в ограничения провайдера."
+                    parsedWorkers > 16 -> "Выше рекомендованного диапазона. Одновременные запросы " +
+                        "могут расходовать больше памяти и заряда, увеличить нагрев и чаще упираться в ограничения."
                     parsedWorkers < 2 -> "Ниже рекомендованного диапазона. Перевод длинных страниц и обработка очереди займут больше времени."
                     else -> null
                 }
@@ -334,7 +335,7 @@ fun StorageConcurrencyScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Рекомендуется 2–8 параллельных запросов.",
+                    text = "Рекомендуется 2–16 параллельных запросов (для Гибрида оптимально 8–16).",
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )

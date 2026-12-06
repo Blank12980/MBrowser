@@ -1552,5 +1552,79 @@
         "sha256": "0f8ed96ed1a78046679a35275b0df3f21c2c1e279fb8bbf3bad0d90382f01de0"
       }
     ]
+  },
+  {
+    "id": "comic-detector-v4-int8",
+    "source": "",
+    "target": "",
+    "runtime": "detector",
+    "repository": "ogkalu/comic-text-and-bubble-detector",
+    "revision": "f0ab7a5465b6f79406211465cf620565f67b8f5c",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "detector-v4-s_int8.onnx",
+        "url": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/main/detector-v4-s_int8.onnx",
+        "bytes": 11120765,
+        "sha256": "5fe9e4f576e49d4e7e8b0e029d6d3cdc252abd4694113e1cae120e62c931ea79"
+      }
+    ]
+  },
+  {
+    "id": "migan",
+    "source": "",
+    "target": "",
+    "runtime": "inpaint",
+    "repository": "andraniksargsyan/migan",
+    "revision": "1538c135034b8cfe7a8472f34d09c8a5a45b17a7",
+    "license": "mit",
+    "files": [
+      {
+        "name": "migan_pipeline_v2.onnx",
+        "url": "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx",
+        "bytes": 28079181,
+        "sha256": "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b"
+      }
+    ]
+  },
+  {
+    "id": "paddle-v6-tiny-rec",
+    "source": "",
+    "target": "",
+    "runtime": "ocr",
+    "repository": "PaddlePaddle/PP-OCRv6_tiny_rec_onnx",
+    "revision": "main",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "inference.onnx",
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.onnx",
+        "bytes": 4462639,
+        "sha256": "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6"
+      },
+      {
+        "name": "inference.yml",
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.yml",
+        "bytes": 55571,
+        "sha256": "66170210bad538e83fff3c4a3867e547d6bf20b50d64b20347c4b913f3034ea1"
+      }
+    ]
+  },
+  {
+    "id": "hy-mt2-1.8b-q4",
+    "source": "",
+    "target": "",
+    "runtime": "slm_gguf",
+    "repository": "tencent/Hy-MT2-1.8B-GGUF",
+    "revision": "main",
+    "license": "apache-2.0",
+    "files": [
+      {
+        "name": "Hy-MT2-1.8B-Q4_K_M.gguf",
+        "url": "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/main/Hy-MT2-1.8B-Q4_K_M.gguf",
+        "bytes": 1133080448,
+        "sha256": "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699"
+      }
+    ]
   }
 ]

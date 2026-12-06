@@ -31,6 +31,7 @@ object DataMemoryMeter {
         "web_pdfs",
         "archive_jobs",
         "translation-documents",
+        "app_updates",
     )
 
     fun directorySize(file: File): Long {

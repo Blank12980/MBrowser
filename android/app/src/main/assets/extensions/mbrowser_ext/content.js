@@ -23,6 +23,8 @@
   let showingOriginalPage = false;
   const observedImageUrls = new Set();
   const checkedCacheUrls = new Set();
+  const blockedElementUrls = new Map();
+  let blockedCollapseRetryTimer = null;
   const translatedWatchSources = new Map();
   const imageWatchFailures = new Map();
   let activeImageTranslationWatch = false;
@@ -159,6 +161,7 @@
       observedImageUrls.clear();
       checkedCacheUrls.clear();
       imageWatchFailures.clear();
+      blockedElementUrls.clear();
     }
     for (const [id, entry] of cachedImages.entries()) {
       const target = findImageElement(id, entry?.source);
@@ -166,7 +169,7 @@
       if (!connected) {
         releaseCanvasEntry(entry);
         cachedImages.delete(id);
-      } else if (aggressive) {
+      } else if (aggressive && !pageVisible) {
         try { entry?.restore?.(); } catch (_) {}
         releaseCanvasEntry(entry);
         cachedImages.delete(id);
@@ -221,6 +224,8 @@
     stopImageObservers();
     stopImageBadgesTicker();
     stopMemoryPruneTicker();
+    clearTimeout(blockedCollapseRetryTimer);
+    blockedCollapseRetryTimer = null;
     pruneDetachedState(true);
     releaseTextDiscovery();
     releaseImageDiscovery();
@@ -284,6 +289,97 @@
     browser.runtime.sendMessage({ type: "getCosmeticCss" }).then((resp) => {
       if (resp && resp.css) injectStyleRule("mbrowser-adblock-cosmetic", resp.css);
     }).catch(() => {});
+  }
+
+  function resolveElementUrl(raw, base) {
+    if (!raw) return "";
+    try {
+      return new URL(raw, base || location.href).href;
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function isEmptyAdWrapper(el) {
+    if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) return false;
+    const tag = el.tagName;
+    if (!/^(DIV|ASIDE|SECTION|INS|SPAN|FIGURE|P|A)$/i.test(tag)) return false;
+    if (el.matches("main, article, [role='main']")) return false;
+    if ((el.innerText || "").trim().length > 0) return false;
+    const media = el.querySelectorAll(
+      "img, canvas, video, audio, svg, iframe, object, embed, input, textarea, select, button"
+    );
+    for (const child of media) {
+      if (child.dataset?.mbAdCollapsed === "1") continue;
+      try {
+        if (getComputedStyle(child).display === "none") continue;
+      } catch (_) {}
+      return false;
+    }
+    return true;
+  }
+
+  function collapseBlockedElement(el) {
+    if (!el || el.dataset?.mbAdCollapsed === "1") return;
+    el.dataset.mbAdCollapsed = "1";
+    el.style.setProperty("display", "none", "important");
+    let parent = el.parentElement;
+    for (let depth = 0; depth < 3 && parent; depth++) {
+      if (!isEmptyAdWrapper(parent)) break;
+      parent.dataset.mbAdCollapsed = "1";
+      parent.style.setProperty("display", "none", "important");
+      parent = parent.parentElement;
+    }
+  }
+
+  function sweepBlockedElements() {
+    if (!blockedElementUrls.size) return;
+    for (const frame of document.querySelectorAll("iframe")) {
+      if (frame.dataset?.mbAdCollapsed === "1") continue;
+      const u1 = frame.src || "";
+      const u2 = resolveElementUrl(frame.getAttribute("src"), frame.baseURI);
+      if (blockedElementUrls.get(u1) === "sub_frame" || blockedElementUrls.get(u2) === "sub_frame") {
+        collapseBlockedElement(frame);
+      }
+    }
+    for (const img of document.querySelectorAll("img")) {
+      if (img.dataset?.mbAdCollapsed === "1") continue;
+      const u1 = img.currentSrc || "";
+      const u2 = img.src || "";
+      const u3 = resolveElementUrl(img.getAttribute("src"), img.baseURI);
+      const match = [u1, u2, u3].some(u => {
+        const t = u ? blockedElementUrls.get(u) : "";
+        return t === "image" || t === "imageset";
+      });
+      if (match) collapseBlockedElement(img);
+    }
+    for (const obj of document.querySelectorAll("object, embed")) {
+      if (obj.dataset?.mbAdCollapsed === "1") continue;
+      const u1 = resolveElementUrl(obj.getAttribute("data"), obj.baseURI);
+      const u2 = resolveElementUrl(obj.getAttribute("src"), obj.baseURI);
+      if (blockedElementUrls.get(u1) === "object" || blockedElementUrls.get(u2) === "object") {
+        collapseBlockedElement(obj);
+      }
+    }
+  }
+
+  if (/^https?:$/i.test(location.protocol) && !isOfflineSnapshotLocation()) {
+    browser.runtime.onMessage.addListener((msg) => {
+      if (msg?.type !== "collapseBlockedElements" || !Array.isArray(msg.items)) return;
+      for (const item of msg.items) {
+        if (!item?.url || !item?.type) continue;
+        if (blockedElementUrls.size >= 300) {
+          blockedElementUrls.delete(blockedElementUrls.keys().next().value);
+        }
+        blockedElementUrls.set(item.url, item.type);
+      }
+      sweepBlockedElements();
+      clearTimeout(blockedCollapseRetryTimer);
+      blockedCollapseRetryTimer = setTimeout(() => {
+        blockedCollapseRetryTimer = null;
+        sweepBlockedElements();
+      }, 250);
+    });
   }
 
   // Track long-press on images, links, and audio elements
@@ -963,6 +1059,7 @@
 
     const pictureSources = Array.from(img.closest("picture")?.querySelectorAll("source") || []);
     const src = img.getAttribute("src");
+    if (!force && img.tagName === "IMG" && (!src || isPlaceholderImageUrl(src))) return false;
     const srcset = img.getAttribute("srcset");
     const sourceSets = pictureSources.map(node => node.getAttribute("srcset"));
     const restore = () => {
@@ -1007,6 +1104,7 @@
   async function applyCachedImageSwap(imageId, imageUrl, dataUrl, force) {
     const img = findImageElement(imageId, imageUrl);
     if (!img || !dataUrl) return false;
+    if (!force && img.tagName === "IMG" && img.complete && img.naturalWidth > 0) return false;
     const tr = currentImageTranslation(img);
     if (tr?.restore) {
       if (!force) return false;
@@ -1026,6 +1124,7 @@
 
     const pictureSources = Array.from(img.closest("picture")?.querySelectorAll("source") || []);
     const src = img.getAttribute("src");
+    if (!force && img.tagName === "IMG" && (!src || isPlaceholderImageUrl(src))) return false;
     const srcset = img.getAttribute("srcset");
     const sourceSets = pictureSources.map(node => node.getAttribute("srcset"));
     const restore = () => {
@@ -1071,6 +1170,7 @@
       lastTrackedBaseUrl = currentBase;
       observedImageUrls.clear();
       checkedCacheUrls.clear();
+      blockedElementUrls.clear();
     }
     if (observedImageUrls.size >= 200) observedImageUrls.clear();
     if (checkedCacheUrls.size >= 200) checkedCacheUrls.clear();
@@ -1113,12 +1213,13 @@
       syncSpaBaseUrlForImageSets();
       const batch = [];
       for (const img of document.querySelectorAll("img")) {
-        const src = sourceImageUrl(img);
-        if (!src || !/^https?:\/\//i.test(src)) continue;
+        if (img.complete && img.naturalWidth > 0) continue;
+        const direct = img.currentSrc || img.src;
+        if (!direct || isPlaceholderImageUrl(direct) || !/^https?:\/\//i.test(direct)) continue;
         if (currentCachedImage(img)?.restore || currentImageTranslation(img)?.restore) continue;
-        if (checkedCacheUrls.has(src)) continue;
-        checkedCacheUrls.add(src);
-        batch.push({ imageId: ensureImageId(img), url: src });
+        if (checkedCacheUrls.has(direct)) continue;
+        checkedCacheUrls.add(direct);
+        batch.push({ imageId: ensureImageId(img), url: direct });
         if (batch.length >= 40) break;
       }
       if (batch.length) {
@@ -1223,9 +1324,12 @@
       state.restore?.();
       imageTranslations.delete(img.dataset.mbImgId);
     }
+    if (cached?.canvas && source !== cached.source) {
+      cached.restore?.();
+      cachedImages.delete(img.dataset.mbImgId);
+    }
     if (siteUseCachedImages) {
       scheduleObserveLoadedImages();
-      scheduleCacheLookup();
     }
   }, true);
 

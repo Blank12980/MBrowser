@@ -36,6 +36,9 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.*
 import app.mbrowser.engine.translation.ImageTranslationStage
 import app.mbrowser.engine.translation.ImageTranslationStatus
+import app.mbrowser.engine.translation.TranslationEngineKind
+import app.mbrowser.engine.translation.TranslationOcr
+import app.mbrowser.engine.translation.TranslationPipelineMode
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.LibrarySubTab
@@ -538,8 +541,13 @@ fun TranslatorSheetDialog(
         else translationStarted = false
     }
     var lang by remember(tab.targetLanguage) { mutableStateOf(tab.targetLanguage) }
-    var selectedMode by remember(tab.translationMode) {
-        mutableStateOf(if (tab.translationMode == TranslationMode.OFF) TranslationMode.MODE_A_TEXT_CHUNKS else tab.translationMode)
+    val pipelineMode = state.translationSettings.effectivePipelineMode()
+    var selectedMode by remember(tab.translationMode, pipelineMode) {
+        mutableStateOf(
+            if (tab.translationMode != TranslationMode.OFF) tab.translationMode
+            else if (pipelineMode == TranslationPipelineMode.CUSTOM) TranslationMode.MODE_A_TEXT_CHUNKS
+            else TranslationMode.MODE_C_TEXT_AND_IMAGE_GEN
+        )
     }
     val languagePresets = TranslationLanguagePresets
     val selectedLangLabel = languagePresets.firstOrNull { it.first.equals(lang, true) }?.second ?: "Другой код ($lang)"
@@ -590,11 +598,13 @@ fun TranslatorSheetDialog(
                         )
                     }
                     else -> {
-                        MBrowserPrimaryButton(
-                            label = if (state.translationSettings.engine(false) == app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT ||
+                        val customUsesMlKit = pipelineMode == TranslationPipelineMode.CUSTOM && (
+                            state.translationSettings.engine(false) == TranslationEngineKind.ML_KIT ||
                                 (selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS &&
-                                    state.translationSettings.engine(true) == app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT)
-                            ) "Перевести с помощью Google" else "Перевести страницу",
+                                    state.translationSettings.engine(true) == TranslationEngineKind.ML_KIT)
+                            )
+                        MBrowserPrimaryButton(
+                            label = if (customUsesMlKit) "Перевести с помощью Google" else "Перевести страницу",
                             onClick = { viewModel.runPageTranslation(selectedMode, lang) },
                         )
                         if (tab.translationMode != TranslationMode.OFF) {
@@ -825,6 +835,66 @@ fun TranslatorSheetDialog(
                     )
                 }
 
+                Text("Способ перевода", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    listOf(
+                        TranslationPipelineMode.HYBRID to MBrowserIcons.Agent,
+                        TranslationPipelineMode.OFFLINE to MBrowserIcons.Archive,
+                        TranslationPipelineMode.CUSTOM to MBrowserIcons.Settings,
+                    ).forEach { (pMode, iconVec) ->
+                        val active = pipelineMode == pMode
+                        val shape = RoundedCornerShape(14.dp)
+                        val modeWeight = if (pMode == TranslationPipelineMode.CUSTOM) 0.72f else 1f
+                        Row(
+                            modifier = Modifier
+                                .weight(modeWeight)
+                                .heightIn(min = MBrowserTokens.TouchTarget)
+                                .clip(shape)
+                                .background(if (active) c.accentQuiet else c.canvas)
+                                .border(
+                                    width = if (active) 1.5.dp else c.controlBorderWidth,
+                                    color = if (active) c.accent else c.divider,
+                                    shape = shape,
+                                )
+                                .clickable { viewModel.setTranslationPipelineMode(pMode) }
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Icon(
+                                imageVector = iconVec,
+                                contentDescription = null,
+                                tint = if (active) c.accent else c.inkSecondary,
+                                modifier = Modifier.size(18.dp),
+                            )
+                            Text(
+                                text = pMode.shortLabel,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (active) c.accent else c.ink,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (active) {
+                                Icon(
+                                    imageVector = MBrowserIcons.Check,
+                                    contentDescription = "Выбрано",
+                                    tint = c.accent,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+                Text(
+                    text = pipelineMode.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = c.inkSecondary,
+                )
+
                 Text("Что перевести", style = MaterialTheme.typography.titleSmall, color = c.ink)
                 modes.forEach { (mode, title, iconVec) ->
                     val checked = selectedMode == mode
@@ -858,82 +928,115 @@ fun TranslatorSheetDialog(
                     }
                 }
 
-                MBrowserRuleList {
-                    MBrowserToggleRow(
-                        title = "Полностью офлайн",
-                        subtitle = "Только модели на устройстве, без отправки данных и повторной загрузки из сети",
-                        checked = state.translationSettings.offlineOnly,
-                        showBottomDivider = false,
-                        onCheckedChange = { offline ->
-                            val cur = state.translationSettings
-                            val nextTextEngine = if (offline && (cur.nativeEngine == app.mbrowser.engine.translation.TranslationEngineKind.LEGACY ||
-                                cur.nativeEngine == app.mbrowser.engine.translation.TranslationEngineKind.LLM)
-                            ) {
-                                if (cur.effectiveMarianModelId(false).isNotBlank()) app.mbrowser.engine.translation.TranslationEngineKind.MARIAN
-                                else app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT
-                            } else cur.nativeEngine
-                            val nextImgEngine = if (offline && (cur.imageEngine == app.mbrowser.engine.translation.TranslationEngineKind.LEGACY ||
-                                cur.imageEngine == app.mbrowser.engine.translation.TranslationEngineKind.LLM)
-                            ) {
-                                if (cur.effectiveMarianModelId(true).isNotBlank()) app.mbrowser.engine.translation.TranslationEngineKind.MARIAN
-                                else app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT
-                            } else cur.imageEngine
-                            val nextOcr = if (offline && cur.ocr == app.mbrowser.engine.translation.TranslationOcr.PADDLE_VL) {
-                                app.mbrowser.engine.translation.TranslationOcr.PADDLE
-                            } else cur.ocr
-                            viewModel.updateTranslationSettings(
-                                cur.copy(
-                                    offlineOnly = offline,
-                                    nativeEngine = nextTextEngine,
-                                    imageEngine = nextImgEngine,
-                                    ocr = nextOcr,
-                                )
-                            )
-                        },
-                    )
+                val catalogRev by viewModel.modelCatalogRevision.collectAsStateWithLifecycle()
+                val missingCoreCount = remember(catalogRev, pipelineMode) {
+                    if (pipelineMode == TranslationPipelineMode.CUSTOM) 0
+                    else viewModel.translationModels.recommendedCorePackageIds().count { id ->
+                        viewModel.translationModels.installedPath(id) == null
+                    }
                 }
-
-                val packSource = remember(state.translationSettings.imageModelId, state.translationSettings.modelId) {
-                    val mId = state.translationSettings.effectiveMarianModelId(images = true)
-                    viewModel.translationModels.packages.firstOrNull { it.id == mId }?.source.orEmpty()
-                }
-                val declaredSource = state.translationSettings.sourceLanguage.ifBlank { packSource }.lowercase()
-                if (selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS &&
-                    state.translationSettings.effectiveOcr() == app.mbrowser.engine.translation.TranslationOcr.MANGA &&
-                    declaredSource.isNotBlank() && declaredSource != "und" && !declaredSource.startsWith("ja")
-                ) {
+                if (pipelineMode != TranslationPipelineMode.CUSTOM && missingCoreCount > 0 && !state.translationSettings.offlineOnly) {
                     StatusBox(
-                        title = "Manga OCR работает только с японским текстом",
-                        detail = "Для выбранного языка ($declaredSource) на изображениях будет автоматически использоваться латинский/многоязычный OCR (PaddleOCR или ML Kit) с сохранением детектора облачков.",
-                        tone = SemanticTone.WARNING,
+                        title = "Ускорьте комиксы и изображения ($missingCoreCount/3)",
+                        detail = "Скачайте компактный набор (~42 МБ): " +
+                            "INT8-детектор облачков, Tiny OCR и нейро-очистку MI-GAN.",
+                        tone = SemanticTone.NEUTRAL,
                     )
+                    MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
+                        MBrowserSecondaryButton(
+                            label = "Скачать набор (~42 МБ)",
+                            onClick = { viewModel.downloadRecommendedTranslationBundle() },
+                        )
+                    }
                 }
 
-                SubheadTitle("Модели для операций")
-                TranslationOperationModelsSection(
-                    state = state,
-                    viewModel = viewModel,
-                    selectedMode = selectedMode,
-                    onOpenAiModels = onOpenAiModels,
-                    onOpenModelCatalog = onOpenModelCatalog,
-                )
+                if (pipelineMode == TranslationPipelineMode.CUSTOM) {
+                    MBrowserRuleList {
+                        MBrowserToggleRow(
+                            title = "Полностью офлайн",
+                            subtitle = "Только модели на устройстве, без отправки данных и повторной загрузки из сети",
+                            checked = state.translationSettings.offlineOnly,
+                            showBottomDivider = false,
+                            onCheckedChange = { offline ->
+                                val cur = state.translationSettings
+                                val nextTextEngine = if (offline && (cur.nativeEngine == TranslationEngineKind.LEGACY ||
+                                    cur.nativeEngine == TranslationEngineKind.LLM)
+                                ) {
+                                    if (cur.effectiveMarianModelId(false).isNotBlank()) TranslationEngineKind.MARIAN
+                                    else TranslationEngineKind.ML_KIT
+                                } else cur.nativeEngine
+                                val nextImgEngine = if (offline && (cur.imageEngine == TranslationEngineKind.LEGACY ||
+                                    cur.imageEngine == TranslationEngineKind.LLM)
+                                ) {
+                                    if (cur.effectiveMarianModelId(true).isNotBlank()) TranslationEngineKind.MARIAN
+                                    else TranslationEngineKind.ML_KIT
+                                } else cur.imageEngine
+                                val nextOcr = if (offline && cur.ocr == TranslationOcr.PADDLE_VL) {
+                                    TranslationOcr.PADDLE
+                                } else cur.ocr
+                                viewModel.updateTranslationSettings(
+                                    cur.copy(
+                                        offlineOnly = offline,
+                                        nativeEngine = nextTextEngine,
+                                        imageEngine = nextImgEngine,
+                                        ocr = nextOcr,
+                                    )
+                                )
+                            },
+                        )
+                    }
+
+                    val packSource = remember(state.translationSettings.imageModelId, state.translationSettings.modelId) {
+                        val mId = state.translationSettings.effectiveMarianModelId(images = true)
+                        viewModel.translationModels.packages.firstOrNull { it.id == mId }?.source.orEmpty()
+                    }
+                    val declaredSource = state.translationSettings.sourceLanguage.ifBlank { packSource }.lowercase()
+                    val isNonJaSource = declaredSource.isNotBlank() &&
+                        declaredSource != "und" &&
+                        !declaredSource.startsWith("ja")
+                    val warnManga = selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS &&
+                        state.translationSettings.effectiveOcr() == TranslationOcr.MANGA &&
+                        isNonJaSource
+                    if (warnManga) {
+                        StatusBox(
+                            title = "Manga OCR работает только с японским текстом",
+                            detail = "Для выбранного языка ($declaredSource) на изображениях будет автоматически использоваться латинский/многоязычный OCR (PaddleOCR или ML Kit) с сохранением детектора облачков.",
+                            tone = SemanticTone.WARNING,
+                        )
+                    }
+
+                    SubheadTitle("Модели для операций")
+                    TranslationOperationModelsSection(
+                        state = state,
+                        viewModel = viewModel,
+                        selectedMode = selectedMode,
+                        onOpenAiModels = onOpenAiModels,
+                        onOpenModelCatalog = onOpenModelCatalog,
+                    )
+                }
 
                 val textEngine = state.translationSettings.engine(false)
                 val imageEngine = state.translationSettings.engine(true)
                 val effectiveOcr = state.translationSettings.effectiveOcr()
-                val sendsText = !state.translationSettings.offlineOnly && (
-                    textEngine in setOf(
-                        app.mbrowser.engine.translation.TranslationEngineKind.LEGACY,
-                        app.mbrowser.engine.translation.TranslationEngineKind.LLM,
-                    ) || (selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS &&
-                        imageEngine == app.mbrowser.engine.translation.TranslationEngineKind.LLM)
+                val sendsText = pipelineMode == TranslationPipelineMode.HYBRID || (
+                    pipelineMode == TranslationPipelineMode.CUSTOM && !state.translationSettings.offlineOnly && (
+                        textEngine in setOf(TranslationEngineKind.LEGACY, TranslationEngineKind.LLM) ||
+                            (selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS &&
+                                imageEngine == TranslationEngineKind.LLM)
                     )
-                val sendsImages = !state.translationSettings.offlineOnly && selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS && (
-                    imageEngine == app.mbrowser.engine.translation.TranslationEngineKind.LEGACY ||
-                        effectiveOcr == app.mbrowser.engine.translation.TranslationOcr.PADDLE_VL
+                )
+                val sendsImages = (pipelineMode == TranslationPipelineMode.HYBRID && selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS) || (
+                    pipelineMode == TranslationPipelineMode.CUSTOM && !state.translationSettings.offlineOnly &&
+                        selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS && (
+                        imageEngine == TranslationEngineKind.LEGACY || effectiveOcr == TranslationOcr.PADDLE_VL
                     )
+                )
                 Text(
                     text = when {
+                        pipelineMode == TranslationPipelineMode.HYBRID && sendsImages ->
+                            "Вырезки баблов в SoM-атласах и текст отправляются ИИ; разметка и очистка фона — на устройстве (авто-офлайн без ключа)."
+                        pipelineMode == TranslationPipelineMode.OFFLINE ->
+                            "Перевод выполняется полностью на устройстве без отправки текста или изображений в сеть."
                         sendsText && sendsImages -> "Провайдеру отправятся текст и изображения страницы."
                         sendsImages -> "Провайдеру отправятся изображения страницы, текст переводится на устройстве."
                         sendsText -> "Провайдеру отправится текст страницы."

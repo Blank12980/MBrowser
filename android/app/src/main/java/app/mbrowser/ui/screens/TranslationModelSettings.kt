@@ -60,6 +60,7 @@ import app.mbrowser.engine.translation.TranslationContentProfile
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.engine.translation.TranslationModelPackage
 import app.mbrowser.engine.translation.TranslationOcr
+import app.mbrowser.engine.translation.TranslationPipelineMode
 import app.mbrowser.engine.translation.TranslationRetouch
 import app.mbrowser.engine.translation.TranslationSettings
 import app.mbrowser.ui.theme.*
@@ -156,12 +157,14 @@ internal fun TranslationSettingsScreen(
             TranslationEngineKind.ML_KIT.label to "Быстрый офлайн-перевод Google ML Kit на устройстве",
             TranslationEngineKind.MARIAN.label to "Локальные нейросети MarianMT / OPUS-MT без Google",
             TranslationEngineKind.NLLB.label to "Крупная многоязычная модель NLLB-200",
+            TranslationEngineKind.HY_MT2.label to "Локальная модель Hy-MT2-1.8B GGUF через llama.cpp",
             TranslationEngineKind.LLM.label to "Перевод через выбранную нейросеть из раздела «Модели ИИ»",
         )
     }
     val ocrSubtitles = remember {
         mapOf(
             TranslationOcr.PADDLE.label to "Быстрый локальный нейросетевой OCR для текста и схем",
+            TranslationOcr.PADDLE_TINY.label to "Облегчённый Crop OCR без тяжелого полноэкранного DBNet",
             TranslationOcr.TESSERACT.label to "Классический офлайн-движок с набором языков .traineddata",
             TranslationOcr.ML_KIT.label to "Встроенное распознавание текста Google ML Kit",
             TranslationOcr.MANGA.label to "Специализированный OCR для японской манги",
@@ -175,6 +178,7 @@ internal fun TranslationSettingsScreen(
             TranslationRetouch.FILL.label to "Заливает область текста преобладающим фоном",
             TranslationRetouch.TELEA.label to "Быстрая реставрация фона методом OpenCV Telea",
             TranslationRetouch.NAVIER_STOKES.label to "Плавное восстановление текстур OpenCV Navier–Stokes",
+            TranslationRetouch.MIGAN.label to "Быстрая нейросетевая очистка фона MI-GAN на устройстве",
             TranslationRetouch.LAMA.label to "Нейросетевая очистка фона LaMa (требуется пакет модели)",
         )
     }
@@ -296,6 +300,13 @@ internal fun TranslationSettingsScreen(
                     }
 
                     item {
+                        PipelineModeSelectorSection(
+                            activeMode = settings.effectivePipelineMode(),
+                            onSelect = viewModel::setTranslationPipelineMode,
+                        )
+                    }
+
+                    item {
                         SubheadTitle("Профиль контента")
                         Row(
                             modifier = Modifier
@@ -405,6 +416,22 @@ internal fun TranslationSettingsScreen(
                                 onCheckedChange = { v -> viewModel.setTranslationBarVisible(v) },
                             )
                             MBrowserToggleRow(
+                                title = "Фоновая полировка Hy-MT2-1.8B",
+                                subtitle = "Мгновенный черновик сразу сменяется литературным переводом на устройстве",
+                                checked = settings.dualGearPolish,
+                                onCheckedChange = {
+                                    viewModel.updateTranslationSettings(settings.copy(dualGearPolish = it))
+                                },
+                            )
+                            MBrowserToggleRow(
+                                title = "Глоссарий имён и терминов серии",
+                                subtitle = "Сохраняет единые имена героев и терминов между главами",
+                                checked = settings.useSeriesGlossary,
+                                onCheckedChange = {
+                                    viewModel.updateTranslationSettings(settings.copy(useSeriesGlossary = it))
+                                },
+                            )
+                            MBrowserToggleRow(
                                 title = "Только офлайн",
                                 subtitle = "Использовать только скачанные языковые пакеты и модели",
                                 checked = settings.offlineOnly,
@@ -420,6 +447,12 @@ internal fun TranslationSettingsScreen(
                                     onCheckedChange = { viewModel.updateTranslationSettings(settings.copy(structuredOutput = it)) },
                                 )
                             }
+                        }
+                        MBrowserActionsRow(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                            MBrowserTextButton(
+                                label = "Очистить словари серий",
+                                onClick = viewModel::clearSeriesGlossaries,
+                            )
                         }
                         Text(
                             text = "Скрытие плашки сохраняет перевод на текущей странице. Вернуть её можно здесь для всего профиля.",
@@ -656,6 +689,19 @@ internal fun TranslationSettingsScreen(
                         )
                     }
 
+                    item {
+                        val coreIds = remember(store) { store.recommendedCorePackageIds() }
+                        val missingCore = remember(coreIds, installedIds) { coreIds.count { it !in installedIds } }
+                        if (missingCore > 0) {
+                            RecommendedCoreBundleBanner(
+                                missingCount = missingCore,
+                                totalCount = coreIds.size,
+                                offlineOnly = settings.offlineOnly,
+                                onDownload = viewModel::downloadRecommendedTranslationBundle,
+                            )
+                        }
+                    }
+
                     if (filteredPackages.isNotEmpty()) {
                         item {
                             SubheadTitle("Офлайн-пакеты (${filteredPackages.size})")
@@ -777,7 +823,7 @@ private fun TranslationSummaryBanner(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Профиль · ${settings.contentProfile.label}",
+                text = "${settings.effectivePipelineMode().label} · ${settings.contentProfile.label}",
                 style = MaterialTheme.typography.titleMedium,
                 color = c.ink,
             )
@@ -787,7 +833,7 @@ private fun TranslationSummaryBanner(
             )
         }
         Text(
-            text = "Текст: ${settings.nativeEngine.label} · Изображения: ${settings.imageEngine.label}",
+            text = "Текст: ${settings.engine(false).label} · Изображения: ${settings.engine(true).label}",
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
@@ -1167,5 +1213,58 @@ private fun MlKitLanguageRow(
                 color = c.divider,
             )
         }
+    }
+}
+
+@Composable
+private fun PipelineModeSelectorSection(
+    activeMode: TranslationPipelineMode,
+    onSelect: (TranslationPipelineMode) -> Unit,
+) {
+    val c = MBrowserColors
+    SubheadTitle("Способ перевода")
+    MBrowserRuleList {
+        TranslationPipelineMode.entries.forEachIndexed { idx, mode ->
+            val selected = activeMode == mode
+            RuleListRow(
+                title = mode.label,
+                detail = mode.subtitle,
+                active = selected,
+                showBottomDivider = idx < TranslationPipelineMode.entries.lastIndex,
+                showChevron = false,
+                onClick = { onSelect(mode) },
+                trailing = if (selected) {
+                    {
+                        Icon(
+                            imageVector = MBrowserIcons.Check,
+                            contentDescription = "Выбрано",
+                            tint = c.accent,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                } else null,
+            )
+        }
+    }
+}
+
+@Composable
+private fun RecommendedCoreBundleBanner(
+    missingCount: Int,
+    totalCount: Int,
+    offlineOnly: Boolean,
+    onDownload: () -> Unit,
+) {
+    StatusBox(
+        title = "Базовый набор для Гибрида и Офлайна (осталось $missingCount из $totalCount)",
+        detail = "Компактные локальные модели (~42 МБ): INT8-детектор облачков, PP-OCRv6 Tiny и нейро-очистка MI-GAN.",
+        tone = SemanticTone.NEUTRAL,
+    )
+    MBrowserActionsRow(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+        MBrowserSecondaryButton(
+            label = "Скачать базовый набор (~42 МБ)",
+            enabled = !offlineOnly,
+            onClick = onDownload,
+        )
     }
 }

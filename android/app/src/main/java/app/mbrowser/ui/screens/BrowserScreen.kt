@@ -1218,8 +1218,9 @@ private fun TranslationBarStrip(
                             add("→ $langLabel")
                         }.joinToString(" · ")
                     } else {
+                        val modeLabel = state.translationSettings.effectivePipelineMode().shortLabel
                         buildList {
-                            add("Язык → $langLabel")
+                            add("$modeLabel · Язык → $langLabel")
                             if (prog.completedTextBlocks > 0) add("Текст: ${prog.completedTextBlocks}")
                             if (prog.completedImages > 0) add("Фото: ${prog.completedImages}")
                         }.joinToString(" · ")

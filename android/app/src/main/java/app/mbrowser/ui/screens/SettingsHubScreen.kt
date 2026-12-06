@@ -3,9 +3,15 @@ package app.mbrowser.ui.screens
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.BuildConfig
+import app.mbrowser.engine.AppUpdateEngine
 import app.mbrowser.ui.theme.*
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
@@ -18,6 +24,10 @@ fun SettingsHubScreen(
     onBack: () -> Unit,
 ) {
     val c = MBrowserColors
+    val updateState by viewModel.appUpdateState.collectAsStateWithLifecycle()
+    val hasAvailableUpdate = updateState.updateAvailable ||
+        AppUpdateEngine.isNewerVersion(state.customization.lastKnownRemoteVersion, BuildConfig.VERSION_NAME)
+    val availableTag = updateState.latestRelease?.tagName ?: state.customization.lastKnownRemoteVersion
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
             modifier = Modifier
@@ -106,8 +116,34 @@ fun SettingsHubScreen(
             }
 
             item {
-                SubheadTitle("Диагностика")
+                SubheadTitle("Обновления и диагностика")
                 MBrowserRuleList {
+                    RuleListRow(
+                        title = "Центр обновлений",
+                        detail = if (hasAvailableUpdate && availableTag.isNotBlank()) {
+                            "Доступна версия $availableTag"
+                        } else {
+                            "Версия ${BuildConfig.VERSION_NAME} · релизы GitHub"
+                        },
+                        leadingIcon = MBrowserIcons.Download,
+                        trailing = if (hasAvailableUpdate) {
+                            {
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    StatusTag(text = "Новая", tone = SemanticTone.POSITIVE)
+                                    Icon(
+                                        imageVector = MBrowserIcons.Next,
+                                        contentDescription = null,
+                                        tint = c.inkSecondary,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                        } else null,
+                        onClick = { viewModel.navigateScreen(MBrowserScreen.UPDATES) },
+                    )
                     RuleListRow(
                         title = "Для разработчиков",
                         detail = "Журнал, стресс-тест и проверки",

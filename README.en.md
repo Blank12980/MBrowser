@@ -96,13 +96,14 @@
 ## Key Features
 
 ### Web Engine & Editorial UI
-- **Zero-telemetry Mozilla GeckoView** paired with the built-in `mbrowser_ext` WebExtension for network routing, header/cookie filtering, and DOM manipulation.
+- **Zero-telemetry Mozilla GeckoView** paired with the built-in `mbrowser_ext` WebExtension for network routing, header/cookie filtering, DOM manipulation, and resilient long-strip image loading while reading manga.
 - **Design System ([DESIGN.md](DESIGN.md))**: 5 themes (System, Light, Light High Contrast WCAG AAA, Dark, Dark OLED High Contrast), 6 accent presets plus custom HEX input with automatic contrast verification.
-- **Profiles & Tab Management**: isolated profiles, separate standard and Incognito tab collections, pinning, sleeping, freezing, tab groups, undo close, Reader mode, and a collapsible bottom toolbar.
+- **Profiles & Tab Management**: isolated profiles, separate standard and Incognito tab collections, pinning, sleeping, freezing, tab groups, undo close, Reader mode, and a smooth collapsible bottom toolbar (with double/triple-tap or Back reveal modes).
+- **Update Center (GitHub Releases)**: checks official and optional pre-release builds directly via GitHub Releases with zero telemetry, selects the matching ABI APK, supports resumable proxy-aware downloads, verifies `SHA256SUMS.txt`, renders Markdown release notes, and launches the Android package installer.
 - **Customizable Start Page**: theme-matched, solid color, or built-in/local background image with dimming and independent text scrim settings.
 
 ### Privacy, AdBlock & Per-Site Proxy
-- **Dual Rust Ad-Blocker** (`adblock` crate): **AdGuard** and **uBlock Origin** rule engines (including EasyList RU), custom filter rules, and URL tracking parameter stripping.
+- **Dual Rust Ad-Blocker** (`adblock` crate): **AdGuard** and **uBlock Origin** rule engines (including EasyList RU), custom filter rules, DOM collapsing of blocked ad containers, and URL tracking parameter stripping.
 - **Per-Site SOCKS5 / HTTP Routing**: domain-level proxy rules, mandatory forced proxy in **Incognito** mode, and live route verification from the Site Info sheet.
 - **Anti-Fingerprinting & Camera Metadata Privacy**: Rust-generated anti-fingerprint JS, JPEG EXIF and MP4 ISO-BMFF (`©xyz`) device/GPS metadata stripping or city-preset spoofing, plus a built-in half-screen camera sheet.
 - **Encrypted local vault** for passwords and API keys, backed by an AES-256 key in Android Keystore.
@@ -114,8 +115,8 @@
 - **Full AI Telemetry**: token usage (including cached tokens), TTFT, throughput, stage timings, cost estimates, and a request inspector showing prompts, attachments, tool calls, and reasoning.
 
 ### Webpage, Image & Comic Translation + Multi-Engine OCR
-- **Offline Text Translation**: **MarianMT ONNX INT8** packs (`en`, `ja`, `ko`, `zh` → `ru` from [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1)), TFLite (`LiteRT`), ML Kit, and cloud LLMs with Rust chunking and output validation.
-- **Image & Comic Overlay Translation**: **OpenCV**-powered retouching and text replacement, plus gutter-aware slicing for tall manga strips.
+- **Offline Text Translation & Local SLM**: **MarianMT ONNX INT8** packs (`en`, `ja`, `ko`, `zh` → `ru` from [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1)), TFLite (`LiteRT`), ML Kit, a local SLM translator, and cloud LLMs with Rust chunking and output validation.
+- **Image, Manga & Comic Pipelines**: **FastVision** and **Hybrid Atlas VLM** pipelines with per-series glossaries (`SeriesGlossaryCache`), **OpenCV**-powered retouching and text replacement, and gutter-aware slicing for tall manga strips.
 - **Multi-Engine OCR**: **PaddleOCR (ONNX Runtime)**, **Tesseract 5**, **Google ML Kit** (Latin / CJK), and **Xiaomi-OCR-0 / Vision AI** fallback.
 
 ### Library, Documents, Books, Comics & TTS Narration
@@ -180,7 +181,8 @@ flowchart TB
    sha256sum -c SHA256SUMS.txt
    ```
 4. Install the APK on your device.
-5. *(Optional)* Offline translation packs (`MarianMT ONNX INT8`) and offline assistant weights (`Qwen3.5-0.8B GGUF`) can be downloaded on demand from **Settings → AI Models** and **Settings → Page Translation**, or from the [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1) release.
+5. Once installed, you can check for, download, verify (`SHA256SUMS.txt`), and install subsequent updates right inside **Settings → Update Center**.
+6. *(Optional)* Offline translation packs (`MarianMT ONNX INT8`) and offline assistant weights (`Qwen3.5-0.8B GGUF`) can be downloaded on demand from **Settings → AI Models** and **Settings → Page Translation**, or from the [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1) release.
 
 ---
 

@@ -240,6 +240,247 @@ internal fun intersectionFraction(left: NormalizedRect, right: NormalizedRect): 
     return if (area > 0) width * height / area else 0f
 }
 
+internal data class PreparedRegionPatch(
+    val cropRect: Rect,
+    val repaired: Boolean,
+    val backgroundColor: Int,
+)
+
+internal class PreparedCleanCanvas(
+    val cleanBitmap: Bitmap,
+    val patches: Map<String, PreparedRegionPatch>,
+) : AutoCloseable {
+    override fun close() {
+        if (!cleanBitmap.isRecycled) cleanBitmap.recycle()
+    }
+}
+
+private const val PATCH_PADDING_PX = 6
+private const val LABEL_PAD_PX = 4
+private const val DIRTY_TOLERANCE_PX = 2f
+private const val TEXT_FIT_RATIO = 0.65f
+private const val TEXT_SHRINK_FACTOR = 0.88f
+private const val MIN_ROTATE_ANGLE = 4f
+private const val CENTER_HALF_DIVISOR = 2f
+private const val MAX_FONT_DIVISOR = 16f
+
+internal suspend fun prepareCleanCanvas(
+    source: Bitmap,
+    regions: List<ImageTextRegion>,
+    retouch: TranslationRetouch = TranslationRetouch.OVERLAY,
+    lama: java.io.File? = null,
+    migan: java.io.File? = null,
+): PreparedCleanCanvas {
+    val clean = source.copy(Bitmap.Config.ARGB_8888, true)
+    val canvas = Canvas(clean)
+    val patches = LinkedHashMap<String, PreparedRegionPatch>(regions.size)
+    val repair = TranslationRetouching(retouch, lama, migan)
+    var completed = false
+    try {
+        for (region in regions) {
+            currentCoroutineContext().ensureActive()
+            patches[region.block.id] = repairRegionToCanvas(source, canvas, region, retouch, repair)
+        }
+        completed = true
+        return PreparedCleanCanvas(clean, patches)
+    } finally {
+        if (!completed) clean.recycle()
+        repair.close()
+    }
+}
+
+private suspend fun repairRegionToCanvas(
+    source: Bitmap,
+    canvas: Canvas,
+    region: ImageTextRegion,
+    retouch: TranslationRetouch,
+    repair: TranslationRetouching,
+): PreparedRegionPatch {
+    val rawCropRect = imagePixelBounds(source, region.bounds)
+    val cropRect = Rect(
+        (rawCropRect.left - PATCH_PADDING_PX).coerceAtLeast(0),
+        (rawCropRect.top - PATCH_PADDING_PX).coerceAtLeast(0),
+        (rawCropRect.right + PATCH_PADDING_PX).coerceAtMost(source.width),
+        (rawCropRect.bottom + PATCH_PADDING_PX).coerceAtMost(source.height),
+    )
+    var didRepair = false
+    var bgColor = Color.rgb(26, 26, 25)
+    val canRepair = !region.subtitle &&
+        retouch != TranslationRetouch.OVERLAY &&
+        cropRect.width() > 0 &&
+        cropRect.height() > 0
+    if (canRepair) {
+        val crop = Bitmap.createBitmap(source, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
+        val repaired = try { repair.restore(crop) } finally { if (crop !== source) crop.recycle() }
+        if (repaired != null) {
+            try {
+                canvas.drawBitmap(repaired, cropRect.left.toFloat(), cropRect.top.toFloat(), null)
+                bgColor = if (medianBrightness(repaired) > 127) Color.WHITE else Color.BLACK
+                didRepair = true
+            } finally {
+                repaired.recycle()
+            }
+        }
+    }
+    if (!didRepair && cropRect.width() > 0 && cropRect.height() > 0) {
+        bgColor = sampleRegionBackgroundColor(source, cropRect, isCropBitmap = false)
+    }
+    return PreparedRegionPatch(cropRect, didRepair, bgColor)
+}
+
+internal fun typesetOntoCleanCanvas(
+    prepared: PreparedCleanCanvas,
+    regions: List<ImageTextRegion>,
+    translations: Map<String, String>,
+    onPainted: (Rect) -> Unit = {},
+): Bitmap {
+    val copy = prepared.cleanBitmap.copy(Bitmap.Config.ARGB_8888, true)
+    val canvas = Canvas(copy)
+    val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    val background = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(226, 26, 26, 25) }
+    var completed = false
+    try {
+        for (region in regions) {
+            val text = translations[region.block.id] ?: continue
+            val dirty = drawTypesetRegion(
+                copy, canvas, textPaint, background, region, text, prepared.patches[region.block.id],
+            )
+            onPainted(dirty)
+        }
+        completed = true
+        return copy
+    } finally {
+        if (!completed) copy.recycle()
+    }
+}
+
+private fun drawTypesetRegion(
+    copy: Bitmap,
+    canvas: Canvas,
+    textPaint: TextPaint,
+    background: Paint,
+    region: ImageTextRegion,
+    text: String,
+    patch: PreparedRegionPatch?,
+): Rect {
+    val srcW = copy.width
+    val srcH = copy.height
+    val bubble = if (region.subtitle) null else region.speechBubble?.let { bubbleTextArea(copy, it, region.bounds) }
+    val bounds = bubble ?: region.placedBounds()
+    val originalWidth = (bounds.width * srcW).toInt().coerceAtLeast(1)
+    val minSize = (srcW / 125f).coerceAtLeast(9f)
+    val originalHeight = (bounds.height * srcH).toInt().coerceAtLeast(minSize.toInt()).toFloat()
+    val (width, fitted) = fitTextLayout(text, textPaint, originalWidth, originalHeight, minSize, srcW, srcH)
+    val centerX = (bounds.left + bounds.width / 2) * srcW
+    val left = if (width == originalWidth) {
+        bounds.left * srcW
+    } else {
+        (centerX - width / CENTER_HALF_DIVISOR).coerceIn(0f, (srcW - width).toFloat())
+    }
+    val centered = if (bubble != null) {
+        (originalHeight - fitted.height - LABEL_PAD_PX).coerceAtLeast(0f) / CENTER_HALF_DIVISOR
+    } else 0f
+    val maxTop = (srcH - fitted.height - LABEL_PAD_PX).coerceAtLeast(0).toFloat()
+    val top = (bounds.top * srcH + centered).coerceAtMost(maxTop)
+    val label = RectF(left, top, left + width, (top + fitted.height + LABEL_PAD_PX).coerceAtMost(srcH.toFloat()))
+    val cropRect = patch?.cropRect ?: imagePixelBounds(copy, region.bounds)
+    val didRepair = patch?.repaired == true
+    val angle = if (bubble == null && !region.subtitle && kotlin.math.abs(region.angle) >= MIN_ROTATE_ANGLE) {
+        region.angle
+    } else 0f
+    paintLabelAndText(copy, canvas, textPaint, background, label, cropRect, patch, didRepair, angle, fitted, left, top)
+    return computeDirtyPixelBounds(label, cropRect, angle, didRepair, srcW, srcH)
+}
+
+private fun fitTextLayout(
+    text: String,
+    textPaint: TextPaint,
+    originalWidth: Int,
+    originalHeight: Float,
+    minSize: Float,
+    srcW: Int,
+    srcH: Int,
+): Pair<Int, StaticLayout> {
+    var width = originalWidth
+    textPaint.textSize = (originalHeight * TEXT_FIT_RATIO).coerceIn(minSize, srcW / MAX_FONT_DIVISOR + minSize)
+    fun layout(w: Int) = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, (w - 6).coerceAtLeast(1))
+        .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).build()
+    var fitted = layout(width)
+    while (fitted.height + LABEL_PAD_PX > originalHeight && textPaint.textSize > minSize) {
+        textPaint.textSize = (textPaint.textSize * TEXT_SHRINK_FACTOR).coerceAtLeast(minSize)
+        fitted = layout(width)
+    }
+    if (fitted.height + LABEL_PAD_PX > originalHeight) {
+        width = maxOf(originalWidth, (srcW / 3).coerceAtLeast(1))
+        fitted = layout(width)
+        if (fitted.height + LABEL_PAD_PX > srcH) {
+            width = srcW
+            fitted = layout(width)
+        }
+    }
+    return width to fitted
+}
+
+private fun paintLabelAndText(
+    copy: Bitmap,
+    canvas: Canvas,
+    textPaint: TextPaint,
+    background: Paint,
+    label: RectF,
+    cropRect: Rect,
+    patch: PreparedRegionPatch?,
+    didRepair: Boolean,
+    angle: Float,
+    fitted: StaticLayout,
+    left: Float,
+    top: Float,
+) {
+    val repairedCovers = didRepair &&
+        label.left >= cropRect.left - DIRTY_TOLERANCE_PX &&
+        label.top >= cropRect.top - DIRTY_TOLERANCE_PX &&
+        label.right <= cropRect.right + DIRTY_TOLERANCE_PX &&
+        label.bottom <= cropRect.bottom + DIRTY_TOLERANCE_PX
+    canvas.save()
+    canvas.rotate(angle, label.centerX(), label.centerY())
+    if (!repairedCovers) {
+        val pillBg = patch?.backgroundColor ?: sampleRegionBackgroundColor(copy, cropRect, isCropBitmap = false)
+        background.color = Color.argb(240, Color.red(pillBg), Color.green(pillBg), Color.blue(pillBg))
+        textPaint.color = if (brightness(pillBg) > 127) Color.BLACK else Color.WHITE
+        canvas.drawRoundRect(label, 6f, 6f, background)
+    } else {
+        textPaint.color = if ((patch?.backgroundColor ?: Color.BLACK) == Color.WHITE) Color.BLACK else Color.WHITE
+    }
+    canvas.translate(left + 3, top + 2)
+    fitted.draw(canvas)
+    canvas.restore()
+}
+
+private fun computeDirtyPixelBounds(
+    label: RectF,
+    cropRect: Rect,
+    angle: Float,
+    didRepair: Boolean,
+    srcW: Int,
+    srcH: Int,
+): Rect {
+    val dirty = RectF(label)
+    if (angle != 0f) Matrix().apply { setRotate(angle, label.centerX(), label.centerY()) }.mapRect(dirty)
+    if (didRepair) {
+        dirty.union(
+            cropRect.left.toFloat(),
+            cropRect.top.toFloat(),
+            cropRect.right.toFloat(),
+            cropRect.bottom.toFloat(),
+        )
+    }
+    return Rect(
+        kotlin.math.floor(dirty.left).toInt().coerceAtLeast(0),
+        kotlin.math.floor(dirty.top).toInt().coerceAtLeast(0),
+        kotlin.math.ceil(dirty.right).toInt().coerceAtMost(srcW),
+        kotlin.math.ceil(dirty.bottom).toInt().coerceAtMost(srcH),
+    )
+}
+
 internal suspend fun composeTranslationImage(
     source: Bitmap,
     regions: List<ImageTextRegion>,
@@ -247,104 +488,9 @@ internal suspend fun composeTranslationImage(
     retouch: TranslationRetouch = TranslationRetouch.OVERLAY,
     lama: java.io.File? = null,
     onPainted: (Rect) -> Unit = {},
-): Bitmap {
-    val repair = TranslationRetouching(retouch, lama)
-    val copy = source.copy(Bitmap.Config.ARGB_8888, true)
-    val canvas = Canvas(copy)
-    val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
-    val background = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(226, 26, 26, 25) }
-    try {
-        for (region in regions) {
-            currentCoroutineContext().ensureActive()
-            val text = translations[region.block.id] ?: continue
-            val placed = region.placedBounds()
-            val bubble = if (region.subtitle) null else region.speechBubble?.let { bubbleTextArea(source, it, region.bounds) }
-            val bounds = bubble ?: placed
-            val originalWidth = (bounds.width * source.width).toInt().coerceAtLeast(1)
-            val minSize = (source.width / 125f).coerceAtLeast(9f)
-            val originalHeight = (bounds.height * source.height).toInt().coerceAtLeast(minSize.toInt()).toFloat()
-            var width = originalWidth
-            val centerX = (bounds.left + bounds.width / 2) * source.width
-            val maxSize = source.width / 16f + minSize
-            textPaint.textSize = (originalHeight * .65f).coerceIn(minSize, maxSize)
-            fun layout() = StaticLayout.Builder.obtain(text, 0, text.length, textPaint, (width - 6).coerceAtLeast(1))
-                .setAlignment(Layout.Alignment.ALIGN_CENTER).setIncludePad(false).build()
-            var fitted = layout()
-            while (fitted.height + 4 > originalHeight && textPaint.textSize > minSize) {
-                textPaint.textSize = (textPaint.textSize * .88f).coerceAtLeast(minSize)
-                fitted = layout()
-            }
-            val rawCropRect = imagePixelBounds(source, region.bounds)
-            val pad = 6
-            val cropRect = Rect(
-                (rawCropRect.left - pad).coerceAtLeast(0),
-                (rawCropRect.top - pad).coerceAtLeast(0),
-                (rawCropRect.right + pad).coerceAtMost(source.width),
-                (rawCropRect.bottom + pad).coerceAtMost(source.height),
-            )
-            val repaired = if (!region.subtitle && retouch != TranslationRetouch.OVERLAY && cropRect.width() > 0 && cropRect.height() > 0) {
-                val crop = Bitmap.createBitmap(source, cropRect.left, cropRect.top, cropRect.width(), cropRect.height())
-                try { repair.restore(crop) } finally { if (crop !== source) crop.recycle() }
-            } else null
-            if (fitted.height + 4 > originalHeight) {
-                width = maxOf(originalWidth, (source.width / 3).coerceAtLeast(1))
-                fitted = layout()
-                if (fitted.height + 4 > source.height) {
-                    width = source.width
-                    fitted = layout()
-                }
-            }
-            val left = if (width == originalWidth) bounds.left * source.width else {
-                (centerX - width / 2f).coerceIn(0f, (source.width - width).toFloat())
-            }
-            val centered = if (bubble != null) (originalHeight - fitted.height - 4f).coerceAtLeast(0f) / 2f else 0f
-            val top = (bounds.top * source.height + centered).coerceAtMost((source.height - fitted.height - 4).coerceAtLeast(0).toFloat())
-            val label = RectF(left, top, left + width, (top + fitted.height + 4).coerceAtMost(source.height.toFloat()))
-            val dirty = RectF(label)
-            val angle = if (bubble == null && !region.subtitle && kotlin.math.abs(region.angle) >= 4f) region.angle else 0f
-            if (repaired != null) {
-                canvas.drawBitmap(repaired, cropRect.left.toFloat(), cropRect.top.toFloat(), null)
-            }
-            val repairedCoversLabel = repaired != null &&
-                label.left >= cropRect.left - 2f &&
-                label.top >= cropRect.top - 2f &&
-                label.right <= cropRect.right + 2f &&
-                label.bottom <= cropRect.bottom + 2f
-            canvas.save()
-            canvas.rotate(angle, label.centerX(), label.centerY())
-            if (repaired == null || !repairedCoversLabel) {
-                val pillBg = sampleRegionBackgroundColor(repaired ?: source, cropRect, repaired != null)
-                background.color = Color.argb(240, Color.red(pillBg), Color.green(pillBg), Color.blue(pillBg))
-                textPaint.color = if (brightness(pillBg) > 127) Color.BLACK else Color.WHITE
-                canvas.drawRoundRect(label, 6f, 6f, background)
-            } else {
-                textPaint.color = if (medianBrightness(repaired) > 127) Color.BLACK else Color.WHITE
-            }
-            canvas.translate(left + 3, top + 2)
-            fitted.draw(canvas)
-            canvas.restore()
-            if (angle != 0f) Matrix().apply { setRotate(angle, label.centerX(), label.centerY()) }.mapRect(dirty)
-            if (repaired != null) dirty.union(
-                cropRect.left.toFloat(),
-                cropRect.top.toFloat(),
-                cropRect.right.toFloat(),
-                cropRect.bottom.toFloat(),
-            )
-            repaired?.recycle()
-            onPainted(Rect(
-                kotlin.math.floor(dirty.left).toInt().coerceAtLeast(0),
-                kotlin.math.floor(dirty.top).toInt().coerceAtLeast(0),
-                kotlin.math.ceil(dirty.right).toInt().coerceAtMost(source.width),
-                kotlin.math.ceil(dirty.bottom).toInt().coerceAtMost(source.height),
-            ))
-        }
-        return copy
-    } catch (failure: Throwable) {
-        copy.recycle()
-        throw failure
-    } finally {
-        repair.close()
-    }
+    migan: java.io.File? = null,
+): Bitmap = prepareCleanCanvas(source, regions, retouch, lama, migan).use { prepared ->
+    typesetOntoCleanCanvas(prepared, regions, translations, onPainted)
 }
 
 private fun medianBrightness(bitmap: Bitmap): Int {

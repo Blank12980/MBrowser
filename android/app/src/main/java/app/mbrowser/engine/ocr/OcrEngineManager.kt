@@ -28,11 +28,72 @@ class OcrEngineManager internal constructor(context: Context, val store: OcrMode
         }
     }
 
+    private val yamlDictCache = java.util.concurrent.ConcurrentHashMap<String, List<String>>()
+
+    internal fun resolveTranslationDictionary(recognizerDir: File): List<String> {
+        val packId = recognizerDir.parentFile?.name.orEmpty()
+        val staticDict = translationDictionaries[packId]?.takeIf { it.isNotEmpty() }
+        val cacheKey = recognizerDir.absolutePath
+        val resolved = staticDict ?: yamlDictCache[cacheKey] ?: run {
+            val yml = File(recognizerDir, "inference.yml")
+            if (yml.isFile) {
+                parseYamlCharacterDict(yml).also { if (it.isNotEmpty()) yamlDictCache[cacheKey] = it }
+            } else {
+                emptyList()
+            }
+        }
+        return resolved
+    }
+
     internal suspend fun recognizeTranslationPaddle(bitmap: Bitmap, detector: File, recognizer: File): Result<OcrResult> =
         recognitionMutex.withLock {
-            val dictionary = translationDictionaries.getValue(recognizer.parentFile!!.name)
+            val dictionary = resolveTranslationDictionary(recognizer)
             paddle.recognize(bitmap, File(detector, "inference.onnx"), File(recognizer, "inference.onnx"), dictionary)
         }
+
+    internal suspend fun recognizeTranslationPaddleCrops(
+        bitmap: Bitmap,
+        boxes: List<NormalizedRect>,
+        recognizer: File,
+        detectorFallback: File? = null,
+    ): Result<List<OcrLine>> = recognitionMutex.withLock {
+        val dictionary = resolveTranslationDictionary(recognizer)
+        check(dictionary.isNotEmpty()) { "Словарь OCR для ${recognizer.parentFile?.name ?: recognizer.name} не найден" }
+        paddle.recognizeCrops(
+            bitmap = bitmap,
+            boxes = boxes,
+            recFile = File(recognizer, "inference.onnx"),
+            dict = dictionary,
+            detFallbackFile = detectorFallback?.let { File(it, "inference.onnx").takeIf(File::isFile) },
+        )
+    }
+
+    private fun parseYamlCharacterDict(file: File): List<String> {
+        val chars = mutableListOf<String>()
+        var inDict = false
+        file.forEachLine(Charsets.UTF_8) { raw ->
+            val trimmed = raw.trim()
+            if (trimmed.startsWith("character_dict:")) {
+                inDict = true
+                return@forEachLine
+            }
+            if (inDict) {
+                when {
+                    raw.startsWith("  -") || trimmed.startsWith("- ") -> {
+                        val entry = trimmed.removePrefix("-").trim()
+                        val singleQuoted = entry.startsWith('\'') && entry.endsWith('\'')
+                        val doubleQuoted = entry.startsWith('"') && entry.endsWith('"')
+                        val unquoted = if (singleQuoted || doubleQuoted) {
+                            entry.substring(1, entry.length - 1)
+                        } else entry
+                        chars += unquoted
+                    }
+                    trimmed.isNotEmpty() && !raw.startsWith(" ") -> inDict = false
+                }
+            }
+        }
+        return chars
+    }
 
     fun clearCache() {
         cache.evictAll()

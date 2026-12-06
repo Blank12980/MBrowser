@@ -121,6 +121,7 @@ internal fun isTranslationOperationActiveForMode(
 }
 
 private fun paddleRecPackLabel(packId: String): String = when (packId) {
+    "paddle-v6-tiny-rec" -> "PP-OCRv6 Tiny · Быстрый (EN/ZH)"
     "paddle-v6-rec" -> "PaddleOCR v6 · Латиница и общие"
     "paddle-v5-ko" -> "PaddleOCR v5 · Корейский"
     "paddle-v5-cyrillic" -> "PaddleOCR v5 · Кириллица"
@@ -165,6 +166,9 @@ internal fun translationOperationSummary(
                 val nllbInstalled = packages.any { it.runtime == "nllb" && it.id in installedIds }
                 if (nllbInstalled) "NLLB-200 · установлен" else "NLLB-200 · требуется загрузка"
             }
+            TranslationEngineKind.HY_MT2 -> {
+                if ("hy-mt2-1.8b-q4" in installedIds) "Hy-MT2-1.8B · установлен" else "Hy-MT2-1.8B · требуется загрузка"
+            }
         }
 
         TranslationOperationKind.IMAGE_TEXT_TRANSLATION -> when (val engine = settings.engine(true)) {
@@ -178,6 +182,9 @@ internal fun translationOperationSummary(
             TranslationEngineKind.NLLB -> {
                 val nllbInstalled = packages.any { it.runtime == "nllb" && it.id in installedIds }
                 if (nllbInstalled) "NLLB-200 · установлен" else "NLLB-200 · требуется загрузка"
+            }
+            TranslationEngineKind.HY_MT2 -> {
+                if ("hy-mt2-1.8b-q4" in installedIds) "Hy-MT2-1.8B · установлен" else "Hy-MT2-1.8B · требуется загрузка"
             }
             TranslationEngineKind.LLM -> {
                 val overrideId = settings.imageLlmModelId.takeIf(String::isNotBlank)
@@ -225,6 +232,10 @@ internal fun translationOperationSummary(
                     val ready = "paddle-v6-det" in installedIds && recId in installedIds
                     if (!ready) append(" · пакеты не скачаны")
                 }
+                TranslationOcr.PADDLE_TINY -> {
+                    append(" · PP-OCRv6 Tiny")
+                    if ("paddle-v6-tiny-rec" !in installedIds) append(" · пакет не скачан")
+                }
                 TranslationOcr.MANGA -> {
                     append(" (японский)")
                     if ("manga-ocr" !in installedIds) append(" · требуется загрузка")
@@ -240,12 +251,16 @@ internal fun translationOperationSummary(
                 TranslationOcr.TESSERACT, TranslationOcr.ML_KIT -> Unit
             }
             if (settings.comicDetector && activeOcr != TranslationOcr.PADDLE_VL) {
-                append(if ("comic-detector" in installedIds) " · детектор комиксов" else " · детектор не скачан")
+                val hasDet = "comic-detector-v4-int8" in installedIds || "comic-detector" in installedIds
+                append(if (hasDet) " · детектор комиксов" else " · детектор не скачан")
             }
         }
 
         TranslationOperationKind.BACKGROUND_RETOUCH -> when (settings.retouch) {
             TranslationRetouch.LAMA -> if ("lama" in installedIds) "LaMa · модель готова" else "LaMa · требуется загрузка"
+            TranslationRetouch.MIGAN -> {
+                if ("migan" in installedIds) "MI-GAN · модель готова" else "MI-GAN · требуется загрузка"
+            }
             else -> settings.retouch.label
         }
 
@@ -450,6 +465,17 @@ private fun TranslationOperationModelPickerSheet(
                             MBrowserSecondaryButton(label = "Каталог моделей", onClick = onOpenModelCatalog)
                         }
                     }
+                    TranslationEngineKind.HY_MT2 -> {
+                        val ready = "hy-mt2-1.8b-q4" in installedIds
+                        StatusBox(
+                            title = if (ready) "Hy-MT2-1.8B установлен" else "Требуется загрузка Hy-MT2-1.8B",
+                            detail = "Локальная модель GGUF для качественного литературного перевода и полировки.",
+                            tone = if (ready) SemanticTone.POSITIVE else SemanticTone.WARNING,
+                        )
+                        MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
+                            MBrowserSecondaryButton(label = "Каталог моделей", onClick = onOpenModelCatalog)
+                        }
+                    }
                 }
             }
 
@@ -568,6 +594,17 @@ private fun TranslationOperationModelPickerSheet(
                             MBrowserSecondaryButton(label = "Каталог моделей", onClick = onOpenModelCatalog)
                         }
                     }
+                    TranslationEngineKind.HY_MT2 -> {
+                        val ready = "hy-mt2-1.8b-q4" in installedIds
+                        StatusBox(
+                            title = if (ready) "Hy-MT2-1.8B установлен" else "Требуется загрузка Hy-MT2-1.8B",
+                            detail = "Контекстный перевод реплик на изображениях через локальный llama.cpp.",
+                            tone = if (ready) SemanticTone.POSITIVE else SemanticTone.WARNING,
+                        )
+                        MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
+                            MBrowserSecondaryButton(label = "Каталог моделей", onClick = onOpenModelCatalog)
+                        }
+                    }
                 }
             }
 
@@ -605,6 +642,11 @@ private fun TranslationOperationModelPickerSheet(
                             } else {
                                 "Локальный нейросетевой OCR · требуется загрузка пакетов"
                             }
+                            TranslationOcr.PADDLE_TINY -> if ("paddle-v6-tiny-rec" in installedIds) {
+                                "Быстрый Crop OCR без тяжелого DBNet · готов"
+                            } else {
+                                "Быстрый Crop OCR без тяжелого DBNet · требуется загрузка"
+                            }
                             TranslationOcr.TESSERACT -> "Классический офлайн-движок (.traineddata)"
                             TranslationOcr.ML_KIT -> "Встроенный OCR Google ML Kit"
                             TranslationOcr.MANGA -> if ("manga-ocr" in installedIds) "Только японская манга · установлен" else "Только японская манга · требуется загрузка"
@@ -624,9 +666,10 @@ private fun TranslationOperationModelPickerSheet(
                     }
                 }
 
-                if (activeOcr == TranslationOcr.PADDLE) {
+                if (activeOcr == TranslationOcr.PADDLE || activeOcr == TranslationOcr.PADDLE_TINY) {
                     val recOptions = listOf(
                         "" to "Авто по языку",
+                        "paddle-v6-tiny-rec" to "PP-OCRv6 Tiny · Быстрый (EN/ZH)",
                         "paddle-v6-rec" to "PaddleOCR v6 · Латиница и общие",
                         "paddle-v5-ko" to "PaddleOCR v5 · Корейский",
                         "paddle-v5-cyrillic" to "PaddleOCR v5 · Кириллица",
@@ -658,12 +701,13 @@ private fun TranslationOperationModelPickerSheet(
                     }
                 } else {
                     MBrowserRuleList {
+                        val detReady = "comic-detector-v4-int8" in installedIds || "comic-detector" in installedIds
                         MBrowserToggleRow(
                             title = "Детектор текста и облачков",
-                            subtitle = if ("comic-detector" in installedIds) {
+                            subtitle = if (detReady) {
                                 "Размечает границы реплик манги и текст вне облачков"
                             } else {
-                                "Требуется пакет «Детектор комиксов и манги»"
+                                "Требуется пакет «Детектор комиксов v4 INT8» или «Детектор комиксов»"
                             },
                             checked = settings.comicDetector,
                             showBottomDivider = false,
@@ -690,6 +734,11 @@ private fun TranslationOperationModelPickerSheet(
                             TranslationRetouch.FILL -> "Заливает область текста преобладающим фоном"
                             TranslationRetouch.TELEA -> "Быстрая реставрация фона OpenCV Telea"
                             TranslationRetouch.NAVIER_STOKES -> "Плавное восстановление текстур OpenCV Navier–Stokes"
+                            TranslationRetouch.MIGAN -> if ("migan" in installedIds) {
+                                "Быстрая нейросетевая очистка MI-GAN · модель готова"
+                            } else {
+                                "Быстрая нейросетевая очистка MI-GAN · требуется загрузка"
+                            }
                             TranslationRetouch.LAMA -> if ("lama" in installedIds) {
                                 "Нейросетевая очистка фона · модель установлена"
                             } else {
@@ -710,9 +759,9 @@ private fun TranslationOperationModelPickerSheet(
                         )
                     }
                 }
-                if ("lama" !in installedIds) {
+                if ("migan" !in installedIds || "lama" !in installedIds) {
                     MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-                        MBrowserSecondaryButton(label = "Скачать модель LaMa", onClick = onOpenModelCatalog)
+                        MBrowserSecondaryButton(label = "Скачать MI-GAN / LaMa", onClick = onOpenModelCatalog)
                     }
                 }
             }

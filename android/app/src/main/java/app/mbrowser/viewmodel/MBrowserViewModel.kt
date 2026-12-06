@@ -3,6 +3,7 @@ package app.mbrowser.viewmodel
 import android.app.Application
 import android.app.ActivityManager
 import android.content.ContentValues
+import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.ConnectivityManager
@@ -16,11 +17,17 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.work.WorkInfo
 import androidx.work.WorkManager
+import app.mbrowser.BuildConfig
 import app.mbrowser.data.*
+import app.mbrowser.engine.APP_UPDATES_CACHE_DIR
+import app.mbrowser.engine.AppReleaseInfo
+import app.mbrowser.engine.AppUpdateEngine
+import app.mbrowser.engine.AppUpdateInstaller
 import app.mbrowser.engine.ArchiveWorkInput
 import app.mbrowser.engine.DataMemoryMeter
 import app.mbrowser.engine.DownloadManagerEngine
 import app.mbrowser.engine.DownloadNotifications
+import app.mbrowser.engine.GITHUB_RELEASES_API_URL
 import app.mbrowser.engine.HttpFileTransfer
 import app.mbrowser.engine.HttpProxyAuthentication
 import app.mbrowser.engine.HttpProxyCredentials
@@ -54,35 +61,44 @@ import app.mbrowser.engine.isSupportedImageMime
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.OcrModelStore
 import app.mbrowser.engine.ocr.OcrEngineKind
+import app.mbrowser.engine.translation.AtlasVlmEndpoint
+import app.mbrowser.engine.translation.CachedImageText
+import app.mbrowser.engine.translation.CapturedPipelineImage
+import app.mbrowser.engine.translation.DomBlockInput
+import app.mbrowser.engine.translation.ImageJobInput
+import app.mbrowser.engine.translation.ImageTranslationStage
+import app.mbrowser.engine.translation.ImageTranslationStatus
 import app.mbrowser.engine.translation.MlKitTranslation
 import app.mbrowser.engine.translation.ModelDownloads
 import app.mbrowser.engine.translation.ModelTransferPhase
 import app.mbrowser.engine.translation.ModelTransferProgress
+import app.mbrowser.engine.translation.PagePipelineHost
+import app.mbrowser.engine.translation.PageTranslationPipelines
+import app.mbrowser.engine.translation.PdfPageTranslation
+import app.mbrowser.engine.translation.SeriesGlossaryCache
+import app.mbrowser.engine.translation.TranslationBatchProgress
 import app.mbrowser.engine.translation.TranslationBlock
 import app.mbrowser.engine.translation.TranslationComposition
 import app.mbrowser.engine.translation.TranslationEngine
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.engine.translation.TranslationModelStore
 import app.mbrowser.engine.translation.TranslationOcr
+import app.mbrowser.engine.translation.TranslationPipelineMode
+import app.mbrowser.engine.translation.TranslationProgressState
 import app.mbrowser.engine.translation.TranslationRetouch
 import app.mbrowser.engine.translation.TranslationSettings
-import app.mbrowser.engine.translation.CachedImageText
-import app.mbrowser.engine.translation.asImageRegions
-import app.mbrowser.engine.translation.bitmapFingerprint
-import app.mbrowser.engine.translation.decodeOriginalTranslationBitmap
-import app.mbrowser.engine.translation.encodeWebTranslationBitmap
-import app.mbrowser.engine.translation.PdfPageTranslation
-import app.mbrowser.engine.translation.nativeTranslationRegions
-import app.mbrowser.engine.translation.attachComicLayout
-import app.mbrowser.engine.translation.comicRecognitionAreas
-import app.mbrowser.engine.translation.detectComicRegions
-import app.mbrowser.engine.translation.withSoundEffects
-import app.mbrowser.engine.translation.ImageTranslationStage
-import app.mbrowser.engine.translation.ImageTranslationStatus
-import app.mbrowser.engine.translation.TranslationProgressState
-import app.mbrowser.engine.translation.TranslationStage
 import app.mbrowser.engine.translation.TranslationSourceKind
 import app.mbrowser.engine.translation.TranslationSourceRef
+import app.mbrowser.engine.translation.TranslationStage
+import app.mbrowser.engine.translation.asImageRegions
+import app.mbrowser.engine.translation.attachComicLayout
+import app.mbrowser.engine.translation.bitmapFingerprint
+import app.mbrowser.engine.translation.comicRecognitionAreas
+import app.mbrowser.engine.translation.decodeOriginalTranslationBitmap
+import app.mbrowser.engine.translation.detectComicRegions
+import app.mbrowser.engine.translation.encodeWebTranslationBitmap
+import app.mbrowser.engine.translation.nativeTranslationRegions
+import app.mbrowser.engine.translation.withSoundEffects
 import app.mbrowser.engine.translation.translationWindows
 import app.mbrowser.engine.translation.imagePixelBounds
 import app.mbrowser.engine.translation.intersectionFraction
@@ -165,6 +181,7 @@ enum class MBrowserScreen(val title: String) {
     AI_STATS("Статистика ИИ"),
     AI_REQUEST_DETAIL("Детали запроса ИИ"),
     HELP_FAQ("Справка"),
+    UPDATES("Центр обновлений"),
     DEVELOPER_HUB("Для разработчиков"),
     DEVELOPER_LOGS("Журнал приложения"),
     DEVELOPER_STRESS("Стресс-тест"),
@@ -212,6 +229,25 @@ data class ArchiveProgress(
 )
 
 data class AgentConfirmation(val id: String, val title: String, val detail: String)
+
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val lastCheckedAtMs: Long = 0L,
+    val latestRelease: AppReleaseInfo? = null,
+    val releases: List<AppReleaseInfo> = emptyList(),
+    val updateAvailable: Boolean = false,
+    val errorMessage: String? = null,
+    val downloadingTag: String? = null,
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val speedBytesPerSec: Long = 0L,
+    val verifyingSha256: Boolean = false,
+    val downloadedApkPath: String? = null,
+    val downloadedApkTag: String? = null,
+    val sha256Verified: Boolean = false,
+    val sha256Hash: String? = null,
+    val needsInstallPermission: Boolean = false,
+)
 
 data class MBrowserUiState(
     val activeScreen: MBrowserScreen = MBrowserScreen.BROWSER,
@@ -383,6 +419,10 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     val archiveProgress: StateFlow<Map<String, ArchiveProgress>> = _uiState.mapState { it.archiveProgress }
     private val _activeWebPrompt = MutableStateFlow<WebPromptRequest?>(null)
     val activeWebPrompt: StateFlow<WebPromptRequest?> = _activeWebPrompt.asStateFlow()
+    private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
+    val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
+    private var updateCheckJob: Job? = null
+    private var updateDownloadJob: Job? = null
 
     private data class OfflineOrigin(
         val tabId: String,
@@ -410,6 +450,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     val offlineAgentPack get() = translationModels.packages.single { it.id == OFFLINE_AGENT_ID }
     fun isOfflineAgentInstalled(): Boolean = translationModels.installed(offlineAgentPack)
     private val translationEngine = TranslationEngine(pageTranslationCache, translationModels)
+    private val seriesGlossaryCache by lazy {
+        SeriesGlossaryCache(File(getApplication<Application>().filesDir, "translation-glossaries"))
+    }
     private val siteImageCacheSemaphore = Semaphore(1)
     private val siteImageCacheJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
     private val siteImageLookupJobs = java.util.concurrent.ConcurrentHashMap<String, Job>()
@@ -551,6 +594,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         syncEngineConfig()
         _startupPhase.value = StartupPhase.READY
         _ready.value = true
+        maybeAutoCheckAppUpdates()
         pendingStartupUrl?.let { url ->
             val targetProfile = pendingStartupProfileId
             val targetIncog = pendingStartupIncognito
@@ -2292,7 +2336,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         navigationsSinceMemoryTrim += 1
         if (navigationsSinceMemoryTrim >= NAVIGATIONS_PER_MEMORY_TRIM) {
             navigationsSinceMemoryTrim = 0
-            geckoEngine.trimMemory(clearImageCache = true, aggressive = false)
+            geckoEngine.trimMemory(clearImageCache = false, aggressive = false)
         }
     }
 
@@ -3061,6 +3105,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         const val MAX_AI_LOG_ENTRIES = 250
         const val TRIPLE_TAP_COUNT = 3
         const val MAINTENANCE_TICK_MS = 60_000L
+        const val UPDATE_AUTO_CHECK_INTERVAL_MS = 24L * 3_600_000L
         const val MEMORY_CHECK_INTERVAL_TICKS = 3
         const val IDLE_ML_EVICT_MS = 120_000L
         const val MEMORY_PRESSURE_LOG_THROTTLE_MS = 30_000L
@@ -4025,6 +4070,48 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         persistActiveProfile()
     }
 
+    fun setTranslationPipelineMode(pipelineMode: TranslationPipelineMode) {
+        val cur = _uiState.value.translationSettings
+        val next = when (pipelineMode) {
+            TranslationPipelineMode.HYBRID -> cur.copy(
+                pipelineMode = TranslationPipelineMode.HYBRID,
+                offlineOnly = false,
+            )
+            TranslationPipelineMode.OFFLINE -> cur.copy(
+                pipelineMode = TranslationPipelineMode.OFFLINE,
+                offlineOnly = true,
+            )
+            TranslationPipelineMode.CUSTOM -> cur.copy(
+                pipelineMode = TranslationPipelineMode.CUSTOM,
+            )
+        }
+        updateTranslationSettings(next)
+    }
+
+    fun downloadRecommendedTranslationBundle() {
+        val ids = translationModels.recommendedCorePackageIds()
+        var started = 0
+        for (id in ids) {
+            val pack = translationModels.packages.firstOrNull { it.id == id } ?: continue
+            if (!translationModels.installed(pack) && !isModelBusy(id)) {
+                downloadTranslationModel(id)
+                started++
+            }
+        }
+        if (started > 0) {
+            notifyStatus("Скачиваем базовый набор перевода ($started пак.)…")
+        } else {
+            notifyStatus("Базовый набор для быстрого перевода уже установлен")
+        }
+    }
+
+    fun clearSeriesGlossaries() {
+        viewModelScope.launch(Dispatchers.IO) {
+            seriesGlossaryCache.clearAll()
+            notifyStatus("Словари имён и терминов серий очищены")
+        }
+    }
+
     private fun isModelBusy(packageId: String): Boolean =
         packageId in localModelJobs || packageId in modelDownloads.value
 
@@ -4198,6 +4285,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         return app.mbrowser.engine.translation.composeTranslationImage(
             bitmap, regions, result.blocks.associate { it.id to it.translatedText },
             settings.retouch, translationModels.installedPath("lama"),
+            migan = translationModels.installedMiganPath(),
         )
     }
 
@@ -4434,23 +4522,40 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         val cfg = state.concurrencySettings
         val offlineSource = tab.offlineSourceUrl ?: state.readingList.firstOrNull { it.id == tab.offlineEntryId }?.url
         val translationSettings = state.translationSettings
+        val pipelineMode = translationSettings.effectivePipelineMode()
         val textEngine = translationSettings.engine(false)
         val imageEngine = translationSettings.engine(true)
-        val textEngineLabel = when (textEngine) {
-            TranslationEngineKind.LLM -> "LLM · ${llm?.model?.displayName ?: "пакетный перевод"}"
-            TranslationEngineKind.LEGACY -> llm?.model?.displayName?.let { "LLM · $it" } ?: textEngine.label
-            else -> textEngine.label
-        }
-        val imageEngineLabel = if (mode == TranslationMode.MODE_A_TEXT_CHUNKS) "" else when (imageEngine) {
-            TranslationEngineKind.LEGACY -> if (mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) {
-                "Vision · ${overlayLlm?.model?.displayName ?: "LLM"}"
-            } else {
-                "Отрисовка · ${imgGen?.model?.displayName ?: "Image Gen"}"
+        val textEngineLabel = when (pipelineMode) {
+            TranslationPipelineMode.HYBRID -> llm?.model?.displayName?.let { "Гибрид · $it" } ?: "Гибрид · авто-офлайн"
+            TranslationPipelineMode.OFFLINE -> {
+                val hasDualGear = translationModels.installedHyMt2ModelFile() != null &&
+                    translationSettings.dualGearPolish
+                if (hasDualGear) "Офлайн-каскад · 2 ступени" else "Офлайн-каскад"
             }
-            TranslationEngineKind.LLM -> "${translationSettings.effectiveOcr().label} + LLM"
-            else -> "${translationSettings.effectiveOcr().label} + ${imageEngine.label}"
+            TranslationPipelineMode.CUSTOM -> when (textEngine) {
+                TranslationEngineKind.LLM -> "LLM · ${llm?.model?.displayName ?: "пакетный перевод"}"
+                TranslationEngineKind.LEGACY -> llm?.model?.displayName?.let { "LLM · $it" } ?: textEngine.label
+                else -> textEngine.label
+            }
         }
-        val parallelLimit = cfg.maxParallelAiRequests.coerceIn(2, 10)
+        val imageEngineLabel = if (mode == TranslationMode.MODE_A_TEXT_CHUNKS) "" else when (pipelineMode) {
+            TranslationPipelineMode.HYBRID -> "SoM Атлас + MI-GAN/Telea"
+            TranslationPipelineMode.OFFLINE -> "Detector + Crop OCR + Каскад"
+            TranslationPipelineMode.CUSTOM -> when (imageEngine) {
+                TranslationEngineKind.LEGACY -> if (mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) {
+                    "Vision · ${overlayLlm?.model?.displayName ?: "LLM"}"
+                } else {
+                    "Отрисовка · ${imgGen?.model?.displayName ?: "Image Gen"}"
+                }
+                TranslationEngineKind.LLM -> "${translationSettings.effectiveOcr().label} + LLM"
+                else -> "${translationSettings.effectiveOcr().label} + ${imageEngine.label}"
+            }
+        }
+        val parallelLimit = if (pipelineMode == TranslationPipelineMode.HYBRID) {
+            cfg.maxParallelAiRequests.coerceIn(4, 16)
+        } else {
+            cfg.maxParallelAiRequests.coerceIn(2, 10)
+        }
         val startedAt = SystemClock.elapsedRealtime()
 
         abortTranslation()
@@ -4577,6 +4682,64 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 val page = pageTranslationCache.pageKey(
                     tab.profileId, host, sourceUrl, language, tab.id.takeIf { tab.incognito },
                 )
+
+                if (pipelineMode != TranslationPipelineMode.CUSTOM) {
+                    val documentLanguage = extracted?.optString("language").orEmpty().ifBlank { "und" }
+                    val sourceMap = pageBlocks.associate { it.id to it.text }
+                    val domInputs = pageBlocks.map { blk ->
+                        DomBlockInput(blk.id, blk.text, blockLanguages[blk.id] ?: documentLanguage)
+                    }
+                    val imageInputs = if (mode != TranslationMode.MODE_A_TEXT_CHUNKS && images != null) {
+                        buildList {
+                            for (i in 0 until totalImagesCount) {
+                                val item = images.optJSONObject(i) ?: continue
+                                val id = item.optString("id").takeIf(String::isNotBlank) ?: continue
+                                val src = item.optString("src").takeIf(String::isNotBlank) ?: continue
+                                add(ImageJobInput(i, id, src, item.optString("kind") in setOf("svg", "background")))
+                            }
+                        }
+                    } else emptyList()
+                    val composeImgs = when (translationSettings.composition) {
+                        TranslationComposition.OVERLAY -> false
+                        TranslationComposition.BITMAP -> true
+                        TranslationComposition.PAGE_MODE -> mode != TranslationMode.MODE_A_TEXT_CHUNKS
+                    }
+                    val pipeHost = buildPagePipelineHost(
+                        tab = tab,
+                        documentId = documentId,
+                        documentUrl = documentUrl,
+                        sourceUrl = sourceUrl,
+                        language = language,
+                        documentLanguage = documentLanguage,
+                        settings = translationSettings,
+                        cfg = cfg,
+                        composeImages = composeImgs,
+                        sourceMap = sourceMap,
+                        llm = llm,
+                        fallbackLlm = fallbackLlm,
+                    )
+                    val pipeRes = if (pipelineMode == TranslationPipelineMode.HYBRID) {
+                        PageTranslationPipelines.runHybridAtlasSomPage(pipeHost, domInputs, imageInputs)
+                    } else {
+                        PageTranslationPipelines.runOfflineDualGearPage(pipeHost, domInputs, imageInputs)
+                    }
+                    ensureActive()
+                    geckoEngine.sendTabCommand("watchTextTranslation", tab.id) {
+                        put("enabled", true)
+                        put("initial", blocksJson ?: JSONArray())
+                    }
+                    if (mode != TranslationMode.MODE_A_TEXT_CHUNKS) {
+                        enablePageImageWatch(tab.id, images, failedImageIds = pipeRes.failedImageIds.toSet())
+                    }
+                    val banner = when {
+                        pipeRes.cachedCount > 0 && !pipeRes.requested -> "Перевод из кэша"
+                        pipeRes.cachedCount > 0 -> "Перевод готов (часть из кэша)"
+                        else -> "Перевод готов"
+                    }
+                    finishPageTranslation(tab, pipeRes.error, banner, pipeRes.logs)
+                    refreshCacheStats()
+                    return@launch
+                }
 
                 if (textEngine != TranslationEngineKind.LEGACY) {
                     val documentLanguage = extracted?.optString("language").orEmpty().ifBlank { "und" }
@@ -4920,40 +5083,107 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    private fun handleDiscoveredTranslationText(tabId: String, documentId: String, documentUrl: String, items: List<JSONObject>): Job? {
+    private fun handleDiscoveredTranslationText(
+        tabId: String,
+        documentId: String,
+        documentUrl: String,
+        items: List<JSONObject>,
+    ): Job? {
         val state = _uiState.value
         val tab = state.activeTab
         val settings = state.translationSettings
-        val kind = settings.engine(false)
-        if (tab.id != tabId || tab.translationShowingOriginal || tab.translationMode == TranslationMode.OFF ||
-            kind == TranslationEngineKind.LEGACY
-        ) return null
-        val blocks = items.mapNotNull {
-            val id = it.optString("id")
-            val text = it.optString("text")
-            if (id.isBlank() || text.isBlank()) null else TranslationBlock(id, text, it.optString("language").ifBlank { "und" },
-                source = TranslationSourceRef(documentId, documentId, TranslationSourceKind.DOM, id))
+        val pipelineMode = settings.effectivePipelineMode()
+        val rawKind = settings.engine(false)
+        val shouldSkip = tab.id != tabId || tab.translationShowingOriginal || tab.translationMode == TranslationMode.OFF
+        if (shouldSkip || (pipelineMode == TranslationPipelineMode.CUSTOM && rawKind == TranslationEngineKind.LEGACY)) {
+            return null
+        }
+        val domInputs = items.mapNotNull { obj ->
+            val id = obj.optString("id")
+            val text = obj.optString("text")
+            if (id.isBlank() || text.isBlank()) {
+                null
+            } else {
+                DomBlockInput(id, text, obj.optString("language").ifBlank { "und" })
+            }
         }
         val pageUrl = tab.offlineSourceUrl ?: documentUrl
+        val (llmRt, fallbackRt) = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION)
+        val sourceMap = domInputs.associate { it.id to it.text }
+        return when {
+            domInputs.isEmpty() -> null
+            pipelineMode != TranslationPipelineMode.CUSTOM -> queueDiscoveredTranslation(tab) {
+                val host = buildPagePipelineHost(
+                    tab = tab,
+                    documentId = documentId,
+                    documentUrl = documentUrl,
+                    sourceUrl = pageUrl,
+                    language = tab.targetLanguage,
+                    documentLanguage = settings.sourceLanguage.ifBlank { "und" },
+                    settings = settings,
+                    cfg = _uiState.value.concurrencySettings,
+                    composeImages = false,
+                    sourceMap = sourceMap,
+                    llm = llmRt,
+                    fallbackLlm = fallbackRt,
+                )
+                if (pipelineMode == TranslationPipelineMode.HYBRID) {
+                    PageTranslationPipelines.runHybridAtlasSomPage(host, domInputs, emptyList())
+                } else {
+                    PageTranslationPipelines.runOfflineDualGearPage(host, domInputs, emptyList())
+                }
+            }
+            else -> queueDiscoveredCustomText(
+                tab = tab,
+                documentId = documentId,
+                documentUrl = documentUrl,
+                pageUrl = pageUrl,
+                domInputs = domInputs,
+                sourceMap = sourceMap,
+                kind = rawKind,
+                settings = settings,
+                llmRt = llmRt,
+            )
+        }
+    }
+
+    private fun queueDiscoveredCustomText(
+        tab: BrowserTabState,
+        documentId: String,
+        documentUrl: String,
+        pageUrl: String,
+        domInputs: List<DomBlockInput>,
+        sourceMap: Map<String, String>,
+        kind: TranslationEngineKind,
+        settings: TranslationSettings,
+        llmRt: ResolvedAiModelRuntime?,
+    ): Job {
+        val blocks = domInputs.map {
+            TranslationBlock(
+                id = it.id,
+                text = it.text,
+                sourceLanguage = it.language,
+                source = TranslationSourceRef(documentId, documentId, TranslationSourceKind.DOM, it.id),
+            )
+        }
         val page = pageTranslationCache.pageKey(
-            tab.profileId, Uri.parse(pageUrl).host.orEmpty().ifBlank { "offline" }, pageUrl,
-            tab.targetLanguage, tab.id.takeIf { tab.incognito },
+            tab.profileId,
+            Uri.parse(pageUrl).host.orEmpty().ifBlank { "offline" },
+            pageUrl,
+            tab.targetLanguage,
+            tab.id.takeIf { tab.incognito },
         )
-        val model = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
         return queueDiscoveredTranslation(tab) {
             val parallelLimit = _uiState.value.concurrencySettings.maxParallelAiRequests.coerceIn(2, 8)
-            val sourceMap = blocks.associate { it.id to it.text }
             translationEngine.translate(
                 blocks = blocks,
                 target = tab.targetLanguage,
                 kind = kind,
                 settings = settings,
                 scope = page,
-                modelJson = model?.let(::resolvedToDtoJson),
+                modelJson = llmRt?.let(::resolvedToDtoJson),
                 maxParallelRequests = parallelLimit,
-                onBatch = { batch ->
-                    applyWebTranslation(tab.id, documentId, documentUrl, sourceMap, batch)
-                },
+                onBatch = { batch -> applyWebTranslation(tab.id, documentId, documentUrl, sourceMap, batch) },
                 onLogs = { saveTranslationLogs(tab, it) },
             )
         }
@@ -5288,6 +5518,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         )
         val effectiveRecognitionSettings = effectiveSettings.copy(ocr = effectiveOcr)
         val lama = translationModels.installedPath("lama")
+        val migan = translationModels.installedMiganPath()
         val pageSourceUrl = if (tab.isOffline) tab.offlineSourceUrl ?: tab.url else documentUrl
         val pageHost = Uri.parse(pageSourceUrl).host.orEmpty().lowercase(Locale.ROOT).ifBlank { "offline" }
         val cache = pageTranslationCache.imageScope(
@@ -5604,7 +5835,14 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                                 val dataUrl = pageTranslationCache.lookupRedraw(cache, bytesKey) ?: composeSem.withPermit {
                                     decodeOriginalTranslationBitmap(capture.bytes)?.let { bitmap ->
                                         val rendered = try {
-                                            app.mbrowser.engine.translation.composeTranslationImage(bitmap, regions, translatedMap, settings.retouch, lama)
+                                            app.mbrowser.engine.translation.composeTranslationImage(
+                                                source = bitmap,
+                                                regions = regions,
+                                                translations = translatedMap,
+                                                retouch = settings.retouch,
+                                                lama = lama,
+                                                migan = migan,
+                                            )
                                         } finally {
                                             bitmap.recycle()
                                         }
@@ -5695,7 +5933,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             sourceLanguage = settings.sourceLanguage.ifBlank { packSource },
             hasPaddle = det != null || ocrManager.store.paddleStatus().ready,
         )
-        val comic = if (settings.comicDetector) checkNotNull(translationModels.installedPath("comic-detector")) {
+        val comic = if (settings.comicDetector) checkNotNull(translationModels.installedComicDetectorPath()) {
             "Скачайте детектор текста и облачков"
         } else null
         val fingerprint = bitmapFingerprint(bitmap)
@@ -5738,11 +5976,18 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     )) { "Для PaddleOCR-VL выберите локальный перевод и выключите режим «Только офлайн»" }
                     app.mbrowser.engine.translation.paddleVlOcr(tile, settings.paddleVlEndpoint, resolveOcrJavaProxy())
                 }
-                TranslationOcr.PADDLE, TranslationOcr.TESSERACT -> {
-                    if (effectiveOcr == TranslationOcr.PADDLE && det != null && rec != null) {
+                TranslationOcr.PADDLE, TranslationOcr.PADDLE_TINY, TranslationOcr.TESSERACT -> {
+                    val isPaddleOcr = effectiveOcr == TranslationOcr.PADDLE ||
+                        effectiveOcr == TranslationOcr.PADDLE_TINY
+                    if (isPaddleOcr && comicRegions != null && rec != null) {
+                        val boxes = comicRecognitionAreas(comicRegions)
+                        if (boxes.isNotEmpty()) {
+                            ocrManager.recognizeTranslationPaddleCrops(tile, boxes, rec, det).getOrThrow()
+                        } else emptyList()
+                    } else if (isPaddleOcr && det != null && rec != null) {
                         ocrManager.recognizeTranslationPaddle(tile, det, rec).getOrThrow().lines
                     } else {
-                        check(effectiveOcr != TranslationOcr.PADDLE || pack == "paddle-v6-rec") {
+                        check((effectiveOcr != TranslationOcr.PADDLE && effectiveOcr != TranslationOcr.PADDLE_TINY) || pack == "paddle-v6-rec") {
                             "Скачайте детектор PaddleOCR и пакет $pack в настройках перевода"
                         }
                         val selected = if (effectiveOcr == TranslationOcr.TESSERACT) OcrEngineKind.TESSERACT_5
@@ -5768,6 +6013,154 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         return regions.withSoundEffects(settings.comicSoundEffects).map { it.atSource(fingerprint, "image", group) }
     }
 
+    private fun toAtlasEndpoint(rt: ResolvedAiModelRuntime?): AtlasVlmEndpoint? {
+        if (rt == null || rt.effectiveSecretKey.isBlank()) return null
+        val (proxy, creds) = resolveJavaProxyForRuntime(rt)
+        return AtlasVlmEndpoint(
+            modelId = rt.model.id,
+            modelName = rt.model.modelId,
+            baseUrl = rt.effectiveBaseUrl,
+            apiKey = rt.effectiveSecretKey,
+            providerName = rt.provider.name,
+            proxy = proxy,
+            proxyCredentials = creds,
+            reasoningEffort = rt.model.reasoningEffort,
+        )
+    }
+
+    private fun buildPagePipelineHost(
+        tab: BrowserTabState,
+        documentId: String,
+        documentUrl: String,
+        sourceUrl: String,
+        language: String,
+        documentLanguage: String,
+        settings: TranslationSettings,
+        cfg: ConcurrencyAndCacheSettings,
+        composeImages: Boolean,
+        sourceMap: Map<String, String>,
+        llm: ResolvedAiModelRuntime?,
+        fallbackLlm: ResolvedAiModelRuntime?,
+    ): PagePipelineHost = object : PagePipelineHost {
+        override val profileId = tab.profileId
+        override val tabId = tab.id
+        override val incognito = tab.incognito
+        override val documentId = documentId
+        override val documentUrl = documentUrl
+        override val sourceUrl = sourceUrl
+        override val targetLanguage = language
+        override val documentLanguage = documentLanguage
+        override val settings = settings
+        override val concurrency = cfg
+        override val composeImages = composeImages
+        override val cache = pageTranslationCache
+        override val models = translationModels
+        override val ocrManager = this@MBrowserViewModel.ocrManager
+        override val translationEngine = this@MBrowserViewModel.translationEngine
+        override val glossaryCache = seriesGlossaryCache
+        override val primaryVlm = toAtlasEndpoint(llm)
+        override val fallbackVlm = toAtlasEndpoint(fallbackLlm)
+        override val llmModelJson = llm?.let(::resolvedToDtoJson)
+
+        override suspend fun captureImage(imageId: String, imageUrl: String): CapturedPipelineImage? {
+            val captured = this@MBrowserViewModel.captureImage(
+                imageId = imageId,
+                imageUrl = imageUrl,
+                tab = tab,
+                documentId = documentId,
+                documentUrl = documentUrl,
+                offlineOnly = settings.offlineOnly || tab.isOffline,
+            ) ?: return null
+            return CapturedPipelineImage(captured.bytes, captured.imageId, captured.sourceUrl, captured.version)
+        }
+
+        override suspend fun swapImage(capture: CapturedPipelineImage, dataUrl: String): Boolean {
+            val swapped = geckoEngine.requestTabCommand("swapImageSrc", tab.id, timeoutMs = 8000L) {
+                put("imageId", capture.imageId)
+                put("imageUrl", capture.sourceUrl)
+                put("documentId", documentId)
+                put("documentUrl", documentUrl)
+                capture.version?.let { put("imageVersion", it) }
+                put("showTranslated", true)
+                put("dataUrl", dataUrl)
+            }
+            return swapped?.optBoolean("ok") == true
+        }
+
+        override suspend fun applyOverlays(capture: CapturedPipelineImage, blocks: List<ImageOverlayBlockDto>) {
+            val arr = JSONArray().put(
+                JSONObject()
+                    .put("imageId", capture.imageId)
+                    .put("imageUrl", capture.sourceUrl)
+                    .put("imageVersion", capture.version)
+                    .put("blocks", JSONArray(RustBridge.json.encodeToString(blocks)))
+            )
+            geckoEngine.requestTabCommand("applyImageOverlays", tab.id, timeoutMs = 4500L) {
+                put("documentId", documentId)
+                put("documentUrl", documentUrl)
+                put("results", arr)
+            }
+        }
+
+        override suspend fun applyDomBatch(results: List<app.mbrowser.rust.TranslatedBlockResultDto>) {
+            applyWebTranslation(tab.id, documentId, documentUrl, sourceMap, results)
+        }
+
+        override fun saveLogs(logs: List<AiRequestTelemetryDto>) {
+            saveTranslationLogs(tab, logs)
+        }
+
+        override fun onImageStage(
+            job: ImageJobInput,
+            stage: ImageTranslationStage,
+            progress: Int,
+            detail: String,
+            total: Int,
+        ) {
+            emitImageStatuses(
+                tab,
+                documentId,
+                documentUrl,
+                listOf(
+                    ImageTranslationStatus(
+                        imageId = job.imageId,
+                        imageUrl = job.imageUrl,
+                        stage = stage,
+                        progress = progress,
+                        detail = detail,
+                        queuePosition = job.index + 1,
+                        queueTotal = total,
+                    )
+                ),
+            )
+        }
+
+        override fun onImageCompleted(fromCache: Boolean, noText: Boolean, failed: Boolean, detail: String) {
+            updateTranslationProgress(tab, allowWhenIdle = true) { cur ->
+                cur.copy(
+                    completedImages = cur.completedImages + if (!noText && !failed) 1 else 0,
+                    cachedImages = cur.cachedImages + if (fromCache) 1 else 0,
+                    noTextImages = cur.noTextImages + if (noText) 1 else 0,
+                    failedImages = cur.failedImages + if (failed) 1 else 0,
+                    currentDetail = detail.ifBlank { cur.currentDetail },
+                )
+            }
+        }
+
+        override fun onTextProgress(progress: TranslationBatchProgress) {
+            updateTranslationProgress(tab) { cur ->
+                cur.copy(
+                    totalTextBatches = progress.totalBatches,
+                    completedTextBatches = progress.completedBatches,
+                    completedTextBlocks = progress.completedBlocks,
+                    cachedTextBlocks = progress.cachedBlocks,
+                    activeTextWorkers = progress.activeWorkers,
+                    currentDetail = "Текст: ${progress.completedBlocks}/${progress.totalBlocks}",
+                )
+            }
+        }
+    }
+
     private suspend fun translatePageImages(
         tab: BrowserTabState,
         documentId: String,
@@ -5782,6 +6175,52 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         alreadyQueuedInUi: Boolean = false,
     ): PageImageTranslation {
         val settings = _uiState.value.translationSettings
+        val pipelineMode = settings.effectivePipelineMode()
+        if (pipelineMode != TranslationPipelineMode.CUSTOM) {
+            val composeImgs = when (settings.composition) {
+                TranslationComposition.OVERLAY -> false
+                TranslationComposition.BITMAP -> true
+                TranslationComposition.PAGE_MODE -> true
+            }
+            val (llmRt, fbRt) = resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION)
+            val maxImg = minOf(images.length(), 150)
+            val jobs = buildList {
+                for (i in 0 until maxImg) {
+                    val item = images.optJSONObject(i) ?: continue
+                    val id = item.optString("id").takeIf(String::isNotBlank) ?: continue
+                    val src = item.optString("src").takeIf(String::isNotBlank) ?: continue
+                    add(ImageJobInput(i, id, src, item.optString("kind") in setOf("svg", "background")))
+                }
+            }
+            if (jobs.isEmpty()) return PageImageTranslation()
+            val pageSrcUrl = if (tab.isOffline) tab.offlineSourceUrl ?: tab.url else documentUrl
+            val pipeHost = buildPagePipelineHost(
+                tab = tab,
+                documentId = documentId,
+                documentUrl = documentUrl,
+                sourceUrl = pageSrcUrl,
+                language = language,
+                documentLanguage = settings.sourceLanguage.ifBlank { "und" },
+                settings = settings,
+                cfg = cfg,
+                composeImages = composeImgs,
+                sourceMap = emptyMap(),
+                llm = llmRt,
+                fallbackLlm = fbRt,
+            )
+            val res = if (pipelineMode == TranslationPipelineMode.HYBRID) {
+                PageTranslationPipelines.runHybridAtlasSomPage(pipeHost, emptyList(), jobs)
+            } else {
+                PageTranslationPipelines.runOfflineDualGearPage(pipeHost, emptyList(), jobs)
+            }
+            return PageImageTranslation(
+                cachedCount = res.cachedCount,
+                requested = res.requested,
+                failedImageIds = res.failedImageIds,
+                logs = res.logs,
+                error = res.error,
+            )
+        }
         if (settings.engine(true) != TranslationEngineKind.LEGACY) {
             val compose = when (settings.composition) {
                 TranslationComposition.OVERLAY -> false
@@ -9967,6 +10406,255 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     fun notifyStatus(message: String) {
         _uiState.update { it.copy(statusBanner = message) }
+    }
+
+    private fun appUpdatesDir(): File =
+        File(getApplication<Application>().cacheDir, APP_UPDATES_CACHE_DIR)
+
+    private fun maybeAutoCheckAppUpdates() {
+        val st = _uiState.value
+        val cust = st.customization
+        val elapsed = System.currentTimeMillis() - cust.lastUpdateCheckAtMs
+        if (cust.autoCheckUpdates && !st.activeTab.incognito && elapsed >= UPDATE_AUTO_CHECK_INTERVAL_MS) {
+            checkForAppUpdates(manual = false)
+        } else if (cust.lastUpdateCheckAtMs > 0L) {
+            _appUpdateState.update { it.copy(lastCheckedAtMs = cust.lastUpdateCheckAtMs) }
+        }
+    }
+
+    fun checkForAppUpdates(manual: Boolean = true) {
+        if (manual) updateCheckJob?.cancel()
+        else if (updateCheckJob?.isActive == true) return
+        _appUpdateState.update { it.copy(isChecking = true, errorMessage = null) }
+        val st = _uiState.value
+        val includePre = st.customization.includePrereleaseUpdates
+        val options = modelTransferOptions(GITHUB_RELEASES_API_URL, st)
+        val abis = Build.SUPPORTED_ABIS.toList()
+        val job = viewModelScope.launch {
+            val result = AppUpdateEngine.fetchReleases(options, abis, includePre)
+            val nowMs = System.currentTimeMillis()
+            result.onSuccess { releases ->
+                val latest = releases.firstOrNull()
+                val hasUpdate = latest != null &&
+                    AppUpdateEngine.isNewerVersion(latest.tagName, BuildConfig.VERSION_NAME)
+                val readyApk = withContext(Dispatchers.IO) {
+                    findCachedReleaseApk(latest)
+                }
+                _appUpdateState.update { cur ->
+                    cur.copy(
+                        isChecking = false,
+                        lastCheckedAtMs = nowMs,
+                        latestRelease = latest,
+                        releases = releases,
+                        updateAvailable = hasUpdate,
+                        errorMessage = null,
+                        downloadedApkPath = readyApk?.first ?: cur.downloadedApkPath,
+                        downloadedApkTag = if (readyApk != null) latest?.tagName else cur.downloadedApkTag,
+                        sha256Verified = readyApk?.second ?: cur.sha256Verified,
+                    )
+                }
+                updateCustomization {
+                    copy(
+                        lastUpdateCheckAtMs = nowMs,
+                        lastKnownRemoteVersion = latest?.tagName.orEmpty(),
+                    )
+                }
+                val latestTag = latest?.tagName ?: "none"
+                logAppEvent(
+                    "Обновления",
+                    "INFO",
+                    if (hasUpdate) "Доступно обновление $latestTag" else "Установлена актуальная версия",
+                    mapOf("current" to BuildConfig.VERSION_NAME, "latest" to latestTag),
+                )
+            }.onFailure { err ->
+                logAppEvent("Обновления", "WARN", err.message ?: "Не удалось проверить обновления")
+                _appUpdateState.update { cur ->
+                    cur.copy(
+                        isChecking = false,
+                        errorMessage = if (manual) (err.message ?: "Не удалось проверить обновления") else null,
+                    )
+                }
+            }
+        }
+        updateCheckJob = job
+        job.invokeOnCompletion { if (updateCheckJob === job) updateCheckJob = null }
+    }
+
+    private fun findCachedReleaseApk(release: AppReleaseInfo?): Pair<String, Boolean>? {
+        val asset = release?.apkAsset ?: return null
+        val file = File(appUpdatesDir(), asset.name)
+        val matches = file.isFile && file.length() > 0L &&
+            (asset.sizeBytes <= 0L || file.length() == asset.sizeBytes)
+        return if (matches) {
+            val cur = _appUpdateState.value
+            val verified = cur.downloadedApkPath == file.absolutePath && cur.sha256Verified
+            file.absolutePath to verified
+        } else null
+    }
+
+    fun downloadReleaseUpdate(release: AppReleaseInfo) {
+        updateDownloadJob?.cancel()
+        val dest = File(appUpdatesDir(), release.apkAsset.name)
+        val options = modelTransferOptions(release.apkAsset.downloadUrl, _uiState.value)
+        _appUpdateState.update {
+            it.copy(
+                downloadingTag = release.tagName,
+                downloadedBytes = 0L,
+                totalBytes = release.apkAsset.sizeBytes,
+                speedBytesPerSec = 0L,
+                verifyingSha256 = false,
+                errorMessage = null,
+                needsInstallPermission = false,
+            )
+        }
+        val job = viewModelScope.launch {
+            try {
+                fileTransfer.download(
+                    source = release.apkAsset.downloadUrl,
+                    destination = dest,
+                    options = options,
+                    expectedBytes = release.apkAsset.sizeBytes.takeIf { it > 0L },
+                ) { prog ->
+                    _appUpdateState.update { cur ->
+                        if (cur.downloadingTag != release.tagName) cur
+                        else cur.copy(
+                            downloadedBytes = prog.bytes,
+                            totalBytes = if (prog.total > 0L) prog.total else cur.totalBytes,
+                            speedBytesPerSec = prog.speedBytesPerSec,
+                        )
+                    }
+                }
+                finalizeDownloadedUpdate(release, dest, options)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                failUpdateDownload(e.message ?: "Ошибка загрузки APK")
+            } catch (e: IllegalStateException) {
+                failUpdateDownload(e.message ?: "Ошибка загрузки APK")
+            }
+        }
+        updateDownloadJob = job
+        job.invokeOnCompletion { if (updateDownloadJob === job) updateDownloadJob = null }
+    }
+
+    private suspend fun finalizeDownloadedUpdate(
+        release: AppReleaseInfo,
+        dest: File,
+        options: HttpFileTransfer.Options,
+    ) {
+        _appUpdateState.update { it.copy(verifyingSha256 = true, speedBytesPerSec = 0L) }
+        val actualHash = withContext(Dispatchers.IO) { AppUpdateEngine.computeFileSha256(dest) }
+        val shaUrl = release.sha256AssetUrl
+        val expectedHash = if (!shaUrl.isNullOrBlank()) {
+            AppUpdateEngine.fetchTextBounded(shaUrl, options).getOrNull()?.let { text ->
+                AppUpdateEngine.parseExpectedSha256(text, release.apkAsset.name)
+            }
+        } else null
+
+        if (expectedHash != null && !expectedHash.equals(actualHash, ignoreCase = true)) {
+            withContext(Dispatchers.IO) { dest.delete() }
+            logAppEvent("Обновления", "ERROR", "Несовпадение SHA-256 для ${release.apkAsset.name}")
+            failUpdateDownload("Контрольная сумма SHA-256 не совпала. Повторите загрузку.")
+            return
+        }
+        withContext(Dispatchers.IO) {
+            appUpdatesDir().listFiles()?.forEach { old ->
+                if (old.isFile && old.name != dest.name && old.name.endsWith(".apk", ignoreCase = true)) {
+                    old.delete()
+                }
+            }
+        }
+        val verified = expectedHash != null && expectedHash.equals(actualHash, ignoreCase = true)
+        logAppEvent(
+            "Обновления",
+            "INFO",
+            "Загружен APK ${release.tagName}",
+            mapOf("sha256Verified" to verified.toString()),
+        )
+        _appUpdateState.update {
+            it.copy(
+                downloadingTag = null,
+                verifyingSha256 = false,
+                downloadedApkPath = dest.absolutePath,
+                downloadedApkTag = release.tagName,
+                sha256Verified = verified,
+                sha256Hash = actualHash,
+            )
+        }
+        notifyStatus("Обновление ${release.tagName} готово к установке")
+    }
+
+    private fun failUpdateDownload(message: String) {
+        _appUpdateState.update {
+            it.copy(
+                downloadingTag = null,
+                verifyingSha256 = false,
+                speedBytesPerSec = 0L,
+                errorMessage = message,
+            )
+        }
+    }
+
+    fun cancelUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        _appUpdateState.update {
+            it.copy(
+                downloadingTag = null,
+                verifyingSha256 = false,
+                downloadedBytes = 0L,
+                totalBytes = 0L,
+                speedBytesPerSec = 0L,
+            )
+        }
+    }
+
+    fun installDownloadedUpdate(context: Context) {
+        val path = _appUpdateState.value.downloadedApkPath
+        val file = path?.let(::File)
+        if (file == null || !file.isFile) {
+            _appUpdateState.update {
+                it.copy(
+                    downloadedApkPath = null,
+                    downloadedApkTag = null,
+                    sha256Verified = false,
+                    errorMessage = "Файл APK не найден. Скачайте обновление заново.",
+                )
+            }
+            return
+        }
+        if (!AppUpdateInstaller.canInstallPackages(context)) {
+            _appUpdateState.update { it.copy(needsInstallPermission = true) }
+            AppUpdateInstaller.openUnknownSourcesSettings(context)
+            notifyStatus("Разрешите установку приложений для MBrowser и нажмите «Установить»")
+            return
+        }
+        _appUpdateState.update { it.copy(needsInstallPermission = false, errorMessage = null) }
+        AppUpdateInstaller.launchApkInstall(context, file).onFailure { err ->
+            _appUpdateState.update {
+                it.copy(errorMessage = err.message ?: "Не удалось открыть системный установщик APK")
+            }
+        }
+    }
+
+    fun deleteDownloadedUpdateApk() {
+        val dir = appUpdatesDir()
+        viewModelScope.launch(Dispatchers.IO) {
+            dir.listFiles()?.forEach { if (it.isFile) it.delete() }
+        }
+        _appUpdateState.update {
+            it.copy(
+                downloadedApkPath = null,
+                downloadedApkTag = null,
+                sha256Verified = false,
+                sha256Hash = null,
+                needsInstallPermission = false,
+            )
+        }
+    }
+
+    fun openReleaseUrlInBrowser(url: String) {
+        navigateToInput(url)
     }
 
     private fun modelTransferOptions(url: String, state: MBrowserUiState): HttpFileTransfer.Options {

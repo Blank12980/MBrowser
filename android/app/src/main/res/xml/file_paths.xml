@@ -10,4 +10,5 @@
     <cache-path name="web_uploads" path="web_uploads/" />
     <cache-path name="picker_staged" path="picker_staged/" />
     <cache-path name="camera_captures" path="camera_captures/" />
+    <cache-path name="app_updates" path="app_updates/" />
 </paths>

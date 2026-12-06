@@ -140,17 +140,38 @@ internal data class TranslationBatchProgress(
 )
 
 @Serializable
+enum class TranslationPipelineMode(val label: String, val shortLabel: String, val subtitle: String) {
+    HYBRID(
+        label = "Гибридный (основной)",
+        shortLabel = "Гибрид",
+        subtitle = "Локальная разметка и очистка + быстрый потоковый ИИ · авто-офлайн при сбое",
+    ),
+    OFFLINE(
+        label = "Офлайн-каскад (на устройстве)",
+        shortLabel = "Офлайн",
+        subtitle = "Без сети: мгновенный черновик + фоновая полировка Hy-MT2 со словарём серии",
+    ),
+    CUSTOM(
+        label = "Ручная настройка",
+        shortLabel = "Свой",
+        subtitle = "Отдельный выбор движков, OCR и ретуши для каждой операции",
+    ),
+}
+
+@Serializable
 enum class TranslationEngineKind(val label: String) {
     LEGACY("Действующий режим"),
     ML_KIT("Google ML Kit"),
     MARIAN("MarianMT / OPUS-MT"),
     NLLB("NLLB-200"),
+    HY_MT2("Hy-MT2-1.8B · локальная SLM"),
     LLM("LLM · пакетный перевод"),
 }
 
 @Serializable
 enum class TranslationOcr(val label: String) {
     PADDLE("PaddleOCR"),
+    PADDLE_TINY("PP-OCRv6 Tiny · быстрый"),
     TESSERACT("Tesseract"),
     ML_KIT("Google ML Kit OCR"),
     MANGA("Manga OCR"),
@@ -164,6 +185,7 @@ enum class TranslationRetouch(val label: String) {
     FILL("Однотонная заливка"),
     TELEA("OpenCV Telea"),
     NAVIER_STOKES("OpenCV Navier–Stokes"),
+    MIGAN("MI-GAN · быстрая нейро-очистка"),
     LAMA("LaMa"),
 }
 
@@ -210,7 +232,15 @@ data class TranslationSettings(
     val composition: TranslationComposition = TranslationComposition.PAGE_MODE,
     val paddleVlEndpoint: String = "",
     val contentProfile: TranslationContentProfile = TranslationContentProfile.WEB,
+    val pipelineMode: TranslationPipelineMode = TranslationPipelineMode.HYBRID,
+    val dualGearPolish: Boolean = true,
+    val useSeriesGlossary: Boolean = true,
 ) {
+    fun effectivePipelineMode(): TranslationPipelineMode = when {
+        offlineOnly && pipelineMode == TranslationPipelineMode.HYBRID -> TranslationPipelineMode.OFFLINE
+        else -> pipelineMode
+    }
+
     fun engine(images: Boolean): TranslationEngineKind {
         val selected = if (images) imageEngine else nativeEngine
         if (offlineOnly && (selected == TranslationEngineKind.LEGACY || selected == TranslationEngineKind.LLM)) {
@@ -230,7 +260,7 @@ data class TranslationSettings(
         when (sourceLanguage.substringBefore('-')) {
             "ko" -> "paddle-v5-ko"
             "ru" -> "paddle-v5-cyrillic"
-            else -> "paddle-v6-rec"
+            else -> if (ocr == TranslationOcr.PADDLE_TINY) "paddle-v6-tiny-rec" else "paddle-v6-rec"
         }
     }
 
@@ -349,16 +379,20 @@ internal class TranslationEngine(
         val modelElement = if (kind == TranslationEngineKind.LLM) {
             RustBridge.json.parseToJsonElement(checkNotNull(modelJson)) as JsonObject
         } else null
-        val packIdentity = if (kind == TranslationEngineKind.MARIAN || kind == TranslationEngineKind.NLLB) {
-            checkNotNull(models).packages.firstOrNull {
-                when (kind) {
-                    TranslationEngineKind.NLLB -> it.runtime == "nllb"
-                    TranslationEngineKind.MARIAN -> it.runtime in setOf("tflite", "marian") &&
-                        it.id == settings.modelId && it.target == target.substringBefore('-')
-                    else -> false
-                }
-            }?.let { "${it.id}@${it.revision}" }.orEmpty()
-        } else ""
+        val packIdentity = when (kind) {
+            TranslationEngineKind.MARIAN, TranslationEngineKind.NLLB -> {
+                checkNotNull(models).packages.firstOrNull {
+                    when (kind) {
+                        TranslationEngineKind.NLLB -> it.runtime == "nllb"
+                        TranslationEngineKind.MARIAN -> it.runtime in setOf("tflite", "marian") &&
+                            it.id == settings.modelId && it.target == target.substringBefore('-')
+                        else -> false
+                    }
+                }?.let { "${it.id}@${it.revision}" }.orEmpty()
+            }
+            TranslationEngineKind.HY_MT2 -> "hy-mt2-1.8b-q4"
+            else -> ""
+        }
         fun JsonObject.str(field: String): String = (this[field] as? JsonPrimitive)?.content.orEmpty()
         val identity = computeCacheIdentity(
             kind = kind,
@@ -478,9 +512,9 @@ internal class TranslationEngine(
         )
 
         val concurrency = when (kind) {
-            TranslationEngineKind.LLM -> maxParallelRequests.coerceIn(1, 10)
+            TranslationEngineKind.LLM -> maxParallelRequests.coerceIn(1, 16)
             TranslationEngineKind.ML_KIT -> maxParallelRequests.coerceIn(1, 3)
-            TranslationEngineKind.MARIAN, TranslationEngineKind.NLLB -> 1
+            TranslationEngineKind.MARIAN, TranslationEngineKind.NLLB, TranslationEngineKind.HY_MT2 -> 1
             TranslationEngineKind.LEGACY -> 1
         }
         val semaphore = Semaphore(concurrency)
@@ -508,6 +542,12 @@ internal class TranslationEngine(
                             OfflineMlRuntimePool.withTranslator(checkNotNull(models), kind, settings.modelId, target) { translator ->
                                 translator.translate(item.source, target, settings.sourceLanguage)
                             }
+                        }
+                        TranslationEngineKind.HY_MT2 -> {
+                            val gguf = checkNotNull(models?.installedHyMt2ModelFile()) {
+                                "Скачайте Hy-MT2-1.8B GGUF в разделе «Модели»"
+                            }
+                            LocalSlmTranslator.translateWithHyMt2(item.source, target, gguf)
                         }
                         TranslationEngineKind.LLM -> {
                             var attempt = 0

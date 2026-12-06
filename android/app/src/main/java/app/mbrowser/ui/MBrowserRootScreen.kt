@@ -211,6 +211,12 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
 
             MBrowserScreen.HELP_FAQ -> HelpScreen(onBack = onBack)
 
+            MBrowserScreen.UPDATES -> UpdateCenterScreen(
+                state = state,
+                viewModel = viewModel,
+                onBack = onBack,
+            )
+
             MBrowserScreen.DEVELOPER_HUB -> DeveloperHubScreen(
                 state = state,
                 viewModel = viewModel,

@@ -19,6 +19,7 @@ let state = {
   proxy: {
     globalProxy: null,
     incognitoDefaultProxy: null,
+    hasAnyIncognitoTabs: false,
     hasIncognitoTabs: false,
     incognitoActiveProxyEnabled: true,
     networkEpoch: 1,
@@ -143,7 +144,8 @@ function handleNativeMessage(msg) {
         adblock: msg.config.adblock,
         proxy: msg.config.proxy,
         fingerprint: msg.config.fingerprint,
-        cachedImageHosts: msg.config.cachedImageHosts
+        cachedImageHosts: msg.config.cachedImageHosts,
+        cachedImagesDefault: msg.config.cachedImagesDefault
       }
     }).catch(() => {});
   } catch (_) {}
@@ -439,6 +441,39 @@ function handleAuthCleanup(details) {
 
 let pendingBlockedCount = 0;
 let blockedSample = [];
+const COLLAPSIBLE_BLOCK_TYPES = new Set(["sub_frame", "image", "imageset", "object"]);
+const pendingCollapseBatches = new Map();
+
+function scheduleBlockedElementCollapse(details) {
+  if (!details || details.tabId < 0 || !COLLAPSIBLE_BLOCK_TYPES.has(details.type)) return;
+  const targetFrameId = details.type === "sub_frame"
+    ? (typeof details.parentFrameId === "number" && details.parentFrameId >= 0 ? details.parentFrameId : 0)
+    : (typeof details.frameId === "number" && details.frameId >= 0 ? details.frameId : 0);
+  const key = `${details.tabId}:${targetFrameId}`;
+  let batch = pendingCollapseBatches.get(key);
+  if (!batch) {
+    batch = { tabId: details.tabId, frameId: targetFrameId, items: new Map(), timer: null };
+    pendingCollapseBatches.set(key, batch);
+  }
+  if (batch.items.size < 60) {
+    batch.items.set(details.url, details.type);
+  }
+  if (!batch.timer) {
+    batch.timer = setTimeout(() => {
+      pendingCollapseBatches.delete(key);
+      const items = Array.from(batch.items.entries(), ([url, type]) => ({ url, type }));
+      if (!items.length) return;
+      try {
+        browser.tabs.sendMessage(
+          batch.tabId,
+          { type: "collapseBlockedElements", items },
+          { frameId: batch.frameId }
+        ).catch(() => {});
+      } catch (_) {}
+    }, 50);
+  }
+}
+
 function recordBlocked(details, domain, rule, engine) {
   pendingBlockedCount++;
   if (blockedSample.length === 80) blockedSample.shift();
@@ -476,6 +511,7 @@ function handleBeforeRequest(details) {
         if (r.thirdParty && (!isThirdParty || isMainFrame)) continue;
         if (r.pathPrefix && !parsed.pathname.startsWith(r.pathPrefix)) continue;
         recordBlocked(details, host, r.rawRule, r.engine);
+        scheduleBlockedElementCollapse(details);
         return { cancel: true };
       }
     }
@@ -656,7 +692,7 @@ function syncListeners() {
     else browser.webRequest.onBeforeSendHeaders.removeListener(handleBeforeSendHeaders);
   }
 
-  const needsIncognitoCookieStrip = Boolean(state.proxy?.hasIncognitoTabs) || true;
+  const needsIncognitoCookieStrip = Boolean(state.proxy?.hasAnyIncognitoTabs || state.proxy?.hasIncognitoTabs);
   if (needsIncognitoCookieStrip !== responseCookieListenerActive) {
     responseCookieListenerActive = needsIncognitoCookieStrip;
     if (needsIncognitoCookieStrip) {
