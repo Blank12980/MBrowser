@@ -8,3 +8,18 @@
 -dontwarn org.bouncycastle.**
 -dontwarn org.apache.commons.logging.**
 -dontwarn com.gemalto.jp2.**
+
+# R8 full mode requires explicit constructor rules for older AARs whose consumer rules omit member clauses.
+-keep class * extends androidx.room.RoomDatabase {
+    <init>();
+}
+-keep class * extends androidx.work.InputMerger {
+    <init>();
+}
+-keep class * implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}
+
+# GeckoView DebugConfig parses gecko-config.yaml via SnakeYAML, which accesses getPackage() and JavaBean reflection.
+-keep class org.yaml.snakeyaml.** { *; }
+-keep class org.mozilla.gecko.util.DebugConfig { *; }
