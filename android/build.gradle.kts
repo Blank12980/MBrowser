@@ -34,8 +34,40 @@ kover {
         }
         verify {
             rule("Minimum merged line coverage") {
-                minBound(17)
+                minBound(28)
             }
+        }
+    }
+}
+
+tasks.register("verifyUiModularity") {
+    group = "verification"
+    description = "Fails if any Compose/UI Kotlin source file exceeds 600 lines."
+    val projectRoot = layout.projectDirectory.asFile
+    val uiDirs = listOf(
+        layout.projectDirectory.dir("app/src/main/java/app/mbrowser/ui").asFile,
+        layout.projectDirectory.dir("core/designsystem/src/main/java/app/mbrowser/ui").asFile,
+    )
+    doLast {
+        val maxLines = 600
+        val offenders = mutableListOf<String>()
+        for (tree in uiDirs) {
+            if (!tree.exists()) continue
+            tree.walkTopDown()
+                .filter { it.isFile && it.extension == "kt" }
+                .forEach { file ->
+                    val count = file.readLines().size
+                    if (count > maxLines) {
+                        val rel = file.relativeTo(projectRoot).path.replace('\\', '/')
+                        offenders += "$rel ($count lines > $maxLines)"
+                    }
+                }
+        }
+        if (offenders.isNotEmpty()) {
+            throw GradleException(
+                "UI modularity check failed for ${offenders.size} file(s):\n" +
+                    offenders.joinToString("\n"),
+            )
         }
     }
 }

@@ -1,0 +1,282 @@
+package app.mbrowser.ui.screens
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import app.mbrowser.data.AiModelRole
+import app.mbrowser.engine.LocalDocument
+import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.book.BookNarrationController
+import app.mbrowser.engine.book.BookNarrationState
+import app.mbrowser.engine.book.BookReadingMode
+import app.mbrowser.engine.book.BookReadingState
+import app.mbrowser.engine.book.BookStateStore
+import app.mbrowser.ui.theme.DialogKeyboardMode
+import app.mbrowser.ui.theme.MBrowserTestTags
+import app.mbrowser.viewmodel.MBrowserUiState
+import app.mbrowser.viewmodel.MBrowserViewModel
+
+@Composable
+internal fun LocalDocumentSpecializedDialog(
+    source: LocalDocumentSource,
+    overlayKeyboard: Boolean,
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    onClose: () -> Unit,
+): Boolean {
+    if (source.extension in setOf("cbz", "cbr")) {
+        val comicInLib = remember(state.libraryBooks, source) { viewModel.docs.isSourceInLibrary(source) }
+        Dialog(
+            onDismissRequest = onClose,
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            Box(Modifier.fillMaxSize().testTag(MBrowserTestTags.LOCAL_DOCUMENT_SCREEN)) {
+                LocalComicViewer(
+                    source = source,
+                    onTranslate = viewModel.translation::translateComicPage,
+                    onExit = onClose,
+                    isInLibrary = comicInLib,
+                    onAddToLibrary = { viewModel.docs.addLocalDocumentToLibrary(source) },
+                )
+            }
+        }
+        return true
+    }
+
+    if (source.extension == "pdf") {
+        val pdfInLib = remember(state.libraryBooks, source) { viewModel.docs.isSourceInLibrary(source) }
+        Dialog(
+            onDismissRequest = onClose,
+            properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+        ) {
+            DialogKeyboardMode(overlayKeyboard)
+            Box(Modifier.fillMaxSize().testTag(MBrowserTestTags.LOCAL_DOCUMENT_SCREEN)) {
+                AdvancedPdfViewer(
+                    source = source,
+                    ocrManager = viewModel.ocrManager,
+                    ocrSettings = state.ocrSettings,
+                    ocrProxy = remember(state.globalProxyId, state.proxyProfiles, state.activeTab.incognito) {
+                        viewModel.privacy.resolveOcrJavaProxy()
+                    },
+                    visionFallback = remember(state.aiModels, state.aiProviders, state.aiApiKeys, state.aiFeatureRouting) {
+                        viewModel.aiModels.resolveOcrVisionFallback()
+                    },
+                    onTranslateSnippet = viewModel.translation::translateSnippetQuick,
+                    onTranslatePage = viewModel.translation::translatePdfPage,
+                    onExportTranslation = viewModel.translation::exportTranslatedPdf,
+                    translationUsesGoogle = listOf(state.translationSettings.engine(false), state.translationSettings.engine(true))
+                        .contains(app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT),
+                    onAskAi = viewModel.pointText::openAgentWithSnippet,
+                    onOpenOcrSettings = viewModel.profiles::openOcrSettings,
+                    onNotify = viewModel.diagnostics::notifyStatus,
+                    onClose = onClose,
+                    isInLibrary = pdfInLib,
+                    onAddToLibrary = { viewModel.docs.addLocalDocumentToLibrary(source) },
+                    onPageProgressChanged = { curPage, totalPages ->
+                        if (totalPages > 0) {
+                            val frac = if (totalPages == 1) 1f else ((curPage + 1).toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
+                            viewModel.docs.syncLibraryBookProgress(
+                                source = source,
+                                progressFraction = frac,
+                                locationLabel = "Стр. ${curPage + 1} / $totalPages",
+                            )
+                        }
+                    },
+                )
+            }
+        }
+        return true
+    }
+    return false
+}
+
+@Composable
+internal fun BoxScope.LocalDocumentOverlaySheets(
+    context: Context,
+    source: LocalDocumentSource,
+    doc: LocalDocument?,
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    bookStore: BookStateStore,
+    bookPrefs: SharedPreferences,
+    bookId: String?,
+    bookState: BookReadingState?,
+    isBookDoc: Boolean,
+    index: Int,
+    count: Int,
+    visibleBookPara: Int,
+    draftText: String,
+    fullscreen: Boolean,
+    editMode: Boolean,
+    showFilterSheet: Boolean,
+    showContents: Boolean,
+    showReaderSettingsSheet: Boolean,
+    showDocMenuSheet: Boolean,
+    showNarrationSheet: Boolean,
+    showSearch: Boolean,
+    contentsInitialTab: Int,
+    colorFilter: ReaderColorFilter,
+    bookReadingMode: BookReadingMode,
+    bookReaderTheme: BookReaderTheme,
+    bookFontSizeSp: Int,
+    bookSerifFont: Boolean,
+    narrationController: BookNarrationController?,
+    narrationState: BookNarrationState,
+    onPageChange: (Int) -> Unit,
+    onJumpToBookPosition: (Int, Int) -> Unit,
+    onUpdateColorFilter: (ReaderColorFilter) -> Unit,
+    onExitFullscreen: () -> Unit,
+    onEnterFullscreen: () -> Unit,
+    onOpenFilterSheet: () -> Unit,
+    onDismissFilterSheet: () -> Unit,
+    onDismissContents: () -> Unit,
+    onDismissReaderSettings: () -> Unit,
+    onDismissDocMenu: () -> Unit,
+    onDismissNarrationSheet: () -> Unit,
+    onToggleBookmarkAt: (Int, String, Int, String) -> Unit,
+    onDeleteBookmark: (String) -> Unit,
+    onDeleteNote: (String) -> Unit,
+    onChangeReadingMode: (BookReadingMode) -> Unit,
+    onChangeReaderTheme: (BookReaderTheme) -> Unit,
+    onChangeSerifFont: (Boolean) -> Unit,
+    onChangeFontSizeSp: (Int) -> Unit,
+    onToggleSearch: () -> Unit,
+    onSaveMessage: (String?) -> Unit,
+    onSaveCopy: () -> Unit,
+    onExportPdf: () -> Unit,
+    onShare: () -> Unit,
+) {
+    if (fullscreen && !editMode && doc != null) {
+        LocalDocumentFullscreenPill(
+            count = count,
+            index = index,
+            colorFilter = colorFilter,
+            onPrevPage = { onPageChange(index - 1) },
+            onNextPage = { onPageChange(index + 1) },
+            onOpenFilterSheet = onOpenFilterSheet,
+            onExitFullscreen = onExitFullscreen,
+        )
+    }
+    if (showFilterSheet) {
+        ReaderFilterSelectorSheet(
+            current = colorFilter,
+            onSelect = {
+                onUpdateColorFilter(it)
+                saveReaderColorFilter(context, it)
+            },
+            onDismiss = onDismissFilterSheet,
+        )
+    }
+    if (showContents && doc != null) {
+        if (isBookDoc) {
+            LocalBookNavigationSheet(
+                doc = doc,
+                sourceName = source.name,
+                bookState = bookState,
+                currentPage = index,
+                visibleBookPara = visibleBookPara,
+                contentsInitialTab = contentsInitialTab,
+                onJumpTo = onJumpToBookPosition,
+                onToggleBookmarkAt = onToggleBookmarkAt,
+                onDeleteBookmark = onDeleteBookmark,
+                onDeleteNote = onDeleteNote,
+                onShareNotes = { notes -> shareBookNotesMarkdown(context, bookStore, doc, source.name, notes) },
+                onDismiss = onDismissContents,
+            )
+        } else {
+            LocalDocumentTocSheet(
+                doc = doc,
+                draftText = draftText,
+                currentPage = index,
+                onSelectPage = onPageChange,
+                onDismiss = onDismissContents,
+            )
+        }
+    }
+    val inLibrary = remember(state.libraryBooks, source, bookId) { viewModel.docs.isSourceInLibrary(source, bookId.orEmpty()) }
+    if (showReaderSettingsSheet && isBookDoc && doc != null) {
+        LocalBookReaderSettingsSheet(
+            doc = doc,
+            index = index,
+            visibleBookPara = visibleBookPara,
+            bookState = bookState,
+            bookReadingMode = bookReadingMode,
+            bookReaderTheme = bookReaderTheme,
+            bookFontSizeSp = bookFontSizeSp,
+            bookSerifFont = bookSerifFont,
+            colorFilter = colorFilter,
+            showSearch = showSearch,
+            inLibrary = inLibrary,
+            bookPrefs = bookPrefs,
+            onChangeReadingMode = onChangeReadingMode,
+            onChangeReaderTheme = onChangeReaderTheme,
+            onChangeSerifFont = onChangeSerifFont,
+            onChangeFontSizeSp = onChangeFontSizeSp,
+            onAddToLibrary = { viewModel.docs.addLocalDocumentToLibrary(source) { _, msg -> onSaveMessage(msg) } },
+            onToggleSearch = onToggleSearch,
+            onToggleBookmarkAt = onToggleBookmarkAt,
+            onOpenFilterSheet = onOpenFilterSheet,
+            onEnterFullscreen = onEnterFullscreen,
+            onShare = onShare,
+            onDismiss = onDismissReaderSettings,
+        )
+    }
+    if (showDocMenuSheet && !isBookDoc && doc != null) {
+        LocalDocumentMenuSheet(
+            inLibrary = inLibrary,
+            onAddToLibrary = { viewModel.docs.addLocalDocumentToLibrary(source) { _, msg -> onSaveMessage(msg) } },
+            onSaveCopy = onSaveCopy,
+            onExportPdf = onExportPdf,
+            onShare = onShare,
+            onDismiss = onDismissDocMenu,
+        )
+    }
+    val canShowNarrationSheet = showNarrationSheet && isBookDoc && doc != null
+    if (canShowNarrationSheet && narrationController != null) {
+        val safeDoc = requireNotNull(doc)
+        val ttsModels = remember(state.aiModels) {
+            state.aiModels.filter { it.enabled && it.role == AiModelRole.TTS && viewModel.aiModels.resolveModelRuntime(it) != null }
+        }
+        val activePipeline = remember(
+            state.aiModels,
+            state.ttsVoices,
+            state.aiApiKeys,
+            state.aiProviders,
+            state.aiFeatureRouting,
+            narrationState.selectedTtsModelId,
+            narrationState.selectedVoiceEntityId,
+        ) {
+            viewModel.aiModels.resolveBookTtsPipeline(
+                narrationState.selectedTtsModelId,
+                narrationState.selectedVoiceEntityId,
+            )
+        }
+        val availableVoices = remember(state.ttsVoices, activePipeline?.ttsModel?.id) {
+            activePipeline?.let { app.mbrowser.data.voicesForTtsModel(state.ttsVoices, it.ttsModel.id) }.orEmpty()
+        }
+        BookNarrationSheet(
+            narrationState = narrationState,
+            sectionTitle = safeDoc.sections.getOrNull(narrationState.sectionIndex)?.title.orEmpty(),
+            currentSectionIndex = index,
+            currentSectionTitle = safeDoc.sections.getOrNull(index)?.title.orEmpty(),
+            currentParagraphIndex = visibleBookPara,
+            ttsModels = ttsModels,
+            availableVoices = availableVoices,
+            activePipeline = activePipeline,
+            controller = narrationController,
+            onOpenModelsSettings = {
+                narrationController.stop()
+                viewModel.aiModels.openModelsSettingsFromReader()
+            },
+            onDismiss = onDismissNarrationSheet,
+        )
+    }
+}

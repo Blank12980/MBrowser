@@ -68,6 +68,25 @@ jobs:
         working-directory: webextension
         run: npm run test:coverage
 
+  python-tools-check:
+    name: Python translation tools tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install pytest and run translation tools tests
+        run: |
+          python -m pip install --upgrade pip pytest
+          python -m pytest tools/translation/tests -v
+
   detekt:
     # Detekt 2.0.0-alpha.7 is strictly pinned for Kotlin 2.4 / AGP 9 compatibility until Detekt 2.0 stable
     # and is isolated in its own CI job so alpha analyzer updates cannot block native/APK builds unexpectedly.
@@ -97,9 +116,9 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" --install "build-tools;$BUILD_TOOLS_VERSION" "platforms;android-37.2"
 
-      - name: Run Detekt across all Gradle modules
+      - name: Run UI modularity check and Detekt across all Gradle modules
         working-directory: android
-        run: ./gradlew detekt -PmbrowserAbis=arm64-v8a --continue
+        run: ./gradlew verifyUiModularity detekt -PmbrowserAbis=arm64-v8a --continue
 
       - name: Upload Detekt reports
         if: ${{ !cancelled() }}
@@ -110,9 +129,9 @@ jobs:
           if-no-files-found: ignore
 
   build:
-    name: Build, lint and emulator smoke tests
+    name: Build, lint, smoke and E2E tests
     runs-on: ubuntu-24.04
-    timeout-minutes: 50
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
         with:
@@ -180,14 +199,17 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
 
-      - name: Run Android smoke tests on API 36
+      - name: Run Android smoke and E2E tests on API 36
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 36
           target: google_apis
           arch: x86_64
           disable-animations: true
-          script: cd android && ./gradlew :app:connectedDebugAndroidTest -PmbrowserAbis=arm64-v8a,x86_64 -Pandroid.testInstrumentationRunnerArguments.annotation=androidx.test.filters.SmallTest
+          script: |
+            cd android && \
+            ./gradlew :app:connectedDebugAndroidTest -PmbrowserAbis=arm64-v8a,x86_64 -Pandroid.testInstrumentationRunnerArguments.annotation=androidx.test.filters.SmallTest && \
+            ./gradlew :app:connectedDebugAndroidTest -PmbrowserAbis=arm64-v8a,x86_64 -Pandroid.testInstrumentationRunnerArguments.annotation=androidx.test.filters.LargeTest
 
       - name: Verify 16 KiB APK and ELF alignment
         shell: bash

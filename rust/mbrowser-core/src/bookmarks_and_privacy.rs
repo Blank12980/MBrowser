@@ -427,3 +427,97 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
         disable_webrtc = disable_webrtc,
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn netscape_bookmarks_roundtrip_preserves_folders_tags_notes_and_escapes() {
+        let input = vec![
+            NativeBookmark {
+                id: "b1".into(),
+                title: "Docs & Specs <v1>".into(),
+                url: "https://example.org/docs?a=1&b=2".into(),
+                folder: "Work & R&D".into(),
+                tags: vec!["rust".into(), "android".into()],
+                note: "Line1 \"quoted\" & safe".into(),
+                created_at_ms: 1_700_000_000_000,
+            },
+            NativeBookmark {
+                id: "b2".into(),
+                title: "Top Bookmark".into(),
+                url: "https://example.net/home".into(),
+                folder: String::new(),
+                tags: vec![],
+                note: String::new(),
+                created_at_ms: 1_700_000_500_000,
+            },
+        ];
+
+        let html = export_netscape_bookmarks(&input);
+        assert!(html.contains("NETSCAPE-Bookmark-file-1"));
+        assert!(html.contains("Docs &amp; Specs &lt;v1&gt;"));
+        assert!(html.contains("ADD_DATE=\"1700000000\""));
+
+        let parsed = import_netscape_bookmarks(&html);
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].title, "Docs & Specs <v1>");
+        assert_eq!(parsed[0].url, "https://example.org/docs?a=1&b=2");
+        assert_eq!(parsed[0].folder, "Work & R&D");
+        assert_eq!(parsed[0].tags, vec!["rust", "android"]);
+        assert_eq!(parsed[0].note, "Line1 \"quoted\" & safe");
+        assert!(parsed[0].created_at_ms > 0);
+        assert_eq!(parsed[1].url, "https://example.net/home");
+        assert_eq!(parsed[1].folder, "Общее");
+    }
+
+    #[test]
+    fn import_skips_malformed_anchors_and_assigns_default_folder() {
+        let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <DL>
+          <DT><A HREF="unclosed>Broken</A>
+          <DT><A DATA-LINK="missing">Skipped</A>
+          <DT><A HREF="https://valid.example.org/page">Valid Page</A>
+        </DL>"#;
+        let parsed = import_netscape_bookmarks(html);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].url, "https://valid.example.org/page");
+        assert_eq!(parsed[0].title, "Valid Page");
+        assert_eq!(parsed[0].folder, "Импорт");
+    }
+
+    #[test]
+    fn anti_fingerprint_script_embeds_custom_policy_and_incognito_flags() {
+        let policy = FingerprintPolicy {
+            custom_user_agent: "MBrowser/Test".into(),
+            accept_language: "ru-RU,ru".into(),
+            canvas_noise: true,
+            audio_context_noise: true,
+            webgl_spoof: true,
+            webgl_vendor: "MockVendor".into(),
+            webrtc_policy: "disable".into(),
+            hardware_concurrency: 6,
+            device_memory_gb: 8,
+            send_dnt: true,
+            send_gpc: true,
+            timezone_override: "Europe/Moscow".into(),
+            screen_width_override: 1440,
+            screen_height_override: 3200,
+            device_pixel_ratio_override: 3.0,
+            spoof_fonts: true,
+            platform_override: "Linux armv8l".into(),
+            spoof_webgl2: true,
+            spoof_canvas_readback: true,
+            block_clipboard_read: true,
+            ..Default::default()
+        };
+
+        let script = build_anti_fingerprint_script(&policy, true);
+        assert!(script.contains("MBrowser/Test"));
+        assert!(script.contains("MockVendor"));
+        assert!(script.contains("Europe/Moscow"));
+        assert!(script.contains("RTCPeerConnection"));
+        assert!(script.contains("navigator.clipboard"));
+    }
+}

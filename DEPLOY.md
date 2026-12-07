@@ -12,7 +12,7 @@
   * подписанный релизный APK для `arm64-v8a`: `MBrowser-v<version>-arm64-v8a.apk` (при необходимости дополнительных ABI — отдельные или мульти-ABI APK с тем же соглашением именования);
   * файл контрольных сумм `SHA256SUMS.txt`, совместимый с парсером [`AppUpdateEngine`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) (`<64-hex-sha256>  <filename>`);
   * опциональные пакеты офлайн-моделей перевода (`marian-*-ru`) в теге [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1).
-* **CI-артефакты (GitHub Actions):** на каждом push/PR в `main` выполняются `repo-hygiene`, `webextension-check` (ESLint 9 + `node:test`), изолированная джоба `detekt` (`MBrowser-detekt-reports`), собирается `MBrowser-debug-apk` (`arm64-v8a,x86_64`) и публикуется `MBrowser-test-reports` (Android Lint, JVM unit-тесты, отчёты Kover и результаты эмулятора API 36).
+* **CI-артефакты (GitHub Actions):** на каждом push/PR в `main` выполняются `repo-hygiene`, `webextension-check` (ESLint 9 + `node:test` + V8-покрытие), `python-tools-check` (`pytest` для `tools/translation/`), изолированная джоба `detekt` (`verifyUiModularity` + `detekt`, `MBrowser-detekt-reports`), собирается `MBrowser-debug-apk` (`arm64-v8a,x86_64`) и публикуется `MBrowser-test-reports` (Android Lint, JVM/Robolectric unit-тесты, отчёты Kover с `minBound(28)` и результаты `@SmallTest` + `@LargeTest` на эмуляторе API 36).
 
 ---
 
@@ -76,11 +76,11 @@ rm -rf "$unpacked"
 "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign \
   --ks /path/to/mbrowser-release.jks \
   --ks-key-alias <key-alias> \
-  --out MBrowser-v1.1.4-arm64-v8a.apk \
+  --out MBrowser-v1.1.5-arm64-v8a.apk \
   android/app/build/outputs/apk/release/app-release-unsigned.apk
 
-"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose MBrowser-v1.1.4-arm64-v8a.apk
-sha256sum MBrowser-v1.1.4-arm64-v8a.apk > SHA256SUMS.txt
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose MBrowser-v1.1.5-arm64-v8a.apk
+sha256sum MBrowser-v1.1.5-arm64-v8a.apk > SHA256SUMS.txt
 ```
 
 На Windows для подсчёта хэша можно использовать `Get-FileHash -Algorithm SHA256`, записав результат в `SHA256SUMS.txt` в формате `<lowercase-hex>  MBrowser-v<version>-arm64-v8a.apk` (кодировка UTF-8 без BOM).
@@ -91,8 +91,8 @@ sha256sum MBrowser-v1.1.4-arm64-v8a.apk > SHA256SUMS.txt
 
 1. Обновите `versionCode` (монотонно возрастающее целое) и `versionName` (SemVer) в [android/app/build.gradle.kts](android/app/build.gradle.kts).
 2. Перенесите записи из `## [Unreleased]` в новый версионный заголовок с датой в [CHANGELOG.md](CHANGELOG.md).
-3. Выполните полный набор локальных проверок: `cargo test --locked`, `npm run lint && npm run test:coverage` (в `webextension/`), `./gradlew detekt lintDebug test testDebugUnitTest :koverVerify` (в `android/`), а также проверку чистоты Git-индекса (`git ls-files`) от локальных служебных файлов.
-4. Убедитесь, что CI (`repo-hygiene`, `webextension-check`, `detekt` и `build`) в GitHub Actions для целевого коммита на `main` прошёл успешно.
+3. Выполните полный набор локальных проверок: `cargo test --locked`, `npm run lint && npm run test:coverage` (в `webextension/`), `python -m pytest tools/translation/tests -v`, `./gradlew verifyUiModularity detekt lintDebug test testDebugUnitTest :koverVerify :app:assembleDebugAndroidTest` (в `android/`), при наличии эмулятора/устройства — `:app:connectedDebugAndroidTest` (`SmallTest` и `LargeTest`), а также проверку чистоты Git-индекса (`git ls-files`) от локальных служебных файлов.
+4. Убедитесь, что CI (`repo-hygiene`, `webextension-check`, `python-tools-check`, `detekt` и `build`) в GitHub Actions для целевого коммита на `main` прошёл успешно.
 5. Соберите release APK, проверьте 16 KiB-выравнивание, подпишите APK и сгенерируйте `SHA256SUMS.txt`.
 6. Создайте аннотированный тег `vX.Y.Z` и опубликуйте GitHub Release с прикреплёнными `MBrowser-vX.Y.Z-arm64-v8a.apk`, `SHA256SUMS.txt` и текстом изменений (для тестовых сборок обязательно включайте флаг **Pre-release**, чтобы стабильный канал [`AppUpdateEngine`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) не предлагал их по умолчанию).
 

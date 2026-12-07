@@ -1,0 +1,280 @@
+package app.mbrowser.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.data.PageLoadState
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserProgressBar
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserTestTags
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
+import java.util.Locale
+
+private const val LOADER_REVEAL_MIN_PROGRESS = 20
+private const val LOADER_REVEAL_MIN_ELAPSED_MS = 3_000L
+
+/** Читает активную загрузку сам, чтобы её шаги не перекомпоновывали весь экран сайта. */
+@Composable
+internal fun ActivePageLoadOverlay(
+    loadFlow: StateFlow<PageLoadState?>,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
+    onRevealPage: () -> Unit,
+) {
+    val loadState by loadFlow.collectAsStateWithLifecycle()
+    loadState?.let {
+        PageTransitionLoaderOverlay(
+            loadState = it,
+            onStop = onStop,
+            onRetry = onRetry,
+            onRevealPage = onRevealPage,
+        )
+    }
+}
+
+/** Полоса прогресса в панели: единственный потребитель шагов прогресса страницы. */
+@Composable
+internal fun DockProgressBar(progressFlow: StateFlow<Int>) {
+    val progress by progressFlow.collectAsStateWithLifecycle()
+    if (progress in 1..99) {
+        val c = MBrowserColors
+        MBrowserProgressBar(
+            progress = progress / 100f,
+            height = 3.dp,
+            color = c.accent,
+            trackColor = c.surfaceQuiet,
+        )
+    }
+}
+
+@Composable
+internal fun PageTransitionLoaderOverlay(
+    loadState: PageLoadState,
+    onStop: () -> Unit,
+    onRetry: () -> Unit,
+    onRevealPage: () -> Unit,
+) {
+    val c = MBrowserColors
+    var nowMs by remember(loadState.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(loadState.startedAtMs) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            delay(100L)
+        }
+    }
+    val elapsedMs = (nowMs - loadState.startedAtMs).coerceAtLeast(0L)
+    val elapsedText = String.format(Locale.US, "%.1f с", elapsedMs / 1000f)
+    val logListState = rememberLazyListState()
+    LaunchedEffect(loadState.logs.size) {
+        if (loadState.logs.isNotEmpty()) {
+            logListState.scrollToItem(loadState.logs.lastIndex)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag(MBrowserTestTags.PAGE_LOADER_OVERLAY)
+            .background(c.canvas)
+            .clickable(enabled = true, onClick = {})
+            .padding(horizontal = 20.dp, vertical = 18.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 640.dp)
+                .align(Alignment.TopCenter),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Box(
+                    modifier = Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(c.accentQuiet),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(MBrowserIcons.Globe, contentDescription = null, tint = c.accent, modifier = Modifier.size(21.dp))
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = loadState.host.ifBlank { "Загрузка страницы" },
+                        style = MaterialTheme.typography.titleLarge,
+                        color = c.ink,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = loadState.targetUrl,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.inkSecondary,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                LinearProgressIndicator(
+                    progress = { (loadState.progress.coerceIn(1, 100)) / 100f },
+                    modifier = Modifier.fillMaxWidth().height(5.dp).clip(RoundedCornerShape(4.dp)),
+                    color = if (loadState.isInsecureWarning) c.warning else c.accent,
+                    trackColor = c.surfaceQuiet,
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(text = loadState.stageLabel, style = MaterialTheme.typography.bodySmall, color = c.ink)
+                    Text(
+                        text = "${loadState.progress}% · $elapsedText",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.inkSecondary,
+                    )
+                }
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LoaderMetricTile(label = "Маршрут", value = loadState.routeLabel, modifier = Modifier.weight(1f))
+                LoaderMetricTile(
+                    label = "Протокол",
+                    value = loadState.protocolLabel,
+                    warning = loadState.isInsecureWarning,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LoaderMetricTile(label = "Время ожидания", value = elapsedText, modifier = Modifier.weight(1f))
+                LoaderMetricTile(
+                    label = "Блокировки / редиректы",
+                    value = "${loadState.blockedCount} / ${loadState.redirectedCount}",
+                    modifier = Modifier.weight(1f),
+                )
+            }
+
+            if (loadState.isInsecureWarning) {
+                StatusBox(
+                    title = "Незащищённое соединение",
+                    detail = "Страница открывается по HTTP без шифрования TLS.",
+                    tone = SemanticTone.WARNING,
+                )
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .clip(MBrowserTokens.CardShape)
+                    .background(c.surface)
+                    .border(1.dp, c.divider, MBrowserTokens.CardShape)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(text = "Журнал загрузки", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                HorizontalDivider(thickness = 1.dp, color = c.divider)
+                LazyColumn(
+                    state = logListState,
+                    modifier = Modifier.fillMaxSize(),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    items(loadState.logs) { entry ->
+                        Text(
+                            text = "[+${entry.elapsedMs} мс] ${entry.stage}: ${entry.message}",
+                            style = MaterialTheme.typography.bodySmall.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                            ),
+                            color = if (entry.isWarning) c.warning else c.inkSecondary,
+                        )
+                    }
+                }
+            }
+
+            MBrowserActionsRow {
+                MBrowserSecondaryButton(label = "Остановить", icon = MBrowserIcons.Stop, onClick = onStop)
+                MBrowserTextButton(label = "Повторить", icon = MBrowserIcons.Refresh, onClick = onRetry)
+                if (loadState.progress >= LOADER_REVEAL_MIN_PROGRESS || elapsedMs >= LOADER_REVEAL_MIN_ELAPSED_MS) {
+                    MBrowserTextButton(
+                        label = "Показать страницу",
+                        onClick = onRevealPage,
+                        modifier = Modifier.testTag(MBrowserTestTags.PAGE_LOADER_SHOW_NOW_BUTTON),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LoaderMetricTile(
+    label: String,
+    value: String,
+    modifier: Modifier = Modifier,
+    warning: Boolean = false,
+) {
+    val c = MBrowserColors
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.surfaceQuiet)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp),
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = c.inkSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = if (warning) c.warning else c.ink,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}

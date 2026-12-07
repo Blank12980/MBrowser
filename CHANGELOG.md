@@ -6,6 +6,20 @@
 
 ---
 
+## [1.1.5] - 2026-12-07
+
+### Добавлено
+- Gradle-проверка модульности UI `verifyUiModularity` в [android/build.gradle.kts](android/build.gradle.kts) (ограничение `<= 600` строк для каждого Compose-файла в `ui/`) и централизованные семантические теги [`MBrowserTestTags`](android/core/designsystem/src/main/java/app/mbrowser/ui/theme/MBrowserTestTags.kt) в `:core:designsystem`.
+- Расширенное покрытие JVM/Robolectric/доменных тестов Android (включая 4 набора Robolectric Compose UI-тестов, тесты `:core:data` `MBrowserRepositoryTest`, `:engine:documents` `PhotoEditorEngineTest` / `LocalDocumentReaderTest`, медиа и переводов) с повышением порога Kover до `minBound(28)`.
+- Контур V8 line coverage в [`webextension/test-coverage.mjs`](webextension/test-coverage.mjs) (минимальные пороги: `background.js >= 75%`, `content.js >= 65%`) и дополнительные тестовые наборы `background-lifecycle.test.mjs`, `content-reader-and-archive.test.mjs`, `content-media-and-translation.test.mjs`.
+- Дополнительные unit-тесты Rust в `comic_archive.rs`, `bookmarks_and_privacy.rs` и `proxy_and_adblock.rs` (офлайн, без внешних зависимостей), а также офлайн `pytest`-тесты для скриптов перевода в `tools/translation/tests/test_translation_tools.py` и новая CI-джоба `python-tools-check`.
+- 5 наборов Compose Instrumentation E2E-тестов `@LargeTest` в `android/app/src/androidTest/java/app/mbrowser/e2e/` (`BrowserNavigationE2ETest`, `LibraryAndOfflineE2ETest`, `SettingsAndDiagnosticsE2ETest`, `AiAssistantAndModelsE2ETest`, `ReaderAndLocalDocumentE2ETest`) с локальным HTTP-сервером [`LocalLoopbackTestServer`](android/app/src/androidTest/java/app/mbrowser/e2e/LocalLoopbackTestServer.kt) и интеграцией в CI на эмуляторе API 36.
+
+### Изменено
+- Все 23 монолитных Compose UI-файла (`>= 700` строк) декомпозированы на сфокусированные модули по `<= 600` строк без добавления аннотаций `@Suppress` для Detekt.
+
+---
+
 ## [1.1.4] - 2026-12-07
 
 ### Добавлено

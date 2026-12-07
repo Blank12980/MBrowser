@@ -226,9 +226,9 @@ cd rust/mbrowser-core && cargo test --locked
 
 ### Проверки CI
 
-GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт и тесты WebExtension (`webextension-check`, Node 22 + ESLint 9 + `node:test`), изолированную задачу `detekt` с нулевым baseline по всем 7 Gradle-модулям, а в основном контуре `build` — Rust-тесты, multi-module Android Lint, модульные тесты, контроль покрытия Kover (`minBound(17)`) и smoke-тесты на эмуляторе API 36.
+GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт, тесты и V8-покрытие WebExtension (`webextension-check`, Node 22 + ESLint 9 + `node:test`), тесты Python-утилит (`python-tools-check`, `pytest`), изолированную задачу `detekt` (`verifyUiModularity` + нулевой baseline Detekt по всем 7 Gradle-модулям), а в основном контуре `build` — Rust-тесты, multi-module Android Lint, JVM и Robolectric Compose UI-тесты, контроль покрытия Kover (`minBound(28)`) и инструментальные `@SmallTest` + `@LargeTest` E2E-тесты на эмуляторе API 36.
 
-Из каталога `android` запустите `./gradlew detekt lintDebug test testDebugUnitTest :koverVerify` (в Windows используйте `.\gradlew.bat`), а для WebExtension в `webextension/` — `npm ci && npm run lint && npm run test:coverage`. Подробный справочник команд находится в [PASSPORT.md](PASSPORT.md).
+Из каталога `android` запустите `./gradlew verifyUiModularity detekt lintDebug test testDebugUnitTest :koverVerify` (в Windows используйте `.\gradlew.bat`), а для WebExtension в `webextension/` — `npm ci && npm run lint && npm run test:coverage`. Подробный справочник команд находится в [PASSPORT.md](PASSPORT.md).
 
 `security-crypto:1.1.0` служит для чтения формата старых версий. При обновлении приложение переносит данные в хранилище Android Keystore и удаляет старое после записи нового. Переход на `targetSdk 37` требует поддержки разрешения `ACCESS_LOCAL_NETWORK` и проверки LAN-адресов, прокси и локальных сервисов на Android 17.
 

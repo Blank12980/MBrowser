@@ -13,6 +13,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.BuildConfig
@@ -21,6 +22,7 @@ import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserRuleList
 import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserTestTags
 import app.mbrowser.ui.theme.RuleListRow
 import app.mbrowser.ui.theme.SectionIntroHeader
 import app.mbrowser.ui.theme.SemanticTone
@@ -45,6 +47,7 @@ fun SettingsHubScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .testTag(MBrowserTestTags.SETTINGS_HUB_SCREEN)
                 .padding(horizontal = hPad),
             contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
         ) {

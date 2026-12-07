@@ -1,0 +1,123 @@
+package app.mbrowser.data
+
+import android.app.Application
+import android.net.Uri
+import androidx.test.core.app.ApplicationProvider
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.File
+
+@RunWith(RobolectricTestRunner::class)
+class MBrowserRepositoryTest {
+
+    @Test
+    fun tabSessionStatesSaveLoadPruneDeleteAndClearCleanly() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = MBrowserRepository(app)
+        repo.clearProfileSessionStates("p-test")
+
+        val sample1 = """{"url":"https://example.org"}"""
+        val sample2 = """{"url":"https://two.test"}"""
+        repo.saveTabSessionState("p-test", "tab/1", sample1)
+        repo.saveTabSessionState("p-test", "tab-2", sample2)
+        repo.saveTabSessionState("", "ignored", "x")
+
+        assertEquals(sample1, repo.loadTabSessionState("p-test", "tab/1"))
+        assertNull(repo.loadTabSessionState("p-test", "missing"))
+        assertNull(repo.loadTabSessionState("", "tab/1"))
+
+        repo.pruneTabSessionStates("p-test", setOf("tab-2"))
+        assertNull(repo.loadTabSessionState("p-test", "tab/1"))
+        assertEquals(sample2, repo.loadTabSessionState("p-test", "tab-2"))
+
+        repo.deleteTabSessionState("p-test", "tab-2")
+        assertNull(repo.loadTabSessionState("p-test", "tab-2"))
+
+        repo.clearProfileSessionStates("p-test")
+        repo.deleteProfileFiles("p-test")
+    }
+
+    @Test
+    fun profileStateSanitizesIncognitoTabsAndMigratesLegacySessions() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = MBrowserRepository(app)
+        val profile = BrowserProfile(id = "p-san", name = "Work", initials = "W")
+
+        assertEquals(DefaultData.defaultProfiles.size, repo.loadProfiles().size)
+        val initial = repo.loadProfileState(profile)
+        assertTrue(initial.tabs.isNotEmpty())
+
+        val stateToSave = initial.copy(
+            tabs = listOf(
+                BrowserTabState(id = "t-norm", profileId = profile.id, url = "https://norm.test"),
+                BrowserTabState(id = "t-inc", profileId = profile.id, url = "https://incog.test", incognito = true),
+            ),
+            closedTabs = listOf(
+                ClosedTabRecord(BrowserTabState(id = "c-inc", profileId = profile.id, incognito = true)),
+                ClosedTabRecord(BrowserTabState(id = "c-ok", profileId = profile.id)),
+            ),
+            agentConversations = listOf(
+                AgentConversation(id = "conv-priv", title = "Secret", isPrivate = true),
+                AgentConversation(id = "conv-pub", title = "Public", isPrivate = false),
+            ),
+        )
+        repo.saveProfileState(profile.id, stateToSave)
+
+        val reloaded = repo.loadProfileState(profile)
+        assertEquals(1, reloaded.tabs.size)
+        assertEquals("t-norm", reloaded.tabs.single().id)
+        assertEquals(1, reloaded.closedTabs.size)
+        assertEquals("c-ok", reloaded.closedTabs.single().tab.id)
+        assertEquals(1, reloaded.agentConversations.size)
+        assertEquals("conv-pub", reloaded.agentConversations.single().id)
+
+        repo.deleteProfileFiles(profile.id)
+    }
+
+    @Test
+    fun attachmentsSkillsAndDirectoriesPersistOnDisk() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = MBrowserRepository(app)
+
+        assertTrue(repo.archivesDirectory().exists())
+        assertTrue(repo.downloadsDirectory().exists())
+        assertTrue(File(repo.cacheDirectoryPath("prof 1")).exists())
+
+        val memAttachment = repo.saveAgentAttachmentFromMemory(
+            AgentAttachment(
+                filename = "hello.txt",
+                localPath = "",
+                sizeBytes = 5L,
+                memoryBytes = "world".encodeToByteArray(),
+            ),
+        )
+        assertNull(memAttachment.memoryBytes)
+        assertTrue(File(memAttachment.localPath).isFile)
+
+        val tmpPic = File(app.cacheDir, "sample.png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+        val uriAttachment = repo.saveAgentAttachmentFromUri(Uri.fromFile(tmpPic), isImage = false)
+        assertTrue(uriAttachment?.isImage == true)
+        assertTrue(File(uriAttachment!!.localPath).isFile)
+
+        val bgPath = repo.saveHomeBackgroundImage(Uri.fromFile(tmpPic))
+        assertTrue(bgPath != null && File(bgPath).isFile)
+
+        val savedSkillPath = repo.saveTtsSkillText("voice_guide", "Speak slowly.")
+        assertTrue(savedSkillPath.endsWith(".md"))
+        assertEquals("Speak slowly.", repo.readTtsSkillContent(savedSkillPath))
+
+        val skillSrc = File(app.cacheDir, "imported_skill.txt").apply { writeText("\uFEFFTone: calm") }
+        val imported = repo.importTtsSkillFromUri(Uri.fromFile(skillSrc))
+        assertEquals("imported_skill.txt", imported?.first)
+        assertEquals("Tone: calm", repo.readTtsSkillContent(imported!!.second))
+
+        repo.deleteTtsSkillFile(savedSkillPath)
+        assertFalse(File(savedSkillPath).exists())
+        repo.deleteTtsSkillFile(imported.second)
+    }
+}

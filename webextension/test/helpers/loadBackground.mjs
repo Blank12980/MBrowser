@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const EXT_DIR = path.resolve(here, "../../../android/app/src/main/assets/extensions/mbrowser_ext");
@@ -145,7 +145,7 @@ export async function loadBackground({ savedConfig = null, failNativeConnect = f
 
   const ctx = vm.createContext(sandbox);
   const code = fs.readFileSync(BG_PATH, "utf8");
-  vm.runInContext(code, ctx, { filename: "background.js" });
+  vm.runInContext(code, ctx, { filename: pathToFileURL(BG_PATH).href });
 
   // Flush microtasks so storage.local.get(...) promise settles deterministically
   await Promise.resolve();
@@ -159,6 +159,9 @@ export async function loadBackground({ savedConfig = null, failNativeConnect = f
     oneShotNativeMessages,
     sentTabMessages,
     getPort: () => activePort,
+    disconnectPort() {
+      for (const fn of portDisconnectListeners) fn();
+    },
     sendNativeConfig(config, revision = 1) {
       for (const fn of portMessageListeners) {
         fn({ type: "updateConfig", config, revision });

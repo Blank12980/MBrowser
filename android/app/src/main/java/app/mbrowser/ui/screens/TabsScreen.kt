@@ -25,6 +25,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.ui.theme.ActionTabRow
@@ -41,6 +42,7 @@ import app.mbrowser.ui.theme.MBrowserPrimaryButton
 import app.mbrowser.ui.theme.MBrowserRuleList
 import app.mbrowser.ui.theme.MBrowserSectionScaffold
 import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTestTags
 import app.mbrowser.ui.theme.MBrowserTextButton
 import app.mbrowser.ui.theme.MBrowserTextField
 import app.mbrowser.ui.theme.RuleListRow
@@ -97,6 +99,13 @@ fun TabsScreen(
                                 label = "Новая вкладка",
                                 icon = MBrowserIcons.Plus,
                                 onClick = { viewModel.tabs.createTab(incognito = showingPrivate) },
+                                modifier = Modifier.testTag(
+                                    if (showingPrivate) {
+                                        MBrowserTestTags.TABS_NEW_PRIVATE_BUTTON
+                                    } else {
+                                        MBrowserTestTags.TABS_NEW_NORMAL_BUTTON
+                                    },
+                                ),
                             )
                         }
                     }
@@ -201,6 +210,7 @@ fun TabsScreen(
                                         MBrowserTextButton(
                                             label = "Вернуть ${last.title}",
                                             onClick = { viewModel.tabs.restoreLastClosedTab() },
+                                            modifier = Modifier.testTag(MBrowserTestTags.TABS_UNDO_CLOSE_BUTTON),
                                         )
                                     }
                                 }

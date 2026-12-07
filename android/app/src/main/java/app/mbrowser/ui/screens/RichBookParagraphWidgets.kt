@@ -1,0 +1,500 @@
+@file:OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
+
+package app.mbrowser.ui.screens
+
+import android.graphics.BitmapFactory
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import app.mbrowser.engine.BookMetadata
+import app.mbrowser.engine.BookParagraph
+import app.mbrowser.engine.BookParagraphKind
+import app.mbrowser.engine.DocumentImage
+import app.mbrowser.engine.book.BookBookmark
+import app.mbrowser.engine.book.BookNote
+import app.mbrowser.engine.book.BookNoteColor
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserExtendedColors
+import app.mbrowser.ui.theme.MBrowserIcons
+import kotlinx.coroutines.flow.distinctUntilChanged
+
+internal enum class BookReaderTheme(val label: String, val bg: Color, val ink: Color, val secondary: Color) {
+    SYSTEM("Обычная", Color.Transparent, Color.Unspecified, Color.Unspecified),
+    SEPIA("Сепия", Color(0xFFF4ECD8), Color(0xFF3E3022), Color(0xFF6B5842)),
+    NIGHT("Ночь", Color(0xFF13151A), Color(0xFFE4E6EB), Color(0xFF9EA5B5)),
+}
+
+internal data class BookJumpTarget(
+    val sectionIndex: Int,
+    val paragraphIndex: Int = 0,
+    val token: Long = System.nanoTime(),
+)
+
+@Composable
+internal fun TrackScrollDirectionEffect(
+    listState: LazyListState,
+    onScrollDirectionChanged: ((scrollingDown: Boolean) -> Unit)?,
+) {
+    if (onScrollDirectionChanged == null) return
+    LaunchedEffect(listState) {
+        var anchorIdx = listState.firstVisibleItemIndex
+        var anchorOffset = listState.firstVisibleItemScrollOffset
+        snapshotFlow { listState.firstVisibleItemIndex to listState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collect { (idx, offset) ->
+                if (idx == 0 && offset < 40) {
+                    onScrollDirectionChanged(false)
+                    anchorIdx = idx
+                    anchorOffset = offset
+                    return@collect
+                }
+                val movedDown = idx > anchorIdx || (idx == anchorIdx && offset - anchorOffset > 40)
+                val movedUp = idx < anchorIdx || (idx == anchorIdx && anchorOffset - offset > 40)
+                if (movedDown) {
+                    onScrollDirectionChanged(true)
+                    anchorIdx = idx
+                    anchorOffset = offset
+                } else if (movedUp) {
+                    onScrollDirectionChanged(false)
+                    anchorIdx = idx
+                    anchorOffset = offset
+                }
+            }
+    }
+}
+
+@Composable
+internal fun RenderBookParagraphItem(
+    para: BookParagraph,
+    paraNotes: List<BookNote>,
+    paraBookmark: BookBookmark?,
+    isSpoken: Boolean,
+    searchQuery: String,
+    fontFamily: FontFamily,
+    fontSizeSp: Int,
+    pageInk: Color,
+    pageSecondary: Color,
+    hasFootnotes: Boolean,
+    imagesById: Map<String, DocumentImage>,
+    imageColorFilter: ColorFilter?,
+    onOpenImage: (DocumentImage) -> Unit,
+    onTapParagraph: () -> Unit,
+    onLongPressParagraph: () -> Unit,
+    onTapNote: (BookNote) -> Unit,
+    onTapFootnote: (String) -> Unit,
+) {
+    when (para.kind) {
+        BookParagraphKind.EMPTY_LINE -> Spacer(Modifier.height(6.dp))
+        BookParagraphKind.IMAGE -> {
+            val img = para.imageId?.let(imagesById::get)
+            if (img != null) {
+                InlineBookImage(img = img, colorFilter = imageColorFilter, onClick = { onOpenImage(img) })
+            }
+        }
+        else -> {
+            BookParagraphRow(
+                para = para,
+                notes = paraNotes,
+                bookmark = paraBookmark,
+                isSpoken = isSpoken,
+                searchQuery = searchQuery,
+                fontFamily = fontFamily,
+                fontSizeSp = fontSizeSp,
+                pageInk = pageInk,
+                pageSecondary = pageSecondary,
+                hasFootnotes = hasFootnotes,
+                onTapParagraph = onTapParagraph,
+                onLongPressParagraph = onLongPressParagraph,
+                onTapNote = onTapNote,
+                onTapFootnote = onTapFootnote,
+            )
+        }
+    }
+}
+
+@Composable
+internal fun BookCoverIntroBlock(
+    meta: BookMetadata,
+    coverImage: DocumentImage?,
+    pageInk: Color,
+    pageSecondary: Color,
+    fontFamily: FontFamily,
+    expanded: Boolean,
+    onToggleExpanded: () -> Unit,
+    onOpenImage: (DocumentImage) -> Unit,
+    imageColorFilter: ColorFilter?,
+) {
+    val c = MBrowserColors
+    Column(
+        modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(14.dp),
+            verticalAlignment = Alignment.Top,
+        ) {
+            if (coverImage != null) {
+                val bmp = remember(coverImage) {
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        BitmapFactory.decodeByteArray(coverImage.bytes, 0, coverImage.bytes.size, opts)
+                    }.getOrNull()
+                }
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp.asImageBitmap(),
+                        contentDescription = meta.title.ifBlank { "Обложка" },
+                        modifier = Modifier
+                            .size(width = 88.dp, height = 128.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .border(1.dp, c.divider, RoundedCornerShape(10.dp))
+                            .clickable { onOpenImage(coverImage) },
+                        contentScale = ContentScale.Crop,
+                        colorFilter = imageColorFilter,
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (meta.title.isNotBlank()) {
+                    Text(
+                        text = meta.title,
+                        style = MaterialTheme.typography.headlineSmall.copy(fontFamily = fontFamily, fontWeight = FontWeight.SemiBold),
+                        color = pageInk,
+                    )
+                }
+                if (meta.authors.isNotEmpty()) {
+                    Text(text = meta.authors.joinToString(", "), style = MaterialTheme.typography.bodyMedium, color = pageSecondary)
+                }
+                if (meta.sequenceName.isNotBlank()) {
+                    val seq = if (meta.sequenceNumber.isNotBlank()) "${meta.sequenceName} #${meta.sequenceNumber}" else meta.sequenceName
+                    Text(text = seq, style = MaterialTheme.typography.labelSmall, color = pageSecondary)
+                }
+            }
+        }
+        if (meta.annotation.isNotBlank()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(c.surfaceQuiet)
+                    .clickable(onClick = onToggleExpanded)
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Text(
+                    text = if (expanded) "Аннотация (скрыть)" else "Аннотация",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = c.accent,
+                )
+                Text(
+                    text = meta.annotation,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = pageInk,
+                    maxLines = if (expanded) Int.MAX_VALUE else 3,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        HorizontalDivider(thickness = 1.dp, color = c.divider)
+    }
+}
+
+@Composable
+internal fun BookParagraphRow(
+    para: BookParagraph,
+    notes: List<BookNote>,
+    bookmark: BookBookmark?,
+    isSpoken: Boolean,
+    searchQuery: String,
+    fontFamily: FontFamily,
+    fontSizeSp: Int,
+    pageInk: Color,
+    pageSecondary: Color,
+    hasFootnotes: Boolean,
+    onTapParagraph: () -> Unit,
+    onLongPressParagraph: () -> Unit,
+    onTapNote: (BookNote) -> Unit,
+    onTapFootnote: (String) -> Unit,
+) {
+    val c = MBrowserColors
+    val primaryNoteColor = notes.firstOrNull()?.let { noteTagColor(it.colorTag, c) }
+
+    val baseStyle = when (para.kind) {
+        BookParagraphKind.SUBTITLE -> MaterialTheme.typography.titleMedium.copy(
+            fontFamily = fontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = (fontSizeSp + 2).sp,
+            lineHeight = (fontSizeSp + 9).sp,
+        )
+        BookParagraphKind.EPIGRAPH, BookParagraphKind.CITE -> MaterialTheme.typography.bodyLarge.copy(
+            fontFamily = fontFamily,
+            fontStyle = FontStyle.Italic,
+            fontSize = (fontSizeSp - 1).coerceAtLeast(13).sp,
+            lineHeight = (fontSizeSp + 6).sp,
+        )
+        BookParagraphKind.POEM -> MaterialTheme.typography.bodyLarge.copy(
+            fontFamily = fontFamily,
+            fontStyle = FontStyle.Italic,
+            fontSize = fontSizeSp.sp,
+            lineHeight = (fontSizeSp + 6).sp,
+        )
+        else -> MaterialTheme.typography.bodyLarge.copy(
+            fontFamily = fontFamily,
+            fontSize = fontSizeSp.sp,
+            lineHeight = (fontSizeSp + 9).sp,
+        )
+    }
+
+    val textColor = when (para.kind) {
+        BookParagraphKind.EPIGRAPH, BookParagraphKind.CITE -> pageSecondary
+        else -> pageInk
+    }
+
+    val containerModifier = Modifier
+        .fillMaxWidth()
+        .clip(RoundedCornerShape(8.dp))
+        .then(if (isSpoken) Modifier.background(c.accentQuiet) else Modifier)
+        .combinedClickable(onClick = onTapParagraph, onLongClick = onLongPressParagraph)
+        .padding(horizontal = if (isSpoken) 8.dp else 0.dp, vertical = if (isSpoken) 4.dp else 0.dp)
+
+    Column(modifier = containerModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(
+                    if (para.kind in setOf(BookParagraphKind.EPIGRAPH, BookParagraphKind.CITE, BookParagraphKind.POEM)) {
+                        Modifier.padding(start = 14.dp)
+                    } else Modifier
+                ),
+            verticalAlignment = Alignment.Top,
+        ) {
+            if (primaryNoteColor != null || para.kind == BookParagraphKind.EPIGRAPH || para.kind == BookParagraphKind.CITE) {
+                Box(
+                    modifier = Modifier
+                        .width(if (primaryNoteColor != null) 3.dp else 2.dp)
+                        .heightIn(min = 22.dp)
+                        .padding(top = 4.dp)
+                        .background(primaryNoteColor ?: c.divider, RoundedCornerShape(2.dp)),
+                )
+                Spacer(Modifier.width(10.dp))
+            }
+            Text(
+                text = highlightedBookText(para.text, searchQuery, c.accent, c.accentQuiet),
+                style = baseStyle,
+                color = textColor,
+                modifier = Modifier.weight(1f),
+            )
+            if (bookmark != null) {
+                Spacer(Modifier.width(6.dp))
+                Icon(
+                    imageVector = MBrowserIcons.Bookmark,
+                    contentDescription = "Закладка",
+                    tint = c.accent,
+                    modifier = Modifier.size(16.dp).padding(top = 2.dp),
+                )
+            }
+        }
+
+        if ((para.footnoteIds.isNotEmpty() && hasFootnotes) || notes.isNotEmpty()) {
+            Row(
+                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (hasFootnotes) {
+                    para.footnoteIds.forEachIndexed { idx, fnId ->
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(c.surfaceQuiet)
+                                .border(1.dp, c.divider, RoundedCornerShape(6.dp))
+                                .clickable { onTapFootnote(fnId) }
+                                .padding(horizontal = 7.dp, vertical = 2.dp),
+                        ) {
+                            Text("Сноска ${idx + 1}", style = MaterialTheme.typography.labelSmall, color = c.accent)
+                        }
+                    }
+                }
+                notes.forEach { note ->
+                    val dotColor = noteTagColor(note.colorTag, c)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(c.surfaceQuiet)
+                            .border(1.dp, c.divider, RoundedCornerShape(6.dp))
+                            .clickable { onTapNote(note) }
+                            .padding(horizontal = 8.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Box(modifier = Modifier.size(7.dp).clip(RoundedCornerShape(50)).background(dotColor))
+                        Text(
+                            text = note.noteText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = c.ink,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 220.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun InlineBookImage(
+    img: DocumentImage,
+    colorFilter: ColorFilter?,
+    onClick: () -> Unit,
+) {
+    val c = MBrowserColors
+    val bmp = remember(img) {
+        runCatching {
+            val opts = BitmapFactory.Options().apply { inSampleSize = 1 }
+            BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, opts)
+        }.getOrNull()
+    }
+    if (bmp != null) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(12.dp))
+                .border(1.dp, c.divider, RoundedCornerShape(12.dp))
+                .clickable(onClick = onClick),
+        ) {
+            Image(
+                bitmap = bmp.asImageBitmap(),
+                contentDescription = img.caption,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 360.dp),
+                contentScale = ContentScale.Fit,
+                colorFilter = colorFilter,
+            )
+        }
+    }
+}
+
+internal fun noteTagColor(wire: String, c: MBrowserExtendedColors): Color = when (BookNoteColor.fromWire(wire)) {
+    BookNoteColor.ACCENT -> c.accent
+    BookNoteColor.WARNING -> c.warning
+    BookNoteColor.POSITIVE -> c.positive
+    BookNoteColor.PRIVATE -> c.privateInk
+}
+
+private fun highlightedBookText(
+    text: String,
+    query: String,
+    accent: Color,
+    accentQuiet: Color,
+): AnnotatedString {
+    if (query.isBlank()) return AnnotatedString(text)
+    val builder = AnnotatedString.Builder(text)
+    val highlight = SpanStyle(background = accentQuiet, color = accent, fontWeight = FontWeight.SemiBold)
+    Regex(Regex.escape(query), RegexOption.IGNORE_CASE).findAll(text).forEach { match ->
+        builder.addStyle(highlight, match.range.first, match.range.last + 1)
+    }
+    return builder.toAnnotatedString()
+}
+
+@Composable
+internal fun EmbeddedImagesStrip(
+    images: List<DocumentImage>,
+    labelColor: Color,
+    onOpenImage: (DocumentImage) -> Unit,
+    colorFilter: ColorFilter? = null,
+) {
+    val c = MBrowserColors
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(text = "Иллюстрации (${images.size})", style = MaterialTheme.typography.labelLarge, color = labelColor)
+        Row(
+            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            images.forEach { img ->
+                val bmp = remember(img) {
+                    runCatching {
+                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
+                        BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, opts)
+                    }.getOrNull()
+                }
+                if (bmp != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(width = 128.dp, height = 112.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .border(1.dp, c.divider, RoundedCornerShape(12.dp))
+                            .clickable { onOpenImage(img) },
+                    ) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = img.caption,
+                            modifier = Modifier.fillMaxSize(),
+                            contentScale = ContentScale.Crop,
+                            colorFilter = colorFilter,
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun OfficeChip(label: String, active: Boolean, onClick: () -> Unit) {
+    val c = MBrowserColors
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(8.dp))
+            .background(if (active) c.accent else c.surface)
+            .border(1.dp, if (active) c.accent else c.divider, RoundedCornerShape(8.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+    ) {
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = if (active) c.onAccent else c.ink)
+    }
+}

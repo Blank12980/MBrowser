@@ -228,9 +228,9 @@ cd rust/mbrowser-core && cargo test --locked
 
 ### CI checks
 
-GitHub Actions runs repository hygiene checks (`repo-hygiene`), a dedicated WebExtension lint and test job (`webextension-check` on Node 22 with ESLint 9 and `node:test`), an isolated zero-baseline `detekt` job across all 7 Gradle modules, and the main `build` job running Rust unit tests, multi-module Android Lint, JVM unit tests, Kover merged coverage (`minBound(17)`), and API 36 emulator smoke tests.
+GitHub Actions runs repository hygiene checks (`repo-hygiene`), WebExtension lint, unit tests, and V8 coverage (`webextension-check` on Node 22 with ESLint 9 and `node:test`), Python model tool tests (`python-tools-check`, `pytest`), an isolated `detekt` job (`verifyUiModularity` + zero-baseline Detekt across all 7 Gradle modules), and the main `build` job running Rust unit tests, multi-module Android Lint, JVM & Robolectric Compose UI tests, Kover merged coverage (`minBound(28)`), and API 36 emulator `@SmallTest` + `@LargeTest` E2E suites.
 
-From `android`, run `./gradlew detekt lintDebug test testDebugUnitTest :koverVerify` (use `.\gradlew.bat` on Windows), and from `webextension/`, run `npm ci && npm run lint && npm run test:coverage`. See [PASSPORT.md](PASSPORT.md) for the full command reference.
+From `android`, run `./gradlew verifyUiModularity detekt lintDebug test testDebugUnitTest :koverVerify` (use `.\gradlew.bat` on Windows), and from `webextension/`, run `npm ci && npm run lint && npm run test:coverage`. See [PASSPORT.md](PASSPORT.md) for the full command reference.
 
 `security-crypto:1.1.0` reads vaults written by older versions. On upgrade, MBrowser migrates the vault to Android Keystore and removes the old copy after saving the new one. Targeting API 37 requires handling `ACCESS_LOCAL_NETWORK` and verifying LAN URLs, proxies, and local services on Android 17.
 

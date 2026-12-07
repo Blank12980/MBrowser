@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import vm from "node:vm";
 import { JSDOM } from "jsdom";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -86,6 +87,8 @@ export async function loadContent({
       async sendMessage(msg) {
         if (msg?.type === "getFingerprintScript") return { js: fingerprintJs };
         if (msg?.type === "getCosmeticCss") return { css: cosmeticCss };
+        if (msg?.type === "beginArchiveSession") return { token: "arch-tok-1" };
+        if (msg?.type === "endArchiveSession") return { ok: true };
         return {};
       },
       onMessage: {
@@ -94,7 +97,8 @@ export async function loadContent({
     }
   };
 
-  win.eval(CONTENT_CODE);
+  const script = new vm.Script(CONTENT_CODE, { filename: pathToFileURL(CONTENT_PATH).href });
+  script.runInContext(dom.getInternalVMContext());
   await Promise.resolve();
   await Promise.resolve();
 

@@ -44,6 +44,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,7 @@ import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserPrimaryButton
 import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserTestTags
 import app.mbrowser.ui.theme.MBrowserTextButton
 import app.mbrowser.ui.theme.MBrowserTextField
 import app.mbrowser.ui.theme.MBrowserTokens
@@ -398,7 +400,9 @@ private fun AddressEditorDock(
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { onNavigate() }),
-                textFieldModifier = Modifier.focusRequester(focusRequester),
+                textFieldModifier = Modifier
+                    .focusRequester(focusRequester)
+                    .testTag(MBrowserTestTags.ADDRESS_EDITOR_INPUT),
                 leading = {
                     Icon(
                         imageVector = if (incognito) MBrowserIcons.Private else MBrowserIcons.Search,
@@ -431,6 +435,7 @@ private fun AddressEditorDock(
                     label = "Перейти",
                     enabled = addressInput.isNotBlank(),
                     onClick = onNavigate,
+                    modifier = Modifier.testTag(MBrowserTestTags.ADDRESS_EDITOR_SUBMIT),
                 )
             }
         }

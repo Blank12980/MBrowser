@@ -533,3 +533,154 @@ pub fn test_proxy_connectivity(proxy_uri: &str) -> ProxyTestResult {
         error: last_err,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn clean_tracking_url_strips_utm_and_click_ids_but_keeps_functional_params() {
+        let dirty = "https://shop.example.com/item?id=42&utm_source=news&fbclid=abc123&gclid=xyz#top";
+        let res = clean_tracking_url(dirty);
+        assert_eq!(res.clean_url, "https://shop.example.com/item?id=42#top");
+        assert_eq!(res.removed_params, vec!["utm_source=news", "fbclid=abc123", "gclid=xyz"]);
+
+        let clean = "https://shop.example.com/item?id=42&sort=asc";
+        let res2 = clean_tracking_url(clean);
+        assert_eq!(res2.clean_url, clean);
+        assert!(res2.removed_params.is_empty());
+    }
+
+    #[test]
+    fn dual_adblock_engine_blocks_matching_rules_and_extracts_cosmetic_css() {
+        let adguard = vec![
+            "||ads.example.com^$third-party".to_string(),
+            "##.ad-banner".to_string(),
+        ];
+        let ublock = vec![
+            "||tracker.example.net/pixel.gif".to_string(),
+            "example.org##.promo-box".to_string(),
+        ];
+        let mut engine = DualAdBlockEngine::new(&adguard, &ublock, true, true);
+
+        let d1 = engine.check_request(
+            "https://ads.example.com/banner.js",
+            "https://news.example.org/post",
+            "script",
+        );
+        assert!(d1.blocked);
+        assert_eq!(d1.engine, "AdGuard");
+
+        let d2 = engine.check_request(
+            "https://tracker.example.net/pixel.gif",
+            "https://news.example.org/post",
+            "image",
+        );
+        assert!(d2.blocked);
+        assert_eq!(d2.engine, "uBlock Origin");
+
+        let ok = engine.check_request(
+            "https://news.example.org/app.js",
+            "https://news.example.org/post",
+            "script",
+        );
+        assert!(!ok.blocked);
+        assert_eq!(ok.engine, "none");
+
+        let css = engine.cosmetic_css_for_url("https://example.org/article");
+        assert!(css.contains(".ad-banner"));
+        assert!(css.contains(".promo-box"));
+        assert!(css.contains("display: none !important"));
+
+        engine.reload(&adguard, &ublock, false, false);
+        let bypassed = engine.check_request(
+            "https://ads.example.com/banner.js",
+            "https://news.example.org/post",
+            "script",
+        );
+        assert!(!bypassed.blocked);
+        assert!(engine.cosmetic_css_for_url("https://example.org/").is_empty());
+    }
+
+    #[test]
+    fn proxy_uri_parsing_domain_matching_and_route_priority_work() {
+        assert!(parse_proxy_uri("direct").is_none());
+        assert!(parse_proxy_uri("ftp://127.0.0.1:21").is_none());
+
+        let socks = parse_proxy_uri("socks5h://user:pass@127.0.0.1:9050").expect("socks5h");
+        assert_eq!(socks.protocol, "socks");
+        assert_eq!(socks.port, 9050);
+        assert_eq!(socks.username.as_deref(), Some("user"));
+        assert_eq!(socks.password.as_deref(), Some("pass"));
+        assert!(socks.proxy_dns);
+
+        assert!(domain_matches_pattern("sub.Example.ORG", "*.example.org"));
+        assert!(domain_matches_pattern("example.org", "*.example.org"));
+        assert!(!domain_matches_pattern("notexample.org", "example.org"));
+
+        let rules = vec![
+            SiteProxyRule {
+                domain_pattern: "*.blocked.example".into(),
+                proxy_uri: "http://127.0.0.1:8888".into(),
+                enabled: true,
+                proxy_all_subresources: true,
+            },
+            SiteProxyRule {
+                domain_pattern: "disabled.example".into(),
+                proxy_uri: "http://127.0.0.1:8888".into(),
+                enabled: false,
+                proxy_all_subresources: false,
+            },
+        ];
+
+        let r1 = resolve_site_proxy_route(
+            "api.blocked.example",
+            false,
+            false,
+            &rules,
+            Some("socks5://127.0.0.1:1080"),
+            "socks5://127.0.0.1:9050",
+        );
+        assert_eq!(r1.reason, "site_rule");
+        assert!(r1.isolate_all_subresources);
+
+        let r2 = resolve_site_proxy_route(
+            "disabled.example",
+            true,
+            true,
+            &rules,
+            Some("http://127.0.0.1:8080"),
+            "socks5://127.0.0.1:9050",
+        );
+        assert_eq!(r2.reason, "incognito_forced");
+
+        let r3 = resolve_site_proxy_route(
+            "plain.example",
+            false,
+            false,
+            &rules,
+            Some("http://127.0.0.1:8080"),
+            "socks5://127.0.0.1:9050",
+        );
+        assert_eq!(r3.reason, "global");
+
+        let r4 = resolve_site_proxy_route("plain.example", false, false, &rules, None, "direct");
+        assert_eq!(r4.reason, "direct");
+        assert!(r4.proxy_uri.is_none());
+    }
+
+    #[test]
+    fn test_proxy_connectivity_succeeds_on_local_ephemeral_listener_and_rejects_closed_port() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind 127.0.0.1:0");
+        let port = listener.local_addr().unwrap().port();
+        let uri = format!("http://127.0.0.1:{port}");
+        let res = test_proxy_connectivity(&uri);
+        assert!(res.reachable, "expected loopback listener reachable: {:?}", res.error);
+        drop(listener);
+
+        let closed = test_proxy_connectivity(&uri);
+        assert!(!closed.reachable);
+        assert!(closed.error.is_some());
+    }
+}
