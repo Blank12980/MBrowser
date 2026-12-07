@@ -14,7 +14,22 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -24,7 +39,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -43,7 +65,30 @@ import androidx.compose.ui.window.DialogProperties
 import app.mbrowser.data.AiLogVisibilityConfig
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.PromptImageRefDto
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.ActionTabRow
+import app.mbrowser.ui.theme.EmptyStateView
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserCompactTopBar
+import app.mbrowser.ui.theme.MBrowserControlledDisclosure
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserMetricGrid
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserToggleRow
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.StatusTag
+import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import kotlinx.coroutines.Dispatchers
@@ -190,7 +235,8 @@ fun AiStatsScreen(
                         SubheadTitle("По провайдерам")
                         HorizontalDivider(thickness = 1.dp, color = c.divider)
                     }
-                    items(periodLogs.groupBy { it.provider.ifBlank { "Локальный кэш" } }.entries.toList(), key = { "p-${it.key}" }) { (prov, list) ->
+                    val logsByProvider = periodLogs.groupBy { it.provider.ifBlank { "Локальный кэш" } }.entries.toList()
+                    items(logsByProvider, key = { "p-${it.key}" }) { (prov, list) ->
                         RuleListRow(
                             title = prov,
                             detail = "Запросов: ${list.size}",
@@ -202,7 +248,8 @@ fun AiStatsScreen(
                         SubheadTitle("По моделям")
                         HorizontalDivider(thickness = 1.dp, color = c.divider)
                     }
-                    items(periodLogs.groupBy { it.modelName.ifBlank { "Локальный кэш" } }.entries.toList(), key = { "m-${it.key}" }) { (mod, list) ->
+                    val logsByModel = periodLogs.groupBy { it.modelName.ifBlank { "Локальный кэш" } }.entries.toList()
+                    items(logsByModel, key = { "m-${it.key}" }) { (mod, list) ->
                         RuleListRow(
                             title = mod,
                             detail = "Запросов: ${list.size}",
@@ -287,7 +334,7 @@ fun AiStatsScreen(
                         RuleListRow(
                             title = log.feature,
                             detail = if (metricParts.isNotBlank()) "$infoParts\n$metricParts" else infoParts,
-                            onClick = { viewModel.openAiRequestDetail(log.id) },
+                            onClick = { viewModel.chrome.openAiRequestDetail(log.id) },
                             trailing = {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     StatusTag(
@@ -333,7 +380,7 @@ fun AiStatsScreen(
             MBrowserActionsRow {
                 MBrowserDangerButton(
                     label = "Очистить журнал",
-                    onClick = { viewModel.clearAiLogs(); confirmClearLogs = false },
+                    onClick = { viewModel.aiModels.clearAiLogs(); confirmClearLogs = false },
                 )
                 MBrowserTextButton(label = "Отмена", onClick = { confirmClearLogs = false })
             }
@@ -518,8 +565,9 @@ fun AiRequestDetailScreen(
 
             if (vis.showPromptTextBlocks) {
                 item {
+                    val promptCount = log.promptTextBlocks.size
                     MBrowserControlledDisclosure(
-                        title = "Текстовые блоки промпта" + if (log.promptTextBlocks.isNotEmpty()) " · ${log.promptTextBlocks.size}" else "",
+                        title = "Текстовые блоки промпта" + if (promptCount > 0) " · $promptCount" else "",
                         expanded = showTexts,
                         onToggle = { showTexts = !showTexts },
                     ) {
@@ -549,7 +597,9 @@ fun AiRequestDetailScreen(
                                 LogImagePreviewItem(
                                     imgRef = imgRef,
                                     onInspect = { inspectedImageIndex = viewerIdx },
-                                    onDownload = { viewModel.saveDataUrlImageToDownloadsAndGallery(imgRef.label, imgRef.dataUrl) },
+                                    onDownload = {
+                                        viewModel.pointText.saveDataUrlImageToDownloadsAndGallery(imgRef.label, imgRef.dataUrl)
+                                    },
                                 )
                             }
                         }
@@ -603,7 +653,8 @@ fun AiRequestDetailScreen(
                 }
             }
 
-            if (!log.redacted && vis.showResponseImages && (log.responseImages.isNotEmpty() || log.role == "image_generate")) {
+            val canShowResponseImages = !log.redacted && vis.showResponseImages
+            if (canShowResponseImages && (log.responseImages.isNotEmpty() || log.role == "image_generate")) {
                 item {
                     MBrowserControlledDisclosure(
                         title = "Полученные изображения" + if (log.responseImages.isNotEmpty()) " · ${log.responseImages.size}" else "",
@@ -619,7 +670,9 @@ fun AiRequestDetailScreen(
                                 LogImagePreviewItem(
                                     imgRef = imgRef,
                                     onInspect = { inspectedImageIndex = viewerIdx },
-                                    onDownload = { viewModel.saveDataUrlImageToDownloadsAndGallery(imgRef.label, imgRef.dataUrl) },
+                                    onDownload = {
+                                        viewModel.pointText.saveDataUrlImageToDownloadsAndGallery(imgRef.label, imgRef.dataUrl)
+                                    },
                                 )
                             }
                         }
@@ -683,14 +736,14 @@ fun AiRequestDetailScreen(
                     images = allLogImages,
                     currentIndex = startIdx.coerceIn(0, allLogImages.lastIndex),
                     onSelectIndex = { inspectedImageIndex = it },
-                    onDownload = { imgRef -> viewModel.saveDataUrlImageToDownloadsAndGallery(imgRef.label, imgRef.dataUrl) },
-                    onShare = { imgRef -> viewModel.shareDataUrlImage(imgRef.label, imgRef.dataUrl) },
-                    onDecodeBytes = { imgRef -> viewModel.decodeImageDataUrlOrBase64(imgRef.dataUrl) },
+                    onDownload = { imgRef -> viewModel.pointText.saveDataUrlImageToDownloadsAndGallery(imgRef.label, imgRef.dataUrl) },
+                    onShare = { imgRef -> viewModel.pointText.shareDataUrlImage(imgRef.label, imgRef.dataUrl) },
+                    onDecodeBytes = { imgRef -> viewModel.pointText.decodeImageDataUrlOrBase64(imgRef.dataUrl) },
                     onEditAndOcr = { imgRef ->
-                        val decoded = viewModel.decodeImageDataUrlOrBase64(imgRef.dataUrl)
+                        val decoded = viewModel.pointText.decodeImageDataUrlOrBase64(imgRef.dataUrl)
                         if (decoded != null) {
                             inspectedImageIndex = null
-                            viewModel.openLocalMedia(
+                            viewModel.docs.openLocalMedia(
                                 app.mbrowser.engine.LocalMediaSource(
                                     title = imgRef.label.ifBlank { "Изображение ИИ" },
                                     bytes = decoded.first,
@@ -713,6 +766,11 @@ private data class DecodedLogBitmap(
     val mimeType: String,
 )
 
+private const val EXTREME_ASPECT_THRESHOLD = 2.2f
+private const val MAX_EXTREME_SHORT_SIDE = 1600
+private const val EXTREME_SAMPLE_PIXELS = 4_000_000
+private const val MAX_DECODED_PIXELS = 8_000_000
+
 private suspend fun decodeLogBitmap(dataUrl: String, maxShortSide: Int = 1024): DecodedLogBitmap? =
     withContext(Dispatchers.Default) {
         runCatching {
@@ -732,11 +790,13 @@ private suspend fun decodeLogBitmap(dataUrl: String, maxShortSide: Int = 1024): 
             val shortSide = minOf(w, h).coerceAtLeast(1)
             val aspect = longSide.toFloat() / shortSide.toFloat()
             var sample = 1
-            if (aspect > 2.2f) {
-                while (shortSide / sample > maxShortSide.coerceAtMost(1600) && (w / sample) * (h / sample) > 4_000_000) {
+            if (aspect > EXTREME_ASPECT_THRESHOLD) {
+                while (shortSide / sample > maxShortSide.coerceAtMost(MAX_EXTREME_SHORT_SIDE) &&
+                    (w / sample) * (h / sample) > EXTREME_SAMPLE_PIXELS
+                ) {
                     sample *= 2
                 }
-                while ((w / sample) * (h / sample) > 8_000_000) {
+                while ((w / sample) * (h / sample) > MAX_DECODED_PIXELS) {
                     sample *= 2
                 }
             } else {
@@ -1117,48 +1177,80 @@ fun AiLogOptionsSheet(
         MBrowserActionsRow {
             MBrowserSecondaryButton(
                 label = "Все поля",
-                onClick = { viewModel.updateLogVisibility { AiLogVisibilityConfig.allFields() } },
+                onClick = { viewModel.aiModels.updateLogVisibility { AiLogVisibilityConfig.allFields() } },
             )
             MBrowserTextButton(
                 label = "Только метрики",
-                onClick = { viewModel.updateLogVisibility { AiLogVisibilityConfig.metricsOnly() } },
+                onClick = { viewModel.aiModels.updateLogVisibility { AiLogVisibilityConfig.metricsOnly() } },
             )
         }
 
         SubheadTitle("Сведения о запросе")
         HorizontalDivider(thickness = 1.dp, color = c.divider)
-        MBrowserToggleRow("Провайдер", checked = vis.showProviderAndProxy) { v -> viewModel.updateLogVisibility { copy(showProviderAndProxy = v) } }
-        MBrowserToggleRow("Модель", checked = vis.showModel) { v -> viewModel.updateLogVisibility { copy(showModel = v) } }
-        MBrowserToggleRow("Маршрут", checked = vis.showProxy) { v -> viewModel.updateLogVisibility { copy(showProxy = v) } }
-        MBrowserToggleRow("Стоимость", checked = vis.showCost) { v -> viewModel.updateLogVisibility { copy(showCost = v) } }
-        MBrowserToggleRow("Экономия", checked = vis.showSavings) { v -> viewModel.updateLogVisibility { copy(showSavings = v) } }
+        MBrowserToggleRow("Провайдер", checked = vis.showProviderAndProxy) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showProviderAndProxy = v) }
+        }
+        MBrowserToggleRow("Модель", checked = vis.showModel) { v -> viewModel.aiModels.updateLogVisibility { copy(showModel = v) } }
+        MBrowserToggleRow("Маршрут", checked = vis.showProxy) { v -> viewModel.aiModels.updateLogVisibility { copy(showProxy = v) } }
+        MBrowserToggleRow("Стоимость", checked = vis.showCost) { v -> viewModel.aiModels.updateLogVisibility { copy(showCost = v) } }
+        MBrowserToggleRow("Экономия", checked = vis.showSavings) { v -> viewModel.aiModels.updateLogVisibility { copy(showSavings = v) } }
 
         SubheadTitle("Токены")
         HorizontalDivider(thickness = 1.dp, color = c.divider)
-        MBrowserToggleRow("Блок токенов", checked = vis.showTokens) { v -> viewModel.updateLogVisibility { copy(showTokens = v) } }
-        MBrowserToggleRow("Входные токены", checked = vis.showInputTokens) { v -> viewModel.updateLogVisibility { copy(showInputTokens = v) } }
-        MBrowserToggleRow("Кэшированные токены", checked = vis.showCachedTokens) { v -> viewModel.updateLogVisibility { copy(showCachedTokens = v) } }
-        MBrowserToggleRow("Выходные токены", checked = vis.showOutputTokens) { v -> viewModel.updateLogVisibility { copy(showOutputTokens = v) } }
-        MBrowserToggleRow("Все токены", checked = vis.showTotalTokens) { v -> viewModel.updateLogVisibility { copy(showTotalTokens = v) } }
+        MBrowserToggleRow("Блок токенов", checked = vis.showTokens) { v -> viewModel.aiModels.updateLogVisibility { copy(showTokens = v) } }
+        MBrowserToggleRow("Входные токены", checked = vis.showInputTokens) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showInputTokens = v) }
+        }
+        MBrowserToggleRow("Кэшированные токены", checked = vis.showCachedTokens) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showCachedTokens = v) }
+        }
+        MBrowserToggleRow("Выходные токены", checked = vis.showOutputTokens) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showOutputTokens = v) }
+        }
+        MBrowserToggleRow("Все токены", checked = vis.showTotalTokens) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showTotalTokens = v) }
+        }
 
         SubheadTitle("Время")
         HorizontalDivider(thickness = 1.dp, color = c.divider)
-        MBrowserToggleRow("Время до первого токена", checked = vis.showTtftAndSpeed) { v -> viewModel.updateLogVisibility { copy(showTtftAndSpeed = v) } }
-        MBrowserToggleRow("Полное время ответа", checked = vis.showDuration) { v -> viewModel.updateLogVisibility { copy(showDuration = v) } }
-        MBrowserToggleRow("Время по стадиям", checked = vis.showStageTimings) { v -> viewModel.updateLogVisibility { copy(showStageTimings = v) } }
+        MBrowserToggleRow("Время до первого токена", checked = vis.showTtftAndSpeed) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showTtftAndSpeed = v) }
+        }
+        MBrowserToggleRow("Полное время ответа", checked = vis.showDuration) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showDuration = v) }
+        }
+        MBrowserToggleRow("Время по стадиям", checked = vis.showStageTimings) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showStageTimings = v) }
+        }
 
         SubheadTitle("Содержимое запроса и ответа")
         HorizontalDivider(thickness = 1.dp, color = c.divider)
-        MBrowserToggleRow("Текстовые блоки промпта", checked = vis.showPromptTextBlocks) { v -> viewModel.updateLogVisibility { copy(showPromptTextBlocks = v) } }
-        MBrowserToggleRow("Изображения в промпте", checked = vis.showPromptImages) { v -> viewModel.updateLogVisibility { copy(showPromptImages = v) } }
-        MBrowserToggleRow("Переданные инструменты", checked = vis.showProvidedTools) { v -> viewModel.updateLogVisibility { copy(showProvidedTools = v) } }
-        MBrowserToggleRow("Ответ модели", checked = vis.showResponse) { v -> viewModel.updateLogVisibility { copy(showResponse = v) } }
-        MBrowserToggleRow("Полученные изображения", checked = vis.showResponseImages) { v -> viewModel.updateLogVisibility { copy(showResponseImages = v) } }
-        MBrowserToggleRow("Reasoning от провайдера", checked = vis.showReasoning) { v -> viewModel.updateLogVisibility { copy(showReasoning = v) } }
-        MBrowserToggleRow("Вызванные инструменты", checked = vis.showCalledTools) { v -> viewModel.updateLogVisibility { copy(showCalledTools = v) } }
-        MBrowserToggleRow("Описания инструментов", checked = vis.showToolDescriptions) { v -> viewModel.updateLogVisibility { copy(showToolDescriptions = v) } }
+        MBrowserToggleRow("Текстовые блоки промпта", checked = vis.showPromptTextBlocks) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showPromptTextBlocks = v) }
+        }
+        MBrowserToggleRow("Изображения в промпте", checked = vis.showPromptImages) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showPromptImages = v) }
+        }
+        MBrowserToggleRow("Переданные инструменты", checked = vis.showProvidedTools) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showProvidedTools = v) }
+        }
+        MBrowserToggleRow("Ответ модели", checked = vis.showResponse) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showResponse = v) }
+        }
+        MBrowserToggleRow("Полученные изображения", checked = vis.showResponseImages) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showResponseImages = v) }
+        }
+        MBrowserToggleRow("Reasoning от провайдера", checked = vis.showReasoning) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showReasoning = v) }
+        }
+        MBrowserToggleRow("Вызванные инструменты", checked = vis.showCalledTools) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showCalledTools = v) }
+        }
+        MBrowserToggleRow("Описания инструментов", checked = vis.showToolDescriptions) { v ->
+            viewModel.aiModels.updateLogVisibility { copy(showToolDescriptions = v) }
+        }
         MBrowserToggleRow("Сообщение об ошибке", checked = vis.showErrorMessages, showBottomDivider = false) { v ->
-            viewModel.updateLogVisibility { copy(showErrorMessages = v) }
+            viewModel.aiModels.updateLogVisibility { copy(showErrorMessages = v) }
         }
     }
 }

@@ -1,0 +1,442 @@
+package app.mbrowser.viewmodel
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.net.Uri
+import android.util.Base64
+import app.mbrowser.data.AgentAttachment
+import app.mbrowser.data.BrowserProfile
+import app.mbrowser.data.BrowserTabState
+import app.mbrowser.data.CustomizationConfig
+import app.mbrowser.data.DefaultData
+import app.mbrowser.data.DownloadTaskEntry
+import app.mbrowser.data.HomeBackgroundType
+import app.mbrowser.data.MBrowserRepository
+import app.mbrowser.data.OcrSettings
+import app.mbrowser.data.PasswordVaultEntry
+import app.mbrowser.data.PersistedProfileState
+import app.mbrowser.data.ReaderPreferences
+import app.mbrowser.data.ReadingListEntry
+import app.mbrowser.data.SearchEngineEntry
+import app.mbrowser.data.ThemePreference
+import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.readBounded
+import app.mbrowser.rust.RustBridge
+import app.mbrowser.rust.withinImageBudget
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+
+internal interface ProfileMediaGateway {
+    fun saveCompressedAvatar(source: LocalDocumentSource): String?
+    fun savePresetAvatar(presetIndex: Int, initials: String): String?
+    fun saveHomeBackgroundImage(uri: Uri): String?
+}
+
+internal class AndroidProfileMediaGateway(
+    private val appContext: Context,
+    private val repo: MBrowserRepository,
+) : ProfileMediaGateway {
+    override fun saveCompressedAvatar(source: LocalDocumentSource): String? = runCatching {
+        val bytes = source.open(appContext).use { it.readBounded(MAX_AVATAR_BYTES) }
+        val image = RustBridge.compressImage(bytes, AVATAR_SIZE_PX, AVATAR_WEBP_QUALITY)
+        check(image.dataBase64.isNotBlank()) { "Не удалось обработать изображение" }
+        val avatar = Base64.decode(image.dataBase64, Base64.DEFAULT)
+        repo.saveAgentAttachmentFromMemory(
+            AgentAttachment(
+                filename = "profile-avatar.webp",
+                localPath = "",
+                sizeBytes = avatar.size.toLong(),
+                isImage = true,
+                memoryBytes = avatar,
+            ),
+        ).localPath
+    }.getOrNull()
+
+    override fun savePresetAvatar(presetIndex: Int, initials: String): String? = runCatching {
+        val palette = presetAvatarPalette.getOrElse(presetIndex.coerceAtLeast(0) % presetAvatarPalette.size) {
+            presetAvatarPalette.first()
+        }
+        val bitmap = Bitmap.createBitmap(AVATAR_SIZE_PX, AVATAR_SIZE_PX, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.first
+            style = Paint.Style.FILL
+        }
+        canvas.drawRect(0f, 0f, AVATAR_SIZE_PX.toFloat(), AVATAR_SIZE_PX.toFloat(), bgPaint)
+        val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.second
+            alpha = PRESET_RING_ALPHA
+            style = Paint.Style.STROKE
+            strokeWidth = PRESET_RING_STROKE
+        }
+        canvas.drawCircle(AVATAR_CENTER_PX, AVATAR_CENTER_PX, PRESET_RING_RADIUS, ringPaint)
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = palette.second
+            textSize = if (initials.length <= 1) PRESET_SINGLE_CHAR_PX else PRESET_MULTI_CHAR_PX
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val fm = textPaint.fontMetrics
+        val baseline = AVATAR_CENTER_PX - (fm.ascent + fm.descent) / 2f
+        canvas.drawText(initials, AVATAR_CENTER_PX, baseline, textPaint)
+        val bytes = ByteArrayOutputStream().use { out ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, PRESET_PNG_QUALITY, out)
+            bitmap.recycle()
+            out.toByteArray()
+        }
+        repo.saveAgentAttachmentFromMemory(
+            AgentAttachment(
+                filename = "profile-preset-$presetIndex.png",
+                localPath = "",
+                sizeBytes = bytes.size.toLong(),
+                isImage = true,
+                memoryBytes = bytes,
+            ),
+        ).localPath
+    }.getOrNull()
+
+    override fun saveHomeBackgroundImage(uri: Uri): String? = repo.saveHomeBackgroundImage(uri)
+
+    private companion object {
+        const val MAX_AVATAR_BYTES = 20 * 1024 * 1024
+        const val AVATAR_SIZE_PX = 384
+        const val AVATAR_CENTER_PX = 192f
+        const val AVATAR_WEBP_QUALITY = 92
+        const val PRESET_RING_ALPHA = 48
+        const val PRESET_RING_STROKE = 10f
+        const val PRESET_RING_RADIUS = 146f
+        const val PRESET_SINGLE_CHAR_PX = 168f
+        const val PRESET_MULTI_CHAR_PX = 142f
+        const val PRESET_PNG_QUALITY = 100
+
+        val presetAvatarPalette = listOf(
+            0xFF155B5D.toInt() to 0xFFFFFFFF.toInt(),
+            0xFF365F3D.toInt() to 0xFFF7F6F1.toInt(),
+            0xFF54436E.toInt() to 0xFFF3F2E9.toInt(),
+            0xFF825313.toInt() to 0xFFFDFCF8.toInt(),
+            0xFF20251F.toInt() to 0xFFA2DDD4.toInt(),
+            0xFF922E2C.toInt() to 0xFFFDFCF8.toInt(),
+        )
+    }
+}
+
+internal interface ProfileSwitchHooks {
+    fun pauseRunningDownloads(downloads: List<DownloadTaskEntry>)
+    fun abortActiveWorkAndCloseDocs()
+    fun closeAllEngineSessions()
+    fun clearProfileEngineSessionContext(profileId: String)
+    fun prepareRestoredOffline(tab: BrowserTabState, readingList: List<ReadingListEntry>)
+    fun restoreDownloadEntry(entry: DownloadTaskEntry): DownloadTaskEntry
+    fun switchRustCacheDir(cacheDirPath: String, maxCacheBytes: Long, perSiteQuotaBytes: Long)
+    fun syncEngineAndRefreshStats()
+    fun clearOcrCache()
+    fun navigateBack()
+}
+
+class ProfileCustomizationCoordinator internal constructor(
+    private val state: UiStateHolder,
+    private val persistence: ProfilePersistencePort,
+    private val mediaGateway: ProfileMediaGateway,
+    private val hooks: ProfileSwitchHooks,
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    fun switchProfile(profileId: String) {
+        val current = state.value
+        val profile = current.profiles.firstOrNull { it.id == profileId } ?: return
+        if (current.activeProfileId != profileId) {
+            hooks.pauseRunningDownloads(current.downloads)
+        }
+        persistence.persistActiveProfile(immediate = true)
+        hooks.abortActiveWorkAndCloseDocs()
+        hooks.closeAllEngineSessions()
+        val loaded = persistence.loadLatestProfileState(profile)
+        val profilePasswords = persistence.loadPasswords(profile.id)
+        val tabs = loaded.tabs.ifEmpty { DefaultData.initialProfileState(profile).tabs }
+        val activeTab = tabs.firstOrNull { it.id == loaded.activeTabId } ?: tabs.first()
+        hooks.prepareRestoredOffline(activeTab, loaded.readingList)
+        hooks.switchRustCacheDir(
+            persistence.cacheDirectoryPath(profile.id),
+            loaded.concurrencySettings.maxCacheBudgetMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
+            loaded.concurrencySettings.perSiteQuotaMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
+        )
+        state.update { st -> applySwitchedProfileState(st, profile, loaded, tabs, activeTab, profilePasswords) }
+        hooks.syncEngineAndRefreshStats()
+        if (!persistence.suppressPersistenceForPendingRestart) {
+            persistence.saveProfiles(state.value.profiles, profile.id)
+        }
+        scope.launch(ioDispatcher) {
+            persistence.pruneTabSessionStates(profile.id, tabs.map { it.id }.toSet())
+        }
+    }
+
+    private fun applySwitchedProfileState(
+        st: MBrowserUiState,
+        profile: BrowserProfile,
+        loaded: PersistedProfileState,
+        tabs: List<BrowserTabState>,
+        activeTab: BrowserTabState,
+        profilePasswords: List<PasswordVaultEntry>,
+    ): MBrowserUiState {
+        val isHomeTab = activeTab.title == "Новая вкладка" && activeTab.url == loaded.customization.homepageUrl
+        return st.copy(
+            activeProfileId = profile.id,
+            tabs = tabs,
+            closedTabs = loaded.closedTabs,
+            activeTabId = activeTab.id,
+            tabGroups = loaded.tabGroups,
+            addressInput = if (isHomeTab) "" else activeTab.url,
+            showNewTabHome = isHomeTab,
+            bookmarks = loaded.bookmarks,
+            libraryBooks = loaded.libraryBooks,
+            readingList = loaded.readingList,
+            history = loaded.history,
+            downloads = loaded.downloads.map(hooks::restoreDownloadEntry),
+            passwords = profilePasswords,
+            proxyProfiles = loaded.proxyProfiles.ifEmpty { DefaultData.defaultProxyProfiles },
+            siteProxyRules = loaded.siteProxyRules,
+            globalProxyId = loaded.globalProxyId,
+            incognitoDefaultProxyId = loaded.incognitoDefaultProxyId,
+            adBlockConfig = loaded.adBlockConfig,
+            fingerprintConfig = loaded.fingerprintConfig,
+            cameraPrivacyConfig = loaded.cameraPrivacyConfig,
+            sitePermissions = loaded.sitePermissions,
+            aiProviders = loaded.aiProviders,
+            aiApiKeys = loaded.aiApiKeys,
+            aiModels = loaded.aiModels,
+            ttsVoices = loaded.ttsVoices,
+            aiFeatureRouting = loaded.aiFeatureRouting,
+            concurrencySettings = loaded.concurrencySettings,
+            aiLogs = loaded.aiLogs.take(MAX_AI_LOG_ENTRIES).withinImageBudget(),
+            logVisibility = loaded.logVisibility,
+            readerPreferences = loaded.readerPreferences,
+            customization = loaded.customization,
+            ocrSettings = loaded.ocrSettings,
+            translationSettings = loaded.translationSettings,
+            agentConversations = loaded.agentConversations,
+            privateAgentConversations = emptyList(),
+            agentPendingAttachments = emptyList(),
+            pendingQuote = null,
+            pendingAttachment = null,
+            activeAgentConversationId = loaded.activeConversationId,
+            agentSelectedModelId = loaded.agentConversations
+                .firstOrNull { it.id == loaded.activeConversationId }?.selectedModelId,
+            siteCachedImageHosts = loaded.siteCachedImageHosts,
+            backStack = emptyList(),
+            statusBanner = "Активный профиль · ${profile.name}",
+        )
+    }
+
+    fun deleteProfile(profileId: String) {
+        val st = state.value
+        if (st.profiles.size <= 1) {
+            state.setStatus("Нельзя удалить единственный профиль")
+            return
+        }
+        val target = st.profiles.firstOrNull { it.id == profileId } ?: return
+        val remaining = st.profiles.filterNot { it.id == profileId }
+        if (st.activeProfileId == profileId) {
+            switchProfile(remaining.first().id)
+        }
+        state.update { cur ->
+            cur.copy(
+                profiles = cur.profiles.filterNot { it.id == profileId },
+                statusBanner = "Профиль «${target.name}» удалён",
+            )
+        }
+        if (!persistence.suppressPersistenceForPendingRestart) {
+            persistence.saveProfiles(state.value.profiles, state.value.activeProfileId)
+        }
+        hooks.clearProfileEngineSessionContext(profileId)
+        scope.launch(ioDispatcher) {
+            persistence.deleteProfileFiles(profileId)
+        }
+    }
+
+    fun createProfile(name: String, homepageUrl: String, theme: ThemePreference) {
+        if (name.isBlank()) return
+        val initials = name.trim().take(2).uppercase()
+        val profile = BrowserProfile(
+            id = "profile-${System.currentTimeMillis()}",
+            name = name.trim(),
+            initials = initials,
+            homepageUrl = homepageUrl.ifBlank { DEFAULT_HOMEPAGE_URL },
+            themePreference = theme,
+        )
+        state.update { it.copy(profiles = it.profiles + profile) }
+        if (!persistence.suppressPersistenceForPendingRestart) {
+            persistence.saveProfiles(state.value.profiles, state.value.activeProfileId)
+        }
+        switchProfile(profile.id)
+    }
+
+    fun updateHomepageUrl(rawUrl: String) {
+        val clean = rawUrl.trim().ifBlank { DEFAULT_HOMEPAGE_URL }
+        val normalized = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) clean else "https://$clean"
+        updateCustomization { copy(homepageUrl = normalized) }
+        state.setStatus("Домашняя страница сохранена")
+    }
+
+    fun markHomeConfigured() {
+        updateCustomization { copy(homeConfigured = true) }
+    }
+
+    fun saveHomeSettings() {
+        updateCustomization { copy(homeConfigured = true) }
+        hooks.navigateBack()
+    }
+
+    fun hideTranslationBar() {
+        updateCustomization { copy(translationBarHidden = true) }
+        state.setStatus("Плашка свёрнута. Её можно вернуть в настройках перевода.")
+    }
+
+    fun setTranslationBarVisible(visible: Boolean) {
+        updateCustomization { copy(translationBarHidden = !visible) }
+    }
+
+    fun updateCustomization(update: CustomizationConfig.() -> CustomizationConfig) {
+        state.update { st ->
+            val next = st.customization.update()
+            st.copy(
+                customization = next,
+                profiles = st.profiles.map {
+                    if (it.id == st.activeProfileId) {
+                        it.copy(homepageUrl = next.homepageUrl, themePreference = next.theme)
+                    } else it
+                },
+            )
+        }
+        persistence.persistActiveProfile()
+    }
+
+    fun addSearchEngine(name: String, urlTemplate: String) {
+        val cleanName = name.trim()
+        val cleanTpl = urlTemplate.trim()
+        if (cleanName.isEmpty() || cleanTpl.isEmpty()) return
+        val normalizedTpl = if (cleanTpl.startsWith("http://", true) || cleanTpl.startsWith("https://", true)) {
+            cleanTpl
+        } else {
+            "https://$cleanTpl"
+        }
+        val entry = SearchEngineEntry(
+            id = "se-${System.currentTimeMillis()}",
+            name = cleanName,
+            urlTemplate = normalizedTpl,
+            isBuiltIn = false,
+        )
+        updateCustomization {
+            copy(searchEngines = searchEngines + entry, activeSearchEngineId = entry.id)
+        }
+        state.setStatus("Поисковая система «$cleanName» добавлена")
+    }
+
+    fun deleteSearchEngine(engineId: String) {
+        updateCustomization {
+            val remaining = searchEngines.filterNot { it.id == engineId && !it.isBuiltIn }
+            val fallbackId = remaining.firstOrNull()?.id ?: "google"
+            copy(
+                searchEngines = remaining,
+                activeSearchEngineId = if (activeSearchEngineId == engineId) fallbackId else activeSearchEngineId,
+                homeSearchEngineId = if (homeSearchEngineId == engineId) fallbackId else homeSearchEngineId,
+            )
+        }
+    }
+
+    fun setProfileAvatar(attachment: AgentAttachment) {
+        if (!attachment.isImage || state.value.activeTab.incognito) return
+        setProfileAvatar(LocalDocumentSource(attachment.filename, path = attachment.localPath, bytes = attachment.memoryBytes))
+    }
+
+    fun setProfileAvatarFromUri(uri: Uri) = setProfileAvatar(LocalDocumentSource("Аватар", uri = uri))
+
+    private fun setProfileAvatar(source: LocalDocumentSource) {
+        val profile = state.value.activeProfileId
+        scope.launch {
+            val path = withContext(ioDispatcher) { mediaGateway.saveCompressedAvatar(source) }
+            applySavedAvatarPath(profile, path, "Не удалось сохранить аватар")
+        }
+    }
+
+    fun setProfilePresetAvatar(presetIndex: Int) {
+        val profile = state.value.activeProfile
+        scope.launch {
+            val path = withContext(ioDispatcher) { mediaGateway.savePresetAvatar(presetIndex, profile.initials) }
+            applySavedAvatarPath(profile.id, path, "Не удалось создать аватар")
+        }
+    }
+
+    private fun applySavedAvatarPath(profileId: String, path: String?, failureMessage: String) {
+        if (state.value.activeProfileId != profileId) return
+        state.update { current ->
+            if (path == null) {
+                current.copy(statusBanner = failureMessage)
+            } else {
+                current.copy(
+                    profiles = current.profiles.map { if (it.id == profileId) it.copy(avatarPath = path) else it },
+                    statusBanner = "Аватар профиля обновлён",
+                )
+            }
+        }
+        if (path != null && !persistence.suppressPersistenceForPendingRestart) {
+            persistence.saveProfiles(state.value.profiles, profileId)
+        }
+    }
+
+    fun clearProfileAvatar() {
+        val profile = state.value.activeProfileId
+        state.update { st ->
+            st.copy(
+                profiles = st.profiles.map { if (it.id == profile) it.copy(avatarPath = null) else it },
+                statusBanner = "Аватар сброшен",
+            )
+        }
+        if (!persistence.suppressPersistenceForPendingRestart) {
+            persistence.saveProfiles(state.value.profiles, profile)
+        }
+    }
+
+    fun setHomeBackgroundImageFromUri(uri: Uri) {
+        scope.launch(ioDispatcher) {
+            val savedPath = mediaGateway.saveHomeBackgroundImage(uri)
+            if (savedPath != null) {
+                updateCustomization {
+                    copy(homeBackgroundType = HomeBackgroundType.IMAGE_FILE, homeBackgroundImagePath = savedPath)
+                }
+                state.setStatus("Фон домашней страницы обновлён")
+            }
+        }
+    }
+
+    fun updateReaderPreferences(update: ReaderPreferences.() -> ReaderPreferences) {
+        state.update { it.copy(readerPreferences = it.readerPreferences.update()) }
+        persistence.persistActiveProfile()
+    }
+
+    fun openOcrSettings() {
+        state.update { it.copy(showOcrSettingsSheet = true) }
+    }
+
+    fun closeOcrSettings() {
+        state.update { it.copy(showOcrSettingsSheet = false) }
+    }
+
+    fun updateOcrSettings(next: OcrSettings) {
+        hooks.clearOcrCache()
+        state.update { it.copy(ocrSettings = next) }
+        persistence.persistActiveProfile()
+    }
+
+    private companion object {
+        const val DEFAULT_HOMEPAGE_URL = "https://www.google.com"
+        const val MAX_AI_LOG_ENTRIES = 250
+        const val BYTES_PER_MB = 1024L * 1024L
+    }
+}

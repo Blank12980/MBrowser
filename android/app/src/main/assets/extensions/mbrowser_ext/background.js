@@ -5,7 +5,7 @@
 const NATIVE_APP = "mbrowser_ext";
 const STORAGE_CONFIG_KEY = "mbrowser_ext_config_v2";
 
-let state = {
+const state = {
   adblock: {
     adGuardEnabled: true,
     uBlockEnabled: true,
@@ -101,7 +101,7 @@ function connectNative() {
       if (nativePort === port) nativePort = null;
       scheduleConnectNative();
     });
-  } catch (e) {
+  } catch (_) {
     scheduleConnectNative();
   }
 }

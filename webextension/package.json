@@ -1,0 +1,18 @@
+{
+  "name": "mbrowser-webextension-checks",
+  "version": "1.0.0",
+  "private": true,
+  "description": "ESLint and Node.js unit test suite for MBrowser's built-in GeckoView WebExtension (mbrowser_ext).",
+  "type": "module",
+  "scripts": {
+    "lint": "node lint.mjs",
+    "test": "node --test test/*.test.mjs",
+    "test:coverage": "node --test --experimental-test-coverage test/*.test.mjs",
+    "check": "npm run lint && npm test"
+  },
+  "devDependencies": {
+    "eslint": "^9.18.0",
+    "globals": "^15.14.0",
+    "jsdom": "^25.0.1"
+  }
+}

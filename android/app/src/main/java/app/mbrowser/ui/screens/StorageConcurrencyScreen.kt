@@ -2,18 +2,49 @@
 
 package app.mbrowser.ui.screens
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserMetricGrid
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserToggleRow
+import app.mbrowser.ui.theme.NumericParamFieldWithWarning
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.util.Locale
@@ -31,8 +62,8 @@ fun StorageConcurrencyScreen(
     var confirmClearCache by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        viewModel.refreshDeviceStorageBreakdown()
-        viewModel.refreshCacheStats()
+        viewModel.diagnostics.refreshDeviceStorageBreakdown()
+        viewModel.diagnostics.refreshCacheStats()
     }
 
     var cacheLimitText by remember(cfg.maxCacheBudgetMb) { mutableStateOf(cfg.maxCacheBudgetMb.toString()) }
@@ -109,8 +140,8 @@ fun StorageConcurrencyScreen(
                     MBrowserTextButton(
                         label = "Обновить",
                         onClick = {
-                            viewModel.refreshCacheStats()
-                            viewModel.refreshDeviceStorageBreakdown()
+                            viewModel.diagnostics.refreshCacheStats()
+                            viewModel.diagnostics.refreshDeviceStorageBreakdown()
                         },
                     )
                 }
@@ -122,19 +153,19 @@ fun StorageConcurrencyScreen(
                     label = "Параллельные соединения на файл",
                     options = listOf("1", "2", "4"),
                     selected = cfg.downloadConnections.toString(),
-                    onSelect = { choice -> viewModel.updateConcurrency { copy(downloadConnections = choice.toInt()) } },
+                    onSelect = { choice -> viewModel.privacy.updateConcurrency { copy(downloadConnections = choice.toInt()) } },
                 )
                 MBrowserToggleRow(
                     title = "Модели только по нетарифицируемой сети",
                     subtitle = "Для локальных моделей, которые скачивает MBrowser",
                     checked = cfg.modelDownloadsUnmeteredOnly,
-                    onCheckedChange = { value -> viewModel.updateConcurrency { copy(modelDownloadsUnmeteredOnly = value) } },
+                    onCheckedChange = { value -> viewModel.privacy.updateConcurrency { copy(modelDownloadsUnmeteredOnly = value) } },
                 )
                 MBrowserToggleRow(
                     title = "Загружать по Wi-Fi и мобильной сети",
                     subtitle = "Эксперимент для крупных HTTPS-файлов. Расходует мобильный трафик",
                     checked = cfg.downloadOverWifiAndMobile,
-                    onCheckedChange = { value -> viewModel.updateConcurrency { copy(downloadOverWifiAndMobile = value) } },
+                    onCheckedChange = { value -> viewModel.privacy.updateConcurrency { copy(downloadOverWifiAndMobile = value) } },
                 )
             }
 
@@ -144,7 +175,7 @@ fun StorageConcurrencyScreen(
                     title = "HTTP/3",
                     subtitle = "Эксперимент для прямых соединений",
                     checked = cfg.browserHttp3Experiment,
-                    onCheckedChange = { value -> viewModel.updateConcurrency { copy(browserHttp3Experiment = value) } },
+                    onCheckedChange = { value -> viewModel.privacy.updateConcurrency { copy(browserHttp3Experiment = value) } },
                 )
                 Spacer(Modifier.height(10.dp))
                 MBrowserTextField(
@@ -157,7 +188,7 @@ fun StorageConcurrencyScreen(
                 MBrowserActionsRow {
                     MBrowserTextButton(
                         label = "Сохранить DNS",
-                        onClick = { dohError = !viewModel.updateBrowserDohResolver(dohText) },
+                        onClick = { dohError = !viewModel.privacy.updateBrowserDohResolver(dohText) },
                     )
                 }
                 Text(
@@ -213,23 +244,27 @@ fun StorageConcurrencyScreen(
                     MBrowserPrimaryButton(
                         label = "Сохранить лимиты кэша",
                         onClick = {
-                            val total = cacheLimitText.toIntOrNull()
-                            val perSite = perSiteLimitText.toIntOrNull()
-                            val ttl = ttlHoursText.toIntOrNull()
-                            val sleepMins = autoSleepMinutesText.toIntOrNull()
-                            if (total == null || total <= 0 || perSite == null || perSite <= 0 || ttl == null || ttl <= 0 || sleepMins == null || sleepMins < 0) {
-                                cacheLimitError = "Укажите корректные числа (лимиты и срок кэша > 0, сон вкладок >= 0)."
-                            } else if (perSite > total) {
-                                cacheLimitError = "Лимит на сайт должен быть не больше общего лимита профиля."
-                            } else {
-                                cacheLimitError = null
-                                viewModel.updateConcurrency {
-                                    copy(
-                                        maxCacheBudgetMb = total,
-                                        perSiteQuotaMb = perSite,
-                                        cacheTtlHours = ttl,
-                                        autoSleepTabsMinutes = sleepMins,
-                                    )
+                            val total = cacheLimitText.toIntOrNull()?.takeIf { it > 0 }
+                            val perSite = perSiteLimitText.toIntOrNull()?.takeIf { it > 0 }
+                            val ttl = ttlHoursText.toIntOrNull()?.takeIf { it > 0 }
+                            val sleepMins = autoSleepMinutesText.toIntOrNull()?.takeIf { it >= 0 }
+                            when {
+                                total == null || perSite == null ->
+                                    cacheLimitError = "Укажите корректные числа (лимиты и срок кэша > 0, сон вкладок >= 0)."
+                                ttl == null || sleepMins == null ->
+                                    cacheLimitError = "Укажите корректные числа (лимиты и срок кэша > 0, сон вкладок >= 0)."
+                                perSite > total ->
+                                    cacheLimitError = "Лимит на сайт должен быть не больше общего лимита профиля."
+                                else -> {
+                                    cacheLimitError = null
+                                    viewModel.privacy.updateConcurrency {
+                                        copy(
+                                            maxCacheBudgetMb = total,
+                                            perSiteQuotaMb = perSite,
+                                            cacheTtlHours = ttl,
+                                            autoSleepTabsMinutes = sleepMins,
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -258,15 +293,21 @@ fun StorageConcurrencyScreen(
                             Row {
                                 MBrowserTextButton(
                                     label = "Кэш",
-                                    onClick = { viewModel.clearSiteCacheAndData(site.host, clearSiteData = false, clearCache = true) },
+                                    onClick = {
+                                        viewModel.diagnostics.clearSiteCacheAndData(site.host, clearSiteData = false, clearCache = true)
+                                    },
                                 )
                                 MBrowserTextButton(
                                     label = "Данные",
-                                    onClick = { viewModel.clearSiteCacheAndData(site.host, clearSiteData = true, clearCache = false) },
+                                    onClick = {
+                                        viewModel.diagnostics.clearSiteCacheAndData(site.host, clearSiteData = true, clearCache = false)
+                                    },
                                 )
                                 MBrowserDangerButton(
                                     label = "Всё",
-                                    onClick = { viewModel.clearSiteCacheAndData(site.host, clearSiteData = true, clearCache = true) },
+                                    onClick = {
+                                        viewModel.diagnostics.clearSiteCacheAndData(site.host, clearSiteData = true, clearCache = true)
+                                    },
                                 )
                             }
                         }
@@ -281,20 +322,20 @@ fun StorageConcurrencyScreen(
                     title = "Кэшировать фото сайтов по умолчанию",
                     subtitle = "Сжатый локальный кэш изображений",
                     checked = state.customization.cacheSiteImagesByDefault,
-                    onCheckedChange = { v -> viewModel.updateCustomization { copy(cacheSiteImagesByDefault = v) } },
+                    onCheckedChange = { v -> viewModel.profiles.updateCustomization { copy(cacheSiteImagesByDefault = v) } },
                 )
                 MBrowserToggleRow(
                     title = "Сжимать изображения",
                     subtitle = "WebP, JPEG или PNG",
                     checked = cfg.imageCompressionEnabled,
-                    onCheckedChange = { v -> viewModel.updateConcurrency { copy(imageCompressionEnabled = v) } },
+                    onCheckedChange = { v -> viewModel.privacy.updateConcurrency { copy(imageCompressionEnabled = v) } },
                 )
                 Spacer(Modifier.height(10.dp))
                 MBrowserSelectField(
                     label = "Формат",
                     options = listOf("WebP", "JPEG", "PNG"),
                     selected = cfg.imageCompressionFormat,
-                    onSelect = { fmt -> viewModel.updateConcurrency { copy(imageCompressionFormat = fmt) } },
+                    onSelect = { fmt -> viewModel.privacy.updateConcurrency { copy(imageCompressionFormat = fmt) } },
                 )
                 Spacer(Modifier.height(10.dp))
                 NumericParamFieldWithWarning(
@@ -303,7 +344,7 @@ fun StorageConcurrencyScreen(
                     recommendedLabel = "65 – 85%",
                     isOutOfRecommended = { it < 55 || it > 90 },
                     riskWarning = "Ниже 55% ухудшается распознавание мелкого текста на схемах; выше 90% быстро растёт вес кэша.",
-                    onValueCommit = { v -> viewModel.updateConcurrency { copy(webpQuality = v) } },
+                    onValueCommit = { v -> viewModel.privacy.updateConcurrency { copy(webpQuality = v) } },
                 )
                 Spacer(Modifier.height(10.dp))
                 NumericParamFieldWithWarning(
@@ -312,7 +353,7 @@ fun StorageConcurrencyScreen(
                     recommendedLabel = "1024 – 1600 px",
                     isOutOfRecommended = { it < 768 || it > 2048 },
                     riskWarning = "Ниже 768 px падает точность OCR; выше 2048 px возрастают затраты токенов Vision и памяти.",
-                    onValueCommit = { v -> viewModel.updateConcurrency { copy(maxImageDimensionPx = v) } },
+                    onValueCommit = { v -> viewModel.privacy.updateConcurrency { copy(maxImageDimensionPx = v) } },
                 )
             }
 
@@ -323,7 +364,8 @@ fun StorageConcurrencyScreen(
                     parsedWorkers == null || parsedWorkers <= 0 -> "Введите положительное целое число."
                     parsedWorkers > 16 -> "Выше рекомендованного диапазона. Одновременные запросы " +
                         "могут расходовать больше памяти и заряда, увеличить нагрев и чаще упираться в ограничения."
-                    parsedWorkers < 2 -> "Ниже рекомендованного диапазона. Перевод длинных страниц и обработка очереди займут больше времени."
+                    parsedWorkers < 2 -> "Ниже рекомендованного диапазона. " +
+                        "Перевод длинных страниц и обработка очереди займут больше времени."
                     else -> null
                 }
 
@@ -375,23 +417,24 @@ fun StorageConcurrencyScreen(
                     MBrowserPrimaryButton(
                         label = "Сохранить настройки ИИ",
                         onClick = {
-                            val w = workersText.toIntOrNull()
-                            val retries = maxRetriesText.toIntOrNull()
-                            val minC = chunkMinText.toIntOrNull()
-                            val maxC = chunkMaxText.toIntOrNull()
-                            if (w == null || w <= 0 || retries == null || retries !in 0..5 || minC == null || minC <= 0 || maxC == null || maxC <= 0) {
-                                chunkError = "Потоки и блоки > 0, повторов от 0 до 5."
-                            } else if (minC > maxC) {
-                                chunkError = "Минимум должен быть меньше максимума или равен ему."
-                            } else {
-                                chunkError = null
-                                viewModel.updateConcurrency {
-                                    copy(
-                                        maxParallelAiRequests = w,
-                                        maxRetries = retries,
-                                        textChunkMinChars = minC,
-                                        textChunkMaxChars = maxC,
-                                    )
+                            val w = workersText.toIntOrNull()?.takeIf { it > 0 }
+                            val retries = maxRetriesText.toIntOrNull()?.takeIf { it in 0..5 }
+                            val minC = chunkMinText.toIntOrNull()?.takeIf { it > 0 }
+                            val maxC = chunkMaxText.toIntOrNull()?.takeIf { it > 0 }
+                            when {
+                                w == null || retries == null -> chunkError = "Потоки и блоки > 0, повторов от 0 до 5."
+                                minC == null || maxC == null -> chunkError = "Потоки и блоки > 0, повторов от 0 до 5."
+                                minC > maxC -> chunkError = "Минимум должен быть меньше максимума или равен ему."
+                                else -> {
+                                    chunkError = null
+                                    viewModel.privacy.updateConcurrency {
+                                        copy(
+                                            maxParallelAiRequests = w,
+                                            maxRetries = retries,
+                                            textChunkMinChars = minC,
+                                            textChunkMaxChars = maxC,
+                                        )
+                                    }
                                 }
                             }
                         },
@@ -402,17 +445,17 @@ fun StorageConcurrencyScreen(
                 MBrowserToggleRow(
                     title = "Подключать резервную модель",
                     checked = cfg.enableFallbackModel,
-                    onCheckedChange = { v -> viewModel.updateConcurrency { copy(enableFallbackModel = v) } },
+                    onCheckedChange = { v -> viewModel.privacy.updateConcurrency { copy(enableFallbackModel = v) } },
                 )
                 MBrowserToggleRow(
                     title = "Использовать модель принятия решений",
                     checked = cfg.enableDecisionModelOptimization,
-                    onCheckedChange = { v -> viewModel.updateConcurrency { copy(enableDecisionModelOptimization = v) } },
+                    onCheckedChange = { v -> viewModel.privacy.updateConcurrency { copy(enableDecisionModelOptimization = v) } },
                 )
                 MBrowserActionsRow {
                     MBrowserTextButton(
                         label = "Сбросить пределы",
-                        onClick = { viewModel.resetConcurrencyToRecommended() },
+                        onClick = { viewModel.privacy.resetConcurrencyToRecommended() },
                     )
                 }
             }
@@ -432,7 +475,7 @@ fun StorageConcurrencyScreen(
             MBrowserActionsRow {
                 MBrowserDangerButton(
                     label = "Очистить кэш",
-                    onClick = { viewModel.clearAllCache(); confirmClearCache = false },
+                    onClick = { viewModel.diagnostics.clearAllCache(); confirmClearCache = false },
                 )
                 MBrowserTextButton(label = "Отмена", onClick = { confirmClearCache = false })
             }

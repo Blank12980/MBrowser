@@ -1,6 +1,12 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.data.AgentChatMessage
+import app.mbrowser.data.AgentConversation
+import app.mbrowser.data.BrowserProfile
+import app.mbrowser.data.BrowserTabState
+import app.mbrowser.data.CustomizationConfig
 import app.mbrowser.data.PageLoadState
+import app.mbrowser.data.PersistedProfileState
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -10,6 +16,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -92,5 +99,46 @@ class UiProjectionsTest {
         val source = MutableStateFlow("abc")
         val mapped = source.mapState { it.length }
         assertTrue(mapped.replayCache == listOf(3))
+    }
+
+    @Test
+    fun uiStateHolderAndDerivedPropertiesReflectIncognitoAndInitialState() {
+        val holder = UiStateHolder(
+            MBrowserUiState(
+                tabs = listOf(BrowserTabState(id = "t-priv", profileId = "p1", incognito = true, url = "https://p.test")),
+                activeTabId = "t-priv",
+                agentConversations = listOf(AgentConversation(id = "pub", title = "Public", messages = listOf(AgentChatMessage("m1", true, "chat", "hi")))),
+                privateAgentConversations = listOf(AgentConversation(id = "priv", title = "Private", messages = listOf(AgentChatMessage("m2", true, "chat", "secret")))),
+                activeAgentConversationId = "priv",
+            ),
+        )
+        assertEquals("priv", holder.value.currentSessionConversations.single().id)
+        assertEquals("secret", holder.value.agentMessages.single().text)
+        holder.setStatus("Готово")
+        assertEquals("Готово", holder.value.statusBanner)
+
+        val profile = BrowserProfile(id = "p1", name = "Main", initials = "M")
+        val homeUrl = "https://start.example"
+        val homeTab = BrowserTabState(id = "t-home", profileId = "p1", title = "Новая вкладка", url = homeUrl)
+        val builtHome = buildInitialUiState(
+            profilesList = listOf(profile),
+            activeProf = profile,
+            profileState = PersistedProfileState(customization = CustomizationConfig(homepageUrl = homeUrl)),
+            activeTab = homeTab,
+            initialPasswords = emptyList(),
+        )
+        assertTrue(builtHome.showNewTabHome)
+        assertEquals("", builtHome.addressInput)
+
+        val regularTab = BrowserTabState(id = "t-doc", profileId = "p1", title = "Article", url = "https://news.example/1")
+        val builtRegular = buildInitialUiState(
+            profilesList = listOf(profile),
+            activeProf = profile,
+            profileState = PersistedProfileState(customization = CustomizationConfig(homepageUrl = homeUrl)),
+            activeTab = regularTab,
+            initialPasswords = emptyList(),
+        )
+        assertFalse(builtRegular.showNewTabHome)
+        assertEquals("https://news.example/1", builtRegular.addressInput)
     }
 }

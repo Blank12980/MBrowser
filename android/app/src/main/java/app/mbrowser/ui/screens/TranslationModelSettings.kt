@@ -63,10 +63,33 @@ import app.mbrowser.engine.translation.TranslationOcr
 import app.mbrowser.engine.translation.TranslationPipelineMode
 import app.mbrowser.engine.translation.TranslationRetouch
 import app.mbrowser.engine.translation.TranslationSettings
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.ActionTabRow
+import app.mbrowser.ui.theme.EmptyStateView
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserProgressBar
+import app.mbrowser.ui.theme.MBrowserRichMetricGrid
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserToggleRow
+import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.MetricTileData
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.StatusTag
+import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
-import com.google.mlkit.nl.translate.TranslateLanguage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -92,14 +115,14 @@ internal fun TranslationSettingsScreen(
     val settings = state.translationSettings
     val visibleBar = !state.customization.translationBarHidden
     val scope = rememberCoroutineScope()
-    val store = viewModel.translationModels
+    val store = viewModel.translation.translationModels
     val packages = remember(store) { store.packages.filter { it.category != ModelPackageCategory.OFFLINE_AGENT } }
 
-    val downloads by viewModel.modelDownloads.collectAsStateWithLifecycle()
-    val imports by viewModel.modelImports.collectAsStateWithLifecycle()
+    val downloads by viewModel.translation.modelDownloads.collectAsStateWithLifecycle()
+    val imports by viewModel.translation.modelImports.collectAsStateWithLifecycle()
     val transfers = downloads + imports
-    val catalogRevision by viewModel.modelCatalogRevision.collectAsStateWithLifecycle()
-    val catalogRequest by viewModel.modelCatalogOpenRequests.collectAsStateWithLifecycle()
+    val catalogRevision by viewModel.translation.modelCatalogRevision.collectAsStateWithLifecycle()
+    val catalogRequest by viewModel.downloads.modelCatalogOpenRequests.collectAsStateWithLifecycle()
 
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     var catalogFilter by rememberSaveable { mutableStateOf(ModelCatalogFilter.ALL) }
@@ -118,7 +141,7 @@ internal fun TranslationSettingsScreen(
             selectedTab = 2
             catalogFilter = ModelCatalogFilter.ALL
             searchQuery = ""
-            viewModel.consumeModelCatalogOpenRequest(catalogRequest)
+            viewModel.downloads.consumeModelCatalogOpenRequest(catalogRequest)
         }
     }
 
@@ -144,7 +167,7 @@ internal fun TranslationSettingsScreen(
         val id = importModelId
         importModelId = null
         if (uri != null && id != null) {
-            viewModel.importTranslationModelZip(id, uri)
+            viewModel.translation.importTranslationModelZip(id, uri)
         }
     }
 
@@ -190,7 +213,7 @@ internal fun TranslationSettingsScreen(
         )
     }
 
-    val sourceLanguageCodes = remember { listOf("") + TranslateLanguage.getAllLanguages().sorted() }
+    val sourceLanguageCodes = remember { listOf("") + MlKitTranslation.allSupportedLanguageCodes() }
     val languageLabel: (String) -> String = remember {
         { code ->
             if (code.isEmpty()) "Авто"
@@ -273,7 +296,7 @@ internal fun TranslationSettingsScreen(
                     ModelDownloadProgressCard(
                         transfer = transfer,
                         onPause = if (transfer.packageId.startsWith("mlkit:")) null
-                            else ({ viewModel.pauseModelTransfer(transfer.packageId) }),
+                            else ({ viewModel.translation.pauseModelTransfer(transfer.packageId) }),
                         onOpenCatalog = { selectedTab = 2 },
                     )
                 }
@@ -302,7 +325,7 @@ internal fun TranslationSettingsScreen(
                     item {
                         PipelineModeSelectorSection(
                             activeMode = settings.effectivePipelineMode(),
-                            onSelect = viewModel::setTranslationPipelineMode,
+                            onSelect = viewModel.translation::setTranslationPipelineMode,
                         )
                     }
 
@@ -327,7 +350,7 @@ internal fun TranslationSettingsScreen(
                                     label = profile.label,
                                     icon = profileIcon,
                                     selected = selected,
-                                    onClick = { viewModel.updateTranslationSettings(settings.withProfile(profile)) },
+                                    onClick = { viewModel.translation.updateTranslationSettings(settings.withProfile(profile)) },
                                 )
                             }
                         }
@@ -343,7 +366,7 @@ internal fun TranslationSettingsScreen(
                                 optionSubtitles = engineSubtitles,
                                 onSelect = { label ->
                                     engines.firstOrNull { it.label == label }?.let { chosen ->
-                                        viewModel.updateTranslationSettings(settings.copy(nativeEngine = chosen))
+                                        viewModel.translation.updateTranslationSettings(settings.copy(nativeEngine = chosen))
                                     }
                                 },
                             )
@@ -354,7 +377,7 @@ internal fun TranslationSettingsScreen(
                                 optionSubtitles = engineSubtitles,
                                 onSelect = { label ->
                                     engines.firstOrNull { it.label == label }?.let { chosen ->
-                                        viewModel.updateTranslationSettings(settings.copy(imageEngine = chosen))
+                                        viewModel.translation.updateTranslationSettings(settings.copy(imageEngine = chosen))
                                     }
                                 },
                             )
@@ -364,7 +387,7 @@ internal fun TranslationSettingsScreen(
                                 selected = selectedSourceLabel,
                                 onSelect = { chosenLabel ->
                                     val code = sourceLanguageOptions.firstOrNull { it.first == chosenLabel }?.second ?: ""
-                                    viewModel.updateTranslationSettings(settings.copy(sourceLanguage = code))
+                                    viewModel.translation.updateTranslationSettings(settings.copy(sourceLanguage = code))
                                 },
                             )
                             if (TranslationEngineKind.NLLB in listOf(settings.nativeEngine, settings.imageEngine)) {
@@ -378,7 +401,9 @@ internal fun TranslationSettingsScreen(
                                 if (nllbCode.trim() != settings.sourceLanguage) {
                                     MBrowserPrimaryButton(
                                         label = "Сохранить исходный язык",
-                                        onClick = { viewModel.updateTranslationSettings(settings.copy(sourceLanguage = nllbCode.trim())) },
+                                        onClick = {
+                                            viewModel.translation.updateTranslationSettings(settings.copy(sourceLanguage = nllbCode.trim()))
+                                        },
                                     )
                                 }
                             }
@@ -389,7 +414,7 @@ internal fun TranslationSettingsScreen(
                                 selected = if (settings.batchItems == 0) "Авто" else settings.batchItems.toString(),
                                 onSelect = { chosen ->
                                     val count = if (chosen == "Авто") 0 else chosen.toIntOrNull() ?: 0
-                                    viewModel.updateTranslationSettings(settings.copy(batchItems = count))
+                                    viewModel.translation.updateTranslationSettings(settings.copy(batchItems = count))
                                 },
                             )
                         }
@@ -401,7 +426,7 @@ internal fun TranslationSettingsScreen(
                             state = state,
                             viewModel = viewModel,
                             selectedMode = null,
-                            onOpenAiModels = { viewModel.navigateScreen(app.mbrowser.viewmodel.MBrowserScreen.MODELS) },
+                            onOpenAiModels = { viewModel.chrome.navigateScreen(app.mbrowser.viewmodel.MBrowserScreen.MODELS) },
                             onOpenModelCatalog = { selectedTab = 2 },
                         )
                     }
@@ -413,14 +438,14 @@ internal fun TranslationSettingsScreen(
                                 title = "Показывать плашку перевода",
                                 subtitle = "Быстрое переключение оригинала и перевода на странице",
                                 checked = visibleBar,
-                                onCheckedChange = { v -> viewModel.setTranslationBarVisible(v) },
+                                onCheckedChange = { v -> viewModel.profiles.setTranslationBarVisible(v) },
                             )
                             MBrowserToggleRow(
                                 title = "Фоновая полировка Hy-MT2-1.8B",
                                 subtitle = "Мгновенный черновик сразу сменяется литературным переводом на устройстве",
                                 checked = settings.dualGearPolish,
                                 onCheckedChange = {
-                                    viewModel.updateTranslationSettings(settings.copy(dualGearPolish = it))
+                                    viewModel.translation.updateTranslationSettings(settings.copy(dualGearPolish = it))
                                 },
                             )
                             MBrowserToggleRow(
@@ -428,7 +453,7 @@ internal fun TranslationSettingsScreen(
                                 subtitle = "Сохраняет единые имена героев и терминов между главами",
                                 checked = settings.useSeriesGlossary,
                                 onCheckedChange = {
-                                    viewModel.updateTranslationSettings(settings.copy(useSeriesGlossary = it))
+                                    viewModel.translation.updateTranslationSettings(settings.copy(useSeriesGlossary = it))
                                 },
                             )
                             MBrowserToggleRow(
@@ -436,7 +461,7 @@ internal fun TranslationSettingsScreen(
                                 subtitle = "Использовать только скачанные языковые пакеты и модели",
                                 checked = settings.offlineOnly,
                                 showBottomDivider = TranslationEngineKind.LLM in listOf(settings.nativeEngine, settings.imageEngine),
-                                onCheckedChange = { viewModel.updateTranslationSettings(settings.copy(offlineOnly = it)) },
+                                onCheckedChange = { viewModel.translation.updateTranslationSettings(settings.copy(offlineOnly = it)) },
                             )
                             if (TranslationEngineKind.LLM in listOf(settings.nativeEngine, settings.imageEngine)) {
                                 MBrowserToggleRow(
@@ -444,14 +469,16 @@ internal fun TranslationSettingsScreen(
                                     subtitle = "Включите, если провайдер поддерживает структурированный вывод",
                                     checked = settings.structuredOutput,
                                     showBottomDivider = false,
-                                    onCheckedChange = { viewModel.updateTranslationSettings(settings.copy(structuredOutput = it)) },
+                                    onCheckedChange = {
+                                        viewModel.translation.updateTranslationSettings(settings.copy(structuredOutput = it))
+                                    },
                                 )
                             }
                         }
                         MBrowserActionsRow(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                             MBrowserTextButton(
                                 label = "Очистить словари серий",
-                                onClick = viewModel::clearSeriesGlossaries,
+                                onClick = viewModel.translation::clearSeriesGlossaries,
                             )
                         }
                         Text(
@@ -470,16 +497,14 @@ internal fun TranslationSettingsScreen(
                                         testingApi = true
                                         apiTestResult = null
                                         scope.launch {
-                                            try {
-                                                val sample = viewModel.testTranslationApi(settings)
+                                            runCatching {
+                                                val sample = viewModel.translation.testTranslationApi(settings)
                                                 apiTestResult = true to "Ответ API: $sample"
-                                            } catch (cancelled: CancellationException) {
-                                                throw cancelled
-                                            } catch (failure: Exception) {
+                                            }.onFailure { failure ->
+                                                if (failure is CancellationException) throw failure
                                                 apiTestResult = false to (failure.message ?: "Не удалось проверить API перевода")
-                                            } finally {
-                                                testingApi = false
                                             }
+                                            testingApi = false
                                         }
                                     },
                                 )
@@ -507,7 +532,7 @@ internal fun TranslationSettingsScreen(
                                 optionSubtitles = ocrSubtitles,
                                 onSelect = { label ->
                                     TranslationOcr.entries.firstOrNull { it.label == label }?.let { chosen ->
-                                        viewModel.updateTranslationSettings(settings.copy(ocr = chosen))
+                                        viewModel.translation.updateTranslationSettings(settings.copy(ocr = chosen))
                                     }
                                 },
                             )
@@ -523,7 +548,8 @@ internal fun TranslationSettingsScreen(
                                     MBrowserPrimaryButton(
                                         label = "Сохранить адрес сервера",
                                         onClick = {
-                                            viewModel.updateTranslationSettings(settings.copy(paddleVlEndpoint = endpoint.trim()))
+                                            val ep = endpoint.trim()
+                                            viewModel.translation.updateTranslationSettings(settings.copy(paddleVlEndpoint = ep))
                                         },
                                     )
                                 }
@@ -535,7 +561,7 @@ internal fun TranslationSettingsScreen(
                                     selected = settings.comicSoundEffects.label,
                                     onSelect = { label ->
                                         ComicSoundEffects.entries.firstOrNull { it.label == label }?.let { chosen ->
-                                            viewModel.updateTranslationSettings(settings.copy(comicSoundEffects = chosen))
+                                            viewModel.translation.updateTranslationSettings(settings.copy(comicSoundEffects = chosen))
                                         }
                                     },
                                 )
@@ -552,7 +578,7 @@ internal fun TranslationSettingsScreen(
                                         detail = "Настройка .traineddata и дополнительных OCR-модулей",
                                         leadingIcon = MBrowserIcons.TextScan,
                                         showBottomDivider = settings.ocr != TranslationOcr.PADDLE_VL,
-                                        onClick = viewModel::openOcrSettings,
+                                        onClick = viewModel.profiles::openOcrSettings,
                                     )
                                 }
                                 if (settings.ocr != TranslationOcr.PADDLE_VL) {
@@ -561,7 +587,9 @@ internal fun TranslationSettingsScreen(
                                         subtitle = "Размечает границы реплик манги и текст вне облачков",
                                         checked = settings.comicDetector,
                                         showBottomDivider = false,
-                                        onCheckedChange = { viewModel.updateTranslationSettings(settings.copy(comicDetector = it)) },
+                                        onCheckedChange = {
+                                            viewModel.translation.updateTranslationSettings(settings.copy(comicDetector = it))
+                                        },
                                     )
                                 }
                             }
@@ -578,7 +606,7 @@ internal fun TranslationSettingsScreen(
                                 optionSubtitles = retouchSubtitles,
                                 onSelect = { label ->
                                     TranslationRetouch.entries.firstOrNull { it.label == label }?.let { chosen ->
-                                        viewModel.updateTranslationSettings(settings.copy(retouch = chosen))
+                                        viewModel.translation.updateTranslationSettings(settings.copy(retouch = chosen))
                                     }
                                 },
                             )
@@ -589,7 +617,7 @@ internal fun TranslationSettingsScreen(
                                 optionSubtitles = compositionSubtitles,
                                 onSelect = { label ->
                                     TranslationComposition.entries.firstOrNull { it.label == label }?.let { chosen ->
-                                        viewModel.updateTranslationSettings(settings.copy(composition = chosen))
+                                        viewModel.translation.updateTranslationSettings(settings.copy(composition = chosen))
                                     }
                                 },
                             )
@@ -622,7 +650,7 @@ internal fun TranslationSettingsScreen(
                                 subtitle = "Экономит мобильный трафик при скачивании пакетов Google",
                                 checked = settings.mlKitWifiOnly,
                                 showBottomDivider = false,
-                                onCheckedChange = { viewModel.updateTranslationSettings(settings.copy(mlKitWifiOnly = it)) },
+                                onCheckedChange = { viewModel.translation.updateTranslationSettings(settings.copy(mlKitWifiOnly = it)) },
                             )
                         }
                     }
@@ -697,7 +725,7 @@ internal fun TranslationSettingsScreen(
                                 missingCount = missingCore,
                                 totalCount = coreIds.size,
                                 offlineOnly = settings.offlineOnly,
-                                onDownload = viewModel::downloadRecommendedTranslationBundle,
+                                onDownload = viewModel.translation::downloadRecommendedTranslationBundle,
                             )
                         }
                     }
@@ -718,10 +746,10 @@ internal fun TranslationSettingsScreen(
                                 transfer = activeTransfer,
                                 pending = pack.id in pendingIds,
                                 online = !settings.offlineOnly,
-                                onSelect = { viewModel.updateTranslationSettings(settings.copy(modelId = pack.id)) },
-                                onDownload = { viewModel.downloadTranslationModel(pack.id) },
-                                onPause = { viewModel.pauseModelTransfer(pack.id) },
-                                onDelete = { viewModel.deleteTranslationModel(pack.id) },
+                                onSelect = { viewModel.translation.updateTranslationSettings(settings.copy(modelId = pack.id)) },
+                                onDownload = { viewModel.translation.downloadTranslationModel(pack.id) },
+                                onPause = { viewModel.translation.pauseModelTransfer(pack.id) },
+                                onDelete = { viewModel.translation.deleteTranslationModel(pack.id) },
                                 onImport = {
                                     importModelId = pack.id
                                     zipPicker.launch(arrayOf("application/zip", "application/octet-stream"))
@@ -752,8 +780,8 @@ internal fun TranslationSettingsScreen(
                                         transfer = activeTransfer,
                                         online = !settings.offlineOnly,
                                         showDivider = idx < filteredMlKitCodes.lastIndex,
-                                        onDownload = { viewModel.downloadMlKitLanguage(code, langName) },
-                                        onDelete = { viewModel.deleteMlKitLanguage(code, langName) },
+                                        onDownload = { viewModel.translation.downloadMlKitLanguage(code, langName) },
+                                        onDelete = { viewModel.translation.deleteMlKitLanguage(code, langName) },
                                     )
                                 }
                             }

@@ -3,18 +3,51 @@
 package app.mbrowser.ui.screens
 
 import android.net.Uri
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.BrowserTabState
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.ActionTabRow
+import app.mbrowser.ui.theme.EmptyStateView
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserControlledDisclosure
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserDisclosure
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 
@@ -54,7 +87,7 @@ fun TabsScreen(
                         ActionTabRow(
                             tabs = listOf("Обычные · ${regularTabs.size}", "Инкогнито · ${privateTabs.size}"),
                             selectedIndex = state.activeTabsCollection,
-                            onSelect = { viewModel.selectTabsCollection(it) },
+                            onSelect = { viewModel.chrome.selectTabsCollection(it) },
                         )
                     }
 
@@ -63,7 +96,7 @@ fun TabsScreen(
                             MBrowserPrimaryButton(
                                 label = "Новая вкладка",
                                 icon = MBrowserIcons.Plus,
-                                onClick = { viewModel.createTab(incognito = showingPrivate) },
+                                onClick = { viewModel.tabs.createTab(incognito = showingPrivate) },
                             )
                         }
                     }
@@ -76,7 +109,7 @@ fun TabsScreen(
                                     title = "Приватных вкладок нет",
                                     detail = "Откройте вкладку инкогнито с отдельным маршрутом прокси.",
                                     actionLabel = "Открыть инкогнито",
-                                    onAction = { viewModel.createTab(incognito = true) },
+                                    onAction = { viewModel.tabs.createTab(incognito = true) },
                                 )
                             }
                         } else {
@@ -85,7 +118,7 @@ fun TabsScreen(
                                 TabRuleRow(
                                     tab = tab,
                                     isActive = tab.id == state.activeTabId,
-                                    onOpen = { viewModel.selectTab(tab.id) },
+                                    onOpen = { viewModel.tabs.selectTab(tab.id) },
                                     onMenu = { menuTargetTab = tab },
                                 )
                             }
@@ -107,7 +140,7 @@ fun TabsScreen(
                                     TabRuleRow(
                                         tab = tab,
                                         isActive = tab.id == state.activeTabId,
-                                        onOpen = { viewModel.selectTab(tab.id) },
+                                        onOpen = { viewModel.tabs.selectTab(tab.id) },
                                         onMenu = { menuTargetTab = tab },
                                     )
                                 }
@@ -121,7 +154,7 @@ fun TabsScreen(
                                 title = group.name,
                                 subtitle = "Вкладок в группе: ${groupTabs.size}",
                                 expanded = !group.collapsed,
-                                onToggle = { viewModel.toggleGroupCollapse(group.id) },
+                                onToggle = { viewModel.tabs.groups.toggleGroupCollapse(group.id) },
                             ) {
                                 if (groupTabs.isEmpty()) {
                                     Text(
@@ -135,7 +168,7 @@ fun TabsScreen(
                                             TabRuleRow(
                                                 tab = tab,
                                                 isActive = tab.id == state.activeTabId,
-                                                onOpen = { viewModel.selectTab(tab.id) },
+                                                onOpen = { viewModel.tabs.selectTab(tab.id) },
                                                 onMenu = { menuTargetTab = tab },
                                             )
                                         }
@@ -167,7 +200,7 @@ fun TabsScreen(
                                     MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                                         MBrowserTextButton(
                                             label = "Вернуть ${last.title}",
-                                            onClick = { viewModel.restoreLastClosedTab() },
+                                            onClick = { viewModel.tabs.restoreLastClosedTab() },
                                         )
                                     }
                                 }
@@ -195,7 +228,7 @@ fun TabsScreen(
                                 title = active.title.ifBlank { "Новая вкладка" },
                                 detail = host,
                                 leadingIcon = if (active.incognito) MBrowserIcons.Private else MBrowserIcons.Globe,
-                                onClick = { viewModel.selectTab(active.id) },
+                                onClick = { viewModel.tabs.selectTab(active.id) },
                             )
                         }
                     }
@@ -225,7 +258,7 @@ fun TabsScreen(
                     selected = currentGroupName,
                     onSelect = { chosen ->
                         val grpId = state.tabGroups.firstOrNull { it.name == chosen }?.id
-                        viewModel.assignTabToGroup(target.id, grpId)
+                        viewModel.tabs.groups.assignTabToGroup(target.id, grpId)
                         menuTargetTab = null
                     },
                 )
@@ -234,17 +267,17 @@ fun TabsScreen(
                 if (!target.incognito) {
                     MBrowserTextButton(
                         label = if (target.pinned) "Открепить" else "Закрепить",
-                        onClick = { viewModel.togglePinTab(target.id); menuTargetTab = null },
+                        onClick = { viewModel.tabs.togglePinTab(target.id); menuTargetTab = null },
                     )
                     MBrowserTextButton(
                         label = if (target.sleeping) "Возобновить" else "Приостановить",
-                        onClick = { viewModel.toggleSleepTab(target.id); menuTargetTab = null },
+                        onClick = { viewModel.tabs.toggleSleepTab(target.id); menuTargetTab = null },
                     )
                 }
                 if (!target.pinned) {
                     MBrowserDangerButton(
                         label = "Закрыть вкладку",
-                        onClick = { viewModel.closeTab(target.id); menuTargetTab = null },
+                        onClick = { viewModel.tabs.closeTab(target.id); menuTargetTab = null },
                     )
                 }
             }
@@ -274,7 +307,7 @@ fun TabsScreen(
                     label = "Создать",
                     enabled = newGroupName.isNotBlank(),
                     onClick = {
-                        viewModel.createTabGroup(newGroupName)
+                        viewModel.tabs.groups.createTabGroup(newGroupName)
                         newGroupName = ""
                         showNewGroupSheet = false
                     },
@@ -296,7 +329,7 @@ fun TabsScreen(
             MBrowserActionsRow {
                 MBrowserDangerButton(
                     label = "Закрыть вкладки",
-                    onClick = { viewModel.closeUnpinnedTabs(); showCloseUnpinnedSheet = false },
+                    onClick = { viewModel.tabs.closeUnpinnedTabs(); showCloseUnpinnedSheet = false },
                 )
                 MBrowserTextButton(
                     label = "Отмена",

@@ -15,11 +15,43 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.RadioButtonDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -33,14 +65,45 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.mbrowser.data.*
+import app.mbrowser.data.AdBlockConfig
+import app.mbrowser.data.AudioTranscriptState
+import app.mbrowser.data.ChromeRevealMode
+import app.mbrowser.data.CleanLinkPreviewState
+import app.mbrowser.data.PointImageContextState
+import app.mbrowser.data.PointLinkContextState
+import app.mbrowser.data.PointTextTranslationState
+import app.mbrowser.data.ProxyProtocol
+import app.mbrowser.data.ReaderPreferences
+import app.mbrowser.data.ReaderTheme
+import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.translation.ImageTranslationStage
 import app.mbrowser.engine.translation.ImageTranslationStatus
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.engine.translation.TranslationOcr
 import app.mbrowser.engine.translation.TranslationPipelineMode
 import app.mbrowser.rust.RustBridge
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserControlledDisclosure
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserProgressBar
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserToggleRow
+import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.StatusTag
+import app.mbrowser.ui.theme.SubheadTitle
+import app.mbrowser.ui.theme.pressScale
 import app.mbrowser.viewmodel.LibrarySubTab
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
@@ -79,7 +142,7 @@ fun BrowserMenuModalSheet(
     val tab = state.activeTab
     val isHome = state.showNewTabHome
     val host = remember(tab.url) { runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("") }
-    val proxyActive = viewModel.isProxyActiveForCurrentContext(state)
+    val proxyActive = viewModel.privacy.isProxyActiveForCurrentContext(state)
     val activeSiteRule = state.siteProxyRules.firstOrNull {
         it.enabled && host.isNotBlank() &&
             (host.equals(it.domainPattern.removePrefix("*."), true) || host.endsWith("." + it.domainPattern.removePrefix("*."), true))
@@ -111,7 +174,7 @@ fun BrowserMenuModalSheet(
                     label = "Новая",
                     contentDescription = "Новая вкладка",
                     modifier = Modifier.weight(1f),
-                    onClick = { viewModel.createTab(false); onDismiss() },
+                    onClick = { viewModel.tabs.createTab(false); onDismiss() },
                 )
                 MenuQuickTile(
                     icon = MBrowserIcons.Lang,
@@ -119,7 +182,7 @@ fun BrowserMenuModalSheet(
                     contentDescription = "Перевод страницы",
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS)
+                        viewModel.chrome.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS)
                         onDismiss()
                     },
                 )
@@ -130,9 +193,9 @@ fun BrowserMenuModalSheet(
                     active = proxyActive,
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        if (!viewModel.toggleQuickProxyForActiveContext()) {
-                            viewModel.selectPrivacyTab(1)
-                            viewModel.navigateScreen(MBrowserScreen.PRIVACY)
+                        if (!viewModel.privacy.toggleQuickProxyForActiveContext()) {
+                            viewModel.chrome.selectPrivacyTab(1)
+                            viewModel.chrome.navigateScreen(MBrowserScreen.PRIVACY)
                         }
                         onDismiss()
                     },
@@ -143,7 +206,7 @@ fun BrowserMenuModalSheet(
                     contentDescription = "Настройки",
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        viewModel.navigateScreen(MBrowserScreen.SETTINGS_HUB)
+                        viewModel.chrome.navigateScreen(MBrowserScreen.SETTINGS_HUB)
                         onDismiss()
                     },
                 )
@@ -153,7 +216,7 @@ fun BrowserMenuModalSheet(
                     label = "Домой",
                     contentDescription = "Домой",
                     modifier = Modifier.weight(1f),
-                    onClick = { viewModel.goHome(); onDismiss() },
+                    onClick = { viewModel.tabs.goHome(); onDismiss() },
                 )
                 MenuQuickTile(
                     icon = MBrowserIcons.Lang,
@@ -170,7 +233,7 @@ fun BrowserMenuModalSheet(
                     active = proxyActive,
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        if (!viewModel.toggleQuickProxyForActiveContext()) {
+                        if (!viewModel.privacy.toggleQuickProxyForActiveContext()) {
                             onOpenProxyCurrentSite()
                         } else {
                             onDismiss()
@@ -183,7 +246,7 @@ fun BrowserMenuModalSheet(
                     contentDescription = "Поделиться ссылкой",
                     modifier = Modifier.weight(1f),
                     onClick = {
-                        viewModel.geckoEngine.shareLink(tab.title, RustBridge.cleanUrl(tab.url).cleanUrl)
+                        viewModel.geckoEngine.actions.shareLink(tab.title, RustBridge.cleanUrl(tab.url).cleanUrl)
                         onDismiss()
                     },
                 )
@@ -200,7 +263,7 @@ fun BrowserMenuModalSheet(
                         detail = "Выделение текста, OCR, аннотации",
                         leadingIcon = MBrowserIcons.TextScan,
                         onClick = {
-                            viewModel.openActiveWebPdfInViewer()
+                            viewModel.docs.openActiveWebPdfInViewer()
                             onDismiss()
                         },
                     )
@@ -208,13 +271,13 @@ fun BrowserMenuModalSheet(
                 RuleListRow(
                     title = if (tab.readerMode) "Выйти из режима чтения" else "Режим чтения",
                     leadingIcon = MBrowserIcons.Book,
-                    onClick = { viewModel.toggleReaderMode(); onDismiss() },
+                    onClick = { viewModel.tabs.toggleReaderMode(); onDismiss() },
                 )
                 RuleListRow(
                     title = "Сохранить офлайн",
                     detail = "Копия для чтения",
                     showChevron = false,
-                    onClick = { viewModel.saveActivePageToReadingList(); onDismiss() },
+                    onClick = { viewModel.downloads.saveActivePageToReadingList(); onDismiss() },
                     trailing = {
                         Icon(MBrowserIcons.Archive, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(21.dp))
                     }
@@ -223,7 +286,7 @@ fun BrowserMenuModalSheet(
                     title = "Скачать архив сайта",
                     detail = "ZIP в загрузках",
                     showChevron = false,
-                    onClick = { viewModel.archiveActivePageInBackground(); onDismiss() },
+                    onClick = { viewModel.downloads.archiveActivePageInBackground(); onDismiss() },
                     trailing = {
                         Icon(MBrowserIcons.Download, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(21.dp))
                     }
@@ -244,7 +307,7 @@ fun BrowserMenuModalSheet(
                             label = "В закладки",
                             icon = MBrowserIcons.Bookmark,
                             onClick = {
-                                viewModel.addOrUpdateBookmark(tab.title, tab.url, "Общее", "", "", false)
+                                viewModel.library.addOrUpdateBookmark(tab.title, tab.url, "Общее", "", "", false)
                                 onDismiss()
                             },
                         )
@@ -254,9 +317,9 @@ fun BrowserMenuModalSheet(
                             onClick = {
                                 onDismiss()
                                 if (state.adBlockConfig.stripTrackingParams) {
-                                    viewModel.openCleanLinkPreview(tab.url, tab.title)
+                                    viewModel.privacy.openCleanLinkPreview(tab.url, tab.title)
                                 } else {
-                                    viewModel.copyCleanLink(tab.url, stripTracking = false)
+                                    viewModel.privacy.copyCleanLink(tab.url, stripTracking = false)
                                 }
                             },
                         )
@@ -264,28 +327,28 @@ fun BrowserMenuModalSheet(
                             MBrowserTextButton(
                                 label = if (state.customization.chromePinned) "Открепить шапку" else "Закрепить шапку",
                                 icon = if (state.customization.chromePinned) MBrowserIcons.Check else MBrowserIcons.Layout,
-                                onClick = viewModel::toggleBrowserChromePin,
+                                onClick = viewModel.chrome::toggleBrowserChromePin,
                             )
                             if (!state.customization.chromePinned) {
                                 MBrowserTextButton(
                                     label = "Скрыть шапку",
                                     icon = MBrowserIcons.Collapse,
-                                    onClick = { viewModel.hideBrowserChrome(); onDismiss() },
+                                    onClick = { viewModel.chrome.hideBrowserChrome(); onDismiss() },
                                 )
                             }
                             MBrowserTextButton(
                                 label = "Возврат: ${state.customization.chromeRevealMode.shortLabel}",
-                                onClick = viewModel::cycleChromeRevealMode,
+                                onClick = viewModel.chrome::cycleChromeRevealMode,
                             )
                         }
                         MBrowserTextButton(
                             label = if (tab.desktopMode) "Мобильная версия" else "Версия для ПК",
                             icon = MBrowserIcons.Device,
-                            onClick = { viewModel.toggleDesktopMode(); onDismiss() },
+                            onClick = { viewModel.tabs.toggleDesktopMode(); onDismiss() },
                         )
                         MBrowserTextButton(
                             label = if (tab.frozen) "Разморозить" else "Заморозить",
-                            onClick = { viewModel.toggleFreezeActiveTab(); onDismiss() },
+                            onClick = { viewModel.tabs.toggleFreezeActiveTab(); onDismiss() },
                         )
                         MBrowserTextButton(
                             label = "О сайте",
@@ -301,13 +364,13 @@ fun BrowserMenuModalSheet(
                             label = "OCR и модели текста",
                             onClick = {
                                 onDismiss()
-                                viewModel.openOcrSettings()
+                                viewModel.profiles.openOcrSettings()
                             },
                         )
                         MBrowserTextButton(
                             label = "Добавить ярлык",
                             onClick = {
-                                viewModel.geckoEngine.addHomeScreenShortcut(
+                                viewModel.geckoEngine.actions.addHomeScreenShortcut(
                                     title = tab.title,
                                     url = tab.url,
                                     profileId = tab.profileId,
@@ -318,7 +381,7 @@ fun BrowserMenuModalSheet(
                         )
                         MBrowserTextButton(
                             label = "Открыть в другом браузере",
-                            onClick = { viewModel.geckoEngine.openInExternalBrowser(tab.url); onDismiss() },
+                            onClick = { viewModel.geckoEngine.actions.openInExternalBrowser(tab.url); onDismiss() },
                         )
                     }
                 }
@@ -331,12 +394,12 @@ fun BrowserMenuModalSheet(
             RuleListRow(
                 title = "Библиотека",
                 leadingIcon = MBrowserIcons.Bookmark,
-                onClick = { viewModel.navigateScreen(MBrowserScreen.LIBRARY); onDismiss() },
+                onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.LIBRARY); onDismiss() },
             )
             RuleListRow(
                 title = "Настройки",
                 leadingIcon = MBrowserIcons.Settings,
-                onClick = { viewModel.navigateScreen(MBrowserScreen.SETTINGS_HUB); onDismiss() },
+                onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.SETTINGS_HUB); onDismiss() },
             )
             RuleListRow(
                 title = "Инкогнито",
@@ -344,8 +407,8 @@ fun BrowserMenuModalSheet(
                 privateHighlight = true,
                 showBottomDivider = false,
                 onClick = {
-                    viewModel.selectTabsCollection(1)
-                    viewModel.navigateScreen(MBrowserScreen.TABS)
+                    viewModel.chrome.selectTabsCollection(1)
+                    viewModel.chrome.navigateScreen(MBrowserScreen.TABS)
                     onDismiss()
                 },
             )
@@ -451,7 +514,7 @@ fun ProxyCurrentSiteDialog(
                     enabled = domainPattern.isNotBlank(),
                     onClick = {
                         val matchedProfile = existingProfiles.firstOrNull { it.name == selectedRoute }
-                        viewModel.proxyCurrentSite(
+                        viewModel.privacy.proxyCurrentSite(
                             domainPattern = domainPattern,
                             proxyProfileId = if (selectedRoute == "Прямой") "direct" else matchedProfile?.id,
                             newProtocol = when (selectedRoute) {
@@ -512,15 +575,15 @@ fun TranslatorSheetDialog(
     onDismiss: () -> Unit,
     onOpenTranslationSettings: () -> Unit = {
         onDismiss()
-        viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS)
+        viewModel.chrome.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS)
     },
     onOpenModelCatalog: () -> Unit = {
         onDismiss()
-        viewModel.openModelCatalogFromNotification()
+        viewModel.downloads.openModelCatalogFromNotification()
     },
     onOpenAiModels: () -> Unit = {
         onDismiss()
-        viewModel.navigateScreen(MBrowserScreen.MODELS)
+        viewModel.chrome.navigateScreen(MBrowserScreen.MODELS)
     },
 ) {
     val c = MBrowserColors
@@ -580,7 +643,7 @@ fun TranslatorSheetDialog(
                         MBrowserSecondaryButton(
                             label = "Остановить перевод",
                             icon = MBrowserIcons.Stop,
-                            onClick = { viewModel.abortTranslation() },
+                            onClick = { viewModel.pageTranslation.abortTranslation() },
                         )
                         MBrowserTextButton(
                             label = "В фоне",
@@ -590,11 +653,11 @@ fun TranslatorSheetDialog(
                     !state.translationError.isNullOrBlank() -> {
                         MBrowserPrimaryButton(
                             label = "Повторить",
-                            onClick = { viewModel.runPageTranslation(selectedMode, lang) },
+                            onClick = { viewModel.pageTranslation.runPageTranslation(selectedMode, lang) },
                         )
                         MBrowserTextButton(
                             label = "Изменить параметры",
-                            onClick = { viewModel.abortTranslation() },
+                            onClick = { viewModel.pageTranslation.abortTranslation() },
                         )
                     }
                     else -> {
@@ -605,12 +668,12 @@ fun TranslatorSheetDialog(
                             )
                         MBrowserPrimaryButton(
                             label = if (customUsesMlKit) "Перевести с помощью Google" else "Перевести страницу",
-                            onClick = { viewModel.runPageTranslation(selectedMode, lang) },
+                            onClick = { viewModel.pageTranslation.runPageTranslation(selectedMode, lang) },
                         )
                         if (tab.translationMode != TranslationMode.OFF) {
                             MBrowserTextButton(
                                 label = "Оригинал",
-                                onClick = { viewModel.runPageTranslation(TranslationMode.OFF, lang); onDismiss() },
+                                onClick = { viewModel.pageTranslation.runPageTranslation(TranslationMode.OFF, lang); onDismiss() },
                             )
                         }
                     }
@@ -859,7 +922,7 @@ fun TranslatorSheetDialog(
                                     color = if (active) c.accent else c.divider,
                                     shape = shape,
                                 )
-                                .clickable { viewModel.setTranslationPipelineMode(pMode) }
+                                .clickable { viewModel.translation.setTranslationPipelineMode(pMode) }
                                 .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -928,11 +991,11 @@ fun TranslatorSheetDialog(
                     }
                 }
 
-                val catalogRev by viewModel.modelCatalogRevision.collectAsStateWithLifecycle()
+                val catalogRev by viewModel.translation.modelCatalogRevision.collectAsStateWithLifecycle()
                 val missingCoreCount = remember(catalogRev, pipelineMode) {
                     if (pipelineMode == TranslationPipelineMode.CUSTOM) 0
-                    else viewModel.translationModels.recommendedCorePackageIds().count { id ->
-                        viewModel.translationModels.installedPath(id) == null
+                    else viewModel.translation.translationModels.recommendedCorePackageIds().count { id ->
+                        viewModel.translation.translationModels.installedPath(id) == null
                     }
                 }
                 if (pipelineMode != TranslationPipelineMode.CUSTOM && missingCoreCount > 0 && !state.translationSettings.offlineOnly) {
@@ -945,7 +1008,7 @@ fun TranslatorSheetDialog(
                     MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
                         MBrowserSecondaryButton(
                             label = "Скачать набор (~42 МБ)",
-                            onClick = { viewModel.downloadRecommendedTranslationBundle() },
+                            onClick = { viewModel.translation.downloadRecommendedTranslationBundle() },
                         )
                     }
                 }
@@ -974,7 +1037,7 @@ fun TranslatorSheetDialog(
                                 val nextOcr = if (offline && cur.ocr == TranslationOcr.PADDLE_VL) {
                                     TranslationOcr.PADDLE
                                 } else cur.ocr
-                                viewModel.updateTranslationSettings(
+                                viewModel.translation.updateTranslationSettings(
                                     cur.copy(
                                         offlineOnly = offline,
                                         nativeEngine = nextTextEngine,
@@ -988,7 +1051,7 @@ fun TranslatorSheetDialog(
 
                     val packSource = remember(state.translationSettings.imageModelId, state.translationSettings.modelId) {
                         val mId = state.translationSettings.effectiveMarianModelId(images = true)
-                        viewModel.translationModels.packages.firstOrNull { it.id == mId }?.source.orEmpty()
+                        viewModel.translation.translationModels.packages.firstOrNull { it.id == mId }?.source.orEmpty()
                     }
                     val declaredSource = state.translationSettings.sourceLanguage.ifBlank { packSource }.lowercase()
                     val isNonJaSource = declaredSource.isNotBlank() &&
@@ -1000,7 +1063,8 @@ fun TranslatorSheetDialog(
                     if (warnManga) {
                         StatusBox(
                             title = "Manga OCR работает только с японским текстом",
-                            detail = "Для выбранного языка ($declaredSource) на изображениях будет автоматически использоваться латинский/многоязычный OCR (PaddleOCR или ML Kit) с сохранением детектора облачков.",
+                            detail = "Для выбранного языка ($declaredSource) на изображениях будет автоматически " +
+                                "использоваться латинский/многоязычный OCR (PaddleOCR или ML Kit) с сохранением детектора облачков.",
                             tone = SemanticTone.WARNING,
                         )
                     }
@@ -1025,7 +1089,9 @@ fun TranslatorSheetDialog(
                                 imageEngine == TranslationEngineKind.LLM)
                     )
                 )
-                val sendsImages = (pipelineMode == TranslationPipelineMode.HYBRID && selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS) || (
+                val hybridWithImages =
+                    pipelineMode == TranslationPipelineMode.HYBRID && selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS
+                val sendsImages = hybridWithImages || (
                     pipelineMode == TranslationPipelineMode.CUSTOM && !state.translationSettings.offlineOnly &&
                         selectedMode != TranslationMode.MODE_A_TEXT_CHUNKS && (
                         imageEngine == TranslationEngineKind.LEGACY || effectiveOcr == TranslationOcr.PADDLE_VL
@@ -1093,7 +1159,7 @@ fun SiteInfoDialog(
                 MBrowserDangerButton(
                     label = "Очистить данные сайта",
                     onClick = {
-                        if (host.isNotBlank()) viewModel.clearSiteCacheAndData(host, clearSiteData = true)
+                        if (host.isNotBlank()) viewModel.diagnostics.clearSiteCacheAndData(host, clearSiteData = true)
                         onDismiss()
                     },
                 )
@@ -1137,20 +1203,25 @@ fun SiteInfoDialog(
                     leadingIcon = MBrowserIcons.Settings,
                     showBottomDivider = host.isNotBlank(),
                     onClick = {
-                        viewModel.selectPrivacyTab(3)
-                        viewModel.navigateScreen(MBrowserScreen.PRIVACY)
+                        viewModel.chrome.selectPrivacyTab(3)
+                        viewModel.chrome.navigateScreen(MBrowserScreen.PRIVACY)
                         onDismiss()
                     },
                 )
                 if (host.isNotBlank() && !isOffline && !tab.incognito) {
-                    val useCachedImages = viewModel.isSiteCachedImagesEnabled(host)
+                    val useCachedImages = viewModel.siteImageCache.isSiteCachedImagesEnabled(host)
                     val siteUsage = state.siteStorageUsage.firstOrNull { it.host.equals(host, ignoreCase = true) }
                     val cacheLabel = siteUsage?.takeIf { it.cacheBytes > 0 }?.let { " · ${formatFileSizeRu(it.cacheBytes)}" } ?: ""
+                    val cacheSub = if (useCachedImages) {
+                        "Скачанные изображения подменяются из кэша"
+                    } else {
+                        "Кэширование изображений отключено"
+                    }
                     MBrowserToggleRow(
                         title = "Использовать кэшированные изображения",
-                        subtitle = (if (useCachedImages) "Скачанные изображения подменяются из кэша" else "Кэширование изображений отключено") + cacheLabel,
+                        subtitle = cacheSub + cacheLabel,
                         checked = useCachedImages,
-                        onCheckedChange = { enabled -> viewModel.setSiteUseCachedImages(host, enabled) },
+                        onCheckedChange = { enabled -> viewModel.siteImageCache.setSiteUseCachedImages(host, enabled) },
                     )
                 }
                 if (host.isNotBlank()) {
@@ -1196,7 +1267,7 @@ fun ReaderSettingsDialog(
             selected = toneLabels.firstOrNull { it.first == prefs.theme }?.second ?: "Бумага",
             onSelect = { label ->
                 val theme = toneLabels.firstOrNull { it.second == label }?.first ?: ReaderTheme.PAPER
-                viewModel.updateReaderPreferences { copy(theme = theme) }
+                viewModel.profiles.updateReaderPreferences { copy(theme = theme) }
             },
         )
         MBrowserSelectField(
@@ -1205,18 +1276,18 @@ fun ReaderSettingsDialog(
             selected = fontLabels.firstOrNull { it.first == prefs.fontFamily }?.second ?: "С засечками",
             onSelect = { label ->
                 val id = fontLabels.firstOrNull { it.second == label }?.first ?: "serif"
-                viewModel.updateReaderPreferences { copy(fontFamily = id) }
+                viewModel.profiles.updateReaderPreferences { copy(fontFamily = id) }
             },
         )
         MBrowserToggleRow(
             title = "Компактный шрифт",
             checked = prefs.compactText,
-            onCheckedChange = { v -> viewModel.updateReaderPreferences { copy(compactText = v) } },
+            onCheckedChange = { v -> viewModel.profiles.updateReaderPreferences { copy(compactText = v) } },
         )
         MBrowserToggleRow(
             title = "Узкая колонка",
             checked = prefs.narrowColumn,
-            onCheckedChange = { v -> viewModel.updateReaderPreferences { copy(narrowColumn = v) } },
+            onCheckedChange = { v -> viewModel.profiles.updateReaderPreferences { copy(narrowColumn = v) } },
             showBottomDivider = false,
         )
         MBrowserActionsRow {
@@ -1265,7 +1336,7 @@ fun PointImageDialog(
 
     MBrowserBottomSheet(
         title = if (downloadMode) "Скачать изображение" else "Изображение",
-        onDismiss = { viewModel.dismissPointImageContext() },
+        onDismiss = { viewModel.pointActions.dismissPointImageContext() },
     ) {
         if (!downloadMode && (liveImageStatus != null || contextState.isTranslating)) {
             val status = liveImageStatus ?: ImageTranslationStatus(
@@ -1315,7 +1386,7 @@ fun PointImageDialog(
                     label = if (contextState.isDownloading) "Сохранение..." else "Сохранить в загрузки",
                     icon = MBrowserIcons.Download,
                     enabled = !contextState.isDownloading,
-                    onClick = { viewModel.downloadPointImage(format, quality, resolvedMaxDim) },
+                    onClick = { viewModel.pointActions.downloadPointImage(format, quality, resolvedMaxDim) },
                 )
                 MBrowserTextButton(
                     label = "Назад",
@@ -1387,10 +1458,10 @@ fun PointImageDialog(
                     val matched = TranslationLanguagePresets.firstOrNull { it.second == label }
                     if (matched != null) {
                         customLangInput = matched.first
-                        viewModel.setPointImageTargetLanguage(matched.first)
+                        viewModel.pointActions.setPointImageTargetLanguage(matched.first)
                     } else if (isPresetLanguage) {
                         customLangInput = "fr"
-                        viewModel.setPointImageTargetLanguage("fr")
+                        viewModel.pointActions.setPointImageTargetLanguage("fr")
                     }
                 },
             )
@@ -1400,7 +1471,7 @@ fun PointImageDialog(
                     value = customLangInput,
                     onValueChange = {
                         customLangInput = it
-                        viewModel.setPointImageTargetLanguage(it)
+                        viewModel.pointActions.setPointImageTargetLanguage(it)
                     },
                     placeholder = "it, pt, uk, tr",
                 )
@@ -1439,7 +1510,7 @@ fun PointImageDialog(
                     RuleListRow(
                         title = "Показать оригинал",
                         leadingIcon = MBrowserIcons.Image,
-                        onClick = { viewModel.showOriginalPointImage() },
+                        onClick = { viewModel.pointActions.showOriginalPointImage() },
                     )
                     RuleListRow(
                         title = "Повторить перевод",
@@ -1447,7 +1518,10 @@ fun PointImageDialog(
                         leadingIcon = MBrowserIcons.Refresh,
                         onClick = {
                             if (!contextState.isTranslating) {
-                                viewModel.pointTranslateImage(forceRegenerate = true, targetLanguage = contextState.targetLanguage)
+                                viewModel.pointActions.pointTranslateImage(
+                                    forceRegenerate = true,
+                                    targetLanguage = contextState.targetLanguage,
+                                )
                             }
                         },
                     )
@@ -1458,7 +1532,10 @@ fun PointImageDialog(
                         leadingIcon = MBrowserIcons.Lang,
                         onClick = {
                             if (!contextState.isTranslating) {
-                                viewModel.pointTranslateImage(forceRegenerate = false, targetLanguage = contextState.targetLanguage)
+                                viewModel.pointActions.pointTranslateImage(
+                                    forceRegenerate = false,
+                                    targetLanguage = contextState.targetLanguage,
+                                )
                             }
                         },
                     )
@@ -1469,7 +1546,10 @@ fun PointImageDialog(
                             leadingIcon = MBrowserIcons.Refresh,
                             onClick = {
                                 if (!contextState.isTranslating) {
-                                    viewModel.pointTranslateImage(forceRegenerate = true, targetLanguage = contextState.targetLanguage)
+                                    viewModel.pointActions.pointTranslateImage(
+                                        forceRegenerate = true,
+                                        targetLanguage = contextState.targetLanguage,
+                                    )
                                 }
                             },
                         )
@@ -1481,7 +1561,7 @@ fun PointImageDialog(
                         detail = "Скачать заново и обновить кэш",
                         leadingIcon = MBrowserIcons.Refresh,
                         onClick = {
-                            if (!contextState.isRefreshingImage) viewModel.refreshPointImageFromNetwork()
+                            if (!contextState.isRefreshingImage) viewModel.pointActions.refreshPointImageFromNetwork()
                         },
                     )
                 }
@@ -1489,7 +1569,7 @@ fun PointImageDialog(
                     title = "Редактировать и текст (OCR)",
                     detail = "Выделить текст с фото, обрезать или разметить",
                     leadingIcon = MBrowserIcons.TextScan,
-                    onClick = { viewModel.openPointImageInEditor() },
+                    onClick = { viewModel.pointActions.openPointImageInEditor() },
                 )
                 RuleListRow(
                     title = "Скачать изображение",
@@ -1500,32 +1580,33 @@ fun PointImageDialog(
                 RuleListRow(
                     title = "Поделиться изображением",
                     leadingIcon = MBrowserIcons.Share,
-                    onClick = { viewModel.sharePointImage() },
+                    onClick = { viewModel.pointActions.sharePointImage() },
                 )
                 RuleListRow(
                     title = "Открыть изображение (blob)",
                     leadingIcon = MBrowserIcons.Image,
-                    onClick = { viewModel.openPointImageAsBlob() },
+                    onClick = { viewModel.pointActions.openPointImageAsBlob() },
                 )
                 RuleListRow(
                     title = "Открыть в новой вкладке",
                     leadingIcon = MBrowserIcons.Plus,
-                    onClick = { viewModel.openPointImageInNewTab(incognito = false) },
+                    onClick = { viewModel.pointActions.openPointImageInNewTab(incognito = false) },
                 )
                 RuleListRow(
                     title = "Открыть в Инкогнито",
                     leadingIcon = MBrowserIcons.Private,
                     privateHighlight = true,
                     showBottomDivider = !contextState.linkUrl.isNullOrBlank(),
-                    onClick = { viewModel.openPointImageInNewTab(incognito = true) },
+                    onClick = { viewModel.pointActions.openPointImageInNewTab(incognito = true) },
                 )
-                if (!contextState.linkUrl.isNullOrBlank()) {
+                val linkUrl = contextState.linkUrl
+                if (!linkUrl.isNullOrBlank()) {
                     RuleListRow(
                         title = "Действия со ссылкой",
-                        detail = contextState.linkUrl,
+                        detail = linkUrl,
                         leadingIcon = MBrowserIcons.Globe,
                         showBottomDivider = false,
-                        onClick = { viewModel.openLinkContextFromImage(contextState.linkUrl) },
+                        onClick = { viewModel.pointActions.openLinkContextFromImage(linkUrl) },
                     )
                 }
             }
@@ -1665,7 +1746,7 @@ fun PointLinkDialog(
 
     MBrowserBottomSheet(
         title = if (showQr) "QR-код ссылки" else "Действия со ссылкой",
-        onDismiss = { viewModel.dismissPointLinkContext() },
+        onDismiss = { viewModel.pointActions.dismissPointLinkContext() },
     ) {
         val labelText = contextState.text.ifBlank { contextState.title }.trim()
         if (labelText.isNotBlank() && !showQr) {
@@ -1717,12 +1798,12 @@ fun PointLinkDialog(
                     MBrowserPrimaryButton(
                         label = "Поделиться QR",
                         icon = MBrowserIcons.Share,
-                        onClick = { viewModel.shareQrBitmap(bmp, contextState.url) },
+                        onClick = { viewModel.pointActions.shareQrBitmap(bmp, contextState.url) },
                     )
                     MBrowserSecondaryButton(
                         label = "Сохранить",
                         icon = MBrowserIcons.Download,
-                        onClick = { viewModel.saveQrBitmapToDownloads(bmp, contextState.url) },
+                        onClick = { viewModel.pointActions.saveQrBitmapToDownloads(bmp, contextState.url) },
                     )
                 }
                 MBrowserTextButton(
@@ -1735,7 +1816,7 @@ fun PointLinkDialog(
                 RuleListRow(
                     title = "Перейти по ссылке",
                     leadingIcon = MBrowserIcons.Globe,
-                    onClick = { viewModel.openPointLinkInCurrentTab(contextState.url) },
+                    onClick = { viewModel.pointActions.openPointLinkInCurrentTab(contextState.url) },
                 )
                 RuleListRow(
                     title = "Скопировать ссылку",
@@ -1743,15 +1824,15 @@ fun PointLinkDialog(
                     onClick = {
                         val urlToOpen = contextState.url
                         val titleToOpen = contextState.text.ifBlank { contextState.title }
-                        viewModel.dismissPointLinkContext()
-                        viewModel.openCleanLinkPreview(urlToOpen, titleToOpen)
+                        viewModel.pointActions.dismissPointLinkContext()
+                        viewModel.privacy.openCleanLinkPreview(urlToOpen, titleToOpen)
                     },
                 )
                 RuleListRow(
                     title = "Поделиться ссылкой",
                     leadingIcon = MBrowserIcons.Share,
                     onClick = {
-                        viewModel.sharePointLink(
+                        viewModel.pointActions.sharePointLink(
                             title = contextState.text.ifBlank { contextState.title },
                             url = contextState.url,
                         )
@@ -1765,14 +1846,14 @@ fun PointLinkDialog(
                 RuleListRow(
                     title = "Открыть в новой вкладке",
                     leadingIcon = MBrowserIcons.Plus,
-                    onClick = { viewModel.openPointLinkInNewTab(contextState.url, incognito = false) },
+                    onClick = { viewModel.pointActions.openPointLinkInNewTab(contextState.url, incognito = false) },
                 )
                 RuleListRow(
                     title = "Открыть в новой вкладке в режиме инкогнито",
                     leadingIcon = MBrowserIcons.Private,
                     privateHighlight = true,
                     showBottomDivider = false,
-                    onClick = { viewModel.openPointLinkInNewTab(contextState.url, incognito = true) },
+                    onClick = { viewModel.pointActions.openPointLinkInNewTab(contextState.url, incognito = true) },
                 )
             }
         }
@@ -1787,7 +1868,7 @@ fun CleanLinkPreviewDialog(
     val c = MBrowserColors
     MBrowserBottomSheet(
         title = "Копирование ссылки",
-        onDismiss = { viewModel.dismissCleanLinkPreview() },
+        onDismiss = { viewModel.privacy.dismissCleanLinkPreview() },
     ) {
         if (preview.title.isNotBlank()) {
             Text(preview.title, style = MaterialTheme.typography.titleSmall, color = c.ink, maxLines = 2)
@@ -1827,20 +1908,20 @@ fun CleanLinkPreviewDialog(
             MBrowserPrimaryButton(
                 label = "Копировать очищенную",
                 icon = MBrowserIcons.Copy,
-                onClick = { viewModel.copyCleanLink(preview.originalUrl, stripTracking = true) },
+                onClick = { viewModel.privacy.copyCleanLink(preview.originalUrl, stripTracking = true) },
             )
             if (preview.removedParams.isNotEmpty()) {
                 MBrowserSecondaryButton(
                     label = "Копировать оригинал",
-                    onClick = { viewModel.copyCleanLink(preview.originalUrl, stripTracking = false) },
+                    onClick = { viewModel.privacy.copyCleanLink(preview.originalUrl, stripTracking = false) },
                 )
             }
             MBrowserTextButton(
                 label = "Поделиться",
                 icon = MBrowserIcons.Share,
                 onClick = {
-                    viewModel.geckoEngine.shareLink(preview.title, preview.cleanUrl)
-                    viewModel.dismissCleanLinkPreview()
+                    viewModel.geckoEngine.actions.shareLink(preview.title, preview.cleanUrl)
+                    viewModel.privacy.dismissCleanLinkPreview()
                 },
             )
         }
@@ -1854,13 +1935,14 @@ fun PointTextDialog(
 ) {
     val c = MBrowserColors
     LaunchedEffect(textState.originalText, textState.targetLanguage) {
-        if (!textState.cached && textState.translatedText == null && !textState.loading && textState.errorMessage == null) {
-            viewModel.translatePointText(forceRegenerate = false)
+        val noCachedResult = !textState.cached && textState.translatedText == null
+        if (noCachedResult && !textState.loading && textState.errorMessage == null) {
+            viewModel.pointText.translatePointText(forceRegenerate = false)
         }
     }
     MBrowserBottomSheet(
         title = "Перевод фрагмента",
-        onDismiss = { viewModel.dismissPointText() },
+        onDismiss = { viewModel.pointText.dismissPointText() },
     ) {
         Row(
             modifier = Modifier
@@ -1876,7 +1958,7 @@ fun PointTextDialog(
                     border = BorderStroke(1.dp, if (selected) c.accent else c.divider),
                     modifier = Modifier
                         .clip(MBrowserTokens.ControlShape)
-                        .clickable { viewModel.setPointTextTargetLanguage(code) },
+                        .clickable { viewModel.pointText.setPointTextTargetLanguage(code) },
                 ) {
                     Text(
                         text = name,
@@ -1945,26 +2027,26 @@ fun PointTextDialog(
                 label = "Копировать",
                 onClick = {
                     val toCopy = textState.translatedText ?: textState.originalText
-                    viewModel.geckoEngine.copyToClipboard("Перевод фрагмента", toCopy)
-                    viewModel.dismissPointText()
+                    viewModel.geckoEngine.actions.copyToClipboard("Перевод фрагмента", toCopy)
+                    viewModel.pointText.dismissPointText()
                 },
             )
             if (textState.translatedText != null) {
                 MBrowserSecondaryButton(
                     label = if (textState.appliedInPage) "Вернуть оригинал" else "На страницу",
-                    onClick = { viewModel.applyOrRestorePointTextInPage() },
+                    onClick = { viewModel.pointText.applyOrRestorePointTextInPage() },
                 )
             }
             MBrowserTextButton(
                 label = "Перегенерировать",
                 icon = MBrowserIcons.Refresh,
-                onClick = { viewModel.translatePointText(forceRegenerate = true) },
+                onClick = { viewModel.pointText.translatePointText(forceRegenerate = true) },
             )
             MBrowserTextButton(
                 label = "В чат",
                 onClick = {
-                    viewModel.attachQuoteToAgent(textState.translatedText ?: textState.originalText)
-                    viewModel.dismissPointText()
+                    viewModel.pointText.attachQuoteToAgent(textState.translatedText ?: textState.originalText)
+                    viewModel.pointText.dismissPointText()
                 },
             )
         }
@@ -1992,7 +2074,7 @@ fun AudioTranscriptDialog(
 
     MBrowserBottomSheet(
         title = "Расшифровка аудио",
-        onDismiss = { viewModel.dismissAudioTranscript() },
+        onDismiss = { viewModel.pointText.dismissAudioTranscript() },
     ) {
         Text(audioState.title, style = MaterialTheme.typography.titleMedium, color = c.ink)
         Text(audioState.audioUrl, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary, maxLines = 2)
@@ -2009,11 +2091,16 @@ fun AudioTranscriptDialog(
         MBrowserActionsRow {
             MBrowserPrimaryButton(
                 label = "Распознать речь",
-                onClick = { viewModel.transcribeActiveAudio() },
+                onClick = { viewModel.pointText.transcribeActiveAudio() },
             )
             if (audioState.transcript.isNotBlank()) {
+                val ttsBtnLabel = when {
+                    isPlayingTts -> "Остановить"
+                    audioState.ttsAudioBase64 != null -> "Воспроизвести TTS"
+                    else -> "Озвучить текст"
+                }
                 MBrowserSecondaryButton(
-                    label = if (isPlayingTts) "Остановить" else if (audioState.ttsAudioBase64 != null) "Воспроизвести TTS" else "Озвучить текст",
+                    label = ttsBtnLabel,
                     onClick = {
                         val b64 = audioState.ttsAudioBase64
                         if (isPlayingTts) {
@@ -2040,15 +2127,15 @@ fun AudioTranscriptDialog(
                                 isPlayingTts = true
                             }
                         } else {
-                            viewModel.synthesizeTranscriptSpeech()
+                            viewModel.pointText.synthesizeTranscriptSpeech()
                         }
                     },
                 )
                 MBrowserTextButton(
                     label = "В чат",
                     onClick = {
-                        viewModel.attachQuoteToAgent(audioState.transcript)
-                        viewModel.dismissAudioTranscript()
+                        viewModel.pointText.attachQuoteToAgent(audioState.transcript)
+                        viewModel.pointText.dismissAudioTranscript()
                     },
                 )
             }

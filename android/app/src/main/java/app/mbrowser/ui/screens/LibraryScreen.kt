@@ -9,7 +9,20 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -22,7 +35,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
@@ -37,7 +54,29 @@ import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.HistoryEntry
 import app.mbrowser.data.consecutiveVisits
 import app.mbrowser.data.PasswordVaultEntry
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.ActionTabRow
+import app.mbrowser.ui.theme.EmptyStateView
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserToggleRow
+import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.StatusTag
+import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.LibrarySubTab
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -71,7 +110,7 @@ fun LibraryScreen(
         ActivityResultContracts.CreateDocument("text/html")
     ) { uri ->
         if (uri != null) {
-            val html = viewModel.exportBookmarksHtml()
+            val html = viewModel.library.exportBookmarksHtml()
             context.contentResolver.openOutputStream(uri)?.use { it.write(html.toByteArray()) }
         }
     }
@@ -81,14 +120,14 @@ fun LibraryScreen(
     ) { uri ->
         if (uri != null) {
             val html = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
-            if (html.isNotBlank()) viewModel.importBookmarksHtml(html)
+            if (html.isNotBlank()) viewModel.library.importBookmarksHtml(html)
         }
     }
 
     val addBookLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) viewModel.importBookFromUriToLibrary(uri)
+        if (uri != null) viewModel.docs.importBookFromUriToLibrary(uri)
     }
 
     MBrowserSectionScaffold(
@@ -99,7 +138,7 @@ fun LibraryScreen(
                 MBrowserIconButton(
                     icon = MBrowserIcons.Refresh,
                     contentDescription = "Обновить библиотеку",
-                    onClick = viewModel::refreshLibraryTab,
+                    onClick = viewModel.chrome::refreshLibraryTab,
                 )
             }
             when (state.activeLibraryTab) {
@@ -131,7 +170,7 @@ fun LibraryScreen(
     ) { hPad ->
         PullToRefreshBox(
             isRefreshing = state.refreshingLibraryTab == state.activeLibraryTab,
-            onRefresh = viewModel::refreshLibraryTab,
+            onRefresh = viewModel.chrome::refreshLibraryTab,
             modifier = Modifier.fillMaxSize(),
         ) {
             tabState.SaveableStateProvider(state.activeLibraryTab.name) {
@@ -142,7 +181,7 @@ fun LibraryScreen(
                         hPad = hPad,
                         tabs = tabs.map { it.label },
                         selectedTabIdx = selectedIdx,
-                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        onSelectTab = { idx -> viewModel.chrome.selectLibraryTab(tabs[idx]) },
                         showBookmarksMenu = showBookmarksMenu,
                         onDismissBookmarksMenu = { showBookmarksMenu = false },
                         onExport = { exportLauncher.launch("mbrowser-bookmarks.html") },
@@ -154,7 +193,7 @@ fun LibraryScreen(
                         hPad = hPad,
                         tabs = tabs.map { it.label },
                         selectedTabIdx = selectedIdx,
-                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        onSelectTab = { idx -> viewModel.chrome.selectLibraryTab(tabs[idx]) },
                         onPickFileToAdd = { addBookLauncher.launch(arrayOf("*/*")) },
                     )
                     LibrarySubTab.READING_LIST -> ReadingListSection(
@@ -163,7 +202,7 @@ fun LibraryScreen(
                         hPad = hPad,
                         tabs = tabs.map { it.label },
                         selectedTabIdx = selectedIdx,
-                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        onSelectTab = { idx -> viewModel.chrome.selectLibraryTab(tabs[idx]) },
                     )
                     LibrarySubTab.HISTORY -> HistorySection(
                         state = state,
@@ -171,7 +210,7 @@ fun LibraryScreen(
                         hPad = hPad,
                         tabs = tabs.map { it.label },
                         selectedTabIdx = selectedIdx,
-                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        onSelectTab = { idx -> viewModel.chrome.selectLibraryTab(tabs[idx]) },
                         selectedIds = selectedHistoryIds,
                         onSelectionChanged = { selectedHistoryIds = it },
                         showClearSheet = showClearHistorySheet,
@@ -183,7 +222,7 @@ fun LibraryScreen(
                         hPad = hPad,
                         tabs = tabs.map { it.label },
                         selectedTabIdx = selectedIdx,
-                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        onSelectTab = { idx -> viewModel.chrome.selectLibraryTab(tabs[idx]) },
                     )
                     LibrarySubTab.PASSWORDS -> PasswordsSection(
                         state = state,
@@ -191,7 +230,7 @@ fun LibraryScreen(
                         hPad = hPad,
                         tabs = tabs.map { it.label },
                         selectedTabIdx = selectedIdx,
-                        onSelectTab = { idx -> viewModel.selectLibraryTab(tabs[idx]) },
+                        onSelectTab = { idx -> viewModel.chrome.selectLibraryTab(tabs[idx]) },
                         showAddSheet = showAddPasswordSheet,
                         onDismissAddSheet = { showAddPasswordSheet = false },
                     )
@@ -343,6 +382,7 @@ private fun BookmarksSection(
 
                 if (filtered.isEmpty()) {
                     item {
+                        val hasFilters = search.isNotEmpty() || selectedFolder != null || selectedTag != null
                         EmptyStateView(
                             icon = MBrowserIcons.Bookmark,
                             title = if (state.bookmarks.isEmpty()) "Закладок пока нет" else "Совпадений нет",
@@ -351,8 +391,8 @@ private fun BookmarksSection(
                             } else {
                                 "Попробуйте другое слово или сбросьте фильтры."
                             },
-                            actionLabel = if (search.isNotEmpty() || selectedFolder != null || selectedTag != null) "Сбросить фильтры" else null,
-                            onAction = if (search.isNotEmpty() || selectedFolder != null || selectedTag != null) {
+                            actionLabel = if (hasFilters) "Сбросить фильтры" else null,
+                            onAction = if (hasFilters) {
                                 { search = ""; selectedFolder = null; selectedTag = null }
                             } else null,
                         )
@@ -360,13 +400,15 @@ private fun BookmarksSection(
                 } else {
                     item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                     items(filtered, key = { it.id }) { bm ->
-                        val domain = remember(bm.url) { runCatching { Uri.parse(bm.url).host.orEmpty() }.getOrDefault("").ifBlank { bm.url } }
+                        val domain = remember(bm.url) {
+                            runCatching { Uri.parse(bm.url).host.orEmpty() }.getOrDefault("").ifBlank { bm.url }
+                        }
                         val tagsText = if (bm.tags.isNotEmpty()) " · #${bm.tags.joinToString(" #")}" else ""
                         val notePreview = bm.note.trim().take(48).takeIf { it.isNotEmpty() }?.let { " · $it" }.orEmpty()
                         RuleListRow(
                             title = bm.title,
                             detail = "$domain · ${bm.folder}$tagsText$notePreview",
-                            onClick = { viewModel.navigateToInput(bm.url) },
+                            onClick = { viewModel.tabs.navigateToInput(bm.url) },
                             showChevron = false,
                             trailing = {
                                 MBrowserIconButton(
@@ -477,7 +519,7 @@ private fun BookmarksSection(
                     label = "Переместить",
                     enabled = selectedIds.isNotEmpty() && destFolder.isNotBlank(),
                     onClick = {
-                        viewModel.moveBookmarksToFolder(selectedIds, destFolder)
+                        viewModel.library.moveBookmarksToFolder(selectedIds, destFolder)
                         showMultiSelectSheet = false
                     },
                 )
@@ -485,7 +527,7 @@ private fun BookmarksSection(
                     label = "Удалить выбранные",
                     enabled = selectedIds.isNotEmpty(),
                     onClick = {
-                        viewModel.deleteBookmarks(selectedIds)
+                        viewModel.library.deleteBookmarks(selectedIds)
                         showMultiSelectSheet = false
                     },
                 )
@@ -528,7 +570,7 @@ private fun BookmarksSection(
                     label = "Сохранить",
                     enabled = title.isNotBlank() && url.isNotBlank(),
                     onClick = {
-                        viewModel.addOrUpdateBookmark(title, url, folder, tags, note, pinNewTab, editTarget?.id)
+                        viewModel.library.addOrUpdateBookmark(title, url, folder, tags, note, pinNewTab, editTarget?.id)
                         showAddEdit = false
                     },
                 )
@@ -536,7 +578,7 @@ private fun BookmarksSection(
                     MBrowserDangerButton(
                         label = "Удалить",
                         onClick = {
-                            viewModel.deleteBookmarks(setOf(bm.id))
+                            viewModel.library.deleteBookmarks(setOf(bm.id))
                             showAddEdit = false
                         },
                     )
@@ -566,7 +608,7 @@ private fun ReadingListSection(
         val target = pendingExportItem
         pendingExportItem = null
         if (uri != null && target != null) {
-            viewModel.exportOfflineReadingToUri(target, uri)
+            viewModel.library.exportOfflineReadingToUri(target, uri)
         }
     }
 
@@ -583,7 +625,7 @@ private fun ReadingListSection(
                 MBrowserPrimaryButton(
                     label = "Сохранить текущую страницу",
                     icon = MBrowserIcons.Archive,
-                    onClick = { viewModel.saveActivePageToReadingList() },
+                    onClick = { viewModel.downloads.saveActivePageToReadingList() },
                 )
             }
         }
@@ -598,7 +640,9 @@ private fun ReadingListSection(
         } else {
             item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
             items(state.readingList, key = { it.id }) { item ->
-                val exists = remember(item.offlineHtmlPath, state.libraryRefreshVersion) { item.offlineHtmlPath.isNotBlank() && File(item.offlineHtmlPath).exists() }
+                val exists = remember(item.offlineHtmlPath, state.libraryRefreshVersion) {
+                    item.offlineHtmlPath.isNotBlank() && File(item.offlineHtmlPath).exists()
+                }
                 val domain = remember(item.url) { runCatching { Uri.parse(item.url).host.orEmpty() }.getOrDefault("").ifBlank { item.url } }
                 val sizeFormatted = formatFileSizeRu(item.offlineSizeKb.toLong() * 1024L)
                 val detail = if (exists) {
@@ -610,7 +654,7 @@ private fun ReadingListSection(
                     title = item.title,
                     detail = detail,
                     leadingIcon = if (exists) MBrowserIcons.Archive else MBrowserIcons.Book,
-                    onClick = { viewModel.openOfflineReadingItemInBrowser(item) },
+                    onClick = { viewModel.downloads.openOfflineReadingItemInBrowser(item) },
                     onLongClick = { actionTarget = item },
                     trailing = {
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -644,7 +688,7 @@ private fun ReadingListSection(
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
                     label = "Открыть",
-                    onClick = { viewModel.openOfflineReadingItemInBrowser(item); actionTarget = null },
+                    onClick = { viewModel.downloads.openOfflineReadingItemInBrowser(item); actionTarget = null },
                 )
                 if (exists) {
                     MBrowserSecondaryButton(
@@ -660,12 +704,12 @@ private fun ReadingListSection(
                     MBrowserTextButton(
                         label = "Поделиться архивом",
                         icon = MBrowserIcons.Share,
-                        onClick = { viewModel.shareOfflineReadingArchive(item); actionTarget = null },
+                        onClick = { viewModel.library.shareOfflineReadingArchive(item); actionTarget = null },
                     )
                 }
                 MBrowserDangerButton(
                     label = "Удалить",
-                    onClick = { viewModel.removeReadingItem(item.id); actionTarget = null },
+                    onClick = { viewModel.library.removeReadingItem(item.id); actionTarget = null },
                 )
             }
         }
@@ -734,7 +778,7 @@ private fun HistorySection(
                 SubheadTitle("Выбрано ссылок · ${state.history.filter { it.id in selectedIds }.distinctBy { it.url }.size}")
                 MBrowserActionsRow {
                     MBrowserTextButton(label = "Поделиться", icon = MBrowserIcons.Share, onClick = {
-                        viewModel.shareHistoryItems(selectedIds)
+                        viewModel.library.shareHistoryItems(selectedIds)
                     })
                     MBrowserTextButton(label = "Удалить", onClick = { showDeleteSelection = true })
                     MBrowserTextButton(label = "Отмена", onClick = { onSelectionChanged(emptySet()) })
@@ -746,7 +790,11 @@ private fun HistorySection(
                 EmptyStateView(
                     icon = MBrowserIcons.History,
                     title = if (state.history.isEmpty()) "История пуста" else "Совпадений нет",
-                    detail = if (state.history.isEmpty()) "Здесь появятся посещённые сайты обычных вкладок." else "Попробуйте другое слово.",
+                    detail = if (state.history.isEmpty()) {
+                        "Здесь появятся посещённые сайты обычных вкладок."
+                    } else {
+                        "Попробуйте другое слово."
+                    },
                 )
             }
         } else {
@@ -771,7 +819,7 @@ private fun HistorySection(
                             leadingIcon = if (selected) MBrowserIcons.Check else MBrowserIcons.History,
                             active = selected,
                             showChevron = selectedIds.isEmpty() && group.size == 1,
-                            onClick = { if (selectedIds.isEmpty()) viewModel.navigateToInput(newest.url) else toggle(group) },
+                            onClick = { if (selectedIds.isEmpty()) viewModel.tabs.navigateToInput(newest.url) else toggle(group) },
                             onLongClick = { toggle(group) },
                             trailing = if (group.size > 1) {
                                 { StatusTag(text = "x${group.size}", tone = SemanticTone.NEUTRAL) }
@@ -787,7 +835,7 @@ private fun HistorySection(
         MBrowserBottomSheet(title = "Удалить выбранные посещения?", onDismiss = { showDeleteSelection = false }) {
             MBrowserActionsRow {
                 MBrowserDangerButton(label = "Удалить", onClick = {
-                    viewModel.deleteHistoryItems(selectedIds)
+                    viewModel.library.deleteHistoryItems(selectedIds)
                     onSelectionChanged(emptySet())
                     showDeleteSelection = false
                 })
@@ -815,7 +863,7 @@ private fun HistorySection(
             MBrowserActionsRow {
                 MBrowserDangerButton(
                     label = "Очистить историю",
-                    onClick = { viewModel.clearHistoryByPeriod(period); onDismissClearSheet() },
+                    onClick = { viewModel.library.clearHistoryByPeriod(period); onDismissClearSheet() },
                 )
                 MBrowserTextButton(label = "Отмена", onClick = onDismissClearSheet)
             }
@@ -840,7 +888,7 @@ private fun DownloadsSection(
 
     val picker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
-    ) { it?.let(viewModel::openDocumentFromUri) }
+    ) { it?.let(viewModel.docs::openDocumentFromUri) }
 
     LazyColumn(
         modifier = Modifier
@@ -891,9 +939,9 @@ private fun DownloadsSection(
                             item = item,
                             onCancelOrResume = {
                                 if (!item.completed && item.failedMessage == null) {
-                                    viewModel.toggleDownloadPause(item)
+                                    viewModel.downloads.toggleDownloadPause(item)
                                 } else if (item.failedMessage != null) {
-                                    viewModel.retryDownload(item)
+                                    viewModel.downloads.retryDownload(item)
                                 }
                             }
                         )
@@ -925,44 +973,45 @@ private fun DownloadsSection(
                 )
             }
             MBrowserActionsRow {
+                val canPauseOrResume = item.kind == "file" && (item.resumable || item.paused)
                 if (item.failedMessage != null) {
                     MBrowserPrimaryButton(
                         label = if (item.kind == "file" && item.resumable && item.downloadedBytes > 0) "Продолжить" else "Повторить",
                         icon = MBrowserIcons.Refresh,
-                        onClick = { viewModel.retryDownload(item); selectedItem = null },
+                        onClick = { viewModel.downloads.retryDownload(item); selectedItem = null },
                     )
-                } else if (!item.completed && item.kind == "file" && (item.resumable || item.paused)) {
+                } else if (!item.completed && canPauseOrResume) {
                     MBrowserSecondaryButton(
                         label = if (item.paused) "Продолжить" else "Приостановить",
-                        onClick = { viewModel.toggleDownloadPause(item); selectedItem = null },
+                        onClick = { viewModel.downloads.toggleDownloadPause(item); selectedItem = null },
                     )
                 }
                 if (item.completed) {
                     MBrowserSecondaryButton(
                         label = "Открыть файл",
-                        onClick = { viewModel.openDownloadedArchiveInBrowser(item); selectedItem = null },
+                        onClick = { viewModel.downloads.openDownloadedArchiveInBrowser(item); selectedItem = null },
                     )
                     if (app.mbrowser.engine.supportsLocalDocument(item.filename)) {
                         MBrowserTextButton(
                             label = "Добавить в библиотеку",
                             icon = MBrowserIcons.Book,
-                            onClick = { viewModel.addDownloadToLibrary(item); selectedItem = null },
+                            onClick = { viewModel.docs.addDownloadToLibrary(item); selectedItem = null },
                         )
                     }
                     MBrowserTextButton(
                         label = "Отправить в чат",
                         icon = MBrowserIcons.Share,
-                        onClick = { viewModel.shareDownloadedFile(item); selectedItem = null },
+                        onClick = { viewModel.downloads.shareDownloadedFile(item); selectedItem = null },
                     )
                     MBrowserTextButton(
                         label = "Вложить в ИИ-чат",
                         icon = MBrowserIcons.Agent,
-                        onClick = { viewModel.sendDownloadFileToAgent(item); selectedItem = null },
+                        onClick = { viewModel.pointText.sendDownloadFileToAgent(item); selectedItem = null },
                     )
                 }
                 MBrowserDangerButton(
                     label = "Удалить",
-                    onClick = { viewModel.removeDownload(item.id); selectedItem = null },
+                    onClick = { viewModel.downloads.removeDownload(item.id); selectedItem = null },
                 )
             }
         }
@@ -984,7 +1033,7 @@ private fun DownloadsSection(
                     label = "Начать загрузку",
                     enabled = downloadUrl.isNotBlank(),
                     onClick = {
-                        viewModel.startDownload(downloadUrl)
+                        viewModel.downloads.startDownload(downloadUrl)
                         downloadUrl = ""
                         showAddDownload = false
                     },
@@ -1004,7 +1053,7 @@ private fun DownloadsSection(
                 leadingIcon = MBrowserIcons.File,
                 onClick = {
                     showNewDocument = false
-                    viewModel.openNewLocalDocument("Документ.md", "# Заголовок\n\n")
+                    viewModel.docs.openNewLocalDocument("Документ.md", "# Заголовок\n\n")
                 },
             )
             RuleListRow(
@@ -1013,7 +1062,7 @@ private fun DownloadsSection(
                 leadingIcon = MBrowserIcons.File,
                 onClick = {
                     showNewDocument = false
-                    viewModel.openNewLocalDocument("Заметка.txt", "")
+                    viewModel.docs.openNewLocalDocument("Заметка.txt", "")
                 },
             )
             RuleListRow(
@@ -1022,7 +1071,7 @@ private fun DownloadsSection(
                 leadingIcon = MBrowserIcons.File,
                 onClick = {
                     showNewDocument = false
-                    viewModel.openNewLocalDocument("Таблица.csv", "Колонка 1,Колонка 2\nЗначение 1,Значение 2\n")
+                    viewModel.docs.openNewLocalDocument("Таблица.csv", "Колонка 1,Колонка 2\nЗначение 1,Значение 2\n")
                 },
             )
             RuleListRow(
@@ -1031,7 +1080,14 @@ private fun DownloadsSection(
                 leadingIcon = MBrowserIcons.File,
                 onClick = {
                     showNewDocument = false
-                    viewModel.openNewLocalDocument("Данные.json", "{\n  \"key\": \"value\"\n}\n")
+                    viewModel.docs.openNewLocalDocument(
+                        "Данные.json",
+                        """
+                        {
+                          "key": "value"
+                        }
+                        """.trimIndent() + "\n",
+                    )
                 },
             )
             RuleListRow(
@@ -1040,7 +1096,16 @@ private fun DownloadsSection(
                 leadingIcon = MBrowserIcons.Code,
                 onClick = {
                     showNewDocument = false
-                    viewModel.openNewLocalDocument("Страница.html", "<!DOCTYPE html>\n<html>\n<body>\n  <h1>Заголовок</h1>\n  <p>Текст документа</p>\n</body>\n</html>\n")
+                    val starterHtml = """
+                        <!DOCTYPE html>
+                        <html>
+                        <body>
+                          <h1>Заголовок</h1>
+                          <p>Текст документа</p>
+                        </body>
+                        </html>
+                    """.trimIndent() + "\n"
+                    viewModel.docs.openNewLocalDocument("Страница.html", starterHtml)
                 },
             )
             RuleListRow(
@@ -1052,7 +1117,7 @@ private fun DownloadsSection(
                     val bytes = app.mbrowser.engine.LocalDocumentWriters.writeDocxBytes(
                         listOf(app.mbrowser.engine.DocumentSection("Новый документ", "Начните ввод текста здесь."))
                     )
-                    viewModel.openNewLocalDocument("Документ.docx", "", initialBytes = bytes)
+                    viewModel.docs.openNewLocalDocument("Документ.docx", "", initialBytes = bytes)
                 },
             )
             RuleListRow(
@@ -1061,10 +1126,11 @@ private fun DownloadsSection(
                 leadingIcon = MBrowserIcons.Table,
                 onClick = {
                     showNewDocument = false
+                    val sheetRows = listOf(listOf("Заголовок 1", "Заголовок 2"), listOf("", ""))
                     val bytes = app.mbrowser.engine.LocalDocumentWriters.writeXlsxBytes(
-                        listOf(app.mbrowser.engine.DocumentSection("Лист 1", rows = listOf(listOf("Заголовок 1", "Заголовок 2"), listOf("", ""))))
+                        listOf(app.mbrowser.engine.DocumentSection("Лист 1", rows = sheetRows)),
                     )
-                    viewModel.openNewLocalDocument("Таблица.xlsx", "", initialBytes = bytes)
+                    viewModel.docs.openNewLocalDocument("Таблица.xlsx", "", initialBytes = bytes)
                 },
             )
             RuleListRow(
@@ -1077,7 +1143,7 @@ private fun DownloadsSection(
                     val bytes = app.mbrowser.engine.LocalDocumentWriters.writePptxBytes(
                         listOf(app.mbrowser.engine.DocumentSection("Титульный слайд", "Подзаголовок презентации"))
                     )
-                    viewModel.openNewLocalDocument("Презентация.pptx", "", initialBytes = bytes)
+                    viewModel.docs.openNewLocalDocument("Презентация.pptx", "", initialBytes = bytes)
                 },
             )
         }
@@ -1163,11 +1229,11 @@ private fun PasswordsSection(
             MBrowserActionsRow {
                 MBrowserSecondaryButton(
                     label = "Подставить",
-                    onClick = { viewModel.autofillPassword(pwd); detailTarget = null },
+                    onClick = { viewModel.library.autofillPassword(pwd); detailTarget = null },
                 )
                 MBrowserTextButton(
                     label = "Копировать",
-                    onClick = { viewModel.geckoEngine.copyToClipboard("Пароль", pwd.password) },
+                    onClick = { viewModel.geckoEngine.actions.copyToClipboard("Пароль", pwd.password) },
                 )
                 MBrowserTextButton(
                     label = "Редактировать",
@@ -1175,7 +1241,7 @@ private fun PasswordsSection(
                 )
                 MBrowserDangerButton(
                     label = "Удалить",
-                    onClick = { viewModel.deletePassword(pwd.id); detailTarget = null },
+                    onClick = { viewModel.library.deletePassword(pwd.id); detailTarget = null },
                 )
             }
         }
@@ -1205,7 +1271,7 @@ private fun PasswordsSection(
                     label = "Сохранить",
                     enabled = domain.isNotBlank() && pass.isNotBlank(),
                     onClick = {
-                        viewModel.savePassword(domain, user, pass, note, editTarget?.id)
+                        viewModel.library.savePassword(domain, user, pass, note, editTarget?.id)
                         editTarget = null
                         onDismissAddSheet()
                     },

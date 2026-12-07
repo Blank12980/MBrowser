@@ -31,7 +31,24 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -47,7 +64,19 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,7 +115,20 @@ import app.mbrowser.engine.ocr.OcrEngineKind
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.XiaomiOcrEngine
 import app.mbrowser.engine.openPdfViewer
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.ActionTabRow
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.SubheadTitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -307,9 +349,10 @@ internal fun AdvancedPdfViewer(
                     visionFallbackEndpoint = visionFallback,
                     proxy = ocrProxy,
                 ).onSuccess { res ->
-                    if (markdownMode && !res.markdown.isNullOrBlank()) {
+                    val md = res.markdown
+                    if (markdownMode && !md.isNullOrBlank()) {
                         markdownSheetTitle = "Страница ${pageIdx + 1} · ${res.engine.label}"
-                        markdownSheetBody = res.markdown
+                        markdownSheetBody = md
                     } else if (res.lines.isNotEmpty()) {
                         textLayers[pageIdx] = PdfPageTextLayer(pageIdx, res.lines, res.fullText)
                         onNotify("Распознано строк: ${res.lines.size} (${res.engine.label})")
@@ -393,10 +436,12 @@ internal fun AdvancedPdfViewer(
                 }
                 runCatching {
                     FileOutputStream(destination.fileDescriptor).use { out ->
+                        val srcBytes = source.bytes
+                        val srcUri = source.uri
                         when {
                             file != null && file.isFile -> file.inputStream().use { it.copyTo(out) }
-                            source.bytes != null -> out.write(source.bytes)
-                            source.uri != null -> context.contentResolver.openInputStream(source.uri)?.use { it.copyTo(out) }
+                            srcBytes != null -> out.write(srcBytes)
+                            srcUri != null -> context.contentResolver.openInputStream(srcUri)?.use { it.copyTo(out) }
                         }
                     }
                     callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
@@ -522,7 +567,7 @@ internal fun AdvancedPdfViewer(
                     } else {
                         val page = currentPageIndex
                         pageTranslationJob = scope.launch {
-                            try {
+                            runCatching {
                                 val layer = textLayers[page]
                                     ?: PdfTextExtractor.extractPageTextLayer(context, source, page, enteredPassword)
                                 val image = activeSession.renderPage(page, targetWidthPx = 1920)
@@ -530,13 +575,11 @@ internal fun AdvancedPdfViewer(
                                     translatedPage = page to result
                                     showTranslatedPage = true
                                 }.onFailure { onNotify(it.message ?: "Не удалось перевести страницу") }
-                            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                throw cancelled
-                            } catch (failure: Exception) {
+                            }.onFailure { failure ->
+                                if (failure is kotlinx.coroutines.CancellationException) throw failure
                                 onNotify(failure.message ?: "Не удалось перевести страницу")
-                            } finally {
-                                pageTranslationJob = null
                             }
+                            pageTranslationJob = null
                         }
                     }
                 }
@@ -580,7 +623,8 @@ internal fun AdvancedPdfViewer(
                 }
                 PdfToolChip("Сохранить PDF", true) {
                     val base = source.name.removeSuffix(".pdf").ifBlank { "annotated" }
-                    val outDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "pdf_edited")
+                    val pdfDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                    val outDir = File(pdfDir, "pdf_edited")
                     val outFile = File(outDir, "${base}_annotated_${System.currentTimeMillis() % 10000}.pdf")
                     scope.launch {
                         PdfAnnotator.saveAnnotatedPdf(context, source, annotations.toList(), outFile, enteredPassword)
@@ -980,7 +1024,8 @@ internal fun AdvancedPdfViewer(
             val selWords = remember(selLayer) { selLayer?.lines?.flatMap { it.words }.orEmpty() }
             val sWord = selStartWord
             val eWord = selEndWord
-            if (selLayer != null && sWord != null && eWord != null && selWords.isNotEmpty()) {
+            val hasWordBounds = sWord != null && eWord != null
+            if (selLayer != null && hasWordBounds && selWords.isNotEmpty()) {
                 val lo = minOf(sWord, eWord).coerceIn(0, selWords.lastIndex)
                 val hi = maxOf(sWord, eWord).coerceIn(0, selWords.lastIndex)
                 val selText = remember(selLayer, lo, hi) {
@@ -1050,7 +1095,12 @@ internal fun AdvancedPdfViewer(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Icon(MBrowserIcons.FullscreenExit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                            Icon(
+                                imageVector = MBrowserIcons.FullscreenExit,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp),
+                            )
                             Text("Выйти", style = MaterialTheme.typography.labelMedium, color = Color.White)
                         }
                     }

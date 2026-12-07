@@ -37,81 +37,90 @@ class PageArchiveWorker(
 ) : CoroutineWorker(appContext, params) {
 
     override suspend fun doWork(): Result = withContext(Dispatchers.IO) {
-        try {
-            val inputFile = inputData.getString(KEY_INPUT_FILE) ?: return@withContext Result.failure()
-            val file = File(inputFile)
-            if (!file.exists()) return@withContext Result.failure()
+        val outcome = runCatching { writeArchiveFromInput() }
+        outcome.fold(
+            onSuccess = { result -> result ?: Result.failure() },
+            onFailure = { err ->
+                if (err is kotlinx.coroutines.CancellationException) throw err
+                Result.failure(
+                    Data.Builder()
+                        .putString("error", err.message ?: "Ошибка архивации")
+                        .build(),
+                )
+            },
+        )
+    }
 
-            val payload = runCatching {
-                RustBridge.json.decodeFromString<ArchiveWorkInput>(file.readText())
-            }.getOrNull() ?: return@withContext Result.failure()
+    private suspend fun writeArchiveFromInput(): Result? {
+        val inputFile = inputData.getString(KEY_INPUT_FILE) ?: return null
+        val file = File(inputFile)
+        if (!file.exists()) return null
+        val payload = runCatching {
+            RustBridge.json.decodeFromString<ArchiveWorkInput>(file.readText())
+        }.getOrNull() ?: return null
 
-            val outFile = File(payload.outputPath)
-            outFile.parentFile?.mkdirs()
-            setProgress(Data.Builder().putInt(KEY_PHASE, 1).build())
-            val archive = AtomicFile(outFile)
-            val stream = archive.startWrite()
-            try {
-                val rustZipBytes = if (RustBridge.isNativeLoaded) {
-                    val archiveJson = JSONObject().apply {
-                        put("url", payload.url)
-                        put("title", payload.title)
-                        put("htmlSnapshot", payload.htmlSnapshot)
-                        put("inlineCss", payload.inlineCss)
-                        put("stateJson", payload.stateJson)
-                        put("images", runCatching { JSONArray(payload.imagesJson) }.getOrElse { JSONArray() })
-                        put("maxImageDim", 0)
-                        put("webpQuality", 95)
-                    }.toString()
-                    RustBridge.archivePageZip(archiveJson)
-                } else {
-                    ByteArray(0)
-                }
-                if (rustZipBytes.isNotEmpty()) {
-                    stream.write(rustZipBytes)
-                    archive.finishWrite(stream)
-                    stream.close()
-                } else {
-                    val zip = ZipOutputStream(stream)
-                    zip.putNextEntry(ZipEntry("index.html"))
-                    zip.write(payload.htmlSnapshot.toByteArray())
-                    zip.closeEntry()
+        val outFile = File(payload.outputPath)
+        outFile.parentFile?.mkdirs()
+        setProgress(Data.Builder().putInt(KEY_PHASE, 1).build())
+        writeAtomicZip(outFile, payload)
+        file.delete()
+        return Result.success(
+            Data.Builder()
+                .putString(KEY_OUTPUT_PATH, outFile.absolutePath)
+                .putLong(KEY_OUTPUT_BYTES, outFile.length())
+                .build(),
+        )
+    }
+
+    private fun writeAtomicZip(outFile: File, payload: ArchiveWorkInput) {
+        val archive = AtomicFile(outFile)
+        val stream = archive.startWrite()
+        runCatching {
+            val rustZipBytes = if (RustBridge.isNativeLoaded) {
+                RustBridge.archivePageZip(buildArchiveJsonPayload(payload))
+            } else {
+                ByteArray(0)
+            }
+            if (rustZipBytes.isNotEmpty()) {
+                stream.write(rustZipBytes)
+                archive.finishWrite(stream)
+                stream.close()
+            } else {
+                ZipOutputStream(stream).use { zip ->
+                    writeZipEntry(zip, "index.html", payload.htmlSnapshot.toByteArray())
                     if (payload.inlineCss.isNotBlank()) {
-                        zip.putNextEntry(ZipEntry("styles.css"))
-                        zip.write(payload.inlineCss.toByteArray())
-                        zip.closeEntry()
+                        writeZipEntry(zip, "styles.css", payload.inlineCss.toByteArray())
                     }
-                    zip.putNextEntry(ZipEntry("state.json"))
-                    zip.write(payload.stateJson.toByteArray())
-                    zip.closeEntry()
+                    writeZipEntry(zip, "state.json", payload.stateJson.toByteArray())
                     zip.finish()
                     archive.finishWrite(stream)
-                    zip.close()
                 }
-            } catch (e: Exception) {
-                archive.failWrite(stream)
-                throw e
             }
-            file.delete()
-
-            Result.success(
-                Data.Builder()
-                    .putString(KEY_OUTPUT_PATH, outFile.absolutePath)
-                    .putLong(KEY_OUTPUT_BYTES, outFile.length())
-                    .build()
-            )
-        } catch (e: kotlinx.coroutines.CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Result.failure(
-                Data.Builder()
-                    .putString("error", e.message ?: "Ошибка архивации")
-                    .build()
-            )
+        }.onFailure { err ->
+            archive.failWrite(stream)
+            throw err
         }
     }
 
+    private fun writeZipEntry(zip: ZipOutputStream, name: String, data: ByteArray) {
+        zip.putNextEntry(ZipEntry(name))
+        zip.write(data)
+        zip.closeEntry()
+    }
+
+    private fun buildArchiveJsonPayload(payload: ArchiveWorkInput): String = JSONObject().apply {
+        put("url", payload.url)
+        put("title", payload.title)
+        put("htmlSnapshot", payload.htmlSnapshot)
+        put("inlineCss", payload.inlineCss)
+        put("stateJson", payload.stateJson)
+        put("images", runCatching { JSONArray(payload.imagesJson) }.getOrElse { JSONArray() })
+        put("maxImageDim", 0)
+        put("webpQuality", ARCHIVE_WEBP_QUALITY)
+    }.toString()
+
     companion object {
+        private const val ARCHIVE_WEBP_QUALITY = 95
         const val KEY_PHASE = "archive_phase"
         const val KEY_INPUT_FILE = "archive_input_file"
         const val KEY_OUTPUT_PATH = "archive_output_path"

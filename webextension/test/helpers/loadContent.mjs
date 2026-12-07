@@ -1,0 +1,130 @@
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { JSDOM } from "jsdom";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const CONTENT_PATH = path.resolve(here, "../../../android/app/src/main/assets/extensions/mbrowser_ext/content.js");
+const CONTENT_CODE = fs.readFileSync(CONTENT_PATH, "utf8");
+
+export async function loadContent({
+  url = "https://example.org/article",
+  html = "<!doctype html><html><head><title>Test</title></head><body><main><p>Hello world</p></main></body></html>",
+  fingerprintJs = "",
+  cosmeticCss = ""
+} = {}) {
+  const dom = new JSDOM(html, {
+    url,
+    runScripts: "outside-only",
+    pretendToBeVisual: true
+  });
+  const win = dom.window;
+
+  const activeTimeouts = new Set();
+  const activeIntervals = new Set();
+  const origSetTimeout = win.setTimeout.bind(win);
+  const origClearTimeout = win.clearTimeout.bind(win);
+  const origSetInterval = win.setInterval.bind(win);
+  const origClearInterval = win.clearInterval.bind(win);
+
+  win.setTimeout = (fn, ms, ...args) => {
+    const id = origSetTimeout(() => {
+      activeTimeouts.delete(id);
+      fn(...args);
+    }, ms);
+    activeTimeouts.add(id);
+    return id;
+  };
+  win.clearTimeout = (id) => {
+    activeTimeouts.delete(id);
+    origClearTimeout(id);
+  };
+  win.setInterval = (fn, ms, ...args) => {
+    const id = origSetInterval(() => fn(...args), ms);
+    activeIntervals.add(id);
+    return id;
+  };
+  win.clearInterval = (id) => {
+    activeIntervals.delete(id);
+    origClearInterval(id);
+  };
+
+  if (!win.CSS) win.CSS = {};
+  if (typeof win.CSS.escape !== "function") {
+    win.CSS.escape = (val) => String(val).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
+  }
+
+  // Ensure text nodes / paragraphs have non-zero client rects when needed in jsdom
+  const portMessages = [];
+  let portOnMessage = null;
+  const runtimeMessageListeners = [];
+  let requestSeq = 1;
+  const pendingCommands = new Map();
+
+  win.browser = {
+    runtime: {
+      connectNative() {
+        return {
+          onMessage: {
+            addListener(fn) { portOnMessage = fn; }
+          },
+          onDisconnect: {
+            addListener() {}
+          },
+          postMessage(msg) {
+            const normalized = msg ? JSON.parse(JSON.stringify(msg)) : msg;
+            portMessages.push(normalized);
+            if (normalized?.type === "tabCommandResult" && normalized.requestId && pendingCommands.has(normalized.requestId)) {
+              const resolve = pendingCommands.get(normalized.requestId);
+              pendingCommands.delete(normalized.requestId);
+              resolve(normalized.data);
+            }
+          },
+          disconnect() {}
+        };
+      },
+      async sendMessage(msg) {
+        if (msg?.type === "getFingerprintScript") return { js: fingerprintJs };
+        if (msg?.type === "getCosmeticCss") return { css: cosmeticCss };
+        return {};
+      },
+      onMessage: {
+        addListener(fn) { runtimeMessageListeners.push(fn); }
+      }
+    }
+  };
+
+  win.eval(CONTENT_CODE);
+  await Promise.resolve();
+  await Promise.resolve();
+
+  return {
+    dom,
+    window: win,
+    document: win.document,
+    portMessages,
+    async sendCommand(command, payload = {}) {
+      const requestId = `req-${requestSeq++}`;
+      const resultPromise = new Promise((resolve) => {
+        pendingCommands.set(requestId, resolve);
+      });
+      await portOnMessage({
+        type: "tabCommand",
+        requestId,
+        command,
+        ...payload
+      });
+      return await resultPromise;
+    },
+    emitRuntimeMessage(msg) {
+      for (const fn of runtimeMessageListeners) fn(msg);
+    },
+    cleanup() {
+      for (const id of activeTimeouts) origClearTimeout(id);
+      for (const id of activeIntervals) origClearInterval(id);
+      activeTimeouts.clear();
+      activeIntervals.clear();
+      dom.window.close();
+    }
+  };
+}

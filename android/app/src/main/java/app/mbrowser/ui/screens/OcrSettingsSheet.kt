@@ -8,12 +8,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -23,7 +35,23 @@ import androidx.compose.ui.unit.dp
 import app.mbrowser.data.OcrSettings
 import app.mbrowser.engine.ocr.OcrEngineKind
 import app.mbrowser.engine.ocr.OcrEngineManager
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserProgressBar
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserToggleRow
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.SubheadTitle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -267,8 +295,11 @@ internal fun OcrSettingsSheet(
                 fileImporter.launch(arrayOf("*/*"))
             })
         }
+        val detMark = if (paddleStatus.detInstalled) "✓" else "—"
+        val recMark = if (paddleStatus.recInstalled) "✓" else "—"
+        val dictMark = if (paddleStatus.dictInstalled) "✓" else "—"
         Text(
-            text = "Файлы: det.onnx ${if (paddleStatus.detInstalled) "✓" else "—"}, rec.onnx ${if (paddleStatus.recInstalled) "✓" else "—"}, dict.txt ${if (paddleStatus.dictInstalled) "✓" else "—"}",
+            text = "Файлы: det.onnx $detMark, rec.onnx $recMark, dict.txt $dictMark",
             style = MaterialTheme.typography.bodySmall,
             color = if (paddleStatus.ready) c.positive else c.inkSecondary,
         )

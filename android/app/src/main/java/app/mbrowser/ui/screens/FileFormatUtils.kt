@@ -32,13 +32,17 @@ private val TABLE_EXTS = setOf("xls", "xlsx", "xlsm", "csv", "tsv", "ods")
 private val CODE_EXTS = setOf("json", "xml", "html", "htm", "css", "js", "ts", "kt", "kts", "java", "py", "rs", "yaml", "yml", "toml", "sh")
 private val DOC_EXTS = setOf("pdf", "doc", "docx", "docm", "odt", "rtf", "txt", "md", "markdown", "ppt", "pptx", "pptm", "odp", "log")
 
+private const val BYTES_PER_UNIT_LONG = 1024L
+private const val BYTES_PER_UNIT_DOUBLE = 1024.0
+private const val DECIMAL_ROUNDING_THRESHOLD = 100L
+
 /**
  * Formats byte counts in the most readable Russian unit:
  * e.g. `98 Байта`, `120 КБ`, `9,8 МБ`, `1,3 ГБ`.
  */
 internal fun formatFileSizeRu(bytes: Long): String {
     if (bytes <= 0L) return "0 Байт"
-    if (bytes < 1024L) {
+    if (bytes < BYTES_PER_UNIT_LONG) {
         val mod100 = bytes % 100L
         val mod10 = bytes % 10L
         val unit = when {
@@ -49,15 +53,15 @@ internal fun formatFileSizeRu(bytes: Long): String {
         }
         return "$bytes $unit"
     }
-    val kb = bytes / 1024.0
-    if (kb < 1024.0) {
+    val kb = bytes / BYTES_PER_UNIT_DOUBLE
+    if (kb < BYTES_PER_UNIT_DOUBLE) {
         return "${formatCompactRuDecimal(kb)} КБ"
     }
-    val mb = kb / 1024.0
-    if (mb < 1024.0) {
+    val mb = kb / BYTES_PER_UNIT_DOUBLE
+    if (mb < BYTES_PER_UNIT_DOUBLE) {
         return "${formatCompactRuDecimal(mb)} МБ"
     }
-    val gb = mb / 1024.0
+    val gb = mb / BYTES_PER_UNIT_DOUBLE
     return "${formatCompactRuDecimal(gb)} ГБ"
 }
 
@@ -65,7 +69,7 @@ private fun formatCompactRuDecimal(value: Double): String {
     val tenths = (value * 10.0).roundToLong()
     val whole = tenths / 10L
     val frac = tenths % 10L
-    return if (whole >= 100L || frac == 0L) {
+    return if (whole >= DECIMAL_ROUNDING_THRESHOLD || frac == 0L) {
         whole.toString()
     } else {
         "$whole,$frac"

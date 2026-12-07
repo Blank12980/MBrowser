@@ -30,6 +30,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import app.mbrowser.data.ThemePreference
@@ -41,6 +42,7 @@ import app.mbrowser.ui.theme.LocalReducedMotion
 import app.mbrowser.ui.theme.MBrowserTheme
 import app.mbrowser.ui.theme.resolveThemePalette
 import app.mbrowser.viewmodel.MBrowserViewModel
+import app.mbrowser.viewmodel.StartupPhase
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import org.mozilla.geckoview.GeckoSession
@@ -62,20 +64,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         app.mbrowser.engine.DataBackupEngine.applyPendingRestoreIfPresent(applicationContext)
         enableEdgeToEdge()
-
-        viewModel.geckoEngine.onRequestAndroidPermissions = { permissions, callback ->
-            val allGranted = permissions.all {
-                ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
-            }
-            if (allGranted) {
-                callback.grant()
-            } else {
-                pendingAndroidPermCallback?.reject()
-                pendingAndroidPermCallback = callback
-                permissionLauncher.launch(permissions)
-            }
-        }
-
+        configureAndroidPermissionCallback()
         handleIncomingIntent(intent)
 
         val initial = viewModel.uiState.value.customization
@@ -91,75 +80,94 @@ class MainActivity : ComponentActivity() {
             val ready = viewModel.ready.collectAsState().value
             val startupPhase = viewModel.startupPhase.collectAsState().value
             ReportDrawnWhen { ready }
-            val systemDark = isSystemInDarkTheme()
-            val palette = resolveThemePalette(theme, systemDark)
+            val palette = resolveThemePalette(theme, isSystemInDarkTheme())
+            ConfigureWindowAppearance(theme, palette.isDark, palette.canvas, overlayKeyboard)
 
-            LaunchedEffect(overlayKeyboard) {
-                @Suppress("DEPRECATION")
-                window.setSoftInputMode(
-                    if (overlayKeyboard) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
-                    else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
-                )
-            }
-            DisposableEffect(palette.isDark, palette.canvas, theme) {
-                val barStyle = if (palette.isDark) {
-                    SystemBarStyle.dark(AndroidColor.TRANSPARENT)
-                } else {
-                    SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
-                }
-                enableEdgeToEdge(
-                    statusBarStyle = barStyle,
-                    navigationBarStyle = barStyle,
-                )
-                window.decorView.setBackgroundColor(palette.canvas.toArgb())
-                viewModel.geckoEngine.setPreferredColorScheme(
-                    if (theme == ThemePreference.SYSTEM) null else palette.isDark
-                )
-                onDispose {}
-            }
-
-            MBrowserTheme(
-                preference = theme,
-                accentColorHex = accent,
-            ) {
-                val reducedMotion = LocalReducedMotion.current
-                // Заставку держим только при холодном старте. Если ViewModel уже готов (активность
-                // пересоздана при живом процессе), искусственная пауза только задерживает контент.
-                val readyAtLaunch = remember { viewModel.ready.value }
-                var minSplashElapsed by remember { mutableStateOf(readyAtLaunch) }
-                LaunchedEffect(Unit) {
-                    if (!readyAtLaunch) {
-                        kotlinx.coroutines.delay(760L)
-                        minSplashElapsed = true
-                    }
-                }
-                val showStartupSplash = !ready || (!reducedMotion && !minSplashElapsed)
-                Box(Modifier.fillMaxSize()) {
-                    if (ready) {
-                        CompositionLocalProvider(LocalKeyboardOverlaysContent provides overlayKeyboard) {
-                            MBrowserRootScreen(viewModel = viewModel)
-                        }
-                    }
-                    AnimatedVisibility(
-                        visible = showStartupSplash,
-                        exit = fadeOut(
-                            tween(
-                                durationMillis = if (reducedMotion) 0 else 220,
-                                easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f),
-                            ),
-                        ) + scaleOut(
-                            targetScale = 1.04f,
-                            animationSpec = tween(
-                                durationMillis = if (reducedMotion) 0 else 220,
-                                easing = CubicBezierEasing(0.23f, 1f, 0.32f, 1f),
-                            ),
-                        ),
-                    ) {
-                        BrowserStartup(startupPhase)
-                    }
-                }
+            MBrowserTheme(preference = theme, accentColorHex = accent) {
+                SplashScreenHost(ready = ready, overlayKeyboard = overlayKeyboard, startupPhase = startupPhase)
             }
         }
+    }
+
+    private fun configureAndroidPermissionCallback() {
+        viewModel.geckoEngine.onRequestAndroidPermissions = { permissions, callback ->
+            val allGranted = permissions.all {
+                ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+            }
+            if (allGranted) {
+                callback.grant()
+            } else {
+                pendingAndroidPermCallback?.reject()
+                pendingAndroidPermCallback = callback
+                permissionLauncher.launch(permissions)
+            }
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun ConfigureWindowAppearance(
+        theme: ThemePreference,
+        isDark: Boolean,
+        canvasColor: Color,
+        overlayKeyboard: Boolean,
+    ) {
+        LaunchedEffect(overlayKeyboard) {
+            @Suppress("DEPRECATION")
+            window.setSoftInputMode(
+                if (overlayKeyboard) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+                else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE,
+            )
+        }
+        DisposableEffect(isDark, canvasColor, theme) {
+            val barStyle = if (isDark) {
+                SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            } else {
+                SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
+            }
+            enableEdgeToEdge(statusBarStyle = barStyle, navigationBarStyle = barStyle)
+            window.decorView.setBackgroundColor(canvasColor.toArgb())
+            viewModel.geckoEngine.setPreferredColorScheme(if (theme == ThemePreference.SYSTEM) null else isDark)
+            onDispose {}
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun SplashScreenHost(ready: Boolean, overlayKeyboard: Boolean, startupPhase: StartupPhase) {
+        val reducedMotion = LocalReducedMotion.current
+        // Заставку держим только при холодном старте. Если ViewModel уже готов (активность
+        // пересоздана при живом процессе), искусственная пауза только задерживает контент.
+        val readyAtLaunch = remember { viewModel.ready.value }
+        var minSplashElapsed by remember { mutableStateOf(readyAtLaunch) }
+        LaunchedEffect(Unit) {
+            if (!readyAtLaunch) {
+                kotlinx.coroutines.delay(SPLASH_MIN_DELAY_MS)
+                minSplashElapsed = true
+            }
+        }
+        val showStartupSplash = !ready || (!reducedMotion && !minSplashElapsed)
+        val splashEasing = CubicBezierEasing(SPLASH_EASE_X1, 1f, SPLASH_EASE_X2, 1f)
+        val exitDuration = if (reducedMotion) 0 else SPLASH_EXIT_MS
+        Box(Modifier.fillMaxSize()) {
+            if (ready) {
+                CompositionLocalProvider(LocalKeyboardOverlaysContent provides overlayKeyboard) {
+                    MBrowserRootScreen(viewModel = viewModel)
+                }
+            }
+            AnimatedVisibility(
+                visible = showStartupSplash,
+                exit = fadeOut(tween(durationMillis = exitDuration, easing = splashEasing)) +
+                    scaleOut(targetScale = 1.04f, animationSpec = tween(durationMillis = exitDuration, easing = splashEasing)),
+            ) {
+                BrowserStartup(startupPhase)
+            }
+        }
+    }
+
+    private companion object {
+        const val SPLASH_MIN_DELAY_MS = 760L
+        const val SPLASH_EXIT_MS = 220
+        const val SPLASH_EASE_X1 = 0.23f
+        const val SPLASH_EASE_X2 = 0.32f
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -187,7 +195,7 @@ class MainActivity : ComponentActivity() {
         if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE || isRunningTrimLevel(level)) {
             val aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
-            viewModel.handleMemoryPressure(aggressive = aggressive)
+            viewModel.maintenance.handleMemoryPressure(aggressive = aggressive)
         }
     }
 
@@ -199,25 +207,25 @@ class MainActivity : ComponentActivity() {
 
     override fun onLowMemory() {
         super.onLowMemory()
-        viewModel.handleMemoryPressure(aggressive = true)
+        viewModel.maintenance.handleMemoryPressure(aggressive = true)
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent?.action == DownloadNotifications.OPEN_OFFLINE_AGENT_MODELS) {
-            viewModel.openOfflineAgentModels()
+            viewModel.downloads.openOfflineAgentModels()
             return
         }
         if (intent?.action == DownloadNotifications.OPEN_MODEL_CATALOG) {
-            viewModel.openModelCatalogFromNotification()
+            viewModel.downloads.openModelCatalogFromNotification()
             return
         }
         if (intent?.action == DownloadNotifications.OPEN_DOWNLOADS) {
-            viewModel.openDownloadsFromNotification()
+            viewModel.downloads.openDownloadsFromNotification()
             return
         }
         val data = intent?.data ?: return
         if (data.scheme == "content" && intent.action == Intent.ACTION_VIEW) {
-            viewModel.openDocumentFromUri(data)
+            viewModel.docs.openDocumentFromUri(data)
             return
         }
         val incomingUrl = intent.dataString?.takeIf {
@@ -227,6 +235,6 @@ class MainActivity : ComponentActivity() {
         val incognito = if (intent.hasExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_INCOGNITO)) {
             intent.getBooleanExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_INCOGNITO, false)
         } else null
-        viewModel.openExternalUrl(incomingUrl, profileId = profileId, incognito = incognito)
+        viewModel.tabs.openExternalUrl(incomingUrl, profileId = profileId, incognito = incognito)
     }
 }

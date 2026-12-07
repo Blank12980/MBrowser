@@ -48,7 +48,29 @@ import app.mbrowser.data.memoryShare
 import app.mbrowser.data.reclaimableStorageBytes
 import app.mbrowser.data.storageShare
 import app.mbrowser.data.summarizeTabs
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserDisclosure
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserProgressBar
+import app.mbrowser.ui.theme.MBrowserRichMetricGrid
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserSegmentedBar
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MetricTileData
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.StatusTag
+import app.mbrowser.ui.theme.SubheadTitle
+import app.mbrowser.ui.theme.analyticsChartColors
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -104,7 +126,7 @@ fun DataMemoryScreen(
     val reclaimableBytes = remember(report) { reclaimableStorageBytes(report) }
 
     // Замер при каждом входе в раздел, в том числе при возврате назад.
-    LaunchedEffect(Unit) { viewModel.refreshDataMemory() }
+    LaunchedEffect(Unit) { viewModel.diagnostics.refreshDataMemory() }
 
     MBrowserSectionScaffold(
         onBack = onBack,
@@ -112,7 +134,7 @@ fun DataMemoryScreen(
             MBrowserIconButton(
                 icon = MBrowserIcons.Refresh,
                 contentDescription = "Обновить замер",
-                onClick = viewModel::refreshDataMemory,
+                onClick = viewModel.diagnostics::refreshDataMemory,
             )
         },
     ) { hPad ->
@@ -272,9 +294,11 @@ fun DataMemoryScreen(
                         HorizontalDivider(thickness = 1.dp, color = c.divider)
 
                         val javaFraction = memory.javaHeapFraction
+                        val usedJava = formatFileSizeRu(memory.javaUsedBytes)
+                        val maxJava = formatFileSizeRu(memory.javaMaxBytes)
                         MemoryGaugeRow(
                             title = "Управляемая куча (Java)",
-                            valueText = "${formatFileSizeRu(memory.javaUsedBytes)} / ${formatFileSizeRu(memory.javaMaxBytes)} · ${sharePercentLabel(javaFraction)}",
+                            valueText = "$usedJava / $maxJava · ${sharePercentLabel(javaFraction)}",
                             progress = javaFraction,
                             barColor = if (memory.javaHeapNearLimit) c.warning else chartColors[2],
                         )
@@ -292,7 +316,8 @@ fun DataMemoryScreen(
                         val sysUsedShare = memoryShare(sysUsed, memory.systemTotalBytes)
                         MemoryGaugeRow(
                             title = "Память устройства (RAM)",
-                            valueText = "Свободно ${formatFileSizeRu(memory.systemAvailableBytes)} из ${formatFileSizeRu(memory.systemTotalBytes)}",
+                            valueText = "Свободно ${formatFileSizeRu(memory.systemAvailableBytes)} из " +
+                                formatFileSizeRu(memory.systemTotalBytes),
                             progress = sysUsedShare,
                             barColor = if (memory.systemLowMemory) c.warning else chartColors[3],
                         )
@@ -356,7 +381,7 @@ fun DataMemoryScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(12.dp))
-                            .clickable { viewModel.navigateScreen(MBrowserScreen.STORAGE) }
+                            .clickable { viewModel.chrome.navigateScreen(MBrowserScreen.STORAGE) }
                             .padding(vertical = 4.dp),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically,
@@ -381,12 +406,12 @@ fun DataMemoryScreen(
                         MBrowserPrimaryButton(
                             label = if (tabs.releasable > 0) "Выгрузить фоновые (${tabs.releasable})" else "Выгрузить фоновые",
                             enabled = tabs.releasable > 0,
-                            onClick = viewModel::releaseBackgroundTabMemory,
+                            onClick = viewModel.diagnostics::releaseBackgroundTabMemory,
                         )
                         MBrowserSecondaryButton(
                             label = "Обновить",
                             icon = MBrowserIcons.Refresh,
-                            onClick = viewModel::refreshDataMemory,
+                            onClick = viewModel.diagnostics::refreshDataMemory,
                         )
                     }
                     Text(
@@ -439,8 +464,11 @@ fun DataMemoryScreen(
                                 ),
                                 height = 8.dp,
                             )
+                            val appSizeText = formatFileSizeRu(report.appBytes)
+                            val otherSizeText = formatFileSizeRu(otherDiskBytes)
+                            val totalSizeText = formatFileSizeRu(report.deviceTotalBytes)
                             Text(
-                                text = "MBrowser: ${formatFileSizeRu(report.appBytes)} · Другое: ${formatFileSizeRu(otherDiskBytes)} · Всего: ${formatFileSizeRu(report.deviceTotalBytes)}",
+                                text = "MBrowser: $appSizeText · Другое: $otherSizeText · Всего: $totalSizeText",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.inkSecondary,
                             )
@@ -490,9 +518,11 @@ fun DataMemoryScreen(
                                 val catColor = colorByCategory[category.id] ?: chartColors[0]
                                 val share = storageShare(category.bytes, report.appBytes)
                                 val onCategoryClick: (() -> Unit)? = when (category.id) {
-                                    StorageCategoryId.MODELS -> ({ viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) })
-                                    StorageCategoryId.DOWNLOADS, StorageCategoryId.OFFLINE_PAGES -> ({ viewModel.navigateScreen(MBrowserScreen.LIBRARY) })
-                                    StorageCategoryId.SITE_CACHE -> ({ viewModel.navigateScreen(MBrowserScreen.STORAGE) })
+                                    StorageCategoryId.MODELS -> ({ viewModel.chrome.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) })
+                                    StorageCategoryId.DOWNLOADS, StorageCategoryId.OFFLINE_PAGES -> {
+                                        { viewModel.chrome.navigateScreen(MBrowserScreen.LIBRARY) }
+                                    }
+                                    StorageCategoryId.SITE_CACHE -> ({ viewModel.chrome.navigateScreen(MBrowserScreen.STORAGE) })
                                     else -> null
                                 }
                                 StorageAnalyticsRow(
@@ -617,13 +647,13 @@ fun DataMemoryScreen(
                         title = "Лимиты и потоки",
                         detail = "Пределы кэша, сжатие и параллельные запросы",
                         leadingIcon = MBrowserIcons.Archive,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.STORAGE) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.STORAGE) },
                     )
                     RuleListRow(
                         title = "Перевод страниц",
                         detail = "Модели перевода и OCR: ${sizeOrDash(report.storageMeasured, report.bytesOf(StorageCategoryId.MODELS))}",
                         leadingIcon = MBrowserIcons.Lang,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) },
                     )
                     RuleListRow(
                         title = "Библиотека",
@@ -633,14 +663,14 @@ fun DataMemoryScreen(
                                 report.bytesOf(StorageCategoryId.DOWNLOADS) + report.bytesOf(StorageCategoryId.OFFLINE_PAGES),
                             ),
                         leadingIcon = MBrowserIcons.Book,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.LIBRARY) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.LIBRARY) },
                     )
                     RuleListRow(
                         title = "Статистика и журнал ИИ",
                         detail = "Запросов в профиле: ${state.aiLogs.size}",
                         leadingIcon = MBrowserIcons.History,
                         showBottomDivider = false,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
                     )
                 }
             }
@@ -670,11 +700,11 @@ fun DataMemoryScreen(
                     label = action.confirmLabel,
                     onClick = {
                         when (action) {
-                            CleanupAction.SITE_CACHE -> viewModel.clearAllCache()
-                            CleanupAction.TEMP_FILES -> viewModel.clearTemporaryFiles()
-                            CleanupAction.TAB_SESSIONS -> viewModel.removeStaleTabSessionStates()
-                            CleanupAction.AI_LOG -> viewModel.clearAiLogs()
-                            CleanupAction.APP_LOG -> viewModel.clearAppLogs()
+                            CleanupAction.SITE_CACHE -> viewModel.diagnostics.clearAllCache()
+                            CleanupAction.TEMP_FILES -> viewModel.diagnostics.clearTemporaryFiles()
+                            CleanupAction.TAB_SESSIONS -> viewModel.diagnostics.removeStaleTabSessionStates()
+                            CleanupAction.AI_LOG -> viewModel.aiModels.clearAiLogs()
+                            CleanupAction.APP_LOG -> viewModel.diagnostics.clearAppLogs()
                         }
                         pending = null
                     },

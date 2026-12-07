@@ -33,7 +33,24 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -42,8 +59,24 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -58,7 +91,20 @@ import androidx.core.content.FileProvider
 import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.engine.CameraMetadataEngine
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.ActionTabRow
+import app.mbrowser.ui.theme.EmptyStateView
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.SheetHeaderBar
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.SubheadTitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -110,26 +156,6 @@ fun <T> toggleSetItem(current: Set<T>, target: T): Set<T> =
 fun toggleUncompressedUri(current: Set<Uri>, target: Uri): Set<Uri> =
     toggleSetItem(current, target)
 
-fun normalizeMimeTypesForPicker(raw: Array<String>?): List<String> {
-    if (raw == null || raw.isEmpty()) return listOf("*/*")
-    val mimeMap = MimeTypeMap.getSingleton()
-    val out = linkedSetOf<String>()
-    for (entry in raw) {
-        for (part in entry.split(',')) {
-            val token = part.trim().lowercase()
-            if (token.isEmpty()) continue
-            if (token == "*/*") return listOf("*/*")
-            if (token.startsWith(".")) {
-                val mapped = mimeMap.getMimeTypeFromExtension(token.removePrefix("."))
-                if (!mapped.isNullOrBlank()) out.add(mapped)
-            } else if ('/' in token) {
-                out.add(token)
-            }
-        }
-    }
-    return if (out.isEmpty()) listOf("*/*") else out.toList()
-}
-
 private fun openPickerUriStream(context: Context, uri: Uri): InputStream? {
     if (uri.scheme.equals("file", ignoreCase = true)) {
         val file = uri.path?.let(::File) ?: return null
@@ -168,6 +194,11 @@ private fun resolvePickerFileNameAndMime(context: Context, uri: Uri, idx: Int, i
     return finalName to rawMime
 }
 
+private const val EXIF_ROTATE_90 = 90f
+private const val EXIF_ROTATE_180 = 180f
+private const val EXIF_ROTATE_270 = 270f
+private const val GALLERY_THUMB_LIMIT_PX = 360
+
 private suspend fun preparePickedAttachments(
     context: Context,
     uris: List<Uri>,
@@ -182,47 +213,94 @@ private suspend fun preparePickedAttachments(
 
     uris.mapIndexedNotNull { idx, uri ->
         runCatching {
-            val (filename, mime) = resolvePickerFileNameAndMime(context, uri, idx, treatAllAsImages)
-            val ext = filename.substringAfterLast('.', "").lowercase()
-            val isGif = mime.equals("image/gif", ignoreCase = true) || ext == "gif"
-            val isVideo = mime.startsWith("video/", ignoreCase = true) || ext in VIDEO_EXTS
-            val isStaticImage = !isGif && !isVideo && (treatAllAsImages || mime.startsWith("image/", ignoreCase = true) || ext in STATIC_IMAGE_EXTS)
-            val keepOriginal = uri in uncompressedUris
-
-            val rawTmp = File(dir, "raw_${System.currentTimeMillis()}_$idx.tmp")
-            try {
-                openPickerUriStream(context, uri)?.use { input ->
-                    rawTmp.outputStream().use { output -> input.copyTo(output) }
-                } ?: return@mapIndexedNotNull null
-                if (!rawTmp.isFile || rawTmp.length() == 0L) return@mapIndexedNotNull null
-
-                if (isStaticImage && !keepOriginal) {
-                    val compressed = compressImageFile(rawTmp, dir, idx, filename)
-                    if (compressed != null && compressed.isFile && compressed.length() > 0L) {
-                        if (uri in cameraCapturedUris) {
-                            CameraMetadataEngine.applyPhotoMetadataToFile(compressed, cameraPrivacyConfig)
-                        }
-                        return@mapIndexedNotNull PickedAttachmentItem(
-                            uri = Uri.fromFile(compressed),
-                            isImage = true,
-                            uncompressed = false,
-                        )
-                    }
-                }
-
-                val dest = File(dir, "${System.currentTimeMillis()}_${idx}_$filename")
-                rawTmp.copyTo(dest, overwrite = true)
-                if (!dest.isFile || dest.length() == 0L) return@mapIndexedNotNull null
-                PickedAttachmentItem(
-                    uri = Uri.fromFile(dest),
-                    isImage = !isVideo && (isStaticImage || isGif || mime.startsWith("image/", ignoreCase = true)),
-                    uncompressed = true,
-                    isVideo = isVideo,
-                )
-            } finally {
-                rawTmp.delete()
-            }
+            stageSinglePickedAttachment(
+                context, dir, idx, uri, uncompressedUris, treatAllAsImages, cameraCapturedUris, cameraPrivacyConfig,
+            )
         }.getOrNull()
+    }
+}
+
+private fun stageSinglePickedAttachment(
+    context: Context,
+    dir: File,
+    idx: Int,
+    uri: Uri,
+    uncompressedUris: Set<Uri>,
+    treatAllAsImages: Boolean,
+    cameraCapturedUris: Set<Uri>,
+    cameraPrivacyConfig: CameraPrivacyConfig,
+): PickedAttachmentItem? {
+    val (filename, mime) = resolvePickerFileNameAndMime(context, uri, idx, treatAllAsImages)
+    val ext = filename.substringAfterLast('.', "").lowercase()
+    val isGif = mime.equals("image/gif", ignoreCase = true) || ext == "gif"
+    val isVideo = mime.startsWith("video/", ignoreCase = true) || ext in VIDEO_EXTS
+    val isStaticImage = !isGif && !isVideo &&
+        (treatAllAsImages || mime.startsWith("image/", ignoreCase = true) || ext in STATIC_IMAGE_EXTS)
+    val rawTmp = File(dir, "raw_${System.currentTimeMillis()}_$idx.tmp")
+    return try {
+        val copied = openPickerUriStream(context, uri)?.use { input ->
+            rawTmp.outputStream().use { output -> input.copyTo(output) }
+            rawTmp.isFile && rawTmp.length() > 0L
+        } == true
+        if (!copied) null
+        else finalizeStagedPickedAttachment(
+            rawTmp, dir, idx, uri, filename, mime, isGif, isVideo, isStaticImage,
+            uri in uncompressedUris, cameraCapturedUris, cameraPrivacyConfig,
+        )
+    } finally {
+        rawTmp.delete()
+    }
+}
+
+private fun finalizeStagedPickedAttachment(
+    rawTmp: File,
+    dir: File,
+    idx: Int,
+    uri: Uri,
+    filename: String,
+    mime: String,
+    isGif: Boolean,
+    isVideo: Boolean,
+    isStaticImage: Boolean,
+    keepOriginal: Boolean,
+    cameraCapturedUris: Set<Uri>,
+    cameraPrivacyConfig: CameraPrivacyConfig,
+): PickedAttachmentItem? {
+    if (isStaticImage && !keepOriginal) {
+        val compressed = compressImageFile(rawTmp, dir, idx, filename)
+        if (compressed != null && compressed.isFile && compressed.length() > 0L) {
+            if (uri in cameraCapturedUris) {
+                CameraMetadataEngine.applyPhotoMetadataToFile(compressed, cameraPrivacyConfig)
+            }
+            return PickedAttachmentItem(uri = Uri.fromFile(compressed), isImage = true, uncompressed = false)
+        }
+    }
+    val dest = File(dir, "${System.currentTimeMillis()}_${idx}_$filename")
+    rawTmp.copyTo(dest, overwrite = true)
+    if (!dest.isFile || dest.length() == 0L) return null
+    return PickedAttachmentItem(
+        uri = Uri.fromFile(dest),
+        isImage = !isVideo && (isStaticImage || isGif || mime.startsWith("image/", ignoreCase = true)),
+        uncompressed = true,
+        isVideo = isVideo,
+    )
+}
+
+private fun buildExifTransformMatrix(orientation: Int): Matrix = Matrix().apply {
+    when (orientation) {
+        ExifInterface.ORIENTATION_ROTATE_90 -> postRotate(EXIF_ROTATE_90)
+        ExifInterface.ORIENTATION_ROTATE_180 -> postRotate(EXIF_ROTATE_180)
+        ExifInterface.ORIENTATION_ROTATE_270 -> postRotate(EXIF_ROTATE_270)
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> postScale(-1f, 1f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> postScale(1f, -1f)
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            postRotate(EXIF_ROTATE_90)
+            postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            postRotate(EXIF_ROTATE_270)
+            postScale(-1f, 1f)
+        }
     }
 }
 
@@ -240,10 +318,7 @@ private fun compressImageFile(rawFile: File, outDir: File, idx: Int, originalNam
 
     var sample = 1
     val longestOrig = maxOf(bounds.outWidth, bounds.outHeight)
-    while (longestOrig / (sample * 2) >= PICKER_COMPRESS_MAX_DIM) {
-        sample *= 2
-    }
-
+    while (longestOrig / (sample * 2) >= PICKER_COMPRESS_MAX_DIM) sample *= 2
     val decoded = BitmapFactory.decodeFile(
         rawFile.absolutePath,
         BitmapFactory.Options().apply {
@@ -252,84 +327,78 @@ private fun compressImageFile(rawFile: File, outDir: File, idx: Int, originalNam
         },
     ) ?: return null
 
-    val exifMatrix = Matrix()
-    when (orientation) {
-        ExifInterface.ORIENTATION_ROTATE_90 -> exifMatrix.postRotate(90f)
-        ExifInterface.ORIENTATION_ROTATE_180 -> exifMatrix.postRotate(180f)
-        ExifInterface.ORIENTATION_ROTATE_270 -> exifMatrix.postRotate(270f)
-        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> exifMatrix.postScale(-1f, 1f)
-        ExifInterface.ORIENTATION_FLIP_VERTICAL -> exifMatrix.postScale(1f, -1f)
-        ExifInterface.ORIENTATION_TRANSPOSE -> {
-            exifMatrix.postRotate(90f)
-            exifMatrix.postScale(-1f, 1f)
-        }
-        ExifInterface.ORIENTATION_TRANSVERSE -> {
-            exifMatrix.postRotate(270f)
-            exifMatrix.postScale(-1f, 1f)
-        }
-    }
-
+    val exifMatrix = buildExifTransformMatrix(orientation)
     val rotated = if (!exifMatrix.isIdentity) {
         Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, exifMatrix, true).also {
             if (it !== decoded) decoded.recycle()
         }
-    } else {
-        decoded
-    }
-
+    } else decoded
     val (targetW, targetH) = computeScaledDimensions(rotated.width, rotated.height, PICKER_COMPRESS_MAX_DIM)
     val finalBmp = if (targetW != rotated.width || targetH != rotated.height) {
         Bitmap.createScaledBitmap(rotated, targetW, targetH, true).also {
             if (it !== rotated) rotated.recycle()
         }
-    } else {
-        rotated
-    }
+    } else rotated
 
     val base = originalName.substringBeforeLast('.').ifBlank { "photo_$idx" }
     val dest = File(outDir, "${System.currentTimeMillis()}_${idx}_$base.jpg")
-    return try {
-        dest.outputStream().use { out ->
-            finalBmp.compress(Bitmap.CompressFormat.JPEG, PICKER_COMPRESS_JPEG_QUALITY, out)
-        }
-        // If already small & unrotated and JPEG re-encode turned out larger, keep original
-        if (orientation == ExifInterface.ORIENTATION_NORMAL &&
-            longestOrig <= PICKER_COMPRESS_MAX_DIM &&
-            dest.length() > rawFile.length()
-        ) {
-            dest.delete()
-            null
-        } else {
-            dest
-        }
-    } finally {
-        finalBmp.recycle()
+    return writeCompressedJpeg(finalBmp, dest, rawFile, orientation, longestOrig)
+}
+
+private fun writeCompressedJpeg(
+    finalBmp: Bitmap,
+    dest: File,
+    rawFile: File,
+    orientation: Int,
+    longestOrig: Int,
+): File? = try {
+    dest.outputStream().use { out ->
+        finalBmp.compress(Bitmap.CompressFormat.JPEG, PICKER_COMPRESS_JPEG_QUALITY, out)
     }
+    val enlargedUnrotated = orientation == ExifInterface.ORIENTATION_NORMAL &&
+        longestOrig <= PICKER_COMPRESS_MAX_DIM &&
+        dest.length() > rawFile.length()
+    if (enlargedUnrotated) {
+        dest.delete()
+        null
+    } else {
+        dest
+    }
+} finally {
+    finalBmp.recycle()
 }
 
 private fun requiredGalleryPermissions(): Array<String> = when {
-    Build.VERSION.SDK_INT >= 34 -> arrayOf(
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> arrayOf(
         Manifest.permission.READ_MEDIA_IMAGES,
         Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
     )
-    Build.VERSION.SDK_INT >= 33 -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> arrayOf(Manifest.permission.READ_MEDIA_IMAGES)
     else -> arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
 }
 
 private data class GalleryPermissionStatus(val hasAccess: Boolean, val isPartial: Boolean)
 
 private fun checkGalleryPermission(context: Context): GalleryPermissionStatus = when {
-    Build.VERSION.SDK_INT >= 34 -> {
-        val full = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
-        val partial = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED) == PackageManager.PERMISSION_GRANTED
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE -> {
+        val full = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.READ_MEDIA_IMAGES,
+        ) == PackageManager.PERMISSION_GRANTED
+        val partial = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.READ_MEDIA_VISUAL_USER_SELECTED,
+        ) == PackageManager.PERMISSION_GRANTED
         GalleryPermissionStatus(hasAccess = full || partial, isPartial = !full && partial)
     }
-    Build.VERSION.SDK_INT >= 33 -> {
-        val full = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_MEDIA_IMAGES) == PackageManager.PERMISSION_GRANTED
+    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> {
+        val full = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.READ_MEDIA_IMAGES,
+        ) == PackageManager.PERMISSION_GRANTED
         GalleryPermissionStatus(hasAccess = full, isPartial = false)
     }
     else -> {
-        val full = ContextCompat.checkSelfPermission(context, Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        val full = ContextCompat.checkSelfPermission(
+            context, Manifest.permission.READ_EXTERNAL_STORAGE,
+        ) == PackageManager.PERMISSION_GRANTED
         GalleryPermissionStatus(hasAccess = full, isPartial = false)
     }
 }
@@ -378,52 +447,52 @@ private fun queryGalleryPhotos(context: Context, limit: Int = 300): List<Gallery
 private suspend fun loadGalleryThumbnail(context: Context, item: GalleryPhotoItem): Bitmap? {
     galleryThumbCache.get(item.id)?.let { return it }
     return withContext(Dispatchers.IO) {
-        val bmp = if (item.isVideo) {
-            runCatching {
-                val retriever = MediaMetadataRetriever()
-                try {
-                    if (item.uri.scheme.equals("file", ignoreCase = true)) {
-                        val path = item.uri.path ?: return@runCatching null
-                        retriever.setDataSource(path)
-                    } else {
-                        retriever.setDataSource(context, item.uri)
-                    }
-                    retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                } finally {
-                    runCatching { retriever.release() }
-                }
-            }.getOrNull()
-        } else if (item.uri.scheme.equals("file", ignoreCase = true)) {
-            runCatching {
-                val path = item.uri.path ?: return@runCatching null
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(path, bounds)
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 360) sample *= 2
-                BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
-            }.getOrNull()
-        } else {
-            runCatching {
-                if (Build.VERSION.SDK_INT >= 29) {
-                    context.contentResolver.loadThumbnail(item.uri, Size(300, 300), null)
-                } else null
-            }.getOrNull() ?: runCatching {
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                context.contentResolver.openInputStream(item.uri)?.use {
-                    BitmapFactory.decodeStream(it, null, bounds)
-                }
-                var sample = 1
-                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 360) sample *= 2
-                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-                context.contentResolver.openInputStream(item.uri)?.use {
-                    BitmapFactory.decodeStream(it, null, opts)
-                }
-            }.getOrNull()
+        val bmp = when {
+            item.isVideo -> decodeGalleryVideoThumb(context, item.uri)
+            item.uri.scheme.equals("file", ignoreCase = true) -> decodeGalleryFileThumb(item.uri)
+            else -> decodeGalleryContentThumb(context, item.uri)
         }
         if (bmp != null) galleryThumbCache.put(item.id, bmp)
         bmp
     }
 }
+
+private fun decodeGalleryVideoThumb(context: Context, uri: Uri): Bitmap? = runCatching {
+    val retriever = MediaMetadataRetriever()
+    try {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return@runCatching null
+            retriever.setDataSource(path)
+        } else {
+            retriever.setDataSource(context, uri)
+        }
+        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+    } finally {
+        runCatching { retriever.release() }
+    }
+}.getOrNull()
+
+private fun decodeGalleryFileThumb(uri: Uri): Bitmap? = runCatching {
+    val path = uri.path ?: return@runCatching null
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(path, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > GALLERY_THUMB_LIMIT_PX) sample *= 2
+    BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+}.getOrNull()
+
+private fun decodeGalleryContentThumb(context: Context, uri: Uri): Bitmap? = runCatching {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        context.contentResolver.loadThumbnail(uri, Size(GALLERY_THUMB_LIMIT_PX, GALLERY_THUMB_LIMIT_PX), null)
+    } else null
+}.getOrNull() ?: runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > GALLERY_THUMB_LIMIT_PX) sample *= 2
+    val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+    context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+}.getOrNull()
 
 @Composable
 fun MBrowserAttachmentPickerSheet(
@@ -774,7 +843,8 @@ fun MBrowserAttachmentPickerSheet(
                     if (!permStatus.hasAccess && capturedPhotos.isEmpty()) {
                         StatusBox(
                             title = "Нет доступа к фотогалерее",
-                            detail = "Разрешите доступ к изображениям для встроенной сетки или воспользуйтесь камерой и системной галереей выше.",
+                            detail = "Разрешите доступ к изображениям для встроенной сетки " +
+                                "или воспользуйтесь камерой и системной галереей выше.",
                             tone = SemanticTone.NEUTRAL,
                         )
                         MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {

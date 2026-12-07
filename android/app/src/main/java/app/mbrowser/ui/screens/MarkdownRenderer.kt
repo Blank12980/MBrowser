@@ -8,7 +8,16 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.ClickableText
@@ -18,7 +27,8 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -37,128 +47,174 @@ import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
 import kotlin.math.max
 
-internal sealed interface MdBlock {
-    data class Heading(val level: Int, val text: String, val lineIndex: Int) : MdBlock
-    data class Paragraph(val text: String) : MdBlock
-    data class Quote(val text: String) : MdBlock
-    data class CodeBlock(val language: String, val code: String) : MdBlock
-    data class BulletItem(val indent: Int, val marker: String, val text: String) : MdBlock
-    data class TaskItem(val indent: Int, val checked: Boolean, val text: String, val lineIndex: Int) : MdBlock
-    data class Table(val headers: List<String>, val rows: List<List<String>>) : MdBlock
-    data object Divider : MdBlock
-}
+private const val FENCE_LEN = 3
+private const val MAX_LIST_INDENT = 4
+private const val GROUP_LINK_LABEL = 2
+private const val GROUP_LINK_URL = 3
+private const val GROUP_BOLD = 4
+private const val GROUP_STRIKE = 5
+private const val GROUP_CODE = 6
+private const val GROUP_ITALIC = 7
+
+private val DIVIDER_REGEX = Regex("""^([-*_])\1{2,}$""")
+private val HEADING_REGEX = Regex("""^(#{1,6})\s+(.+)$""")
+private val TASK_REGEX = Regex("""^(\s*)[-*+]\s+\[([ xX])]\s+(.*)$""")
+private val BULLET_REGEX = Regex("""^(\s*)([-*+]|\d+\.)\s+(.*)$""")
 
 internal fun parseMarkdownBlocks(raw: String): List<MdBlock> {
     val lines = raw.replace("\r\n", "\n").split('\n')
     val out = mutableListOf<MdBlock>()
-    var i = 0
     val para = mutableListOf<String>()
-
-    fun flushPara() {
-        if (para.isNotEmpty()) {
-            out += MdBlock.Paragraph(para.joinToString("\n"))
-            para.clear()
+    var i = 0
+    while (i < lines.size) {
+        val next = tryConsumeStructuredBlock(lines, i, out, para)
+        if (next != null) {
+            i = next
+        } else {
+            para += lines[i].trim()
+            i++
         }
     }
+    flushParagraph(para, out)
+    return out
+}
 
-    while (i < lines.size) {
-        val line = lines[i]
-        val trimmed = line.trim()
+private fun flushParagraph(para: MutableList<String>, out: MutableList<MdBlock>) {
+    if (para.isNotEmpty()) {
+        out += MdBlock.Paragraph(para.joinToString("\n"))
+        para.clear()
+    }
+}
 
-        // Fenced code block
-        if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
-            flushPara()
-            val fence = trimmed.take(3)
-            val lang = trimmed.drop(3).trim()
-            val codeLines = mutableListOf<String>()
-            i++
-            while (i < lines.size && !lines[i].trim().startsWith(fence)) {
-                codeLines += lines[i]
-                i++
-            }
-            if (i < lines.size) i++
-            out += MdBlock.CodeBlock(lang, codeLines.joinToString("\n"))
-            continue
+private fun tryConsumeStructuredBlock(
+    lines: List<String>,
+    index: Int,
+    out: MutableList<MdBlock>,
+    para: MutableList<String>,
+): Int? {
+    val line = lines[index]
+    val trimmed = line.trim()
+    val fenceResult = if (trimmed.startsWith("```") || trimmed.startsWith("~~~")) {
+        flushParagraph(para, out)
+        consumeFencedCodeBlock(lines, index, trimmed, out)
+    } else null
+    return fenceResult ?: consumeSimpleLineOrBlock(lines, index, line, trimmed, out, para)
+}
+
+private fun consumeSimpleLineOrBlock(
+    lines: List<String>,
+    index: Int,
+    line: String,
+    trimmed: String,
+    out: MutableList<MdBlock>,
+    para: MutableList<String>,
+): Int? {
+    var nextIndex: Int? = null
+    when {
+        trimmed.isEmpty() -> {
+            flushParagraph(para, out)
+            nextIndex = index + 1
         }
-
-        if (trimmed.isEmpty()) {
-            flushPara()
-            i++
-            continue
-        }
-
-        // Divider
-        if (trimmed.matches(Regex("^([-*_])\\1{2,}$"))) {
-            flushPara()
+        trimmed.matches(DIVIDER_REGEX) -> {
+            flushParagraph(para, out)
             out += MdBlock.Divider
-            i++
-            continue
+            nextIndex = index + 1
         }
-
-        // GFM Table: header line with '|', followed by separator line '|---|...|'
-        if (trimmed.contains('|') && i + 1 < lines.size && isMarkdownTableSeparator(lines[i + 1])) {
-            flushPara()
-            val headers = splitMarkdownTableRow(trimmed)
-            val rows = mutableListOf<List<String>>()
-            i += 2
-            while (i < lines.size) {
-                val rTrim = lines[i].trim()
-                if (rTrim.isEmpty() || !rTrim.contains('|')) break
-                rows += splitMarkdownTableRow(rTrim)
-                i++
-            }
-            out += MdBlock.Table(headers, rows)
-            continue
+        trimmed.contains('|') && index + 1 < lines.size && isMarkdownTableSeparator(lines[index + 1]) -> {
+            flushParagraph(para, out)
+            nextIndex = consumeTableBlock(lines, index, trimmed, out)
         }
-
-        // Heading
-        val headingMatch = Regex("^(#{1,6})\\s+(.+)$").find(trimmed)
-        if (headingMatch != null) {
-            flushPara()
-            out += MdBlock.Heading(headingMatch.groupValues[1].length, headingMatch.groupValues[2].trim(), i)
-            i++
-            continue
+        trimmed.startsWith(">") -> {
+            flushParagraph(para, out)
+            nextIndex = consumeQuoteBlock(lines, index, out)
         }
+        else -> nextIndex = tryConsumeHeadingOrList(line, trimmed, index, out, para)
+    }
+    return nextIndex
+}
 
-        // Blockquote
-        if (trimmed.startsWith(">")) {
-            flushPara()
-            val qLines = mutableListOf<String>()
-            while (i < lines.size && lines[i].trim().startsWith(">")) {
-                qLines += lines[i].trim().removePrefix(">").trimStart()
-                i++
-            }
-            out += MdBlock.Quote(qLines.joinToString("\n"))
-            continue
-        }
+private fun tryConsumeHeadingOrList(
+    line: String,
+    trimmed: String,
+    index: Int,
+    out: MutableList<MdBlock>,
+    para: MutableList<String>,
+): Int? {
+    val headingMatch = HEADING_REGEX.find(trimmed)
+    val taskMatch = TASK_REGEX.find(line)
+    val bulletMatch = BULLET_REGEX.find(line)
+    val block: MdBlock? = when {
+        headingMatch != null -> MdBlock.Heading(headingMatch.groupValues[1].length, headingMatch.groupValues[2].trim(), index)
+        taskMatch != null -> MdBlock.TaskItem(
+            indent = (taskMatch.groupValues[1].length / 2).coerceIn(0, MAX_LIST_INDENT),
+            checked = taskMatch.groupValues[2].equals("x", ignoreCase = true),
+            text = taskMatch.groupValues[3],
+            lineIndex = index,
+        )
+        bulletMatch != null -> MdBlock.BulletItem(
+            indent = (bulletMatch.groupValues[1].length / 2).coerceIn(0, MAX_LIST_INDENT),
+            marker = bulletMatch.groupValues[2].let { if (it in setOf("-", "*", "+")) "•" else it },
+            text = bulletMatch.groupValues[3],
+        )
+        else -> null
+    }
+    return block?.let {
+        flushParagraph(para, out)
+        out += it
+        index + 1
+    }
+}
 
-        // Task item
-        val taskMatch = Regex("^(\\s*)[-*+]\\s+\\[([ xX])]\\s+(.*)$").find(line)
-        if (taskMatch != null) {
-            flushPara()
-            val indent = (taskMatch.groupValues[1].length / 2).coerceIn(0, 4)
-            val checked = taskMatch.groupValues[2].equals("x", ignoreCase = true)
-            out += MdBlock.TaskItem(indent, checked, taskMatch.groupValues[3], i)
-            i++
-            continue
-        }
-
-        // Bullet / Ordered item
-        val bulletMatch = Regex("^(\\s*)([-*+]|\\d+\\.)\\s+(.*)$").find(line)
-        if (bulletMatch != null) {
-            flushPara()
-            val indent = (bulletMatch.groupValues[1].length / 2).coerceIn(0, 4)
-            val marker = bulletMatch.groupValues[2].let { if (it in setOf("-", "*", "+")) "•" else it }
-            out += MdBlock.BulletItem(indent, marker, bulletMatch.groupValues[3])
-            i++
-            continue
-        }
-
-        para += trimmed
+private fun consumeFencedCodeBlock(
+    lines: List<String>,
+    startIndex: Int,
+    trimmedStart: String,
+    out: MutableList<MdBlock>,
+): Int {
+    val fence = trimmedStart.take(FENCE_LEN)
+    val lang = trimmedStart.drop(FENCE_LEN).trim()
+    val codeLines = mutableListOf<String>()
+    var i = startIndex + 1
+    while (i < lines.size && !lines[i].trim().startsWith(fence)) {
+        codeLines += lines[i]
         i++
     }
-    flushPara()
-    return out
+    out += MdBlock.CodeBlock(lang, codeLines.joinToString("\n"))
+    return if (i < lines.size) i + 1 else i
+}
+
+private fun consumeTableBlock(
+    lines: List<String>,
+    startIndex: Int,
+    headerTrimmed: String,
+    out: MutableList<MdBlock>,
+): Int {
+    val headers = splitMarkdownTableRow(headerTrimmed)
+    val rows = mutableListOf<List<String>>()
+    var i = startIndex + 2
+    while (i < lines.size) {
+        val rTrim = lines[i].trim()
+        if (rTrim.isEmpty() || !rTrim.contains('|')) break
+        rows += splitMarkdownTableRow(rTrim)
+        i++
+    }
+    out += MdBlock.Table(headers, rows)
+    return i
+}
+
+private fun consumeQuoteBlock(
+    lines: List<String>,
+    startIndex: Int,
+    out: MutableList<MdBlock>,
+): Int {
+    val qLines = mutableListOf<String>()
+    var i = startIndex
+    while (i < lines.size && lines[i].trim().startsWith(">")) {
+        qLines += lines[i].trim().removePrefix(">").trimStart()
+        i++
+    }
+    out += MdBlock.Quote(qLines.joinToString("\n"))
+    return i
 }
 
 internal fun isMarkdownTableSeparator(line: String): Boolean {
@@ -312,7 +368,12 @@ internal fun MarkdownContent(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                             ) {
-                                Icon(MBrowserIcons.Copy, contentDescription = "Копировать код", tint = c.accent, modifier = Modifier.size(14.dp))
+                                Icon(
+                                    imageVector = MBrowserIcons.Copy,
+                                    contentDescription = "Копировать код",
+                                    tint = c.accent,
+                                    modifier = Modifier.size(14.dp),
+                                )
                                 Text("Копировать", style = MaterialTheme.typography.labelSmall, color = c.accent)
                             }
                         }
@@ -426,7 +487,7 @@ private fun MarkdownInlineText(
 }
 
 private val INLINE_TOKEN_REGEX = Regex(
-    "(\\[([^\\]]+)\\]\\((https?://[^)\\s]+)\\)|\\*\\*(.+?)\\*\\*|~~(.+?)~~|`([^`]+)`|\\*(.+?)\\*)"
+    """(\[([^\]]+)\]\((https?://[^)\s]+)\)|\*\*(.+?)\*\*|~~(.+?)~~|`([^`]+)`|\*(.+?)\*)""",
 )
 
 internal fun buildInlineAnnotated(
@@ -443,33 +504,33 @@ internal fun buildInlineAnnotated(
             append(source.substring(cursor, m.range.first))
         }
         when {
-            m.groupValues[2].isNotEmpty() -> {
-                val label = m.groupValues[2]
-                val url = m.groupValues[3]
+            m.groupValues[GROUP_LINK_LABEL].isNotEmpty() -> {
+                val label = m.groupValues[GROUP_LINK_LABEL]
+                val url = m.groupValues[GROUP_LINK_URL]
                 pushStringAnnotation("URL", url)
                 pushStyle(SpanStyle(color = accentColor, textDecoration = TextDecoration.Underline))
                 append(label)
                 pop()
                 pop()
             }
-            m.groupValues[4].isNotEmpty() -> {
+            m.groupValues[GROUP_BOLD].isNotEmpty() -> {
                 pushStyle(SpanStyle(fontWeight = FontWeight.Bold, color = inkColor))
-                append(m.groupValues[4])
+                append(m.groupValues[GROUP_BOLD])
                 pop()
             }
-            m.groupValues[5].isNotEmpty() -> {
+            m.groupValues[GROUP_STRIKE].isNotEmpty() -> {
                 pushStyle(SpanStyle(textDecoration = TextDecoration.LineThrough))
-                append(m.groupValues[5])
+                append(m.groupValues[GROUP_STRIKE])
                 pop()
             }
-            m.groupValues[6].isNotEmpty() -> {
+            m.groupValues[GROUP_CODE].isNotEmpty() -> {
                 pushStyle(SpanStyle(fontFamily = FontFamily.Monospace, background = codeBg))
-                append(m.groupValues[6])
+                append(m.groupValues[GROUP_CODE])
                 pop()
             }
-            m.groupValues[7].isNotEmpty() -> {
+            m.groupValues[GROUP_ITALIC].isNotEmpty() -> {
                 pushStyle(SpanStyle(fontStyle = FontStyle.Italic))
-                append(m.groupValues[7])
+                append(m.groupValues[GROUP_ITALIC])
                 pop()
             }
         }
@@ -482,11 +543,12 @@ internal fun buildInlineAnnotated(
 }
 
 private val KEYWORD_REGEX = Regex(
-    "\\b(fun|val|var|class|object|interface|return|if|else|when|for|while|import|package|const|let|function|async|await|def|from|true|false|null|None|public|private|internal)\\b"
+    """\b(fun|val|var|class|object|interface|return|if|else|when|for|while|import|""" +
+        """package|const|let|function|async|await|def|from|true|false|null|None|public|private|internal)\b""",
 )
-private val STRING_REGEX = Regex("(\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)*')")
-private val COMMENT_REGEX = Regex("(//.*$|#.*$)", RegexOption.MULTILINE)
-private val NUMBER_REGEX = Regex("\\b\\d+(\\.\\d+)?\\b")
+private val STRING_REGEX = Regex("""("([^"\\]|\\.)*"|'([^'\\]|\\.)*')""")
+private val COMMENT_REGEX = Regex("""(//.*$|#.*$)""", RegexOption.MULTILINE)
+private val NUMBER_REGEX = Regex("""\b\d+(\.\d+)?\b""")
 
 internal fun highlightSyntax(
     code: String,

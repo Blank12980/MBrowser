@@ -52,48 +52,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
-internal enum class TranslationOperationKind(
-    val title: String,
-    val description: String,
-    val icon: ImageVector,
-) {
-    TEXT_TRANSLATION(
-        title = "Перевод текста",
-        description = "Перевод текста веб-страниц, фрагментов и документов",
-        icon = MBrowserIcons.Lang,
-    ),
-    IMAGE_TEXT_TRANSLATION(
-        title = "Перевод на изображениях",
-        description = "Перевод распознанного текста на картинках и в комиксах",
-        icon = MBrowserIcons.Image,
-    ),
-    IMAGE_OVERLAY_VISION(
-        title = "Схемы и вёрстка (Vision)",
-        description = "Блочный перевод с сохранением расположения подписей",
-        icon = MBrowserIcons.Layout,
-    ),
-    IMAGE_REDRAW(
-        title = "Перерисовка изображений",
-        description = "Режим «Текст и изображения» и точечный перевод фото",
-        icon = MBrowserIcons.Brush,
-    ),
-    IMAGE_OCR(
-        title = "Распознавание текста (OCR)",
-        description = "Извлечение текста с изображений перед переводом",
-        icon = MBrowserIcons.TextScan,
-    ),
-    BACKGROUND_RETOUCH(
-        title = "Восстановление фона",
-        description = "Очистка исходного текста перед отрисовкой перевода",
-        icon = MBrowserIcons.Layers,
-    ),
-    DECISION_GATE(
-        title = "Проверка необходимости перевода",
-        description = "Быстрая оценка языка страницы и блоков перед запуском LLM",
-        icon = MBrowserIcons.Route,
-    ),
-}
-
 internal fun isTranslationOperationActiveForMode(
     operation: TranslationOperationKind,
     mode: TranslationMode?,
@@ -136,148 +94,161 @@ internal fun translationOperationSummary(
     canResolveAi: (AiModelConfig) -> Boolean,
 ): String {
     val settings = state.translationSettings
-    fun resolveFeature(feature: AiRoutingFeature, overrideId: String? = null) = resolveFeatureModelConfigs(
-        feature = feature,
-        models = state.aiModels,
-        routing = state.aiFeatureRouting,
-        explicitOverrideModelId = overrideId,
-        enableFallbackModel = state.concurrencySettings.enableFallbackModel,
-        canResolve = canResolveAi,
-    )
-
-    fun marianLabel(packId: String): String {
-        if (packId.isBlank()) return "модель не выбрана"
-        val pack = packages.firstOrNull { it.id == packId } ?: return packId
-        val installed = pack.id in installedIds
-        return if (installed) pack.displayTitle else "${pack.displayTitle} (требуется загрузка)"
-    }
-
     return when (operation) {
-        TranslationOperationKind.TEXT_TRANSLATION -> when (val engine = settings.engine(false)) {
-            TranslationEngineKind.LEGACY, TranslationEngineKind.LLM -> {
-                val res = resolveFeature(AiRoutingFeature.TEXT_TRANSLATION)
-                val modelName = res.primary?.displayName ?: "не задана"
-                val prefix = if (res.usingExplicitRoute) "" else if (res.primary != null) "Авто: " else ""
-                "${engine.label} · $prefix$modelName"
-            }
-            TranslationEngineKind.ML_KIT -> "Google ML Kit · офлайн-пакеты"
-            TranslationEngineKind.MARIAN -> "MarianMT · ${marianLabel(settings.effectiveMarianModelId(false))}"
-            TranslationEngineKind.NLLB -> {
-                val nllbInstalled = packages.any { it.runtime == "nllb" && it.id in installedIds }
-                if (nllbInstalled) "NLLB-200 · установлен" else "NLLB-200 · требуется загрузка"
-            }
-            TranslationEngineKind.HY_MT2 -> {
-                if ("hy-mt2-1.8b-q4" in installedIds) "Hy-MT2-1.8B · установлен" else "Hy-MT2-1.8B · требуется загрузка"
-            }
-        }
+        TranslationOperationKind.TEXT_TRANSLATION ->
+            summarizeTextTranslation(state, settings, packages, installedIds, canResolveAi)
+        TranslationOperationKind.IMAGE_TEXT_TRANSLATION ->
+            summarizeImageTextTranslation(state, settings, packages, installedIds, canResolveAi)
+        TranslationOperationKind.IMAGE_OVERLAY_VISION -> summarizeFeatureOperation(
+            state, settings, AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION, "Нет включённой LLM с Vision", canResolveAi,
+        )
+        TranslationOperationKind.IMAGE_REDRAW -> summarizeFeatureOperation(
+            state, settings, AiRoutingFeature.IMAGE_GENERATION, "Нет модели (Генерация фото)", canResolveAi,
+        )
+        TranslationOperationKind.IMAGE_OCR -> summarizeImageOcrOperation(settings, installedIds)
+        TranslationOperationKind.BACKGROUND_RETOUCH -> summarizeRetouchOperation(settings, installedIds)
+        TranslationOperationKind.DECISION_GATE -> summarizeDecisionGateOperation(state, settings, canResolveAi)
+    }
+}
 
-        TranslationOperationKind.IMAGE_TEXT_TRANSLATION -> when (val engine = settings.engine(true)) {
-            TranslationEngineKind.LEGACY -> "Действующий режим · Vision / перерисовка ИИ"
-            TranslationEngineKind.ML_KIT -> "Google ML Kit · офлайн-пакеты"
-            TranslationEngineKind.MARIAN -> {
-                val id = settings.effectiveMarianModelId(true)
-                val suffix = if (settings.imageModelId.isBlank() && id.isNotBlank()) " (как текст)" else ""
-                "MarianMT · ${marianLabel(id)}$suffix"
-            }
-            TranslationEngineKind.NLLB -> {
-                val nllbInstalled = packages.any { it.runtime == "nllb" && it.id in installedIds }
-                if (nllbInstalled) "NLLB-200 · установлен" else "NLLB-200 · требуется загрузка"
-            }
-            TranslationEngineKind.HY_MT2 -> {
-                if ("hy-mt2-1.8b-q4" in installedIds) "Hy-MT2-1.8B · установлен" else "Hy-MT2-1.8B · требуется загрузка"
-            }
-            TranslationEngineKind.LLM -> {
-                val overrideId = settings.imageLlmModelId.takeIf(String::isNotBlank)
-                val res = resolveFeature(AiRoutingFeature.TEXT_TRANSLATION, overrideId)
-                val modelName = res.primary?.displayName ?: "не задана"
-                val suffix = if (overrideId == null && res.primary != null) " (как текст)" else ""
-                "LLM · $modelName$suffix"
-            }
-        }
+private fun resolveFeatureForSummary(
+    state: MBrowserUiState,
+    feature: AiRoutingFeature,
+    canResolveAi: (AiModelConfig) -> Boolean,
+    overrideId: String? = null,
+) = resolveFeatureModelConfigs(
+    feature = feature,
+    models = state.aiModels,
+    routing = state.aiFeatureRouting,
+    explicitOverrideModelId = overrideId,
+    enableFallbackModel = state.concurrencySettings.enableFallbackModel,
+    canResolve = canResolveAi,
+)
 
-        TranslationOperationKind.IMAGE_OVERLAY_VISION -> {
-            if (settings.engine(true) != TranslationEngineKind.LEGACY) {
-                "Не используется с локальным движком"
-            } else {
-                val res = resolveFeature(AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION)
-                when {
-                    res.primary == null -> "Нет включённой LLM с Vision"
-                    res.usingExplicitRoute -> res.primary.displayName
-                    else -> "Авто: ${res.primary.displayName}"
-                }
-            }
-        }
+private fun formatMarianPackLabel(
+    packId: String,
+    packages: List<TranslationModelPackage>,
+    installedIds: Set<String>,
+): String {
+    if (packId.isBlank()) return "модель не выбрана"
+    val pack = packages.firstOrNull { it.id == packId } ?: return packId
+    return if (pack.id in installedIds) pack.displayTitle else "${pack.displayTitle} (требуется загрузка)"
+}
 
-        TranslationOperationKind.IMAGE_REDRAW -> {
-            if (settings.engine(true) != TranslationEngineKind.LEGACY) {
-                "Не используется с локальным движком"
-            } else {
-                val res = resolveFeature(AiRoutingFeature.IMAGE_GENERATION)
-                when {
-                    res.primary == null -> "Нет модели (Генерация фото)"
-                    res.usingExplicitRoute -> res.primary.displayName
-                    else -> "Авто: ${res.primary.displayName}"
-                }
-            }
-        }
+private fun summarizeTextTranslation(
+    state: MBrowserUiState,
+    settings: TranslationSettings,
+    packages: List<TranslationModelPackage>,
+    installedIds: Set<String>,
+    canResolveAi: (AiModelConfig) -> Boolean,
+): String = when (val engine = settings.engine(false)) {
+    TranslationEngineKind.LEGACY, TranslationEngineKind.LLM -> {
+        val res = resolveFeatureForSummary(state, AiRoutingFeature.TEXT_TRANSLATION, canResolveAi)
+        val modelName = res.primary?.displayName ?: "не задана"
+        val prefix = if (res.usingExplicitRoute || res.primary == null) "" else "Авто: "
+        "${engine.label} · $prefix$modelName"
+    }
+    TranslationEngineKind.ML_KIT -> "Google ML Kit · офлайн-пакеты"
+    TranslationEngineKind.MARIAN ->
+        "MarianMT · ${formatMarianPackLabel(settings.effectiveMarianModelId(false), packages, installedIds)}"
+    TranslationEngineKind.NLLB ->
+        if (packages.any { it.runtime == "nllb" && it.id in installedIds }) "NLLB-200 · установлен" else "NLLB-200 · требуется загрузка"
+    TranslationEngineKind.HY_MT2 ->
+        if ("hy-mt2-1.8b-q4" in installedIds) "Hy-MT2-1.8B · установлен" else "Hy-MT2-1.8B · требуется загрузка"
+}
 
-        TranslationOperationKind.IMAGE_OCR -> buildString {
-            val activeOcr = settings.effectiveOcr()
-            append(activeOcr.label)
-            when (activeOcr) {
-                TranslationOcr.PADDLE -> {
-                    val recId = settings.effectivePaddleRecPack()
-                    append(" · ")
-                    append(paddleRecPackLabel(settings.paddleRecPackageId))
-                    val ready = "paddle-v6-det" in installedIds && recId in installedIds
-                    if (!ready) append(" · пакеты не скачаны")
-                }
-                TranslationOcr.PADDLE_TINY -> {
-                    append(" · PP-OCRv6 Tiny")
-                    if ("paddle-v6-tiny-rec" !in installedIds) append(" · пакет не скачан")
-                }
-                TranslationOcr.MANGA -> {
-                    append(" (японский)")
-                    if ("manga-ocr" !in installedIds) append(" · требуется загрузка")
-                }
-                TranslationOcr.PADDLE_VL -> {
-                    if (settings.paddleVlEndpoint.isNotBlank()) {
-                        append(" · ")
-                        append(settings.paddleVlEndpoint)
-                    } else {
-                        append(" · адрес не задан")
-                    }
-                }
-                TranslationOcr.TESSERACT, TranslationOcr.ML_KIT -> Unit
-            }
-            if (settings.comicDetector && activeOcr != TranslationOcr.PADDLE_VL) {
-                val hasDet = "comic-detector-v4-int8" in installedIds || "comic-detector" in installedIds
-                append(if (hasDet) " · детектор комиксов" else " · детектор не скачан")
-            }
-        }
+private fun summarizeImageTextTranslation(
+    state: MBrowserUiState,
+    settings: TranslationSettings,
+    packages: List<TranslationModelPackage>,
+    installedIds: Set<String>,
+    canResolveAi: (AiModelConfig) -> Boolean,
+): String = when (settings.engine(true)) {
+    TranslationEngineKind.LEGACY -> "Действующий режим · Vision / перерисовка ИИ"
+    TranslationEngineKind.ML_KIT -> "Google ML Kit · офлайн-пакеты"
+    TranslationEngineKind.MARIAN -> {
+        val id = settings.effectiveMarianModelId(true)
+        val suffix = if (settings.imageModelId.isBlank() && id.isNotBlank()) " (как текст)" else ""
+        "MarianMT · ${formatMarianPackLabel(id, packages, installedIds)}$suffix"
+    }
+    TranslationEngineKind.NLLB ->
+        if (packages.any { it.runtime == "nllb" && it.id in installedIds }) "NLLB-200 · установлен" else "NLLB-200 · требуется загрузка"
+    TranslationEngineKind.HY_MT2 ->
+        if ("hy-mt2-1.8b-q4" in installedIds) "Hy-MT2-1.8B · установлен" else "Hy-MT2-1.8B · требуется загрузка"
+    TranslationEngineKind.LLM -> {
+        val overrideId = settings.imageLlmModelId.takeIf(String::isNotBlank)
+        val res = resolveFeatureForSummary(state, AiRoutingFeature.TEXT_TRANSLATION, canResolveAi, overrideId)
+        val modelName = res.primary?.displayName ?: "не задана"
+        val suffix = if (overrideId == null && res.primary != null) " (как текст)" else ""
+        "LLM · $modelName$suffix"
+    }
+}
 
-        TranslationOperationKind.BACKGROUND_RETOUCH -> when (settings.retouch) {
-            TranslationRetouch.LAMA -> if ("lama" in installedIds) "LaMa · модель готова" else "LaMa · требуется загрузка"
-            TranslationRetouch.MIGAN -> {
-                if ("migan" in installedIds) "MI-GAN · модель готова" else "MI-GAN · требуется загрузка"
-            }
-            else -> settings.retouch.label
-        }
+private fun summarizeFeatureOperation(
+    state: MBrowserUiState,
+    settings: TranslationSettings,
+    feature: AiRoutingFeature,
+    missingLabel: String,
+    canResolveAi: (AiModelConfig) -> Boolean,
+): String {
+    if (settings.engine(true) != TranslationEngineKind.LEGACY) return "Не используется с локальным движком"
+    val res = resolveFeatureForSummary(state, feature, canResolveAi)
+    val primary = res.primary
+    return when {
+        primary == null -> missingLabel
+        res.usingExplicitRoute -> primary.displayName
+        else -> "Авто: ${primary.displayName}"
+    }
+}
 
-        TranslationOperationKind.DECISION_GATE -> {
-            if (settings.engine(false) != TranslationEngineKind.LEGACY &&
-                settings.engine(true) != TranslationEngineKind.LEGACY
-            ) {
-                "Не используется в локальном режиме"
-            } else {
-                val res = resolveFeature(AiRoutingFeature.DECISION_GATE)
-                when {
-                    res.primary == null -> "Быстрая эвристика (без модели)"
-                    res.usingExplicitRoute -> res.primary.displayName
-                    else -> "Авто: ${res.primary.displayName}"
-                }
-            }
+private fun summarizeImageOcrOperation(settings: TranslationSettings, installedIds: Set<String>): String = buildString {
+    val activeOcr = settings.effectiveOcr()
+    append(activeOcr.label)
+    when (activeOcr) {
+        TranslationOcr.PADDLE -> {
+            val recId = settings.effectivePaddleRecPack()
+            append(" · ")
+            append(paddleRecPackLabel(settings.paddleRecPackageId))
+            if ("paddle-v6-det" !in installedIds || recId !in installedIds) append(" · пакеты не скачаны")
         }
+        TranslationOcr.PADDLE_TINY -> {
+            append(" · PP-OCRv6 Tiny")
+            if ("paddle-v6-tiny-rec" !in installedIds) append(" · пакет не скачан")
+        }
+        TranslationOcr.MANGA -> {
+            append(" (японский)")
+            if ("manga-ocr" !in installedIds) append(" · требуется загрузка")
+        }
+        TranslationOcr.PADDLE_VL ->
+            append(if (settings.paddleVlEndpoint.isNotBlank()) " · ${settings.paddleVlEndpoint}" else " · адрес не задан")
+        TranslationOcr.TESSERACT, TranslationOcr.ML_KIT -> Unit
+    }
+    if (settings.comicDetector && activeOcr != TranslationOcr.PADDLE_VL) {
+        val hasDet = "comic-detector-v4-int8" in installedIds || "comic-detector" in installedIds
+        append(if (hasDet) " · детектор комиксов" else " · детектор не скачан")
+    }
+}
+
+private fun summarizeRetouchOperation(settings: TranslationSettings, installedIds: Set<String>): String = when (settings.retouch) {
+    TranslationRetouch.LAMA -> if ("lama" in installedIds) "LaMa · модель готова" else "LaMa · требуется загрузка"
+    TranslationRetouch.MIGAN -> if ("migan" in installedIds) "MI-GAN · модель готова" else "MI-GAN · требуется загрузка"
+    else -> settings.retouch.label
+}
+
+private fun summarizeDecisionGateOperation(
+    state: MBrowserUiState,
+    settings: TranslationSettings,
+    canResolveAi: (AiModelConfig) -> Boolean,
+): String {
+    if (settings.engine(false) != TranslationEngineKind.LEGACY && settings.engine(true) != TranslationEngineKind.LEGACY) {
+        return "Не используется в локальном режиме"
+    }
+    val res = resolveFeatureForSummary(state, AiRoutingFeature.DECISION_GATE, canResolveAi)
+    val primary = res.primary
+    return when {
+        primary == null -> "Быстрая эвристика (без модели)"
+        res.usingExplicitRoute -> primary.displayName
+        else -> "Авто: ${primary.displayName}"
     }
 }
 
@@ -289,11 +260,11 @@ internal fun TranslationOperationModelsSection(
     onOpenAiModels: () -> Unit,
     onOpenModelCatalog: () -> Unit,
 ) {
-    val store = viewModel.translationModels
+    val store = viewModel.translation.translationModels
     val packages = remember(store) {
         store.packages.filter { it.category != ModelPackageCategory.OFFLINE_AGENT }
     }
-    val catalogRevision by viewModel.modelCatalogRevision.collectAsStateWithLifecycle()
+    val catalogRevision by viewModel.translation.modelCatalogRevision.collectAsStateWithLifecycle()
     var installedIds by remember { mutableStateOf(emptySet<String>()) }
 
     LaunchedEffect(store, catalogRevision) {
@@ -326,7 +297,7 @@ internal fun TranslationOperationModelsSection(
                 state = state,
                 packages = packages,
                 installedIds = installedIds,
-                canResolveAi = { viewModel.resolveModelRuntime(it) != null },
+                canResolveAi = { viewModel.aiModels.resolveModelRuntime(it) != null },
             )
             val isActive = isTranslationOperationActiveForMode(op, selectedMode, state.translationSettings)
             RuleListRow(
@@ -359,7 +330,7 @@ internal fun TranslationOperationModelsSection(
             },
             onOpenOcrSettings = {
                 editingOperation = null
-                viewModel.openOcrSettings()
+                viewModel.profiles.openOcrSettings()
             },
         )
     }
@@ -417,7 +388,7 @@ private fun TranslationOperationModelPickerSheet(
                     selected = settings.engine(false).label,
                     onSelect = { label ->
                         engines.firstOrNull { it.label == label }?.let { chosen ->
-                            viewModel.updateTranslationSettings(settings.copy(nativeEngine = chosen))
+                            viewModel.translation.updateTranslationSettings(settings.copy(nativeEngine = chosen))
                         }
                     },
                 )
@@ -438,7 +409,7 @@ private fun TranslationOperationModelPickerSheet(
                             selectedId = settings.modelId,
                             includeFollowText = false,
                             onSelect = { id ->
-                                viewModel.updateTranslationSettings(settings.copy(modelId = id))
+                                viewModel.translation.updateTranslationSettings(settings.copy(modelId = id))
                                 onDismiss()
                             },
                             onOpenModelCatalog = onOpenModelCatalog,
@@ -486,7 +457,7 @@ private fun TranslationOperationModelPickerSheet(
                     selected = settings.engine(true).label,
                     onSelect = { label ->
                         engines.firstOrNull { it.label == label }?.let { chosen ->
-                            viewModel.updateTranslationSettings(settings.copy(imageEngine = chosen))
+                            viewModel.translation.updateTranslationSettings(settings.copy(imageEngine = chosen))
                         }
                     },
                 )
@@ -494,7 +465,8 @@ private fun TranslationOperationModelPickerSheet(
                     TranslationEngineKind.LEGACY -> {
                         StatusBox(
                             title = "Действующий режим (ИИ)",
-                            detail = "Для режима «С сохранением вёрстки» используется Vision-модель, для режима «Текст и изображения» — модель генерации фото.",
+                            detail = "Для режима «С сохранением вёрстки» используется Vision-модель, " +
+                                "для режима «Текст и изображения» — модель генерации фото.",
                             tone = SemanticTone.NEUTRAL,
                         )
                         MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
@@ -512,14 +484,14 @@ private fun TranslationOperationModelPickerSheet(
                         val selectable = selectableModelsForFeature(
                             feature = AiRoutingFeature.TEXT_TRANSLATION,
                             models = state.aiModels,
-                            canResolve = { viewModel.resolveModelRuntime(it) != null },
+                            canResolve = { viewModel.aiModels.resolveModelRuntime(it) != null },
                         )
                         val textLlm = resolveFeatureModelConfigs(
                             feature = AiRoutingFeature.TEXT_TRANSLATION,
                             models = state.aiModels,
                             routing = state.aiFeatureRouting,
                             enableFallbackModel = state.concurrencySettings.enableFallbackModel,
-                            canResolve = { viewModel.resolveModelRuntime(it) != null },
+                            canResolve = { viewModel.aiModels.resolveModelRuntime(it) != null },
                         ).primary
                         MBrowserRuleList {
                             RuleListRow(
@@ -529,14 +501,14 @@ private fun TranslationOperationModelPickerSheet(
                                 showBottomDivider = selectable.isNotEmpty(),
                                 showChevron = false,
                                 onClick = {
-                                    viewModel.updateTranslationSettings(settings.copy(imageLlmModelId = ""))
+                                    viewModel.translation.updateTranslationSettings(settings.copy(imageLlmModelId = ""))
                                     onDismiss()
                                 },
                                 trailing = if (settings.imageLlmModelId.isBlank()) checkTrailing else null,
                             )
                             selectable.forEachIndexed { idx, model ->
                                 val selected = settings.imageLlmModelId == model.id
-                                val provName = viewModel.resolveModelRuntime(model)?.provider?.name
+                                val provName = viewModel.aiModels.resolveModelRuntime(model)?.provider?.name
                                 RuleListRow(
                                     title = model.displayName,
                                     detail = buildString {
@@ -547,7 +519,7 @@ private fun TranslationOperationModelPickerSheet(
                                     showBottomDivider = idx < selectable.lastIndex,
                                     showChevron = false,
                                     onClick = {
-                                        viewModel.updateTranslationSettings(settings.copy(imageLlmModelId = model.id))
+                                        viewModel.translation.updateTranslationSettings(settings.copy(imageLlmModelId = model.id))
                                         onDismiss()
                                     },
                                     trailing = if (selected) checkTrailing else null,
@@ -567,7 +539,7 @@ private fun TranslationOperationModelPickerSheet(
                             followTextDetail = packages.firstOrNull { it.id == settings.modelId }?.displayTitle
                                 ?.let { "Сейчас: $it" } ?: "Использует модель перевода текста",
                             onSelect = { id ->
-                                viewModel.updateTranslationSettings(settings.copy(imageModelId = id))
+                                viewModel.translation.updateTranslationSettings(settings.copy(imageModelId = id))
                                 onDismiss()
                             },
                             onOpenModelCatalog = onOpenModelCatalog,
@@ -637,10 +609,13 @@ private fun TranslationOperationModelPickerSheet(
                     availableOcrs.forEachIndexed { idx, ocr ->
                         val selected = activeOcr == ocr
                         val detail = when (ocr) {
-                            TranslationOcr.PADDLE -> if ("paddle-v6-det" in installedIds && settings.effectivePaddleRecPack() in installedIds) {
-                                "Локальный нейросетевой OCR · пакеты готовы"
-                            } else {
-                                "Локальный нейросетевой OCR · требуется загрузка пакетов"
+                            TranslationOcr.PADDLE -> {
+                                val ready = "paddle-v6-det" in installedIds && settings.effectivePaddleRecPack() in installedIds
+                                if (ready) {
+                                    "Локальный нейросетевой OCR · пакеты готовы"
+                                } else {
+                                    "Локальный нейросетевой OCR · требуется загрузка пакетов"
+                                }
                             }
                             TranslationOcr.PADDLE_TINY -> if ("paddle-v6-tiny-rec" in installedIds) {
                                 "Быстрый Crop OCR без тяжелого DBNet · готов"
@@ -649,8 +624,16 @@ private fun TranslationOperationModelPickerSheet(
                             }
                             TranslationOcr.TESSERACT -> "Классический офлайн-движок (.traineddata)"
                             TranslationOcr.ML_KIT -> "Встроенный OCR Google ML Kit"
-                            TranslationOcr.MANGA -> if ("manga-ocr" in installedIds) "Только японская манга · установлен" else "Только японская манга · требуется загрузка"
-                            TranslationOcr.PADDLE_VL -> if (settings.paddleVlEndpoint.isNotBlank()) "Сервер: ${settings.paddleVlEndpoint}" else "Удалённый сервер PaddleOCR-VL"
+                            TranslationOcr.MANGA -> if ("manga-ocr" in installedIds) {
+                                "Только японская манга · установлен"
+                            } else {
+                                "Только японская манга · требуется загрузка"
+                            }
+                            TranslationOcr.PADDLE_VL -> if (settings.paddleVlEndpoint.isNotBlank()) {
+                                "Сервер: ${settings.paddleVlEndpoint}"
+                            } else {
+                                "Удалённый сервер PaddleOCR-VL"
+                            }
                         }
                         RuleListRow(
                             title = ocr.label,
@@ -659,7 +642,7 @@ private fun TranslationOperationModelPickerSheet(
                             showBottomDivider = idx < availableOcrs.lastIndex,
                             showChevron = false,
                             onClick = {
-                                viewModel.updateTranslationSettings(settings.copy(ocr = ocr))
+                                viewModel.translation.updateTranslationSettings(settings.copy(ocr = ocr))
                             },
                             trailing = if (selected) checkTrailing else null,
                         )
@@ -680,7 +663,7 @@ private fun TranslationOperationModelPickerSheet(
                         selected = recOptions.firstOrNull { it.first == settings.paddleRecPackageId }?.second ?: "Авто по языку",
                         onSelect = { label ->
                             val chosenId = recOptions.firstOrNull { it.second == label }?.first ?: ""
-                            viewModel.updateTranslationSettings(settings.copy(paddleRecPackageId = chosenId))
+                            viewModel.translation.updateTranslationSettings(settings.copy(paddleRecPackageId = chosenId))
                         },
                     )
                 }
@@ -696,7 +679,9 @@ private fun TranslationOperationModelPickerSheet(
                     if (endpoint.trim() != settings.paddleVlEndpoint) {
                         MBrowserPrimaryButton(
                             label = "Сохранить адрес сервера",
-                            onClick = { viewModel.updateTranslationSettings(settings.copy(paddleVlEndpoint = endpoint.trim())) },
+                            onClick = {
+                                viewModel.translation.updateTranslationSettings(settings.copy(paddleVlEndpoint = endpoint.trim()))
+                            },
                         )
                     }
                 } else {
@@ -711,7 +696,7 @@ private fun TranslationOperationModelPickerSheet(
                             },
                             checked = settings.comicDetector,
                             showBottomDivider = false,
-                            onCheckedChange = { viewModel.updateTranslationSettings(settings.copy(comicDetector = it)) },
+                            onCheckedChange = { viewModel.translation.updateTranslationSettings(settings.copy(comicDetector = it)) },
                         )
                     }
                 }
@@ -752,7 +737,7 @@ private fun TranslationOperationModelPickerSheet(
                             showBottomDivider = idx < TranslationRetouch.entries.lastIndex,
                             showChevron = false,
                             onClick = {
-                                viewModel.updateTranslationSettings(settings.copy(retouch = retouch))
+                                viewModel.translation.updateTranslationSettings(settings.copy(retouch = retouch))
                                 onDismiss()
                             },
                             trailing = if (selected) checkTrailing else null,
@@ -791,20 +776,21 @@ private fun AiFeatureModelPickerList(
     val selectable = selectableModelsForFeature(
         feature = feature,
         models = state.aiModels,
-        canResolve = { viewModel.resolveModelRuntime(it) != null },
+        canResolve = { viewModel.aiModels.resolveModelRuntime(it) != null },
     )
     val autoResolution = resolveFeatureModelConfigs(
         feature = feature,
         models = state.aiModels,
         routing = emptyMap(),
         enableFallbackModel = state.concurrencySettings.enableFallbackModel,
-    ) { viewModel.resolveModelRuntime(it) != null }
+    ) { viewModel.aiModels.resolveModelRuntime(it) != null }
     val configuredId = state.aiFeatureRouting[feature.wire]
+    val autoPrimary = autoResolution.primary
     val autoSubtitle = when {
-        feature == AiRoutingFeature.DECISION_GATE && autoResolution.primary == null ->
+        feature == AiRoutingFeature.DECISION_GATE && autoPrimary == null ->
             "Сейчас: быстрая эвристика без запроса к модели"
-        autoResolution.primary != null ->
-            "Сейчас: ${autoResolution.primary.displayName} (${autoResolution.primary.modelId})"
+        autoPrimary != null ->
+            "Сейчас: ${autoPrimary.displayName} (${autoPrimary.modelId})"
         else ->
             "По приоритету роли «${feature.defaultRole.label}»"
     }
@@ -825,14 +811,14 @@ private fun AiFeatureModelPickerList(
             showBottomDivider = selectable.isNotEmpty(),
             showChevron = false,
             onClick = {
-                viewModel.setAiFeatureRoute(feature, null)
+                viewModel.aiModels.setAiFeatureRoute(feature, null)
                 onSelected()
             },
             trailing = if (configuredId == null) checkTrailing else null,
         )
         selectable.forEachIndexed { idx, model ->
             val selected = configuredId == model.id
-            val provName = viewModel.resolveModelRuntime(model)?.provider?.name
+            val provName = viewModel.aiModels.resolveModelRuntime(model)?.provider?.name
             val detail = buildString {
                 append(model.modelId)
                 append(" · ")
@@ -852,7 +838,7 @@ private fun AiFeatureModelPickerList(
                 showBottomDivider = idx < selectable.lastIndex,
                 showChevron = false,
                 onClick = {
-                    viewModel.setAiFeatureRoute(feature, model.id)
+                    viewModel.aiModels.setAiFeatureRoute(feature, model.id)
                     onSelected()
                 },
                 trailing = if (selected) checkTrailing else null,
@@ -910,9 +896,10 @@ private fun MarianPackPickerList(
             packs.forEachIndexed { idx, pack ->
                 val selected = selectedId == pack.id
                 val installed = pack.id in installedIds
+                val statusTag = if (installed) "Установлена" else "Не скачана"
                 RuleListRow(
                     title = pack.displayTitle,
-                    detail = if (installed) "Установлена (${formatFileSizeRu(pack.bytes)})" else "Не скачана (${formatFileSizeRu(pack.bytes)})",
+                    detail = "$statusTag (${formatFileSizeRu(pack.bytes)})",
                     active = selected,
                     showBottomDivider = idx < packs.lastIndex,
                     showChevron = false,

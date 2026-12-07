@@ -18,4 +18,12 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "MBrowser"
-include(":app")
+include(
+    ":core:rust",
+    ":core:model",
+    ":core:data",
+    ":core:designsystem",
+    ":engine:documents",
+    ":engine:ml",
+    ":app",
+)

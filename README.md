@@ -226,9 +226,9 @@ cd rust/mbrowser-core && cargo test --locked
 
 ### Проверки CI
 
-GitHub Actions запускает Rust-тесты, Detekt, Android Lint и модульные Android-тесты для PR в `main` и коммитов в `main`. Инструментальные smoke-тесты на эмуляторе API 36 проверяют запуск приложения, миграцию хранилища, loopback HTTP и JNI без загрузки моделей. Workflow публикует debug APK и отчёты, а у release APK проверяет выравнивание 16 KiB.
+GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт и тесты WebExtension (`webextension-check`, Node 22 + ESLint 9 + `node:test`), изолированную задачу `detekt` с нулевым baseline по всем 7 Gradle-модулям, а в основном контуре `build` — Rust-тесты, multi-module Android Lint, модульные тесты, контроль покрытия Kover (`minBound(17)`) и smoke-тесты на эмуляторе API 36.
 
-Из каталога `android` запустите `./gradlew :app:detekt :app:lintDebug :app:testDebugUnitTest`. В Windows используйте `.\gradlew.bat`. Detekt фиксирует существующие нарушения в baseline и останавливает CI при появлении новых.
+Из каталога `android` запустите `./gradlew detekt lintDebug test testDebugUnitTest :koverVerify` (в Windows используйте `.\gradlew.bat`), а для WebExtension в `webextension/` — `npm ci && npm run lint && npm run test:coverage`. Подробный справочник команд находится в [PASSPORT.md](PASSPORT.md).
 
 `security-crypto:1.1.0` служит для чтения формата старых версий. При обновлении приложение переносит данные в хранилище Android Keystore и удаляет старое после записи нового. Переход на `targetSdk 37` требует поддержки разрешения `ACCESS_LOCAL_NETWORK` и проверки LAN-адресов, прокси и локальных сервисов на Android 17.
 
@@ -238,24 +238,17 @@ GitHub Actions запускает Rust-тесты, Detekt, Android Lint и мо�
 
 ```text
 MBrowser/
-├── .github/workflows/build-apk.yml   # Сборка, анализ кода, тесты на эмуляторе и проверка 16 KiB
+├── .github/workflows/build-apk.yml   # Сборка, Detekt, WebExtension check, Kover, эмулятор и 16 KiB
 ├── android/
-│   ├── app/src/main/
-│   │   ├── assets/                   # Каталоги моделей перевода/OCR, лицензии и WebExtension mbrowser_ext
-│   │   ├── cpp/                      # CMake + C++ JNI-мост для llama.cpp (libmbrowser_offline_llm.so)
-│   │   ├── java/app/mbrowser/
-│   │   │   ├── data/                 # Модели данных, репозиторий, кэш переводов и замер памяти
-│   │   │   ├── engine/               # GeckoView, офлайн-агент, OCR, перевод, книги/TTS, прокси, EXIF
-│   │   │   ├── rust/                 # JNI-обёртка RustBridge
-│   │   │   ├── ui/                   # Экраны Jetpack Compose и дизайн-система MBrowserTheme
-│   │   │   └── viewmodel/            # MBrowserViewModel и проекции состояния
-│   │   └── res/                      # Ресурсы, иконки, цвета бренда
-│   └── app/src/test/                 # Модульные тесты JVM
+│   ├── core/                         # :core:rust, :core:model, :core:data, :core:designsystem
+│   ├── engine/                       # :engine:documents и :engine:ml
+│   └── app/src/                      # :app (MainActivity, Compose UI, ViewModel-координаторы, GeckoView, C++, тесты)
+├── webextension/                     # ESLint 9 и node:test + jsdom тесты для mbrowser_ext
 ├── rust/mbrowser-core/               # Нативное ядро на Rust (libmbrowser_core.so)
 │   └── src/                          # AdGuard/uBlock, прокси, кэш/ZIP, OCR/перевод, AI-оркестратор, JNI
 ├── tools/translation/                # Утилиты экспорта и валидации MarianMT ONNX и каталога моделей
 ├── docs/                             # Ассеты бренда и скриншоты интерфейса
-├── ARCHITECTURE.md                   # Архитектура модулей, контракты и схемы хранения
+├── ARCHITECTURE.md                   # Архитектура 7 модулей, контракты и схемы хранения
 ├── CHANGELOG.md                      # История релизов и изменений
 ├── DEPLOY.md                         # Релизная сборка, подпись, 16 KiB и откат
 ├── DESIGN.md                         # Спецификация дизайн-системы MBrowser v1.3

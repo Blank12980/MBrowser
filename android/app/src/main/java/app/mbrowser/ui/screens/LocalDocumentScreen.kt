@@ -16,7 +16,21 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
@@ -31,7 +45,16 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -54,7 +77,13 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.AiModelRole
-import app.mbrowser.engine.*
+import app.mbrowser.engine.DocumentFormat
+import app.mbrowser.engine.DocumentSection
+import app.mbrowser.engine.LocalDocument
+import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.LocalDocumentWriters
+import app.mbrowser.engine.LocalMediaSource
+import app.mbrowser.engine.readLocalDocument
 import app.mbrowser.engine.book.BookAudioChunkStore
 import app.mbrowser.engine.book.BookBookmark
 import app.mbrowser.engine.book.BookNarrationController
@@ -65,7 +94,25 @@ import app.mbrowser.engine.book.BookReadingMode
 import app.mbrowser.engine.book.BookReadingState
 import app.mbrowser.engine.book.BookStateStore
 import app.mbrowser.engine.book.computeBookId
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.ActionTabRow
+import app.mbrowser.ui.theme.DialogKeyboardMode
+import app.mbrowser.ui.theme.LocalMBrowserColors
+import app.mbrowser.ui.theme.LocalReducedMotion
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserCompactTopBar
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.navBarBottomUnlessIme
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import kotlinx.coroutines.Dispatchers
@@ -89,24 +136,24 @@ internal fun LocalDocumentScreen(
     val scope = rememberCoroutineScope()
 
     if (source.extension in setOf("cbz", "cbr")) {
-        val comicInLib = remember(state.libraryBooks, source) { viewModel.isSourceInLibrary(source) }
+        val comicInLib = remember(state.libraryBooks, source) { viewModel.docs.isSourceInLibrary(source) }
         Dialog(
             onDismissRequest = onClose,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             LocalComicViewer(
                 source = source,
-                onTranslate = viewModel::translateComicPage,
+                onTranslate = viewModel.translation::translateComicPage,
                 onExit = onClose,
                 isInLibrary = comicInLib,
-                onAddToLibrary = { viewModel.addLocalDocumentToLibrary(source) },
+                onAddToLibrary = { viewModel.docs.addLocalDocumentToLibrary(source) },
             )
         }
         return
     }
 
     if (source.extension == "pdf") {
-        val pdfInLib = remember(state.libraryBooks, source) { viewModel.isSourceInLibrary(source) }
+        val pdfInLib = remember(state.libraryBooks, source) { viewModel.docs.isSourceInLibrary(source) }
         Dialog(
             onDismissRequest = onClose,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -117,26 +164,26 @@ internal fun LocalDocumentScreen(
                 ocrManager = viewModel.ocrManager,
                 ocrSettings = state.ocrSettings,
                 ocrProxy = remember(state.globalProxyId, state.proxyProfiles, state.activeTab.incognito) {
-                    viewModel.resolveOcrJavaProxy()
+                    viewModel.privacy.resolveOcrJavaProxy()
                 },
                 visionFallback = remember(state.aiModels, state.aiProviders, state.aiApiKeys, state.aiFeatureRouting) {
-                    viewModel.resolveOcrVisionFallback()
+                    viewModel.aiModels.resolveOcrVisionFallback()
                 },
-                onTranslateSnippet = viewModel::translateSnippetQuick,
-                onTranslatePage = viewModel::translatePdfPage,
-                onExportTranslation = viewModel::exportTranslatedPdf,
+                onTranslateSnippet = viewModel.translation::translateSnippetQuick,
+                onTranslatePage = viewModel.translation::translatePdfPage,
+                onExportTranslation = viewModel.translation::exportTranslatedPdf,
                 translationUsesGoogle = listOf(state.translationSettings.engine(false), state.translationSettings.engine(true))
                     .contains(app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT),
-                onAskAi = viewModel::openAgentWithSnippet,
-                onOpenOcrSettings = viewModel::openOcrSettings,
-                onNotify = viewModel::notifyStatus,
+                onAskAi = viewModel.pointText::openAgentWithSnippet,
+                onOpenOcrSettings = viewModel.profiles::openOcrSettings,
+                onNotify = viewModel.diagnostics::notifyStatus,
                 onClose = onClose,
                 isInLibrary = pdfInLib,
-                onAddToLibrary = { viewModel.addLocalDocumentToLibrary(source) },
+                onAddToLibrary = { viewModel.docs.addLocalDocumentToLibrary(source) },
                 onPageProgressChanged = { curPage, totalPages ->
                     if (totalPages > 0) {
                         val frac = if (totalPages == 1) 1f else ((curPage + 1).toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
-                        viewModel.syncLibraryBookProgress(
+                        viewModel.docs.syncLibraryBookProgress(
                             source = source,
                             progressFraction = frac,
                             locationLabel = "Стр. ${curPage + 1} / $totalPages",
@@ -367,7 +414,8 @@ internal fun LocalDocumentScreen(
             val res = withContext(Dispatchers.IO) {
                 runCatching {
                     val baseName = source.name.substringBeforeLast('.').ifBlank { "document" }
-                    val outDir = File(context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir, "exported_pdf")
+                    val pdfDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+                    val outDir = File(pdfDir, "exported_pdf")
                     val outFile = File(outDir, "${baseName}_${System.currentTimeMillis() % 10000}.pdf")
                     val textBody = if (doc.sourceText != null) draft.text else editableSections.joinToString("\n\n") { s ->
                         val header = if (s.title.isNotBlank()) s.title + "\n" else ""
@@ -412,9 +460,9 @@ internal fun LocalDocumentScreen(
                     sections = activeDoc.sections,
                     chunkStore = audioChunkStore,
                     resolvePipeline = { explicitModelId, explicitVoiceId ->
-                        viewModel.resolveBookTtsPipeline(explicitModelId, explicitVoiceId)
+                        viewModel.aiModels.resolveBookTtsPipeline(explicitModelId, explicitVoiceId)
                     },
-                    onTelemetryLogs = { logs -> viewModel.recordBookAiTelemetry(logs) },
+                    onTelemetryLogs = { logs -> viewModel.aiModels.recordBookAiTelemetry(logs) },
                     onActiveSectionChanged = { secIdx -> page = secIdx },
                     onPersistAudioPosition = { secIdx, chkIdx, posMs, speed ->
                         val cur = bookState ?: return@BookNarrationController
@@ -442,7 +490,7 @@ internal fun LocalDocumentScreen(
                         scope.launch(Dispatchers.IO) { bookStore.save(next) }
                     },
                     onPersistBufferAheadMinutes = { mId, mins ->
-                        viewModel.updateTtsModelBufferAheadMinutes(mId, mins)
+                        viewModel.aiModels.tts.updateTtsModelBufferAheadMinutes(mId, mins)
                     },
                 )
             } else null
@@ -470,7 +518,7 @@ internal fun LocalDocumentScreen(
             scope.launch(Dispatchers.IO) { bookStore.save(updated) }
             val secTitle = doc?.sections?.getOrNull(updated.lastSectionIndex)?.title
                 ?.ifBlank { "Глава ${updated.lastSectionIndex + 1}" }.orEmpty()
-            viewModel.syncLibraryBookProgress(
+            viewModel.docs.syncLibraryBookProgress(
                 source = source,
                 bookStateId = updated.bookId,
                 progressFraction = updated.overallProgressFraction,
@@ -593,7 +641,8 @@ internal fun LocalDocumentScreen(
                 }
             }
 
-            if (translatable && document != null && !editMode && !fullscreen) {
+            val canShowTranslationBar = translatable && document != null && !editMode
+            if (canShowTranslationBar && !fullscreen) {
                 Row(
                     Modifier.fillMaxWidth().padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -611,8 +660,8 @@ internal fun LocalDocumentScreen(
                             showTranslation = !showTranslation
                         } else {
                             translationJob = scope.launch {
-                                try {
-                                    viewModel.translatePackagedDocument(source).onSuccess { file ->
+                                runCatching {
+                                    viewModel.translation.translatePackagedDocument(source).onSuccess { file ->
                                         translatedFile = file
                                         translatedDocument = withContext(Dispatchers.IO) {
                                             readLocalDocument(context, LocalDocumentSource(source.name, path = file.absolutePath))
@@ -621,14 +670,12 @@ internal fun LocalDocumentScreen(
                                     }.onFailure { error ->
                                         saveMessage = error.message ?: "Не удалось перевести документ"
                                     }
-                                } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                                    throw cancelled
-                                } catch (failure: Exception) {
+                                }.onFailure { failure ->
+                                    if (failure is kotlinx.coroutines.CancellationException) throw failure
                                     saveMessage = failure.message ?: "Не удалось открыть перевод"
                                     translatedFile = null
-                                } finally {
-                                    translationJob = null
                                 }
+                                translationJob = null
                             }
                         }
                     }, enabled = !hasUnsaved)
@@ -653,7 +700,7 @@ internal fun LocalDocumentScreen(
                             val paras = if (sec.paragraphs.isNotEmpty()) {
                                 sec.paragraphs.map { it.text }
                             } else {
-                                sec.text.split(Regex("\\n\\s*\\n"))
+                                sec.text.split(Regex("""\n\s*\n"""))
                             }
                             for ((pIdx, pText) in paras.withIndex()) {
                                 val hitIdx = pText.indexOf(q, ignoreCase = true)
@@ -704,7 +751,8 @@ internal fun LocalDocumentScreen(
                             }
                         }
                     }
-                    if (search.isNotBlank() && isBookDoc && bookMatches.isNotEmpty() && doc != null) {
+                    val showMatchesList = search.isNotBlank() && isBookDoc && doc != null
+                    if (showMatchesList && bookMatches.isNotEmpty()) {
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -784,7 +832,7 @@ internal fun LocalDocumentScreen(
                             saveMessage = null
                         },
                         onOpenImage = { img ->
-                            viewModel.openLocalMedia(
+                            viewModel.docs.openLocalMedia(
                                 LocalMediaSource(
                                     title = img.caption.ifBlank { "Иллюстрация" },
                                     bytes = img.bytes,
@@ -819,7 +867,9 @@ internal fun LocalDocumentScreen(
                             updateBookState { cur ->
                                 val nextNotes = if (existingId != null) {
                                     cur.notes.map { n ->
-                                        if (n.id == existingId) n.copy(noteText = noteText, colorTag = colorTag, updatedAtMs = System.currentTimeMillis()) else n
+                                        if (n.id == existingId) {
+                                            n.copy(noteText = noteText, colorTag = colorTag, updatedAtMs = System.currentTimeMillis())
+                                        } else n
                                     }
                                 } else {
                                     cur.notes + BookNote(
@@ -844,9 +894,9 @@ internal fun LocalDocumentScreen(
                         onNarrateFromPosition = if (isBookDoc && narrationController != null) { secIdx, paraIdx ->
                             narrationController.startFrom(secIdx, paraIdx)
                         } else null,
-                        onTranslateSnippet = viewModel::translateSnippetQuick,
+                        onTranslateSnippet = viewModel.translation::translateSnippetQuick,
                         onAskAi = { snippet ->
-                            viewModel.openAgentWithSnippet(snippet)
+                            viewModel.pointText.openAgentWithSnippet(snippet)
                         },
                         searchQuery = search.takeIf { showSearch }.orEmpty(),
                         jumpRequest = bookJumpRequest,
@@ -883,7 +933,7 @@ internal fun LocalDocumentScreen(
                                         search = search.takeIf { showSearch }.orEmpty(),
                                         fontSizeSp = readerFontSizeSp,
                                         onOpenUrl = { url ->
-                                            viewModel.navigateToInput(url)
+                                            viewModel.tabs.navigateToInput(url)
                                             close()
                                         },
                                         onToggleTaskCheckbox = { lineIndex, checked ->
@@ -920,10 +970,11 @@ internal fun LocalDocumentScreen(
                                     )
                                 }
                             } else {
-                                val blocks = currentText.split(Regex("\\n\\s*\\n")).flatMap { it.chunked(4000) }
+                                val blocks = currentText.split(Regex("""\n\s*\n""")).flatMap { it.chunked(4000) }
                                 itemsIndexed(blocks) { _, block ->
+                                    val activeSearch = search.takeIf { showSearch }.orEmpty()
                                     Text(
-                                        text = highlighted(block, search.takeIf { showSearch }.orEmpty(), filteredColors.accent, filteredColors.accentQuiet),
+                                        text = highlighted(block, activeSearch, filteredColors.accent, filteredColors.accentQuiet),
                                         style = MaterialTheme.typography.bodyLarge.copy(
                                             fontSize = readerFontSizeSp.sp,
                                             lineHeight = (readerFontSizeSp + 7).sp,
@@ -938,7 +989,8 @@ internal fun LocalDocumentScreen(
             }
             } // end CompositionLocalProvider(LocalMBrowserColors)
 
-            if (isBookDoc && narrationController != null && narrationState.visible && (!fullscreen || editMode)) {
+            val narrationVisible = narrationController != null && narrationState.visible && (!fullscreen || editMode)
+            if (isBookDoc && narrationVisible) {
                 val spokenSecTitle = doc?.sections?.getOrNull(narrationState.sectionIndex)?.title.orEmpty()
                 BookNarrationMiniBar(
                     narrationState = narrationState,
@@ -1038,7 +1090,13 @@ internal fun LocalDocumentScreen(
                                 editMode = !editMode
                             })
                         }
-                        if (!editMode && doc.format in setOf(DocumentFormat.MARKDOWN, DocumentFormat.PLAIN_TEXT, DocumentFormat.CODE, DocumentFormat.JSON)) {
+                        val textReaderFormats = setOf(
+                            DocumentFormat.MARKDOWN,
+                            DocumentFormat.PLAIN_TEXT,
+                            DocumentFormat.CODE,
+                            DocumentFormat.JSON,
+                        )
+                        if (!editMode && doc.format in textReaderFormats) {
                             MBrowserTextButton("A−", enabled = readerFontSizeSp > 12, onClick = { readerFontSizeSp -= 1 })
                             MBrowserTextButton("A+", enabled = readerFontSizeSp < 24, onClick = { readerFontSizeSp += 1 })
                         }
@@ -1167,8 +1225,9 @@ internal fun LocalDocumentScreen(
                     when (navTab) {
                         0 -> {
                             if (count > 1) {
+                                val activeSecLabel = doc.sections.getOrNull(index)?.title?.ifBlank { "Глава ${index + 1}" }.orEmpty()
                                 Text(
-                                    text = "Быстрый переход: ${doc.sections.getOrNull(index)?.title?.ifBlank { "Глава ${index + 1}" }.orEmpty()}",
+                                    text = "Быстрый переход: $activeSecLabel",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = c.inkSecondary,
                                     maxLines = 1,
@@ -1288,8 +1347,10 @@ internal fun LocalDocumentScreen(
                                 }
                                 notes.sortedWith(compareBy<BookNote> { it.sectionIndex }.thenBy { it.paragraphIndex }).forEach { note ->
                                     val dotColor = noteTagColor(note.colorTag, c)
+                                    val noteSec = note.sectionTitle.ifBlank { "Глава ${note.sectionIndex + 1}" }
+                                    val tagLabel = BookNoteColor.fromWire(note.colorTag).label
                                     RuleListRow(
-                                        title = "${note.sectionTitle.ifBlank { "Глава ${note.sectionIndex + 1}" }} · ${BookNoteColor.fromWire(note.colorTag).label}",
+                                        title = "$noteSec · $tagLabel",
                                         detail = buildString {
                                             append(note.noteText)
                                             if (note.quote.isNotBlank()) {
@@ -1470,7 +1531,7 @@ internal fun LocalDocumentScreen(
                 }
 
                 val inLibrary = remember(state.libraryBooks, source, bookId) {
-                    viewModel.isSourceInLibrary(source, bookId.orEmpty())
+                    viewModel.docs.isSourceInLibrary(source, bookId.orEmpty())
                 }
                 MBrowserRuleList {
                     RuleListRow(
@@ -1479,7 +1540,7 @@ internal fun LocalDocumentScreen(
                         active = inLibrary,
                         onClick = {
                             showReaderSettingsSheet = false
-                            viewModel.addLocalDocumentToLibrary(source) { _, msg -> saveMessage = msg }
+                            viewModel.docs.addLocalDocumentToLibrary(source) { _, msg -> saveMessage = msg }
                         },
                     )
                     RuleListRow(
@@ -1538,7 +1599,7 @@ internal fun LocalDocumentScreen(
 
         if (showDocMenuSheet && !isBookDoc && doc != null) {
             val inLibrary = remember(state.libraryBooks, source, bookId) {
-                viewModel.isSourceInLibrary(source, bookId.orEmpty())
+                viewModel.docs.isSourceInLibrary(source, bookId.orEmpty())
             }
             MBrowserBottomSheet(title = "Меню файла", onDismiss = { showDocMenuSheet = false }) {
                 MBrowserRuleList {
@@ -1548,7 +1609,7 @@ internal fun LocalDocumentScreen(
                         active = inLibrary,
                         onClick = {
                             showDocMenuSheet = false
-                            viewModel.addLocalDocumentToLibrary(source) { _, msg -> saveMessage = msg }
+                            viewModel.docs.addLocalDocumentToLibrary(source) { _, msg -> saveMessage = msg }
                         },
                     )
                     RuleListRow(
@@ -1580,9 +1641,10 @@ internal fun LocalDocumentScreen(
             }
         }
 
-        if (showNarrationSheet && isBookDoc && narrationController != null && doc != null) {
+        val canOpenNarrationSheet = showNarrationSheet && isBookDoc && narrationController != null
+        if (canOpenNarrationSheet && doc != null) {
             val ttsModels = remember(state.aiModels) {
-                state.aiModels.filter { it.enabled && it.role == AiModelRole.TTS && viewModel.resolveModelRuntime(it) != null }
+                state.aiModels.filter { it.enabled && it.role == AiModelRole.TTS && viewModel.aiModels.resolveModelRuntime(it) != null }
             }
             val activePipeline = remember(
                 state.aiModels,
@@ -1593,7 +1655,7 @@ internal fun LocalDocumentScreen(
                 narrationState.selectedTtsModelId,
                 narrationState.selectedVoiceEntityId,
             ) {
-                viewModel.resolveBookTtsPipeline(
+                viewModel.aiModels.resolveBookTtsPipeline(
                     narrationState.selectedTtsModelId,
                     narrationState.selectedVoiceEntityId,
                 )
@@ -1615,7 +1677,7 @@ internal fun LocalDocumentScreen(
                 controller = narrationController,
                 onOpenModelsSettings = {
                     narrationController.stop()
-                    viewModel.openModelsSettingsFromReader()
+                    viewModel.aiModels.openModelsSettingsFromReader()
                 },
                 onDismiss = { showNarrationSheet = false },
             )

@@ -6,7 +6,17 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -15,7 +25,11 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
@@ -25,7 +39,26 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.rust.RustBridge
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.EmptyStateView
+import app.mbrowser.ui.theme.LocalReducedMotion
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserControlledDisclosure
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserMetricGrid
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusTag
+import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -57,7 +90,7 @@ fun DeveloperHubScreen(
                         title = "Журнал приложения",
                         detail = "${appLogs.size} записей · дамп в TXT или JSON",
                         leadingIcon = MBrowserIcons.History,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.DEVELOPER_LOGS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.DEVELOPER_LOGS) },
                     )
                     RuleListRow(
                         title = "Стресс-тест",
@@ -67,13 +100,13 @@ fun DeveloperHubScreen(
                             else -> "Локальная нагрузка, замеры и отчёт"
                         },
                         leadingIcon = MBrowserIcons.Speed,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.DEVELOPER_STRESS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.DEVELOPER_STRESS) },
                     )
                     RuleListRow(
                         title = "Диагностика",
                         detail = "Сведения о сборке, снимок окружения и проверки",
                         leadingIcon = MBrowserIcons.Settings,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.DEVELOPER_DIAGNOSTICS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.DEVELOPER_DIAGNOSTICS) },
                     )
                 }
             }
@@ -84,7 +117,7 @@ fun DeveloperHubScreen(
                         RuleListRow(
                             title = ev.message,
                             detail = "${ev.source} · #${ev.id}",
-                            onClick = { viewModel.navigateScreen(MBrowserScreen.DEVELOPER_LOGS) },
+                            onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.DEVELOPER_LOGS) },
                             trailing = {
                                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                     StatusTag(
@@ -143,7 +176,10 @@ fun DeveloperLogsScreen(
         appLogs.filter { ev ->
             val lOk = levelFilter == "Все уровни" || ev.level == levelFilter
             val sOk = sourceFilter == "Все источники" || ev.source == sourceFilter
-            val qOk = q.isEmpty() || ev.message.lowercase().contains(q) || ev.source.lowercase().contains(q) || ev.details.toString().lowercase().contains(q)
+            val qOk = q.isEmpty() ||
+                ev.message.lowercase().contains(q) ||
+                ev.source.lowercase().contains(q) ||
+                ev.details.toString().lowercase().contains(q)
             lOk && sOk && qOk
         }
     }
@@ -152,7 +188,7 @@ fun DeveloperLogsScreen(
         ActivityResultContracts.CreateDocument("text/plain")
     ) { uri ->
         if (uri != null) {
-            val content = viewModel.exportAppLogsTxt(filtered)
+            val content = viewModel.diagnostics.exportAppLogsTxt(filtered)
             context.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
         }
     }
@@ -161,7 +197,7 @@ fun DeveloperLogsScreen(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            val content = viewModel.exportAppLogsJson(filtered)
+            val content = viewModel.diagnostics.exportAppLogsJson(filtered)
             context.contentResolver.openOutputStream(uri)?.use { it.write(content.toByteArray()) }
         }
     }
@@ -223,7 +259,7 @@ fun DeveloperLogsScreen(
                     MBrowserDangerButton(
                         label = "Очистить",
                         enabled = appLogs.isNotEmpty(),
-                        onClick = { viewModel.clearAppLogs() },
+                        onClick = { viewModel.diagnostics.clearAppLogs() },
                     )
                 }
                 Text(
@@ -273,8 +309,16 @@ fun DeveloperLogsScreen(
                                 .background(c.surfaceQuiet)
                                 .padding(horizontal = 10.dp, vertical = 9.dp),
                         ) {
+                            val eventJsonText = """
+                                {
+                                  "id": "${ev.id}",
+                                  "level": "${ev.level}",
+                                  "source": "${ev.source}",
+                                  "details": ${ev.details}
+                                }
+                            """.trimIndent()
                             Text(
-                                text = "{\n  \"id\": \"${ev.id}\",\n  \"level\": \"${ev.level}\",\n  \"source\": \"${ev.source}\",\n  \"details\": ${ev.details}\n}",
+                                text = eventJsonText,
                                 style = MaterialTheme.typography.labelMedium.copy(
                                     fontFamily = FontFamily.Monospace,
                                     fontSize = 12.sp,
@@ -309,7 +353,7 @@ fun DeveloperStressScreen(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            val report = viewModel.buildStressReportJson() ?: return@rememberLauncherForActivityResult
+            val report = viewModel.diagnostics.buildStressReportJson() ?: return@rememberLauncherForActivityResult
             context.contentResolver.openOutputStream(uri)?.use { it.write(report.toByteArray()) }
         }
     }
@@ -362,13 +406,15 @@ fun DeveloperStressScreen(
                     MBrowserPrimaryButton(
                         label = "Запустить тест",
                         enabled = !state.stressRunning,
-                        onClick = { viewModel.startStressTest(selectedScenario, selectedLoad, roundsInput.toIntOrNull() ?: 40) },
+                        onClick = {
+                            viewModel.diagnostics.startStressTest(selectedScenario, selectedLoad, roundsInput.toIntOrNull() ?: 40)
+                        },
                     )
                     MBrowserSecondaryButton(
                         label = "Остановить",
                         icon = MBrowserIcons.Stop,
                         enabled = state.stressRunning,
-                        onClick = { viewModel.stopStressTest() },
+                        onClick = { viewModel.diagnostics.stopStressTest() },
                     )
                     MBrowserTextButton(
                         label = "Сохранить отчёт",
@@ -383,7 +429,11 @@ fun DeveloperStressScreen(
                 item {
                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                         Text("Тест выполняется", style = MaterialTheme.typography.titleMedium, color = c.ink)
-                        Text("${(state.stressProgress * 100).toInt()}%", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+                        Text(
+                            text = "${(state.stressProgress * 100).toInt()}%",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = c.inkSecondary,
+                        )
                     }
                     Spacer(Modifier.height(6.dp))
                     LinearProgressIndicator(
@@ -438,7 +488,7 @@ fun DeveloperDiagnosticsScreen(
         ActivityResultContracts.CreateDocument("application/json")
     ) { uri ->
         if (uri != null) {
-            val snap = viewModel.buildDiagnosticsSnapshotJson()
+            val snap = viewModel.diagnostics.buildDiagnosticsSnapshotJson()
             context.contentResolver.openOutputStream(uri)?.use { it.write(snap.toByteArray()) }
         }
     }
@@ -479,7 +529,7 @@ fun DeveloperDiagnosticsScreen(
                 MBrowserActionsRow {
                     MBrowserPrimaryButton(
                         label = "Запустить проверки",
-                        onClick = { viewModel.runDiagnosticsChecks() },
+                        onClick = { viewModel.diagnostics.runDiagnosticsChecks() },
                     )
                     MBrowserSecondaryButton(
                         label = "Сохранить снимок",

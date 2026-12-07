@@ -228,9 +228,9 @@ cd rust/mbrowser-core && cargo test --locked
 
 ### CI checks
 
-GitHub Actions runs Rust tests, Detekt, Android Lint, and Android unit tests for PRs into `main` and commits on `main`. Smoke tests on an API 36 emulator cover app startup, vault migration, loopback HTTP, and JNI without downloading model weights. The workflow publishes the debug APK and reports and checks the release APK for 16 KiB alignment.
+GitHub Actions runs repository hygiene checks (`repo-hygiene`), a dedicated WebExtension lint and test job (`webextension-check` on Node 22 with ESLint 9 and `node:test`), an isolated zero-baseline `detekt` job across all 7 Gradle modules, and the main `build` job running Rust unit tests, multi-module Android Lint, JVM unit tests, Kover merged coverage (`minBound(17)`), and API 36 emulator smoke tests.
 
-From `android`, run `./gradlew :app:detekt :app:lintDebug :app:testDebugUnitTest`. Use `.\gradlew.bat` on Windows. Detekt tracks existing findings in a baseline and fails CI when new findings appear.
+From `android`, run `./gradlew detekt lintDebug test testDebugUnitTest :koverVerify` (use `.\gradlew.bat` on Windows), and from `webextension/`, run `npm ci && npm run lint && npm run test:coverage`. See [PASSPORT.md](PASSPORT.md) for the full command reference.
 
 `security-crypto:1.1.0` reads vaults written by older versions. On upgrade, MBrowser migrates the vault to Android Keystore and removes the old copy after saving the new one. Targeting API 37 requires handling `ACCESS_LOCAL_NETWORK` and verifying LAN URLs, proxies, and local services on Android 17.
 
@@ -240,24 +240,17 @@ From `android`, run `./gradlew :app:detekt :app:lintDebug :app:testDebugUnitTest
 
 ```text
 MBrowser/
-├── .github/workflows/build-apk.yml   # Build, static analysis, emulator tests, and 16 KiB checks
+├── .github/workflows/build-apk.yml   # Build, isolated Detekt, WebExtension checks, Kover, emulator & 16 KiB
 ├── android/
-│   ├── app/src/main/
-│   │   ├── assets/                   # Translation/OCR model catalogs, licenses, and mbrowser_ext WebExtension
-│   │   ├── cpp/                      # CMake + C++ JNI bridge for llama.cpp (libmbrowser_offline_llm.so)
-│   │   ├── java/app/mbrowser/
-│   │   │   ├── data/                 # Data models, repository, translation cache, and memory stats
-│   │   │   ├── engine/               # GeckoView, offline agent, OCR, translation, books/TTS, proxy, EXIF
-│   │   │   ├── rust/                 # RustBridge JNI wrapper
-│   │   │   ├── ui/                   # Jetpack Compose screens and MBrowserTheme design system
-│   │   │   └── viewmodel/            # MBrowserViewModel and UI state projections
-│   │   └── res/                      # App resources, adaptive icons, and brand colors
-│   └── app/src/test/                 # JVM unit tests
+│   ├── core/                         # :core:rust, :core:model, :core:data, :core:designsystem
+│   ├── engine/                       # :engine:documents and :engine:ml
+│   └── app/src/                      # :app (MainActivity, Compose UI, ViewModel coordinators, GeckoView, C++, tests)
+├── webextension/                     # ESLint 9 and node:test + jsdom harness for mbrowser_ext
 ├── rust/mbrowser-core/               # Native Rust core (libmbrowser_core.so)
 │   └── src/                          # AdGuard/uBlock, proxy, cache/ZIP, OCR/translation, AI orchestrator, JNI
 ├── tools/translation/                # MarianMT ONNX export, verification, and catalog scripts
 ├── docs/                             # Brand SVG assets and live app screenshots
-├── ARCHITECTURE.md                   # System architecture, boundaries, and storage schemas (RU)
+├── ARCHITECTURE.md                   # 7-module architecture, boundaries, and storage schemas (RU)
 ├── CHANGELOG.md                      # Release history and notable changes (RU)
 ├── DEPLOY.md                         # Release build, signing, 16 KiB verification, and rollback (RU)
 ├── DESIGN.md                         # MBrowser v1.3 design system specification

@@ -27,7 +27,21 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.rememberTransformableState
 import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -40,7 +54,16 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -66,13 +89,33 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
 import app.mbrowser.data.OcrSettings
-import app.mbrowser.engine.*
+import app.mbrowser.engine.CropAspectPreset
+import app.mbrowser.engine.LocalMediaSource
+import app.mbrowser.engine.PhotoEditHistory
+import app.mbrowser.engine.PhotoEditState
+import app.mbrowser.engine.PhotoEditorEngine
+import app.mbrowser.engine.PhotoExportFormat
+import app.mbrowser.engine.PhotoFilterPreset
+import app.mbrowser.engine.PhotoMarkupItem
+import app.mbrowser.engine.PhotoMarkupTool
 import app.mbrowser.engine.ocr.NormalizedRect
 import app.mbrowser.engine.ocr.OcrEngineKind
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.OcrLine
 import app.mbrowser.engine.ocr.XiaomiOcrEngine
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.SubheadTitle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -449,7 +492,8 @@ internal fun PhotoEditorScreen(
                 MBrowserTextButton(
                     label = if (source.onApplyEditedFile != null) "Готово" else "Сохранить",
                     onClick = {
-                        if (source.onApplyEditedFile != null && activeTab != PhotoEditorTab.VIEW_OCR) {
+                        val applyEdited = source.onApplyEditedFile
+                        if (applyEdited != null && activeTab != PhotoEditorTab.VIEW_OCR) {
                             scope.launch {
                                 savingNow = true
                                 val bytes = runCatching { renderFinalBytes(PhotoExportFormat.JPEG, 92) }.getOrNull()
@@ -457,7 +501,7 @@ internal fun PhotoEditorScreen(
                                     val dir = File(context.cacheDir, "edited_media").apply { mkdirs() }
                                     val base = source.title.substringBeforeLast('.').ifBlank { "photo" }
                                     val file = File(dir, "${base}_${System.currentTimeMillis()}.jpg").apply { writeBytes(bytes) }
-                                    source.onApplyEditedFile.invoke(file)
+                                    applyEdited.invoke(file)
                                     savingNow = false
                                     onClose()
                                 } else {
@@ -643,7 +687,11 @@ internal fun PhotoEditorScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     ) {
                                         if (ocrBusy) {
-                                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = Color.White,
+                                            )
                                         } else {
                                             Icon(
                                                 imageVector = MBrowserIcons.TextScan,
@@ -680,9 +728,9 @@ internal fun PhotoEditorScreen(
                         val allOcrWords = remember(ocrLines) { ocrLines.flatMap { it.words } }
                         val sWord = selStartWord
                         val eWord = selEndWord
-                        if (activeTab == PhotoEditorTab.VIEW_OCR && liveTextActive && !compareOriginal &&
-                            sWord != null && eWord != null && allOcrWords.isNotEmpty()
-                        ) {
+                        val showSelectionActions = activeTab == PhotoEditorTab.VIEW_OCR && liveTextActive && !compareOriginal
+                        val hasSelectedWords = sWord != null && eWord != null && allOcrWords.isNotEmpty()
+                        if (showSelectionActions && hasSelectedWords) {
                             val lo = minOf(sWord, eWord).coerceIn(0, allOcrWords.lastIndex)
                             val hi = maxOf(sWord, eWord).coerceIn(0, allOcrWords.lastIndex)
                             val selText = remember(ocrLines, lo, hi) {
@@ -1343,10 +1391,11 @@ private fun MarkupDrawingOverlay(
                     moveTo(currentPoints.first().first * w, currentPoints.first().second * h)
                     currentPoints.drop(1).forEach { lineTo(it.first * w, it.second * h) }
                 }
+                val minStroke = if (tool == PhotoMarkupTool.HIGHLIGHTER) 16f else 5f
                 drawPath(
                     p,
                     color = col.copy(alpha = if (tool == PhotoMarkupTool.HIGHLIGHTER) 0.45f else 1f),
-                    style = Stroke(width = (strokeNorm * w).coerceAtLeast(if (tool == PhotoMarkupTool.HIGHLIGHTER) 16f else 5f), cap = StrokeCap.Round, join = StrokeJoin.Round),
+                    style = Stroke(width = (strokeNorm * w).coerceAtLeast(minStroke), cap = StrokeCap.Round, join = StrokeJoin.Round),
                 )
             }
             val s = shapeStart

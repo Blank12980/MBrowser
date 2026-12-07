@@ -1,0 +1,395 @@
+package app.mbrowser.viewmodel
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.net.Uri
+import app.mbrowser.data.BrowserProfile
+import app.mbrowser.data.BrowserTabState
+import app.mbrowser.data.ConcurrencyAndCacheSettings
+import app.mbrowser.data.DefaultData
+import app.mbrowser.data.DownloadTaskEntry
+import app.mbrowser.data.MBrowserRepository
+import app.mbrowser.data.PasswordVaultEntry
+import app.mbrowser.data.PersistedProfileState
+import app.mbrowser.data.ReadingListEntry
+import app.mbrowser.data.ResolvedAiModelRuntime
+import app.mbrowser.engine.DownloadManagerEngine
+import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.WebPromptRequest
+import app.mbrowser.engine.book.BookStateStore
+import app.mbrowser.engine.ocr.OcrEngineManager
+import app.mbrowser.engine.translation.ImageTranslationStatus
+import app.mbrowser.engine.translation.TranslationEngineKind
+import app.mbrowser.engine.translation.TranslationSettings
+import app.mbrowser.rust.RustBridge
+import app.mbrowser.rust.withinImageBudget
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.StateFlow
+import org.json.JSONObject
+import java.io.File
+
+internal fun createPrivacyEnginePort(
+    geckoEngine: MBrowserGeckoEngine,
+    engineBinder: () -> GeckoEngineBinder,
+    tabs: () -> NavigationTabsCoordinator,
+): PrivacyEnginePort = object : PrivacyEnginePort {
+    override fun syncEngineConfig() = engineBinder().syncEngineConfig()
+    override fun syncBrowserTransport(state: MBrowserUiState) = engineBinder().syncBrowserTransport(state)
+    override fun reloadActivePage() = tabs().reloadActivePage()
+    override fun bumpNetworkEpoch(reason: String) = geckoEngine.bumpNetworkEpoch(reason)
+    override fun toggleIncognitoProxy(tabId: String) = tabs().toggleIncognitoProxy(tabId)
+    override fun copyToClipboard(label: String, text: String) = geckoEngine.actions.copyToClipboard(label, text)
+    override fun updateCacheBudgets(maxCacheBytes: Long, perSiteQuotaBytes: Long) =
+        RustBridge.updateCacheBudgets(maxCacheBytes, perSiteQuotaBytes)
+    override fun testProxy(uri: String) = RustBridge.testProxy(uri)
+    override fun cleanUrl(rawUrl: String) = RustBridge.cleanUrl(rawUrl)
+    override fun consumePendingContentPermissionCallback(): ((Boolean) -> Unit)? =
+        engineBinder().consumePendingContentPermissionCallback()
+}
+
+internal fun createProfileSwitchHooks(
+    stateHolder: UiStateHolder,
+    geckoEngine: MBrowserGeckoEngine,
+    ocrManager: OcrEngineManager,
+    downloadManager: Lazy<DownloadManagerEngine>,
+    diagnostics: DataMemoryDiagnosticsCoordinator,
+    agent: () -> AiAgentCoordinator,
+    docs: () -> LocalLibraryDocumentsCoordinator,
+    downloads: () -> ArchiveDownloadsCoordinator,
+    pageTranslation: () -> WebPageTranslationCoordinator,
+    chrome: () -> BrowserChromeCoordinator,
+    engineBinder: () -> GeckoEngineBinder,
+): ProfileSwitchHooks = object : ProfileSwitchHooks {
+    override fun pauseRunningDownloads(downloads: List<DownloadTaskEntry>) {
+        pageTranslation().abortTranslation()
+        downloads.filter { it.kind == "file" && downloadManager.value.isRunning(it.id) }.forEach(downloadManager.value::pause)
+    }
+    override fun abortActiveWorkAndCloseDocs() {
+        if (stateHolder.value.isAgentBusy) agent().abortAgentTask()
+        docs().closeLocalDocument()
+        pageTranslation().abortTranslation()
+    }
+    override fun closeAllEngineSessions() = geckoEngine.closeAllSessions()
+    override fun clearProfileEngineSessionContext(profileId: String) =
+        geckoEngine.storage.clearProfileSessionContext(profileId)
+    override fun prepareRestoredOffline(tab: BrowserTabState, readingList: List<ReadingListEntry>) =
+        downloads().prepareRestoredOffline(tab, readingList)
+    override fun restoreDownloadEntry(entry: DownloadTaskEntry): DownloadTaskEntry = downloads().restoreFileDownload(entry)
+    override fun switchRustCacheDir(cacheDirPath: String, maxCacheBytes: Long, perSiteQuotaBytes: Long) =
+        RustBridge.switchCacheDir(cacheDirPath, maxCacheBytes, perSiteQuotaBytes)
+    override fun syncEngineAndRefreshStats() {
+        engineBinder().syncEngineConfig()
+        geckoEngine.bumpNetworkEpoch("profile-switch")
+        diagnostics.refreshCacheStats()
+    }
+    override fun clearOcrCache() = ocrManager.clearCache()
+    override fun navigateBack() = chrome().navigateBack()
+}
+
+internal fun createLibraryRefreshPort(
+    appContext: Context,
+    repo: MBrowserRepository,
+    downloads: () -> ArchiveDownloadsCoordinator,
+): LibraryRefreshPort = object : LibraryRefreshPort {
+    override fun loadBookSummary(bookStateId: String, title: String): LibraryBookSummary {
+        val saved = BookStateStore(File(appContext.filesDir, "book_state")).load(bookStateId, title)
+        return LibraryBookSummary(saved.overallProgressFraction, saved.notes.size, saved.bookmarks.size)
+    }
+    override fun restoreDownload(item: DownloadTaskEntry): DownloadTaskEntry = downloads().restoreFileDownload(item)
+    override fun loadPasswords(profileId: String): List<PasswordVaultEntry> = repo.loadPasswords(profileId)
+}
+
+internal fun createChromeDiagnosticsPort(
+    diagnostics: DataMemoryDiagnosticsCoordinator,
+): ChromeDiagnosticsPort = object : ChromeDiagnosticsPort {
+    override fun log(category: String, level: String, message: String, metadata: Map<String, String>) =
+        diagnostics.log(category, level, message, metadata)
+    override fun refreshCacheStats() = diagnostics.refreshCacheStats()
+    override fun runDiagnosticsChecks() = diagnostics.runDiagnosticsChecks()
+}
+
+internal fun createLibraryTabHooks(
+    persistencePort: ProfilePersistenceAdapter,
+    tabs: () -> NavigationTabsCoordinator,
+    downloads: () -> ArchiveDownloadsCoordinator,
+): LibraryTabHooks = object : LibraryTabHooks {
+    override fun closeTab(tabId: String, offerUndo: Boolean) = tabs().closeTab(tabId, offerUndo)
+    override fun restoreLastClosedTab() = tabs().restoreLastClosedTab()
+    override fun prepareRestoredOffline(tab: BrowserTabState, readingList: List<ReadingListEntry>) =
+        downloads().prepareRestoredOffline(tab, readingList)
+    override fun upsertDownload(entry: DownloadTaskEntry) = downloads().upsertDownload(entry)
+    override fun scheduleDebouncedPersist() = persistencePort.scheduleDebouncedPersist()
+}
+
+internal fun createNavigationHooks(
+    isReady: () -> Boolean,
+    onQueueStartupUrl: (String, String?, Boolean?) -> Unit,
+    profiles: ProfileCustomizationCoordinator,
+    chrome: BrowserChromeCoordinator,
+    downloads: () -> ArchiveDownloadsCoordinator,
+    activeWebPrompt: StateFlow<WebPromptRequest?>,
+    pointActions: () -> PointMediaActionsCoordinator,
+    siteImageCache: SiteImageCacheCoordinator,
+    maintenance: MemoryMaintenanceCoordinator,
+    pageTranslation: WebPageTranslationCoordinator,
+    pageTranslationCache: app.mbrowser.data.PageTranslationCache,
+    engineBinder: () -> GeckoEngineBinder,
+): NavigationCoordinatorHooks = object : NavigationCoordinatorHooks {
+    override fun isReady(): Boolean = isReady()
+    override fun queueStartupUrl(url: String, profileId: String?, incognito: Boolean?) =
+        onQueueStartupUrl(url, profileId, incognito)
+    override fun switchProfile(profileId: String) = profiles.switchProfile(profileId)
+    override fun syncEngineConfig() = engineBinder().syncEngineConfig()
+    override fun restoreChrome() = chrome.restoreChrome()
+    override fun navigateBack() = chrome.navigateBack()
+    override fun abortTranslation() = pageTranslation.abortTranslation()
+    override fun clearMissingOfflineEntry() = downloads().clearMissingOfflineEntry()
+    override fun takeOfflineOrigin(tabId: String): OfflineOrigin? = downloads().takeOfflineOrigin(tabId)
+    override fun prepareRestoredOffline(tab: BrowserTabState, readingList: List<ReadingListEntry>) =
+        downloads().prepareRestoredOffline(tab, readingList)
+    override fun dismissActiveWebPromptIf(predicate: (WebPromptRequest?) -> Boolean) {
+        if (predicate(activeWebPrompt.value)) pointActions().dismissActiveWebPrompt()
+    }
+    override fun cancelSiteImageJobs(tabId: String) = siteImageCache.cancelTabJobs(tabId)
+    override fun cancelTabSessionSave(tabId: String) = maintenance.cancelTabSessionSave(tabId)
+    override fun clearPrivateTranslationCache(tabId: String) = pageTranslationCache.closePrivateTab(tabId)
+    override fun clearDiscoveryCacheIfNeeded() = pageTranslation.trimDiscoveryOutcomesIfNeeded()
+    override fun removePopupParent(tabId: String) = engineBinder().removePopupParent(tabId)
+}
+
+internal fun createPointMediaTranslationBridge(
+    webCaptureHelper: WebImageCaptureHelper,
+    translation: TranslationModelsCoordinator,
+): PointMediaTranslationBridge = object : PointMediaTranslationBridge {
+    override suspend fun captureImage(
+        imageId: String,
+        imageUrl: String,
+        tab: BrowserTabState,
+        documentId: String?,
+        documentUrl: String?,
+    ): CapturedImage? = webCaptureHelper.captureImage(imageId, imageUrl, tab, documentId, documentUrl)
+
+    override fun emitImageStatuses(
+        tab: BrowserTabState,
+        documentId: String?,
+        documentUrl: String?,
+        updates: List<ImageTranslationStatus>,
+    ) = webCaptureHelper.emitImageStatuses(tab, documentId, documentUrl, updates)
+
+    override suspend fun translateRasterWithEngine(
+        bitmap: Bitmap,
+        tab: BrowserTabState,
+        targetLanguage: String,
+        engine: TranslationEngineKind,
+        settings: TranslationSettings,
+        allowNoText: Boolean,
+        useCache: Boolean,
+    ): Bitmap = translation.translateRasterWithEngine(bitmap, tab, targetLanguage, engine, settings, allowNoText, useCache)
+
+    override fun redrawPayload(
+        images: List<PageImageInput>,
+        host: String,
+        targetLanguage: String,
+        primary: ResolvedAiModelRuntime,
+        fallback: ResolvedAiModelRuntime?,
+        cfg: ConcurrencyAndCacheSettings,
+    ): JSONObject = webCaptureHelper.redrawPayload(images, host, targetLanguage, primary, fallback, cfg)
+}
+
+internal fun createOfflineAgentNavHooks(
+    geckoEngine: MBrowserGeckoEngine,
+    tabs: () -> NavigationTabsCoordinator,
+    chrome: BrowserChromeCoordinator,
+    downloads: () -> ArchiveDownloadsCoordinator,
+): OfflineAgentNavHooks = object : OfflineAgentNavHooks {
+    override fun createTab(incognito: Boolean) = tabs().createTab(incognito = incognito)
+    override fun selectTab(tabId: String) = tabs().selectTab(tabId)
+    override fun closeTab(tabId: String) = tabs().closeTab(tabId)
+    override fun browserBack() = tabs().browserBack()
+    override fun goForward(tabId: String) = geckoEngine.goForward(tabId)
+    override fun openHistoryScreen() {
+        chrome.selectLibraryTab(LibrarySubTab.HISTORY)
+        chrome.navigateScreen(MBrowserScreen.LIBRARY)
+    }
+    override fun openOfflineReadingItem(item: ReadingListEntry) = downloads().openOfflineReadingItemInBrowser(item)
+    override fun startDownload(url: String) = downloads().startDownload(url)
+    override fun navigateToUrl(url: String, replaceHistory: Boolean) = tabs().navigateToUrl(url, replaceHistory = replaceHistory)
+}
+
+internal fun createEngineBinderCallbacks(
+    pageTranslation: WebPageTranslationCoordinator,
+): EngineBinderCallbacks = object : EngineBinderCallbacks {
+    override fun hasActiveTranslation(): Boolean = pageTranslation.hasActiveJobs()
+    override fun abortTranslation() = pageTranslation.abortTranslation()
+    override fun handleDiscoveredTranslationImages(
+        tabId: String,
+        docId: String,
+        docUrl: String,
+        reportId: String,
+        images: List<JSONObject>,
+    ): Job? = pageTranslation.handleDiscoveredTranslationImages(tabId, docId, docUrl, reportId, images)
+
+    override fun handleDiscoveredTranslationText(
+        tabId: String,
+        docId: String,
+        docUrl: String,
+        blocks: List<JSONObject>,
+    ): Job? = pageTranslation.handleDiscoveredTranslationText(tabId, docId, docUrl, blocks)
+
+    override fun acknowledgeTranslationDiscovery(
+        tabId: String,
+        docId: String,
+        docUrl: String,
+        reportId: String,
+        job: Job?,
+    ) = pageTranslation.acknowledgeTranslationDiscovery(tabId, docId, docUrl, reportId, job)
+}
+
+internal fun createOcrWebImageTranslator(
+    appContext: Context,
+    stateHolder: UiStateHolder,
+    aiModels: AiModelsCoordinator,
+    geckoEngine: MBrowserGeckoEngine,
+    ocrManager: OcrEngineManager,
+    translationModelStore: app.mbrowser.engine.translation.TranslationModelStore,
+    translationEngine: app.mbrowser.engine.translation.TranslationEngine,
+    pageTranslationCache: app.mbrowser.data.PageTranslationCache,
+    seriesGlossaryCache: app.mbrowser.engine.translation.SeriesGlossaryCache,
+    webCaptureHelper: WebImageCaptureHelper,
+    translation: () -> TranslationModelsCoordinator,
+    pageTranslation: () -> WebPageTranslationCoordinator,
+): OcrWebImageTranslator = OcrWebImageTranslator(
+    appContext = appContext,
+    state = stateHolder,
+    aiModels = aiModels,
+    geckoEngine = geckoEngine,
+    ocrManager = ocrManager,
+    models = translationModelStore,
+    translationEngine = translationEngine,
+    pageTranslationCache = pageTranslationCache,
+    seriesGlossaryCache = seriesGlossaryCache,
+    captureHelper = webCaptureHelper,
+    saveLogs = { tab, logs -> translation().saveTranslationLogs(tab, logs) },
+    applyWebTranslation = { tabId, docId, docUrl, src, batch ->
+        pageTranslation().applyWebTranslation(tabId, docId, docUrl, src, batch)
+    },
+    updateProgress = { tab, allowIdle, transform ->
+        pageTranslation().updateTranslationProgress(tab, allowIdle, transform)
+    },
+)
+
+internal fun createVisionWebImageTranslator(
+    stateHolder: UiStateHolder,
+    aiModels: AiModelsCoordinator,
+    geckoEngine: MBrowserGeckoEngine,
+    pageTranslationCache: app.mbrowser.data.PageTranslationCache,
+    webCaptureHelper: WebImageCaptureHelper,
+    ocrTranslator: OcrWebImageTranslator,
+    pageTranslation: () -> WebPageTranslationCoordinator,
+): VisionWebImageTranslator = VisionWebImageTranslator(
+    state = stateHolder,
+    aiResolver = aiModels,
+    geckoEngine = geckoEngine,
+    pageTranslationCache = pageTranslationCache,
+    captureHelper = webCaptureHelper,
+    ocrTranslator = ocrTranslator,
+    updateProgress = { tab, allowIdle, transform ->
+        pageTranslation().updateTranslationProgress(tab, allowIdle, transform)
+    },
+)
+
+internal data class StartupProfileBundle(
+    val profiles: List<BrowserProfile>,
+    val profile: BrowserProfile,
+    val state: PersistedProfileState,
+    val tab: BrowserTabState,
+    val offlineFile: File?,
+    val sessionState: String?,
+    val initialPasswords: List<PasswordVaultEntry>,
+)
+
+internal fun loadStartupProfileBundle(
+    repo: MBrowserRepository,
+    downloads: ArchiveDownloadsCoordinator,
+    onPhase: (StartupPhase) -> Unit,
+): StartupProfileBundle {
+    val bytesPerMib = 1024L * 1024L
+    val loadedProfiles = repo.loadProfiles().ifEmpty { DefaultData.defaultProfiles }
+    val activeProfId = runCatching { repo.loadActiveProfileId() }.getOrDefault(loadedProfiles.first().id)
+    val activeProf = loadedProfiles.firstOrNull { it.id == activeProfId } ?: loadedProfiles.first()
+    val stored = repo.loadProfileState(activeProf)
+    val profileState = stored.copy(downloads = stored.downloads.map(downloads::restoreFileDownload))
+    onPhase(StartupPhase.ENGINE)
+    RustBridge.initKernel(
+        adguardRules = DefaultData.defaultAdGuardRules + profileState.adBlockConfig.customRules,
+        ublockRules = DefaultData.defaultUBlockRules,
+        adguardEnabled = profileState.adBlockConfig.adGuardEnabled,
+        ublockEnabled = profileState.adBlockConfig.uBlockEnabled,
+        maxCacheBytes = profileState.concurrencySettings.maxCacheBudgetMb.toLong() * bytesPerMib,
+        perSiteQuotaBytes = profileState.concurrencySettings.perSiteQuotaMb.toLong() * bytesPerMib,
+        cacheDir = repo.cacheDirectoryPath(activeProf.id),
+    )
+    onPhase(StartupPhase.SESSION)
+    val tab = profileState.tabs.firstOrNull { it.id == profileState.activeTabId } ?: profileState.tabs.first()
+    val sessionState = if (!tab.isOffline && tab.title != "Новая вкладка") repo.loadTabSessionState(activeProf.id, tab.id) else null
+    val initialPasswords = repo.loadPasswords(activeProf.id)
+    return StartupProfileBundle(
+        profiles = loadedProfiles,
+        profile = activeProf,
+        state = profileState,
+        tab = tab,
+        offlineFile = downloads.restoredOfflineFile(tab, profileState.readingList),
+        sessionState = sessionState,
+        initialPasswords = initialPasswords,
+    )
+}
+
+internal fun buildInitialUiState(
+    profilesList: List<BrowserProfile>,
+    activeProf: BrowserProfile,
+    profileState: PersistedProfileState,
+    activeTab: BrowserTabState,
+    initialPasswords: List<PasswordVaultEntry>,
+): MBrowserUiState {
+    val isNewTabHome = activeTab.title == "Новая вкладка" && activeTab.url == profileState.customization.homepageUrl
+    return MBrowserUiState(
+        profiles = profilesList,
+        activeProfileId = activeProf.id,
+        tabs = profileState.tabs,
+        closedTabs = profileState.closedTabs,
+        activeTabId = activeTab.id,
+        tabGroups = profileState.tabGroups,
+        addressInput = if (isNewTabHome) "" else activeTab.url,
+        showNewTabHome = isNewTabHome,
+        bookmarks = profileState.bookmarks,
+        libraryBooks = profileState.libraryBooks,
+        readingList = profileState.readingList,
+        history = profileState.history,
+        downloads = profileState.downloads,
+        passwords = initialPasswords,
+        proxyProfiles = profileState.proxyProfiles.ifEmpty { DefaultData.defaultProxyProfiles },
+        siteProxyRules = profileState.siteProxyRules,
+        globalProxyId = profileState.globalProxyId,
+        incognitoDefaultProxyId = profileState.incognitoDefaultProxyId,
+        adBlockConfig = profileState.adBlockConfig,
+        fingerprintConfig = profileState.fingerprintConfig,
+        cameraPrivacyConfig = profileState.cameraPrivacyConfig,
+        sitePermissions = profileState.sitePermissions,
+        aiProviders = profileState.aiProviders,
+        aiApiKeys = profileState.aiApiKeys,
+        aiModels = profileState.aiModels,
+        ttsVoices = profileState.ttsVoices,
+        aiFeatureRouting = profileState.aiFeatureRouting,
+        concurrencySettings = profileState.concurrencySettings,
+        aiLogs = profileState.aiLogs.take(AiModelsCoordinator.MAX_AI_LOG_ENTRIES).withinImageBudget(),
+        logVisibility = profileState.logVisibility,
+        readerPreferences = profileState.readerPreferences,
+        customization = profileState.customization,
+        ocrSettings = profileState.ocrSettings,
+        translationSettings = profileState.translationSettings,
+        agentConversations = profileState.agentConversations,
+        activeAgentConversationId = profileState.activeConversationId,
+        agentSelectedModelId = profileState.agentConversations.firstOrNull { it.id == profileState.activeConversationId }?.selectedModelId,
+        siteCachedImageHosts = profileState.siteCachedImageHosts,
+    )
+}

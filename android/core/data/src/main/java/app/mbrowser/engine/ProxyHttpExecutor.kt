@@ -1,0 +1,623 @@
+package app.mbrowser.engine
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.io.EOFException
+import java.io.IOException
+import java.io.InputStream
+import java.net.HttpURLConnection
+import java.net.InetSocketAddress
+import java.net.Proxy
+import java.net.Socket
+import java.net.URL
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.zip.GZIPInputStream
+import javax.net.ssl.HostnameVerifier
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+data class ProxyHttpResponse(
+    val statusCode: Int,
+    val headers: Map<String, String>,
+    val bodyBytes: ByteArray,
+)
+
+class ProxyHttpStreamResponse(
+    val statusCode: Int,
+    val headers: Map<String, String>,
+    val bodyStream: InputStream,
+    private val closeAction: () -> Unit,
+) : Closeable {
+    private val closed = AtomicBoolean(false)
+
+    override fun close() {
+        if (closed.compareAndSet(false, true)) {
+            runCatching { bodyStream.close() }
+            runCatching { closeAction() }
+        }
+    }
+}
+
+/**
+ * Executes HTTP/HTTPS POST requests cleanly through authenticated HTTP, SOCKS5, or direct proxies.
+ *
+ * Uses a manual preemptive `CONNECT` handshake with `Proxy-Authorization` when tunneling HTTPS
+ * through an HTTP proxy, avoiding Android `HttpURLConnection` (OkHttp 2.x) 407 retry bugs where an
+ * un-drained 407 HTML body corrupts the retry's HTTP status line.
+ */
+object ProxyHttpExecutor {
+    fun post(
+        url: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        proxy: Proxy = Proxy.NO_PROXY,
+        proxyCredentials: HttpProxyCredentials? = null,
+        connectTimeoutMs: Int = 20_000,
+        readTimeoutMs: Int = 90_000,
+        sslSocketFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
+        hostnameVerifier: HostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier(),
+    ): ProxyHttpResponse {
+        val parsedUrl = URL(url)
+        val protocol = parsedUrl.protocol.lowercase(Locale.ROOT)
+        check(protocol == "http" || protocol == "https") {
+            "Допустимы только протоколы HTTP и HTTPS: $protocol"
+        }
+
+        if (protocol == "https" && proxy.type() == Proxy.Type.HTTP) {
+            return executeHttpsViaHttpConnect(
+                parsedUrl = parsedUrl,
+                headers = headers,
+                bodyBytes = bodyBytes,
+                proxy = proxy,
+                proxyCredentials = proxyCredentials,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+                sslSocketFactory = sslSocketFactory,
+                hostnameVerifier = hostnameVerifier,
+            )
+        }
+
+        return executeViaHttpUrlConnection(
+            parsedUrl = parsedUrl,
+            headers = headers,
+            bodyBytes = bodyBytes,
+            proxy = proxy,
+            proxyCredentials = proxyCredentials,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+        )
+    }
+
+    /**
+     * Executes an HTTP/HTTPS POST request and returns a live streaming response body without
+     * buffering the entire payload in memory first. Caller MUST close the returned response.
+     */
+    fun postStream(
+        url: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        proxy: Proxy = Proxy.NO_PROXY,
+        proxyCredentials: HttpProxyCredentials? = null,
+        connectTimeoutMs: Int = 20_000,
+        readTimeoutMs: Int = 90_000,
+        sslSocketFactory: SSLSocketFactory = SSLSocketFactory.getDefault() as SSLSocketFactory,
+        hostnameVerifier: HostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier(),
+    ): ProxyHttpStreamResponse {
+        val parsedUrl = URL(url)
+        val protocol = parsedUrl.protocol.lowercase(Locale.ROOT)
+        check(protocol == "http" || protocol == "https") {
+            "Допустимы только протоколы HTTP и HTTPS: $protocol"
+        }
+
+        if (protocol == "https" && proxy.type() == Proxy.Type.HTTP) {
+            return executeHttpsViaHttpConnectStream(
+                parsedUrl = parsedUrl,
+                headers = headers,
+                bodyBytes = bodyBytes,
+                proxy = proxy,
+                proxyCredentials = proxyCredentials,
+                connectTimeoutMs = connectTimeoutMs,
+                readTimeoutMs = readTimeoutMs,
+                sslSocketFactory = sslSocketFactory,
+                hostnameVerifier = hostnameVerifier,
+            )
+        }
+
+        return executeViaHttpUrlConnectionStream(
+            parsedUrl = parsedUrl,
+            headers = headers,
+            bodyBytes = bodyBytes,
+            proxy = proxy,
+            proxyCredentials = proxyCredentials,
+            connectTimeoutMs = connectTimeoutMs,
+            readTimeoutMs = readTimeoutMs,
+        )
+    }
+
+    private data class TunnelSession(
+        val statusCode: Int,
+        val headers: Map<String, String>,
+        val input: BufferedInputStream,
+        val closeSockets: () -> Unit,
+    )
+
+    private fun executeHttpsViaHttpConnect(
+        parsedUrl: URL,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        proxy: Proxy,
+        proxyCredentials: HttpProxyCredentials?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        sslSocketFactory: SSLSocketFactory,
+        hostnameVerifier: HostnameVerifier,
+    ): ProxyHttpResponse {
+        val tunnel = openTunnelAndReadHead(
+            parsedUrl, headers, bodyBytes, proxy, proxyCredentials,
+            connectTimeoutMs, readTimeoutMs, sslSocketFactory, hostnameVerifier,
+        )
+        try {
+            val isChunked = tunnel.headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+            val contentLength = tunnel.headers["content-length"]?.toLongOrNull()
+            val rawBody = when {
+                tunnel.statusCode == HTTP_NO_CONTENT || tunnel.statusCode == HTTP_NOT_MODIFIED -> ByteArray(0)
+                isChunked -> readChunkedBody(tunnel.input)
+                contentLength != null -> readExactBytes(tunnel.input, contentLength)
+                else -> tunnel.input.readBytes()
+            }
+            val finalBody = if (isGzipEncoded(tunnel.headers["content-encoding"], rawBody.isNotEmpty())) {
+                GZIPInputStream(ByteArrayInputStream(rawBody)).use { it.readBytes() }
+            } else {
+                rawBody
+            }
+            return ProxyHttpResponse(statusCode = tunnel.statusCode, headers = tunnel.headers, bodyBytes = finalBody)
+        } finally {
+            tunnel.closeSockets()
+        }
+    }
+
+    private fun executeViaHttpUrlConnection(
+        parsedUrl: URL,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        proxy: Proxy,
+        proxyCredentials: HttpProxyCredentials?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): ProxyHttpResponse {
+        HttpProxyAuthentication.use(proxy, proxyCredentials).use {
+            val conn = openConfiguredConnection(parsedUrl, headers, proxy, proxyCredentials, connectTimeoutMs, readTimeoutMs)
+            try {
+                writeRequestBody(conn, bodyBytes)
+                val code = conn.responseCode
+                val rawBody = (if (code in HTTP_OK_MIN..HTTP_OK_MAX) conn.inputStream else conn.errorStream)
+                    ?.use { it.readBytes() } ?: ByteArray(0)
+                val finalBody = if (isGzipEncoded(conn.contentEncoding, rawBody.isNotEmpty())) {
+                    GZIPInputStream(ByteArrayInputStream(rawBody)).use { it.readBytes() }
+                } else {
+                    rawBody
+                }
+                return ProxyHttpResponse(statusCode = code, headers = collectConnectionHeaders(conn), bodyBytes = finalBody)
+            } finally {
+                conn.disconnect()
+            }
+        }
+    }
+
+    private fun openTunnelAndReadHead(
+        parsedUrl: URL,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        proxy: Proxy,
+        proxyCredentials: HttpProxyCredentials?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        sslSocketFactory: SSLSocketFactory,
+        hostnameVerifier: HostnameVerifier,
+    ): TunnelSession {
+        val proxyAddr = proxy.address() as? InetSocketAddress ?: throw IOException("Некорректный адрес HTTP-прокси")
+        val targetHost = parsedUrl.host.takeIf { it.isNotBlank() } ?: throw IOException("Некорректный хост назначения")
+        val targetPort = if (parsedUrl.port > 0) parsedUrl.port else DEFAULT_HTTPS_PORT
+        val authority = if (':' in targetHost && !targetHost.startsWith('[')) "[$targetHost]:$targetPort" else "$targetHost:$targetPort"
+
+        val rawSocket = Socket()
+        var activeSocket: Socket = rawSocket
+        fun closeSockets() {
+            runCatching { activeSocket.close() }
+            if (activeSocket !== rawSocket) runCatching { rawSocket.close() }
+        }
+        var handedOff = false
+        try {
+            rawSocket.connect(InetSocketAddress(proxyAddr.hostString, proxyAddr.port), connectTimeoutMs)
+            rawSocket.soTimeout = readTimeoutMs
+            sendConnectAndVerify(rawSocket, authority, proxyCredentials)
+            val sslSocket = upgradeSocketToTls(rawSocket, targetHost, targetPort, readTimeoutMs, sslSocketFactory, hostnameVerifier)
+            activeSocket = sslSocket
+            writeTunnelPostRequest(sslSocket, parsedUrl, targetHost, targetPort, authority, headers, bodyBytes)
+            val tlsIn = BufferedInputStream(sslSocket.inputStream)
+            val statusCode = readFinalStatusCode(tlsIn)
+            val respHeaders = readResponseHeaders(tlsIn)
+            handedOff = true
+            return TunnelSession(statusCode, respHeaders, tlsIn, ::closeSockets)
+        } finally {
+            if (!handedOff) closeSockets()
+        }
+    }
+
+    private fun sendConnectAndVerify(
+        rawSocket: Socket,
+        authority: String,
+        proxyCredentials: HttpProxyCredentials?,
+    ) {
+        val connectReq = buildString {
+            append("CONNECT ").append(authority).append(" HTTP/1.1\r\n")
+            append("Host: ").append(authority).append("\r\n")
+            append("Proxy-Connection: Keep-Alive\r\n")
+            append("User-Agent: MBrowser/1.0\r\n")
+            if (proxyCredentials != null) {
+                append("Proxy-Authorization: ").append(proxyCredentials.basicHeader()).append("\r\n")
+            }
+            append("\r\n")
+        }
+        val rawOut = rawSocket.getOutputStream()
+        rawOut.write(connectReq.toByteArray(Charsets.US_ASCII))
+        rawOut.flush()
+        val proxyIn = rawSocket.getInputStream()
+        val connectStatusLine = readAsciiLine(proxyIn) ?: throw IOException("Прокси закрыл соединение при CONNECT")
+        val connectCode = parseHttpStatusCode(connectStatusLine)
+        drainHeadersUntilEmpty(proxyIn)
+        if (connectCode !in HTTP_OK_MIN..HTTP_OK_MAX) {
+            throw IOException("Прокси отклонил CONNECT ($connectStatusLine)")
+        }
+    }
+
+    private fun upgradeSocketToTls(
+        rawSocket: Socket,
+        targetHost: String,
+        targetPort: Int,
+        readTimeoutMs: Int,
+        sslSocketFactory: SSLSocketFactory,
+        hostnameVerifier: HostnameVerifier,
+    ): SSLSocket {
+        val sslSocket = sslSocketFactory.createSocket(rawSocket, targetHost, targetPort, true) as SSLSocket
+        sslSocket.soTimeout = readTimeoutMs
+        runCatching {
+            val params = sslSocket.sslParameters
+            params.endpointIdentificationAlgorithm = "HTTPS"
+            sslSocket.sslParameters = params
+        }
+        sslSocket.startHandshake()
+        if (!hostnameVerifier.verify(targetHost, sslSocket.session)) {
+            throw SSLPeerUnverifiedException("Не удалось проверить сертификат для $targetHost")
+        }
+        return sslSocket
+    }
+
+    private fun writeTunnelPostRequest(
+        sslSocket: SSLSocket,
+        parsedUrl: URL,
+        targetHost: String,
+        targetPort: Int,
+        authority: String,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+    ) {
+        val pathAndQuery = parsedUrl.file.ifEmpty { "/" }
+        val hostHeader = if (targetPort == DEFAULT_HTTPS_PORT) {
+            if (':' in targetHost && !targetHost.startsWith('[')) "[$targetHost]" else targetHost
+        } else {
+            authority
+        }
+        val reqHead = buildString {
+            append("POST ").append(pathAndQuery).append(" HTTP/1.1\r\n")
+            append("Host: ").append(hostHeader).append("\r\n")
+            append("Connection: close\r\n")
+            append("Accept-Encoding: identity\r\n")
+            append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+            headers.forEach { (k, v) ->
+                val cleanKey = k.trim()
+                if (cleanKey.isNotEmpty() && cleanKey.lowercase(Locale.ROOT) !in SKIP_REQUEST_HEADERS) {
+                    append(cleanKey).append(": ").append(v.trim()).append("\r\n")
+                }
+            }
+            append("\r\n")
+        }
+        val tlsOut = sslSocket.outputStream
+        tlsOut.write(reqHead.toByteArray(Charsets.US_ASCII))
+        if (bodyBytes.isNotEmpty()) tlsOut.write(bodyBytes)
+        tlsOut.flush()
+    }
+
+    private fun readFinalStatusCode(input: InputStream): Int {
+        var statusLine = readAsciiLine(input) ?: throw IOException("Пустой ответ от сервера через прокси")
+        var statusCode = parseHttpStatusCode(statusLine)
+        while (statusCode in HTTP_INFO_MIN..HTTP_INFO_MAX) {
+            drainHeadersUntilEmpty(input)
+            statusLine = readAsciiLine(input) ?: throw IOException("Пустой ответ от сервера через прокси")
+            statusCode = parseHttpStatusCode(statusLine)
+        }
+        return statusCode
+    }
+
+    private fun drainHeadersUntilEmpty(input: InputStream) {
+        var line = readAsciiLine(input)
+        while (!line.isNullOrEmpty()) {
+            line = readAsciiLine(input)
+        }
+    }
+
+    private fun readResponseHeaders(input: InputStream): Map<String, String> {
+        val respHeaders = linkedMapOf<String, String>()
+        var line = readAsciiLine(input)
+        while (!line.isNullOrEmpty()) {
+            val colonIdx = line.indexOf(':')
+            if (colonIdx > 0) {
+                val key = line.substring(0, colonIdx).trim().lowercase(Locale.ROOT)
+                val value = line.substring(colonIdx + 1).trim()
+                respHeaders[key] = respHeaders[key]?.let { "$it, $value" } ?: value
+            }
+            line = readAsciiLine(input)
+        }
+        return respHeaders
+    }
+
+    private fun openConfiguredConnection(
+        parsedUrl: URL,
+        headers: Map<String, String>,
+        proxy: Proxy,
+        proxyCredentials: HttpProxyCredentials?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): HttpURLConnection = (parsedUrl.openConnection(proxy) as HttpURLConnection).apply {
+        requestMethod = "POST"
+        connectTimeout = connectTimeoutMs
+        readTimeout = readTimeoutMs
+        doOutput = true
+        instanceFollowRedirects = false
+        useCaches = false
+        headers.forEach { (k, v) -> setRequestProperty(k, v) }
+        if (parsedUrl.protocol.equals("http", ignoreCase = true) &&
+            proxy.type() == Proxy.Type.HTTP &&
+            proxyCredentials != null
+        ) {
+            setRequestProperty("Proxy-Authorization", proxyCredentials.basicHeader())
+        }
+    }
+
+    private fun writeRequestBody(conn: HttpURLConnection, bodyBytes: ByteArray) {
+        conn.outputStream.use { out ->
+            out.write(bodyBytes)
+            out.flush()
+        }
+    }
+
+    private fun collectConnectionHeaders(conn: HttpURLConnection): Map<String, String> {
+        val respHeaders = linkedMapOf<String, String>()
+        conn.headerFields?.forEach { (k, vals) ->
+            if (!k.isNullOrBlank() && !vals.isNullOrEmpty()) {
+                respHeaders[k.trim().lowercase(Locale.ROOT)] = vals.joinToString(", ")
+            }
+        }
+        return respHeaders
+    }
+
+    private fun isGzipEncoded(contentEncoding: String?, hasPayload: Boolean): Boolean =
+        contentEncoding?.equals("gzip", ignoreCase = true) == true && hasPayload
+
+    private fun readAsciiLine(input: InputStream): String? {
+        val out = ByteArrayOutputStream(ASCII_LINE_BUF_SIZE)
+        var b = input.read()
+        if (b == -1) return null
+        while (b != -1 && b != '\n'.code) {
+            if (b != '\r'.code) out.write(b)
+            b = input.read()
+        }
+        return out.toString(Charsets.ISO_8859_1.name())
+    }
+
+    private fun parseHttpStatusCode(statusLine: String): Int {
+        val parts = statusLine.trim().split(Regex("\\s+"), limit = STATUS_PARTS_LIMIT)
+        if (parts.size < 2 || !parts[0].startsWith("HTTP/", ignoreCase = true)) {
+            throw IOException("Неожиданная строка статуса HTTP: ${statusLine.take(STATUS_PREVIEW_LEN)}")
+        }
+        return parts[1].toIntOrNull()
+            ?: throw IOException("Некорректный код HTTP-ответа: ${statusLine.take(STATUS_PREVIEW_LEN)}")
+    }
+
+    private fun readExactBytes(input: InputStream, totalBytes: Long): ByteArray {
+        if (totalBytes <= 0L) return ByteArray(0)
+        if (totalBytes > Int.MAX_VALUE) throw IOException("Ответ превышает допустимый размер")
+        val target = totalBytes.toInt()
+        val buf = ByteArray(target)
+        var offset = 0
+        while (offset < target) {
+            val read = input.read(buf, offset, target - offset)
+            if (read < 0) throw EOFException("Неожиданный конец потока ($offset из $target Б)")
+            offset += read
+        }
+        return buf
+    }
+
+    private fun readChunkedBody(input: InputStream): ByteArray {
+        val result = ByteArrayOutputStream()
+        while (true) {
+            val sizeLine = readAsciiLine(input) ?: throw EOFException("Неожиданный конец chunked-ответа")
+            val hex = sizeLine.substringBefore(';').trim()
+            val chunkSize = hex.toIntOrNull(HEX_RADIX) ?: throw IOException("Некорректный размер chunked-блока: $sizeLine")
+            if (chunkSize == 0) {
+                drainHeadersUntilEmpty(input)
+                break
+            }
+            result.write(readExactBytes(input, chunkSize.toLong()))
+            // Consume trailing CRLF after chunk payload
+            readAsciiLine(input)
+        }
+        return result.toByteArray()
+    }
+
+    private fun executeHttpsViaHttpConnectStream(
+        parsedUrl: URL,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        proxy: Proxy,
+        proxyCredentials: HttpProxyCredentials?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+        sslSocketFactory: SSLSocketFactory,
+        hostnameVerifier: HostnameVerifier,
+    ): ProxyHttpStreamResponse {
+        val tunnel = openTunnelAndReadHead(
+            parsedUrl, headers, bodyBytes, proxy, proxyCredentials,
+            connectTimeoutMs, readTimeoutMs, sslSocketFactory, hostnameVerifier,
+        )
+        var handedOff = false
+        try {
+            val isChunked = tunnel.headers["transfer-encoding"]?.contains("chunked", ignoreCase = true) == true
+            val contentLength = tunnel.headers["content-length"]?.toLongOrNull()
+            val rawStream: InputStream = when {
+                tunnel.statusCode == HTTP_NO_CONTENT || tunnel.statusCode == HTTP_NOT_MODIFIED -> ByteArrayInputStream(ByteArray(0))
+                isChunked -> ChunkedBodyInputStream(tunnel.input)
+                contentLength != null -> FixedLengthInputStream(tunnel.input, contentLength)
+                else -> tunnel.input
+            }
+            val hasBody = tunnel.statusCode != HTTP_NO_CONTENT && tunnel.statusCode != HTTP_NOT_MODIFIED
+            val finalStream: InputStream =
+                if (isGzipEncoded(tunnel.headers["content-encoding"], hasBody)) {
+                    GZIPInputStream(rawStream)
+                } else {
+                    rawStream
+                }
+            val response = ProxyHttpStreamResponse(tunnel.statusCode, tunnel.headers, finalStream, tunnel.closeSockets)
+            handedOff = true
+            return response
+        } finally {
+            if (!handedOff) tunnel.closeSockets()
+        }
+    }
+
+    private fun executeViaHttpUrlConnectionStream(
+        parsedUrl: URL,
+        headers: Map<String, String>,
+        bodyBytes: ByteArray,
+        proxy: Proxy,
+        proxyCredentials: HttpProxyCredentials?,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): ProxyHttpStreamResponse {
+        val authScope = HttpProxyAuthentication.use(proxy, proxyCredentials)
+        var opened: HttpURLConnection? = null
+        var handedOff = false
+        try {
+            val conn = openConfiguredConnection(parsedUrl, headers, proxy, proxyCredentials, connectTimeoutMs, readTimeoutMs)
+            opened = conn
+            writeRequestBody(conn, bodyBytes)
+            val code = conn.responseCode
+            val rawStream: InputStream = (if (code in HTTP_OK_MIN..HTTP_OK_MAX) conn.inputStream else conn.errorStream)
+                ?: ByteArrayInputStream(ByteArray(0))
+            val finalStream: InputStream =
+                if (isGzipEncoded(conn.contentEncoding, code != HTTP_NO_CONTENT && code != HTTP_NOT_MODIFIED)) {
+                    GZIPInputStream(rawStream)
+                } else {
+                    rawStream
+                }
+            val response = ProxyHttpStreamResponse(
+                statusCode = code,
+                headers = collectConnectionHeaders(conn),
+                bodyStream = finalStream,
+                closeAction = {
+                    runCatching { conn.disconnect() }
+                    runCatching { authScope.close() }
+                },
+            )
+            handedOff = true
+            return response
+        } finally {
+            if (!handedOff) {
+                runCatching { opened?.disconnect() }
+                runCatching { authScope.close() }
+            }
+        }
+    }
+
+    private class FixedLengthInputStream(
+        private val source: InputStream,
+        totalBytes: Long,
+    ) : InputStream() {
+        private var remaining = totalBytes.coerceAtLeast(0L)
+
+        override fun read(): Int {
+            if (remaining <= 0L) return -1
+            val b = source.read()
+            if (b >= 0) remaining--
+            return b
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (remaining <= 0L) return -1
+            val toRead = minOf(len.toLong(), remaining).toInt()
+            val n = source.read(b, off, toRead)
+            if (n > 0) remaining -= n.toLong()
+            return n
+        }
+    }
+
+    private class ChunkedBodyInputStream(
+        private val source: InputStream,
+    ) : InputStream() {
+        private var currentChunkRemaining = 0
+        private var eof = false
+
+        private fun ensureChunk(): Boolean {
+            if (eof) return false
+            if (currentChunkRemaining > 0) return true
+            val sizeLine = readAsciiLine(source) ?: throw EOFException("Неожиданный конец chunked-ответа")
+            val hex = sizeLine.substringBefore(';').trim()
+            val chunkSize = hex.toIntOrNull(HEX_RADIX) ?: throw IOException("Некорректный размер chunked-блока: $sizeLine")
+            if (chunkSize == 0) {
+                drainHeadersUntilEmpty(source)
+                eof = true
+                return false
+            }
+            currentChunkRemaining = chunkSize
+            return true
+        }
+
+        override fun read(): Int {
+            val single = ByteArray(1)
+            val n = read(single, 0, 1)
+            return if (n <= 0) -1 else single[0].toInt() and BYTE_MASK
+        }
+
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len <= 0) return 0
+            if (!ensureChunk()) return -1
+            val toRead = minOf(len, currentChunkRemaining)
+            val n = source.read(b, off, toRead)
+            if (n < 0) throw EOFException("Неожиданный конец chunked-блока")
+            currentChunkRemaining -= n
+            if (currentChunkRemaining == 0) {
+                readAsciiLine(source)
+            }
+            return n
+        }
+    }
+
+    private const val DEFAULT_HTTPS_PORT = 443
+    private const val HTTP_OK_MIN = 200
+    private const val HTTP_OK_MAX = 299
+    private const val HTTP_INFO_MIN = 100
+    private const val HTTP_INFO_MAX = 199
+    private const val HTTP_NO_CONTENT = 204
+    private const val HTTP_NOT_MODIFIED = 304
+    private const val STATUS_PREVIEW_LEN = 120
+    private const val STATUS_PARTS_LIMIT = 3
+    private const val ASCII_LINE_BUF_SIZE = 64
+    private const val HEX_RADIX = 16
+    private const val BYTE_MASK = 0xFF
+    private val SKIP_REQUEST_HEADERS = setOf("host", "content-length", "connection", "proxy-authorization")
+}

@@ -7,7 +7,19 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -19,7 +31,12 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,7 +48,20 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.SearchEngineEntry
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.LocalKeyboardOverlaysContent
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserCompactTopBar
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SubheadTitle
+import app.mbrowser.ui.theme.navBarBottomUnlessIme
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -48,12 +78,16 @@ fun AddressEditorScreen(
     val overlayKeyboard = LocalKeyboardOverlaysContent.current
     var clipboardPreview by remember { mutableStateOf("") }
     LaunchedEffect(Unit) {
-        clipboardPreview = viewModel.geckoEngine.readClipboardText().trim()
+        clipboardPreview = viewModel.geckoEngine.actions.readClipboardText().trim()
         focusRequester.requestFocus()
         keyboard?.show()
     }
 
-    var selectedEngineId by remember(state.showNewTabHome, state.customization.activeSearchEngineId, state.customization.homeSearchEngineId) {
+    var selectedEngineId by remember(
+        state.showNewTabHome,
+        state.customization.activeSearchEngineId,
+        state.customization.homeSearchEngineId,
+    ) {
         mutableStateOf(
             if (state.showNewTabHome) state.homeSearchEngine.id else state.activeSearchEngine.id
         )
@@ -120,7 +154,7 @@ fun AddressEditorScreen(
                 MBrowserIconButton(
                     icon = MBrowserIcons.Settings,
                     contentDescription = "Настройки поисковиков",
-                    onClick = { viewModel.navigateScreen(MBrowserScreen.SEARCH_SETTINGS) },
+                    onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.SEARCH_SETTINGS) },
                     iconSize = 20.dp,
                 )
             }
@@ -167,8 +201,8 @@ fun AddressEditorScreen(
                 clipboardPreview = clipboardPreview,
                 focusRequester = focusRequester,
                 overlayKeyboard = true,
-                onValueChange = viewModel::setAddressInput,
-                onNavigate = { viewModel.navigateToInput(searchEngineOverride = effectiveEngine) },
+                onValueChange = viewModel.tabs::setAddressInput,
+                onNavigate = { viewModel.tabs.navigateToInput(searchEngineOverride = effectiveEngine) },
                 onBack = onBack,
             )
             HorizontalDivider(thickness = 1.dp, color = c.divider)
@@ -199,7 +233,7 @@ fun AddressEditorScreen(
                                 leadingIcon = if (looksLikeUrl) MBrowserIcons.Globe else MBrowserIcons.Search,
                                 active = true,
                                 showBottomDivider = false,
-                                onClick = { viewModel.navigateToInput(query, effectiveEngine) },
+                                onClick = { viewModel.tabs.navigateToInput(query, effectiveEngine) },
                             )
                         }
                     }
@@ -215,8 +249,8 @@ fun AddressEditorScreen(
                                 leadingIcon = MBrowserIcons.Copy,
                                 showBottomDivider = false,
                                 onClick = {
-                                    if (isUrl) viewModel.navigateToInput(clipboardPreview, effectiveEngine)
-                                    else viewModel.setAddressInput(clipboardPreview)
+                                    if (isUrl) viewModel.tabs.navigateToInput(clipboardPreview, effectiveEngine)
+                                    else viewModel.tabs.setAddressInput(clipboardPreview)
                                 },
                             )
                         }
@@ -232,7 +266,7 @@ fun AddressEditorScreen(
                             detail = domain,
                             leadingIcon = if (tab.incognito) MBrowserIcons.Private else MBrowserIcons.Tabs,
                             privateHighlight = tab.incognito,
-                            onClick = { viewModel.selectTab(tab.id) },
+                            onClick = { viewModel.tabs.selectTab(tab.id) },
                         )
                     }
                 }
@@ -246,7 +280,7 @@ fun AddressEditorScreen(
                             title = bm.title,
                             detail = "$host · ${bm.folder}$tagHint",
                             leadingIcon = MBrowserIcons.Bookmark,
-                            onClick = { viewModel.navigateToInput(bm.url, effectiveEngine) },
+                            onClick = { viewModel.tabs.navigateToInput(bm.url, effectiveEngine) },
                         )
                     }
                 }
@@ -260,7 +294,7 @@ fun AddressEditorScreen(
                             title = rl.title,
                             detail = "$domain · $sizeText · HTML",
                             leadingIcon = MBrowserIcons.Archive,
-                            onClick = { viewModel.openOfflineReadingItemInBrowser(rl) },
+                            onClick = { viewModel.downloads.openOfflineReadingItemInBrowser(rl) },
                             trailing = {
                                 Icon(
                                     imageVector = MBrowserIcons.Check,
@@ -277,10 +311,10 @@ fun AddressEditorScreen(
                             detail = formatDownloadDetailLine(dl),
                             leadingIcon = fileTypeIcon(dl.filename, dl.kind),
                             onClick = {
-                                if (dl.completed) viewModel.openDownloadedArchiveInBrowser(dl)
+                                if (dl.completed) viewModel.downloads.openDownloadedArchiveInBrowser(dl)
                                 else {
-                                    viewModel.selectLibraryTab(app.mbrowser.viewmodel.LibrarySubTab.DOWNLOADS)
-                                    viewModel.navigateScreen(MBrowserScreen.LIBRARY)
+                                    viewModel.chrome.selectLibraryTab(app.mbrowser.viewmodel.LibrarySubTab.DOWNLOADS)
+                                    viewModel.chrome.navigateScreen(MBrowserScreen.LIBRARY)
                                 }
                             },
                             trailing = {
@@ -288,7 +322,7 @@ fun AddressEditorScreen(
                                     item = dl,
                                     onCancelOrResume = {
                                         if (!dl.completed && dl.failedMessage == null) {
-                                            viewModel.toggleDownloadPause(dl)
+                                            viewModel.downloads.toggleDownloadPause(dl)
                                         }
                                     }
                                 )
@@ -304,7 +338,7 @@ fun AddressEditorScreen(
                             title = h.title.ifBlank { h.host },
                             detail = h.url,
                             leadingIcon = MBrowserIcons.History,
-                            onClick = { viewModel.navigateToInput(h.url, effectiveEngine) },
+                            onClick = { viewModel.tabs.navigateToInput(h.url, effectiveEngine) },
                         )
                     }
                 }
@@ -319,8 +353,8 @@ fun AddressEditorScreen(
                 clipboardPreview = clipboardPreview,
                 focusRequester = focusRequester,
                 overlayKeyboard = false,
-                onValueChange = viewModel::setAddressInput,
-                onNavigate = { viewModel.navigateToInput(searchEngineOverride = effectiveEngine) },
+                onValueChange = viewModel.tabs::setAddressInput,
+                onNavigate = { viewModel.tabs.navigateToInput(searchEngineOverride = effectiveEngine) },
                 onBack = onBack,
             )
         }

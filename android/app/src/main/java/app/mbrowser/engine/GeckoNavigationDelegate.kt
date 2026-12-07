@@ -1,0 +1,284 @@
+package app.mbrowser.engine
+
+import android.net.Uri
+import android.os.SystemClock
+import app.mbrowser.data.BlockedTrackerEvent
+import app.mbrowser.data.BrowserTabState
+import app.mbrowser.rust.RustBridge
+import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.WebRequestError
+
+private const val HTTPS_SCHEME_PREFIX_LEN = 8
+private const val HTTPS_FALLBACK_COOLDOWN_MS = 15_000L
+
+/**
+ * Builds and implements [GeckoSession.NavigationDelegate] including offline loopback routing,
+ * dual adblock filtering, auto-retry scheduling, and HTTPS-to-HTTP fallback.
+ */
+internal class GeckoNavigationDelegate(
+    private val engine: MBrowserGeckoEngine,
+    private val state: GeckoSharedRuntimeState,
+    private val extensionBridge: GeckoExtensionBridge,
+    private val offlineBridge: GeckoOfflinePageBridge,
+    private val sessionOps: GeckoSessionController,
+) {
+    fun build(
+        tab: BrowserTabState,
+        lastDocumentUrlRef: () -> String,
+        onDocumentUrlChanged: (String) -> Unit,
+    ): GeckoSession.NavigationDelegate = object : GeckoSession.NavigationDelegate {
+        override fun onLoadRequest(
+            session: GeckoSession,
+            request: GeckoSession.NavigationDelegate.LoadRequest,
+        ): GeckoResult<AllowOrDeny> {
+            val reqUri = request.uri ?: return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+            return evaluateLoadRequest(tab, reqUri, request, lastDocumentUrlRef())
+        }
+
+        override fun onLocationChange(
+            session: GeckoSession,
+            url: String?,
+            perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+            hasUserGesture: Boolean,
+        ) {
+            if (url?.startsWith("http", ignoreCase = true) == true && !OfflinePageHttpServer.isOfflineUrl(url)) {
+                onDocumentUrlChanged(url)
+                handleLocationCommitted(tab, url)
+            }
+        }
+
+        override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+            engine.onHistoryStateChanged?.invoke(tab.id, canGoBack, null)
+        }
+
+        override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
+            engine.onHistoryStateChanged?.invoke(tab.id, null, canGoForward)
+        }
+
+        override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+            val child = engine.onNewTabSession?.invoke(tab.id, uri, tab.incognito) ?: return null
+            return GeckoResult.fromValue(child)
+        }
+
+        override fun onLoadError(
+            session: GeckoSession,
+            uri: String?,
+            error: WebRequestError,
+        ): GeckoResult<String>? = handleNavigationError(tab, session, uri, error)
+    }
+
+    private fun evaluateLoadRequest(
+        tab: BrowserTabState,
+        reqUri: String,
+        request: GeckoSession.NavigationDelegate.LoadRequest,
+        lastDocumentUrl: String,
+    ): GeckoResult<AllowOrDeny> {
+        val isOfflineLoopback = OfflinePageHttpServer.isOfflineUrl(reqUri)
+        val offlineDecision = evaluateOfflineRequest(tab, reqUri, request, isOfflineLoopback)
+        if (offlineDecision != null) return offlineDecision
+        val blocked = isHttpOrHttpsUrl(reqUri) && isNavigationAdblocked(reqUri, lastDocumentUrl)
+        return GeckoResult.fromValue(if (blocked) AllowOrDeny.DENY else AllowOrDeny.ALLOW)
+    }
+
+    private fun evaluateOfflineRequest(
+        tab: BrowserTabState,
+        reqUri: String,
+        request: GeckoSession.NavigationDelegate.LoadRequest,
+        isOfflineLoopback: Boolean,
+    ): GeckoResult<AllowOrDeny>? {
+        val copyFile = offlineBridge.fileForTab(tab.id)
+        if (copyFile != null && !request.isDirectNavigation) {
+            val isExternalHttp = request.hasUserGesture && !isOfflineLoopback && isHttpOrHttpsUrl(reqUri)
+            if (isExternalHttp) {
+                state.mainHandler.post { engine.onOfflineLink?.invoke(tab.id, reqUri) }
+            }
+            val localUri = offlineBridge.urlForTab(tab.id) ?: Uri.fromFile(copyFile).toString()
+            if (reqUri.substringBefore('#') != localUri) return GeckoResult.fromValue(AllowOrDeny.DENY)
+        }
+        return if (isOfflineLoopback) GeckoResult.fromValue(AllowOrDeny.ALLOW) else null
+    }
+
+    private fun isNavigationAdblocked(reqUri: String, lastDocumentUrl: String): Boolean {
+        val host = parseHttpHost(reqUri)
+        val matchedFastHost = findMatchedFastHost(host)
+        if (matchedFastHost != null) {
+            val event = BlockedTrackerEvent(
+                id = "blk-${SystemClock.elapsedRealtimeNanos()}",
+                domain = host,
+                url = reqUri,
+                rule = "||$matchedFastHost^",
+                engine = "AdGuard",
+            )
+            engine.onAdsBlocked?.invoke(listOf(event), 1)
+            return true
+        }
+        if (extensionBridge.hasComplexCustomAdblock) {
+            val decision = RustBridge.checkAdblock(reqUri, lastDocumentUrl, "document")
+            if (decision.blocked) {
+                val event = BlockedTrackerEvent(
+                    id = "blk-${SystemClock.elapsedRealtimeNanos()}",
+                    domain = host,
+                    url = reqUri,
+                    rule = decision.matchedRule.orEmpty(),
+                    engine = decision.engine,
+                )
+                engine.onAdsBlocked?.invoke(listOf(event), 1)
+                return true
+            }
+        }
+        return false
+    }
+
+    private fun findMatchedFastHost(host: String): String? {
+        var candidate = host
+        while (candidate.isNotEmpty()) {
+            if (candidate in extensionBridge.fastBlockedHosts) return candidate
+            val dot = candidate.indexOf('.')
+            candidate = if (dot >= 0) candidate.substring(dot + 1) else ""
+        }
+        return null
+    }
+
+    private fun handleLocationCommitted(tab: BrowserTabState, url: String) {
+        state.lastKnownTabs[tab.id] = (state.lastKnownTabs[tab.id] ?: tab).copy(url = url)
+        if (state.sessionStartedSeq[tab.id] == (state.sessionLoadSeq[tab.id] ?: 0L)) {
+            val seq = state.sessionLoadSeq[tab.id] ?: 0L
+            state.loadPhases[tab.id] = onDocumentCommitted(state.loadPhases[tab.id], url)
+                ?: PageLoadPhaseState(seq = seq, url = url, committed = true)
+            sessionOps.cancelLoadWatchdog(tab.id)
+            state.loadRetryCounts.keys.removeAll { it.first == tab.id }
+            state.pendingOnlineRetries.remove(tab.id)
+        }
+        engine.onPageNavigated?.invoke(tab.id, url, null)
+        if (extensionBridge.hasComplexCustomAdblock) {
+            state.uploadStagingExecutor.execute {
+                val css = RustBridge.cosmeticCssForUrl(url)
+                if (css.isNotBlank() && css != extensionBridge.lastGlobalCosmeticCss) {
+                    extensionBridge.sendTabCommand("applyCosmeticCss", tab.id) { put("css", css) }
+                }
+            }
+        }
+    }
+
+    private fun handleNavigationError(
+        tab: BrowserTabState,
+        session: GeckoSession,
+        uri: String?,
+        error: WebRequestError,
+    ): GeckoResult<String>? {
+        sessionOps.cancelLoadWatchdog(tab.id)
+        state.loadPhases.remove(tab.id)
+        val isHttp = uri?.startsWith("http", ignoreCase = true) == true && !OfflinePageHttpServer.isOfflineUrl(uri)
+        val curAttempt = if (uri != null) state.loadRetryCounts[tab.id to uri] ?: 0 else 0
+        val retryDecision = decideLoadErrorRetry(
+            errorCode = error.code,
+            errorCategory = error.category,
+            isHttp = isHttp,
+            appInForeground = state.appInForeground,
+            isNetworkOnline = state.isNetworkOnline,
+            currentAttempt = curAttempt,
+        )
+        if (uri != null && retryDecision !is AutoRetryDecision.None) {
+            applyLoadRetryDecision(tab, session, uri, retryDecision)
+            return GeckoResult.fromValue(null)
+        }
+        if (attemptHttpFallbackIfEligible(tab, session, uri, error)) {
+            return GeckoResult.fromValue(null)
+        }
+        if (isHttp) {
+            val isProxy = error.category == WebRequestError.ERROR_CATEGORY_PROXY
+            engine.onLoadError?.invoke(tab.id, uri, formatLoadErrorMessage(error, isProxy), isProxy)
+        }
+        return GeckoResult.fromValue(null)
+    }
+
+    private fun applyLoadRetryDecision(
+        tab: BrowserTabState,
+        session: GeckoSession,
+        uri: String,
+        retryDecision: AutoRetryDecision,
+    ) {
+        when (retryDecision) {
+            is AutoRetryDecision.Retry -> {
+                state.loadRetryCounts[tab.id to uri] = retryDecision.nextAttempt
+                state.mainHandler.postDelayed({
+                    if (state.disposed || state.sessions[tab.id] !== session) return@postDelayed
+                    if (!state.isNetworkOnline) {
+                        state.pendingOnlineRetries[tab.id] = uri
+                        engine.onLoadError?.invoke(
+                            tab.id, uri,
+                            "Нет подключения к сети. Страница загрузится автоматически при восстановлении связи.", false,
+                        )
+                        return@postDelayed
+                    }
+                    if (retryDecision.bumpEpoch) engine.bumpNetworkEpoch("auto-retry-${retryDecision.nextAttempt}")
+                    engine.onLoadRetryAttempt?.invoke(
+                        tab.id, uri, retryDecision.nextAttempt, retryDecision.maxAttempts, retryDecision.reason,
+                    )
+                    engine.loadUrl(
+                        tabId = tab.id,
+                        url = uri,
+                        replaceHistory = true,
+                        bypassCache = retryDecision.bypassCache,
+                        forceRecycleSession = retryDecision.recycleSession,
+                    )
+                }, retryDecision.delayMs)
+            }
+            is AutoRetryDecision.DeferUntilOnline -> {
+                state.pendingOnlineRetries[tab.id] = uri
+                engine.onLoadError?.invoke(
+                    tab.id, uri,
+                    "Нет подключения к сети. Страница загрузится автоматически при восстановлении связи.", false,
+                )
+            }
+            AutoRetryDecision.None -> Unit
+        }
+    }
+
+    private fun attemptHttpFallbackIfEligible(
+        tab: BrowserTabState,
+        session: GeckoSession,
+        uri: String?,
+        error: WebRequestError,
+    ): Boolean {
+        val eligible = uri != null && uri.startsWith("https://", ignoreCase = true) &&
+            error.code != WebRequestError.ERROR_BAD_HSTS_CERT
+        if (!eligible || !isSecurityLoadError(error) || uri == null) return false
+        val now = SystemClock.elapsedRealtime()
+        val key = tab.id to uri
+        val prevAttempt = state.httpsFallbackAttempted[key]
+        if (prevAttempt != null && now - prevAttempt <= HTTPS_FALLBACK_COOLDOWN_MS) return false
+        state.httpsFallbackAttempted[key] = now
+        val httpUrl = "http://" + uri.substring(HTTPS_SCHEME_PREFIX_LEN)
+        val reason = when (error.code) {
+            WebRequestError.ERROR_SECURITY_BAD_CERT -> "неверный сертификат"
+            WebRequestError.ERROR_HTTPS_ONLY -> "HTTPS недоступен"
+            else -> "ошибка TLS"
+        }
+        state.mainHandler.post {
+            engine.onInsecureFallback?.invoke(tab.id, uri, httpUrl, reason)
+            if (state.sessions[tab.id] == session && session.isOpen) {
+                session.load(GeckoSession.Loader().uri(httpUrl).flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY))
+            }
+        }
+        return true
+    }
+
+    private fun isHttpOrHttpsUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
+    private fun isSecurityLoadError(error: WebRequestError): Boolean =
+        error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
+            error.code == WebRequestError.ERROR_SECURITY_SSL ||
+            error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
+            error.code == WebRequestError.ERROR_HTTPS_ONLY
+
+    private fun formatLoadErrorMessage(error: WebRequestError, isProxy: Boolean): String = when {
+        isProxy -> "Прокси недоступен или отклонил соединение (${error.code})"
+        error.category == WebRequestError.ERROR_CATEGORY_NETWORK -> "Ошибка сети при загрузке страницы (${error.code})"
+        error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> "Ошибка защищённого соединения TLS (${error.code})"
+        else -> "Не удалось открыть страницу (${error.code})"
+    }
+}

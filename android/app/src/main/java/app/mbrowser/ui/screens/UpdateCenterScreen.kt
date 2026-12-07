@@ -76,7 +76,7 @@ fun UpdateCenterScreen(
 
     LaunchedEffect(Unit) {
         if (updateState.releases.isEmpty() && !updateState.isChecking && updateState.errorMessage == null) {
-            viewModel.checkForAppUpdates(manual = false)
+            viewModel.updates.checkForAppUpdates(manual = false)
         }
     }
     LaunchedEffect(updateState.latestRelease?.tagName) {
@@ -96,19 +96,19 @@ fun UpdateCenterScreen(
             item {
                 UpdateStatusSection(
                     updateState = updateState,
-                    onCheck = { viewModel.checkForAppUpdates(manual = true) },
-                    onDownload = viewModel::downloadReleaseUpdate,
-                    onInstall = { viewModel.installDownloadedUpdate(context) },
-                    onDeleteApk = viewModel::deleteDownloadedUpdateApk,
-                    onOpenUrl = viewModel::openReleaseUrlInBrowser,
+                    onCheck = { viewModel.updates.checkForAppUpdates(manual = true) },
+                    onDownload = viewModel.updates::downloadReleaseUpdate,
+                    onInstall = { viewModel.updates.installDownloadedUpdate(context) },
+                    onDeleteApk = viewModel.updates::deleteDownloadedUpdateApk,
+                    onOpenUrl = viewModel.updates::openReleaseUrlInBrowser,
                 )
             }
             if (showTransfer) {
                 item {
                     UpdateTransferSection(
                         updateState = updateState,
-                        onCancel = viewModel::cancelUpdateDownload,
-                        onInstall = { viewModel.installDownloadedUpdate(context) },
+                        onCancel = viewModel.updates::cancelUpdateDownload,
+                        onInstall = { viewModel.updates.installDownloadedUpdate(context) },
                         onOpenSettings = { AppUpdateInstaller.openUnknownSourcesSettings(context) },
                     )
                 }
@@ -118,10 +118,10 @@ fun UpdateCenterScreen(
                 updateState = updateState,
                 expandedTag = expandedTag,
                 onToggleTag = { tag -> expandedTag = if (expandedTag == tag) null else tag },
-                onCheck = { viewModel.checkForAppUpdates(manual = true) },
-                onDownload = viewModel::downloadReleaseUpdate,
-                onInstall = { viewModel.installDownloadedUpdate(context) },
-                onOpenUrl = viewModel::openReleaseUrlInBrowser,
+                onCheck = { viewModel.updates.checkForAppUpdates(manual = true) },
+                onDownload = viewModel.updates::downloadReleaseUpdate,
+                onInstall = { viewModel.updates.installDownloadedUpdate(context) },
+                onOpenUrl = viewModel.updates::openReleaseUrlInBrowser,
             )
         }
     }
@@ -356,7 +356,7 @@ private fun UpdatePreferencesSection(
                 subtitle = "Раз в сутки через GitHub Releases без телеметрии",
                 checked = state.customization.autoCheckUpdates,
                 onCheckedChange = { enabled ->
-                    viewModel.updateCustomization { copy(autoCheckUpdates = enabled) }
+                    viewModel.profiles.updateCustomization { copy(autoCheckUpdates = enabled) }
                 },
             )
             MBrowserToggleRow(
@@ -365,8 +365,8 @@ private fun UpdatePreferencesSection(
                 checked = state.customization.includePrereleaseUpdates,
                 showBottomDivider = false,
                 onCheckedChange = { enabled ->
-                    viewModel.updateCustomization { copy(includePrereleaseUpdates = enabled) }
-                    viewModel.checkForAppUpdates(manual = true)
+                    viewModel.profiles.updateCustomization { copy(includePrereleaseUpdates = enabled) }
+                    viewModel.updates.checkForAppUpdates(manual = true)
                 },
             )
         }

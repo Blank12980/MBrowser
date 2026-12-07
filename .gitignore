@@ -5,12 +5,12 @@
 target/
 rust/**/target/
 android/.gradle/
-android/build/
-android/app/build/
+android/**/build/
 android/local.properties
 android/app/src/main/jniLibs/
 android/.kotlin/
-android/app/.cxx/
+android/**/.cxx/
+webextension/node_modules/
 *.keystore
 *.jks
 .DS_Store

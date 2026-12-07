@@ -13,17 +13,21 @@ import java.util.zip.ZipInputStream
 class DocumentWritersAndPhotoEditorTest {
     @Test
     fun csvSerializerHandlesCommasQuotesAndNewlines() {
+        val q = '"'
+        val expectedQuoteLine = "${q}Сказал ${q}${q}Привет${q}${q}" + '\n' + "Строка 2${q}"
+        val expectedCell = "Сказал ${q}Привет${q}" + '\n' + "Строка 2"
+        val expectedQuotedName = "${q}Иван, И.${q}"
         val rows = listOf(
             listOf("Имя", "Описание", "Сумма"),
-            listOf("Иван, И.", "Сказал \"Привет\"\nСтрока 2", "100"),
+            listOf("Иван, И.", expectedCell, "100"),
         )
         val csv = LocalDocumentWriters.serializeSeparatedRows(rows, tsv = false)
-        assertTrue(csv.contains("\"Иван, И.\""))
-        assertTrue(csv.contains("\"Сказал \"\"Привет\"\"\nСтрока 2\""))
+        assertTrue(csv.contains(expectedQuotedName))
+        assertTrue(csv.contains(expectedQuoteLine))
         val parsed = parseSeparatedRows(csv, tabSeparated = false)
         assertEquals(2, parsed.size)
         assertEquals("Иван, И.", parsed[1][0])
-        assertEquals("Сказал \"Привет\"\nСтрока 2", parsed[1][1])
+        assertEquals(expectedCell, parsed[1][1])
     }
 
     @Test

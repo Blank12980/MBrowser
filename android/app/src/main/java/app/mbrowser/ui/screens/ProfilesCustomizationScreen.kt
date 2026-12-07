@@ -8,7 +8,21 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.isSystemInDarkTheme
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -19,7 +33,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,7 +51,31 @@ import app.mbrowser.data.ChromeScrollSensitivity
 import app.mbrowser.data.DefaultData
 import app.mbrowser.data.HomeBackgroundType
 import app.mbrowser.data.ThemePreference
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.AccentContrastValidator
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserToggleRow
+import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.StatusTag
+import app.mbrowser.ui.theme.SubheadTitle
+import app.mbrowser.ui.theme.parseHexColor
+import app.mbrowser.ui.theme.resolveThemePalette
+import app.mbrowser.ui.theme.toHexString
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.io.File
@@ -49,7 +92,7 @@ fun ProfilesSubScreen(
     var deletingProfile by remember { mutableStateOf<app.mbrowser.data.BrowserProfile?>(null) }
     val avatarPicker = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
-    ) { it?.let(viewModel::setProfileAvatarFromUri) }
+    ) { it?.let(viewModel.profiles::setProfileAvatarFromUri) }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
@@ -90,7 +133,7 @@ fun ProfilesSubScreen(
                             detail = if (isActive) "Активный профиль" else prof.homepageUrl,
                             active = isActive,
                             showChevron = !isActive,
-                            onClick = if (isActive) null else ({ viewModel.switchProfile(prof.id) }),
+                            onClick = if (isActive) null else ({ viewModel.profiles.switchProfile(prof.id) }),
                         )
                     }
                     if (state.profiles.size > 1) {
@@ -146,7 +189,7 @@ fun ProfilesSubScreen(
                             .border(1.dp, c.controlOutline, androidx.compose.foundation.shape.CircleShape)
                             .clickable {
                                 showAvatarSheet = false
-                                viewModel.setProfilePresetAvatar(idx)
+                                viewModel.profiles.setProfilePresetAvatar(idx)
                             },
                         contentAlignment = Alignment.Center,
                     ) {
@@ -171,7 +214,7 @@ fun ProfilesSubScreen(
                         label = "Создать с ассистентом",
                         onClick = {
                             showAvatarSheet = false
-                            viewModel.openAvatarAgent()
+                            viewModel.agent.openAvatarAgent()
                         },
                     )
                 }
@@ -180,7 +223,7 @@ fun ProfilesSubScreen(
                         label = "Сбросить",
                         onClick = {
                             showAvatarSheet = false
-                            viewModel.clearProfileAvatar()
+                            viewModel.profiles.clearProfileAvatar()
                         },
                     )
                 }
@@ -205,7 +248,7 @@ fun ProfilesSubScreen(
                     label = "Создать",
                     enabled = name.isNotBlank(),
                     onClick = {
-                        viewModel.createProfile(name, "https://www.google.com", ThemePreference.SYSTEM)
+                        viewModel.profiles.createProfile(name, "https://www.google.com", ThemePreference.SYSTEM)
                         showNewProfile = false
                     },
                 )
@@ -227,7 +270,7 @@ fun ProfilesSubScreen(
                 MBrowserDangerButton(
                     label = "Удалить профиль",
                     onClick = {
-                        viewModel.deleteProfile(targetProf.id)
+                        viewModel.profiles.deleteProfile(targetProf.id)
                         deletingProfile = null
                     },
                 )
@@ -291,8 +334,8 @@ fun AppearanceSubScreen(
                         subtitle = "При прокрутке вниз или касании страницы",
                         checked = cust.autoHideChrome,
                         onCheckedChange = { enabled ->
-                            viewModel.updateCustomization { copy(autoHideChrome = enabled) }
-                            if (!enabled) viewModel.restoreChrome()
+                            viewModel.profiles.updateCustomization { copy(autoHideChrome = enabled) }
+                            if (!enabled) viewModel.chrome.restoreChrome()
                         },
                     )
                     MBrowserToggleRow(
@@ -300,7 +343,7 @@ fun AppearanceSubScreen(
                         subtitle = "Касание пустой области страницы",
                         checked = cust.chromeHideOnSingleTap,
                         onCheckedChange = { enabled ->
-                            viewModel.updateCustomization { copy(chromeHideOnSingleTap = enabled) }
+                            viewModel.profiles.updateCustomization { copy(chromeHideOnSingleTap = enabled) }
                         },
                     )
                     MBrowserToggleRow(
@@ -308,7 +351,7 @@ fun AppearanceSubScreen(
                         subtitle = "Удобно при чтении глав манги подряд",
                         checked = cust.keepChromeHiddenOnSameHostNavigation,
                         onCheckedChange = { enabled ->
-                            viewModel.updateCustomization {
+                            viewModel.profiles.updateCustomization {
                                 copy(keepChromeHiddenOnSameHostNavigation = enabled)
                             }
                         },
@@ -319,7 +362,7 @@ fun AppearanceSubScreen(
                         checked = cust.keyboardOverlaysContent,
                         showBottomDivider = false,
                         onCheckedChange = { enabled ->
-                            viewModel.updateCustomization { copy(keyboardOverlaysContent = enabled) }
+                            viewModel.profiles.updateCustomization { copy(keyboardOverlaysContent = enabled) }
                         },
                     )
                 }
@@ -349,7 +392,7 @@ fun AppearanceSubScreen(
                         onSelect = { label ->
                             val mode = ChromeRevealMode.entries.firstOrNull { it.label == label }
                                 ?: ChromeRevealMode.SCROLL_OR_DOUBLE_TAP
-                            viewModel.updateCustomization { copy(chromeRevealMode = mode) }
+                            viewModel.profiles.updateCustomization { copy(chromeRevealMode = mode) }
                         },
                     )
                     MBrowserSelectField(
@@ -358,7 +401,7 @@ fun AppearanceSubScreen(
                         selected = selectedCooldown,
                         onSelect = { label ->
                             val ms = cooldownOptions.firstOrNull { it.first == label }?.second ?: 750
-                            viewModel.updateCustomization { copy(chromeToggleCooldownMs = ms) }
+                            viewModel.profiles.updateCustomization { copy(chromeToggleCooldownMs = ms) }
                         },
                     )
                     MBrowserSelectField(
@@ -368,7 +411,7 @@ fun AppearanceSubScreen(
                         onSelect = { label ->
                             val sens = ChromeScrollSensitivity.entries.firstOrNull { it.label == label }
                                 ?: ChromeScrollSensitivity.MEDIUM
-                            viewModel.updateCustomization { copy(chromeScrollSensitivity = sens) }
+                            viewModel.profiles.updateCustomization { copy(chromeScrollSensitivity = sens) }
                         },
                     )
                 }
@@ -394,7 +437,7 @@ fun AppearanceSubScreen(
                         }
                         accentError = null
                         accentNote = null
-                        viewModel.updateCustomization {
+                        viewModel.profiles.updateCustomization {
                             copy(
                                 theme = nextTheme,
                                 accentColorHex = nextAccent,
@@ -411,7 +454,7 @@ fun AppearanceSubScreen(
                     options = durations.map { "$it с" },
                     selected = "${cust.bannerDurationSeconds} с",
                     onSelect = { label ->
-                        viewModel.updateCustomization { copy(bannerDurationSeconds = label.substringBefore(' ').toInt()) }
+                        viewModel.profiles.updateCustomization { copy(bannerDurationSeconds = label.substringBefore(' ').toInt()) }
                     },
                 )
             }
@@ -440,7 +483,7 @@ fun AppearanceSubScreen(
                                     customAccentHex = finalHex
                                     accentError = null
                                     accentNote = null
-                                    viewModel.updateCustomization { copy(accentColorHex = finalHex) }
+                                    viewModel.profiles.updateCustomization { copy(accentColorHex = finalHex) }
                                 }
                                 .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
@@ -484,7 +527,7 @@ fun AppearanceSubScreen(
                                     "Оттенок адаптирован до $resolvedHex для читаемого контраста."
                                 } else null
                                 if (resolvedHex.isNotEmpty()) customAccentHex = resolvedHex
-                                viewModel.updateCustomization { copy(accentColorHex = resolvedHex) }
+                                viewModel.profiles.updateCustomization { copy(accentColorHex = resolvedHex) }
                             } else {
                                 accentError = adapted.errorMessage
                             }
@@ -495,7 +538,7 @@ fun AppearanceSubScreen(
                         onClick = {
                             accentError = null
                             accentNote = null
-                            viewModel.updateCustomization { copy(accentColorHex = "") }
+                            viewModel.profiles.updateCustomization { copy(accentColorHex = "") }
                         },
                     )
                 }
@@ -547,7 +590,7 @@ fun SearchSettingsSubScreen(
                     selected = state.activeSearchEngine.name,
                     onSelect = { chosen ->
                         cust.searchEngines.firstOrNull { it.name == chosen }?.let { se ->
-                            viewModel.updateCustomization { copy(activeSearchEngineId = se.id) }
+                            viewModel.profiles.updateCustomization { copy(activeSearchEngineId = se.id) }
                         }
                     },
                 )
@@ -560,7 +603,7 @@ fun SearchSettingsSubScreen(
                     selected = state.homeSearchEngine.name,
                     onSelect = { chosen ->
                         cust.searchEngines.firstOrNull { it.name == chosen }?.let { se ->
-                            viewModel.updateCustomization { copy(homeSearchEngineId = se.id) }
+                            viewModel.profiles.updateCustomization { copy(homeSearchEngineId = se.id) }
                         }
                     },
                 )
@@ -590,7 +633,7 @@ fun SearchSettingsSubScreen(
                                     MBrowserIconButton(
                                         icon = MBrowserIcons.Close,
                                         contentDescription = "Удалить ${se.name}",
-                                        onClick = { viewModel.deleteSearchEngine(se.id) },
+                                        onClick = { viewModel.profiles.deleteSearchEngine(se.id) },
                                     )
                                 }
                             )
@@ -629,12 +672,12 @@ fun SearchSettingsSubScreen(
                     enabled = name.isNotBlank(),
                     onClick = {
                         val trimmed = urlTpl.trim()
-                        if ((!trimmed.startsWith("http://", true) && !trimmed.startsWith("https://", true)) ||
-                            (!trimmed.contains("{query}") && !trimmed.contains("%s"))
-                        ) {
+                        val hasHttp = trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)
+                        val hasPlaceholder = trimmed.contains("{query}") || trimmed.contains("%s")
+                        if (!hasHttp || !hasPlaceholder) {
                             error = "Укажите URL с https:// или http:// и подстановкой {query}."
                         } else {
-                            viewModel.addSearchEngine(name, trimmed)
+                            viewModel.profiles.addSearchEngine(name, trimmed)
                             showAddSearch = false
                         }
                     },
@@ -679,14 +722,14 @@ fun HomeSettingsSubScreen(
                     MBrowserPrimaryButton(
                         label = "Сохранить адрес",
                         enabled = homepageDraft.isNotBlank(),
-                        onClick = { viewModel.updateHomepageUrl(homepageDraft) },
+                        onClick = { viewModel.profiles.updateHomepageUrl(homepageDraft) },
                     )
                 }
                 MBrowserToggleRow(
                     title = "Открывать сайт по кнопке «Домой»",
                     subtitle = "Иначе открывается стартовая страница MBrowser",
                     checked = cust.openHomepageUrlOnHomeButton,
-                    onCheckedChange = { v -> viewModel.updateCustomization { copy(openHomepageUrlOnHomeButton = v) } },
+                    onCheckedChange = { v -> viewModel.profiles.updateCustomization { copy(openHomepageUrlOnHomeButton = v) } },
                 )
             }
 
@@ -698,7 +741,7 @@ fun HomeSettingsSubScreen(
                     selected = cust.homeBackgroundType.label,
                     onSelect = { label ->
                         val next = HomeBackgroundType.entries.firstOrNull { it.label == label } ?: HomeBackgroundType.THEME_SURFACE
-                        viewModel.updateCustomization { copy(homeBackgroundType = next, homeConfigured = true) }
+                        viewModel.profiles.updateCustomization { copy(homeBackgroundType = next, homeConfigured = true) }
                     },
                 )
             }
@@ -715,7 +758,7 @@ fun HomeSettingsSubScreen(
                         MBrowserSecondaryButton(
                             label = "Применить цвет",
                             onClick = {
-                                viewModel.updateCustomization { copy(homeBackgroundColorHex = customBgHex, homeConfigured = true) }
+                                viewModel.profiles.updateCustomization { copy(homeBackgroundColorHex = customBgHex, homeConfigured = true) }
                             },
                         )
                     }
@@ -724,13 +767,17 @@ fun HomeSettingsSubScreen(
 
             if (cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE) {
                 item {
-                    val presets = listOfNotNull("Берег", "Контуры", if (!cust.homeBackgroundImagePath.isNullOrBlank()) "Своё изображение" else null)
+                    val presets = listOfNotNull(
+                        "Берег",
+                        "Контуры",
+                        if (!cust.homeBackgroundImagePath.isNullOrBlank()) "Своё изображение" else null,
+                    )
                     MBrowserSelectField(
                         label = "Фоновый рисунок",
                         options = presets,
                         selected = cust.homeWallpaperPreset.takeIf { it in presets } ?: "Берег",
                         onSelect = { p ->
-                            viewModel.updateCustomization { copy(homeWallpaperPreset = p, homeConfigured = true) }
+                            viewModel.profiles.updateCustomization { copy(homeWallpaperPreset = p, homeConfigured = true) }
                         },
                     )
                     Spacer(Modifier.height(10.dp))
@@ -753,7 +800,7 @@ fun HomeSettingsSubScreen(
                         options = listOf("Сверху", "По центру", "Снизу"),
                         selected = cust.homeWallpaperPosition,
                         onSelect = { pos ->
-                            viewModel.updateCustomization { copy(homeWallpaperPosition = pos, homeConfigured = true) }
+                            viewModel.profiles.updateCustomization { copy(homeWallpaperPosition = pos, homeConfigured = true) }
                         },
                     )
                     Spacer(Modifier.height(10.dp))
@@ -764,7 +811,9 @@ fun HomeSettingsSubScreen(
                     )
                     Slider(
                         value = cust.homeBackgroundDimAlpha.coerceIn(0f, 1f),
-                        onValueChange = { v -> viewModel.updateCustomization { copy(homeBackgroundDimAlpha = v, homeConfigured = true) } },
+                        onValueChange = { v ->
+                            viewModel.profiles.updateCustomization { copy(homeBackgroundDimAlpha = v, homeConfigured = true) }
+                        },
                         valueRange = 0f..1f,
                         colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
                     )
@@ -778,7 +827,7 @@ fun HomeSettingsSubScreen(
                     options = listOf("Из темы", "Светлая", "Тёмная", "Скрыта"),
                     selected = cust.homeTextPanelStyle,
                     onSelect = { styleName ->
-                        viewModel.updateCustomization { copy(homeTextPanelStyle = styleName, homeConfigured = true) }
+                        viewModel.profiles.updateCustomization { copy(homeTextPanelStyle = styleName, homeConfigured = true) }
                     },
                 )
                 if (cust.homeTextPanelStyle != "Скрыта") {
@@ -790,7 +839,9 @@ fun HomeSettingsSubScreen(
                     )
                     Slider(
                         value = cust.homeTextPanelOpacity.coerceIn(0, 100).toFloat(),
-                        onValueChange = { v -> viewModel.updateCustomization { copy(homeTextPanelOpacity = v.toInt(), homeConfigured = true) } },
+                        onValueChange = { v ->
+                            viewModel.profiles.updateCustomization { copy(homeTextPanelOpacity = v.toInt(), homeConfigured = true) }
+                        },
                         valueRange = 0f..100f,
                         colors = SliderDefaults.colors(thumbColor = c.accent, activeTrackColor = c.accent),
                     )
@@ -873,16 +924,16 @@ fun HomeSettingsSubScreen(
                 SubheadTitle("Разделы стартовой")
                 HorizontalDivider(thickness = 1.dp, color = c.divider)
                 MBrowserToggleRow("Закреплённые сайты", checked = cust.showHomePinnedWidget) { v ->
-                    viewModel.updateCustomization { copy(showHomePinnedWidget = v, homeConfigured = true) }
+                    viewModel.profiles.updateCustomization { copy(showHomePinnedWidget = v, homeConfigured = true) }
                 }
                 MBrowserToggleRow("Продолжить чтение", checked = cust.showRecentOnNewTab) { v ->
-                    viewModel.updateCustomization { copy(showRecentOnNewTab = v, homeConfigured = true) }
+                    viewModel.profiles.updateCustomization { copy(showRecentOnNewTab = v, homeConfigured = true) }
                 }
                 MBrowserToggleRow("Часы и дата", checked = cust.showHomeClockWidget) { v ->
-                    viewModel.updateCustomization { copy(showHomeClockWidget = v, homeConfigured = true) }
+                    viewModel.profiles.updateCustomization { copy(showHomeClockWidget = v, homeConfigured = true) }
                 }
                 MBrowserToggleRow("Статистика защиты", checked = cust.showShieldStatsOnNewTab) { v ->
-                    viewModel.updateCustomization { copy(showShieldStatsOnNewTab = v, homeConfigured = true) }
+                    viewModel.profiles.updateCustomization { copy(showShieldStatsOnNewTab = v, homeConfigured = true) }
                 }
             }
 
@@ -890,13 +941,13 @@ fun HomeSettingsSubScreen(
                 MBrowserActionsRow {
                     MBrowserPrimaryButton(
                         label = "Готово",
-                        onClick = { viewModel.saveHomeSettings() },
+                        onClick = { viewModel.profiles.saveHomeSettings() },
                     )
                     MBrowserTextButton(
                         label = "Посмотреть стартовую",
                         onClick = {
-                            viewModel.markHomeConfigured()
-                            viewModel.openNewTabHome()
+                            viewModel.profiles.markHomeConfigured()
+                            viewModel.tabs.openNewTabHome()
                         },
                     )
                 }
@@ -917,13 +968,13 @@ fun HomeSettingsSubScreen(
             recentDownloads = state.downloads,
             cameraPrivacyConfig = state.cameraPrivacyConfig,
             onCameraPrivacyChange = { updated ->
-                viewModel.updateCameraPrivacy { updated }
+                viewModel.privacy.updateCameraPrivacy { updated }
             },
             onConfirmItems = { items ->
                 val uri = items.firstOrNull()?.uri
                 if (uri != null) {
-                    viewModel.updateCustomization { copy(homeWallpaperPreset = "Своё изображение", homeConfigured = true) }
-                    viewModel.setHomeBackgroundImageFromUri(uri)
+                    viewModel.profiles.updateCustomization { copy(homeWallpaperPreset = "Своё изображение", homeConfigured = true) }
+                    viewModel.profiles.setHomeBackgroundImageFromUri(uri)
                 }
                 showBgPicker = false
             },
@@ -944,5 +995,5 @@ fun TranslationSettingsSubScreen(
 fun ProfilesCustomizationScreen(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
-    onBack: () -> Unit = { viewModel.navigateBack() },
+    onBack: () -> Unit = { viewModel.chrome.navigateBack() },
 ) = SettingsHubScreen(state = state, viewModel = viewModel, onBack = onBack)

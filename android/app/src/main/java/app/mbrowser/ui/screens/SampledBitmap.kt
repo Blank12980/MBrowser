@@ -5,6 +5,11 @@ import android.graphics.BitmapFactory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+private const val EXTREME_ASPECT_THRESHOLD = 2.2f
+private const val MAX_EXTREME_SHORT_TARGET = 1600
+private const val EXTREME_SAMPLE_PIXELS = 12_000_000
+private const val MAX_DECODED_PIXELS = 16_000_000
+
 internal suspend fun loadSampledBitmap(
     maxDimension: Int,
     path: String? = null,
@@ -25,12 +30,12 @@ internal suspend fun loadSampledBitmap(
     val aspect = longSide.toFloat() / shortSide.toFloat()
     var sample = 1
     val target = maxDimension.coerceAtLeast(1)
-    if (aspect > 2.2f) {
-        val shortTarget = target.coerceAtMost(1600)
-        while (shortSide / sample / 2 >= shortTarget && (w / sample) * (h / sample) > 12_000_000) {
+    if (aspect > EXTREME_ASPECT_THRESHOLD) {
+        val shortTarget = target.coerceAtMost(MAX_EXTREME_SHORT_TARGET)
+        while (shortSide / sample / 2 >= shortTarget && (w / sample) * (h / sample) > EXTREME_SAMPLE_PIXELS) {
             sample *= 2
         }
-        while ((w / sample) * (h / sample) > 16_000_000) {
+        while ((w / sample) * (h / sample) > MAX_DECODED_PIXELS) {
             sample *= 2
         }
     } else {

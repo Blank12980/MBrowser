@@ -25,7 +25,23 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsFocusedAsState
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -36,8 +52,23 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -64,7 +95,24 @@ import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.resolveFeatureModelConfigs
 import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
 import app.mbrowser.engine.agent.OFFLINE_AGENT_LABEL
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.EmptyStateView
+import app.mbrowser.ui.theme.LocalReducedMotion
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserControlledDisclosure
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.SheetHeaderBar
+import app.mbrowser.ui.theme.StatusBox
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -72,10 +120,15 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val BYTES_PER_KB = 1024L
+private const val BYTES_PER_MB = 1_048_576L
+private const val KB_DIVISOR = 1024.0
+private const val MB_DIVISOR = 1_048_576.0
+
 private fun formatAttachmentBytes(bytes: Long): String = when {
-    bytes < 1024L -> "$bytes Б"
-    bytes < 1048576L -> String.format(Locale("ru"), "%.1f КБ", bytes / 1024.0)
-    else -> String.format(Locale("ru"), "%.1f МБ", bytes / 1048576.0)
+    bytes < BYTES_PER_KB -> "$bytes Б"
+    bytes < BYTES_PER_MB -> String.format(Locale("ru"), "%.1f КБ", bytes / KB_DIVISOR)
+    else -> String.format(Locale("ru"), "%.1f МБ", bytes / MB_DIVISOR)
 }
 
 @Composable
@@ -170,7 +223,12 @@ private fun AgentRunDetails(
                             color = c.accent,
                         )
                         "error" -> Icon(MBrowserIcons.Warning, contentDescription = null, tint = c.error, modifier = Modifier.size(15.dp))
-                        "declined" -> Icon(MBrowserIcons.Warning, contentDescription = null, tint = c.warning, modifier = Modifier.size(15.dp))
+                        "declined" -> Icon(
+                            imageVector = MBrowserIcons.Warning,
+                            contentDescription = null,
+                            tint = c.warning,
+                            modifier = Modifier.size(15.dp),
+                        )
                         else -> Icon(MBrowserIcons.Check, contentDescription = null, tint = c.positive, modifier = Modifier.size(15.dp))
                     }
                     Text(
@@ -299,25 +357,25 @@ fun AgentScreen(
     LaunchedEffect(state.agentDraftSeed) {
         state.agentDraftSeed?.let {
             promptInput = it
-            viewModel.consumeAgentDraftSeed()
+            viewModel.agent.consumeAgentDraftSeed()
         }
     }
 
     pendingPatch?.let { message ->
         val patchDetail = buildString {
             message.patchPageUrl?.takeIf { it.isNotBlank() }?.let { appendLine(it) }
-            if (!message.domPatchCss.isNullOrBlank()) appendLine("CSS: ${message.domPatchCss.take(240)}")
-            if (!message.domOpsJson.isNullOrBlank()) appendLine("DOM: ${message.domOpsJson.take(240)}")
-            if (!message.domPatchJs.isNullOrBlank()) appendLine("JS: ${message.domPatchJs.take(240)}")
+            message.domPatchCss?.takeIf { it.isNotBlank() }?.let { appendLine("CSS: ${it.take(240)}") }
+            message.domOpsJson?.takeIf { it.isNotBlank() }?.let { appendLine("DOM: ${it.take(240)}") }
+            message.domPatchJs?.takeIf { it.isNotBlank() }?.let { appendLine("JS: ${it.take(240)}") }
         }.trim()
         AgentActionDialog("Применить правку страницы?", patchDetail,
             onDismiss = { pendingPatch = null },
-            onConfirm = { pendingPatch = null; viewModel.applyOrUndoAgentPatch(message, remove = false) })
+            onConfirm = { pendingPatch = null; viewModel.agent.applyOrUndoAgentPatch(message, remove = false) })
     }
     avatar?.let { attachment ->
         AgentActionDialog("Заменить аватар профиля?", "Будет использовано изображение из ответа ассистента.",
             onDismiss = { avatar = null },
-            onConfirm = { avatar = null; viewModel.setProfileAvatar(attachment) })
+            onConfirm = { avatar = null; viewModel.profiles.setProfileAvatar(attachment) })
     }
     previewImage?.let { attachment ->
         MBrowserBottomSheet(
@@ -329,7 +387,7 @@ fun AgentScreen(
                         label = "Сохранить в загрузки",
                         icon = MBrowserIcons.Download,
                         onClick = {
-                            viewModel.saveAgentImageToDownloads(attachment)
+                            viewModel.pointText.saveAgentImageToDownloads(attachment)
                             previewImage = null
                         },
                     )
@@ -338,7 +396,7 @@ fun AgentScreen(
                         icon = MBrowserIcons.TextScan,
                         onClick = {
                             previewImage = null
-                            viewModel.openAgentAttachment(attachment)
+                            viewModel.docs.openAgentAttachment(attachment)
                         },
                     )
                     if (!state.activeTab.incognito) {
@@ -364,7 +422,11 @@ fun AgentScreen(
         Triple("Коротко о странице", "Кратко перескажи текущую страницу.", "summarize"),
     ) else listOf(
         Triple("Проверить факты", "Проверь достоверность ключевых фактов и утверждений на текущей странице.", "fact_check"),
-        Triple("Переписать код страницы", "Перепиши стили/код страницы: сделай чистую читаемую вёрстку и убери лишние блоки.", "modify_code"),
+        Triple(
+            "Переписать код страницы",
+            "Перепиши стили/код страницы: сделай чистую читаемую вёрстку и убери лишние блоки.",
+            "modify_code",
+        ),
         Triple("Просмотреть источники", "Найди и покажи первоисточники и связанные публикации по теме страницы.", "search_sources"),
     )
 
@@ -393,20 +455,20 @@ fun AgentScreen(
                     MBrowserIconButton(
                         icon = MBrowserIcons.Back,
                         contentDescription = "Назад к чату",
-                        onClick = { viewModel.closeAgentHistory() },
+                        onClick = { viewModel.agent.closeAgentHistory() },
                     )
                 } else if (!state.isAgentBusy) {
                     if (state.activeAgentConversation?.isPrivate == true && !state.isSavingPrivateConversation) {
                         MBrowserIconButton(
                             icon = MBrowserIcons.Archive,
                             contentDescription = "Сохранить копию в обычной истории",
-                            onClick = viewModel::savePrivateAgentConversation,
+                            onClick = viewModel.agent::savePrivateAgentConversation,
                         )
                     }
                     MBrowserIconButton(
                         icon = MBrowserIcons.History,
                         contentDescription = "История чатов",
-                        onClick = { viewModel.openAgentHistory() },
+                        onClick = { viewModel.agent.openAgentHistory() },
                     )
                 }
             }
@@ -437,7 +499,7 @@ fun AgentScreen(
                     MBrowserPrimaryButton(
                         label = "Новый чат",
                         icon = MBrowserIcons.Plus,
-                        onClick = { viewModel.startNewAgentConversation(); promptInput = "" },
+                        onClick = { viewModel.agent.startNewAgentConversation(); promptInput = "" },
                     )
                 }
                 if (state.currentSessionConversations.isNotEmpty()) {
@@ -470,7 +532,7 @@ fun AgentScreen(
                                 ).joinToString(" · "),
                                 leadingIcon = MBrowserIcons.Agent,
                                 active = conv.id == state.activeAgentConversationId,
-                                onClick = { viewModel.selectAgentConversation(conv.id) },
+                                onClick = { viewModel.agent.selectAgentConversation(conv.id) },
                             )
                         }
                     }
@@ -490,8 +552,10 @@ fun AgentScreen(
                 LaunchedEffect(live?.text, live?.reasoning, live?.tools?.size, live?.sources?.size) {
                     val layout = listState.layoutInfo
                     val last = layout.visibleItemsInfo.lastOrNull()
-                    if (last != null && last.index == layout.totalItemsCount - 1 &&
-                        last.offset + last.size <= layout.viewportEndOffset + 160 && !listState.isScrollInProgress) {
+                    val isNearBottom = last != null &&
+                        last.index == layout.totalItemsCount - 1 &&
+                        last.offset + last.size <= layout.viewportEndOffset + 160
+                    if (isNearBottom && !listState.isScrollInProgress) {
                         listState.scrollBy(160f)
                     }
                 }
@@ -517,7 +581,7 @@ fun AgentScreen(
                                             MBrowserIconButton(
                                                 icon = MBrowserIcons.Close,
                                                 contentDescription = "Убрать страницу",
-                                                onClick = { viewModel.setAgentUsePageContext(false) },
+                                                onClick = { viewModel.agent.setAgentUsePageContext(false) },
                                             )
                                         },
                                     )
@@ -525,7 +589,7 @@ fun AgentScreen(
                                     MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                                         MBrowserTextButton(
                                             label = "Добавить страницу",
-                                            onClick = { viewModel.setAgentUsePageContext(true) },
+                                            onClick = { viewModel.agent.setAgentUsePageContext(true) },
                                         )
                                     }
                                 }
@@ -539,7 +603,7 @@ fun AgentScreen(
                                         MBrowserIconButton(
                                             icon = MBrowserIcons.Close,
                                             contentDescription = "Убрать цитату",
-                                            onClick = { viewModel.clearPendingAgentContext() },
+                                            onClick = { viewModel.agent.clearPendingAgentContext() },
                                         )
                                     },
                                 )
@@ -553,12 +617,15 @@ fun AgentScreen(
                                         MBrowserIconButton(
                                             icon = MBrowserIcons.Close,
                                             contentDescription = "Убрать вложение",
-                                            onClick = { viewModel.clearPendingAgentContext() },
+                                            onClick = { viewModel.agent.clearPendingAgentContext() },
                                         )
                                     },
                                 )
                             }
-                            if ((hostDomain.isNotBlank() && state.agentUsePageContext) || state.pendingQuote != null || state.pendingAttachment != null) {
+                            val hasPageSource = hostDomain.isNotBlank() && state.agentUsePageContext
+                            val hasSelectedSources =
+                                hasPageSource || state.pendingQuote != null || state.pendingAttachment != null
+                            if (hasSelectedSources) {
                                 Text(
                                     text = "Выбранные материалы будут отправлены провайдеру.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -585,7 +652,7 @@ fun AgentScreen(
                                     MBrowserSecondaryButton(
                                         label = "Кратко о странице",
                                         onClick = {
-                                            viewModel.runAgentTask(
+                                            viewModel.agent.runAgentTask(
                                                 "Сделай структурированный краткий пересказ текущей страницы.",
                                                 explicitMode = "summarize",
                                             )
@@ -601,7 +668,7 @@ fun AgentScreen(
                                     title = title,
                                     detail = prompt,
                                     leadingIcon = MBrowserIcons.Next,
-                                    onClick = { viewModel.runAgentTask(prompt, explicitMode = mode) },
+                                    onClick = { viewModel.agent.runAgentTask(prompt, explicitMode = mode) },
                                 )
                             }
                         }
@@ -629,7 +696,7 @@ fun AgentScreen(
                                     if (msgAttachments.isNotEmpty()) {
                                         ChatAttachmentsBlock(msgAttachments) { attachment ->
                                             if (attachment.isImage) previewImage = attachment
-                                            else viewModel.openAgentAttachment(attachment)
+                                            else viewModel.docs.openAgentAttachment(attachment)
                                         }
                                     }
                                     Text(
@@ -644,7 +711,10 @@ fun AgentScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalArrangement = Arrangement.spacedBy(6.dp),
                                 ) {
-                                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
                                         MBrowserMark(Modifier.size(28.dp))
                                         Text("Ассистент", style = MaterialTheme.typography.titleMedium, color = c.ink)
                                     }
@@ -657,7 +727,7 @@ fun AgentScreen(
                                     if (msg.attachments.isNotEmpty()) {
                                         ChatAttachmentsBlock(msg.attachments) { attachment ->
                                             if (attachment.isImage) previewImage = attachment
-                                            else viewModel.openAgentAttachment(attachment)
+                                            else viewModel.docs.openAgentAttachment(attachment)
                                         }
                                         val firstImg = msg.attachments.firstOrNull { it.isImage }
                                         if (firstImg != null && !state.activeTab.incognito) {
@@ -665,7 +735,7 @@ fun AgentScreen(
                                                 MBrowserTextButton(
                                                     label = "Сохранить в загрузки",
                                                     icon = MBrowserIcons.Download,
-                                                    onClick = { viewModel.saveAgentImageToDownloads(firstImg) },
+                                                    onClick = { viewModel.pointText.saveAgentImageToDownloads(firstImg) },
                                                 )
                                                 MBrowserTextButton(label = "На аватар профиля", onClick = { avatar = firstImg })
                                             }
@@ -678,12 +748,18 @@ fun AgentScreen(
                                                     title = src.title,
                                                     detail = src.url,
                                                     leadingIcon = MBrowserIcons.Globe,
-                                                    onClick = { viewModel.navigateToInput(src.url) },
+                                                    onClick = { viewModel.tabs.navigateToInput(src.url) },
                                                 )
                                             }
                                         }
                                     }
-                                    if (!msg.domPatchCss.isNullOrBlank() || !msg.domPatchBanner.isNullOrBlank() || !msg.domOpsJson.isNullOrBlank() || !msg.domPatchJs.isNullOrBlank()) {
+                                    val domPatchPreview = listOfNotNull(
+                                        msg.domPatchBanner,
+                                        msg.domPatchCss,
+                                        msg.domOpsJson,
+                                        msg.domPatchJs,
+                                    ).joinToString("\n")
+                                    if (domPatchPreview.isNotBlank()) {
                                         val expanded = expandedPatchId == msg.id
                                         MBrowserControlledDisclosure(
                                             title = "Предлагаемая правка страницы",
@@ -691,7 +767,7 @@ fun AgentScreen(
                                             onToggle = { expandedPatchId = if (expanded) null else msg.id },
                                         ) {
                                             Text(
-                                                text = listOfNotNull(msg.domPatchBanner, msg.domPatchCss, msg.domOpsJson, msg.domPatchJs).joinToString("\n"),
+                                                text = domPatchPreview,
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = c.inkSecondary,
                                             )
@@ -700,13 +776,13 @@ fun AgentScreen(
                                             MBrowserSecondaryButton(
                                                 label = if (msg.domPatchApplied) "Отменить изменения" else "Применить к странице",
                                                 onClick = {
-                                                    if (msg.domPatchApplied) viewModel.applyOrUndoAgentPatch(msg, remove = true)
+                                                    if (msg.domPatchApplied) viewModel.agent.applyOrUndoAgentPatch(msg, remove = true)
                                                     else pendingPatch = msg
                                                 },
                                             )
                                             MBrowserTextButton(
                                                 label = "Новый чат",
-                                                onClick = { viewModel.startNewAgentConversation(); promptInput = "" },
+                                                onClick = { viewModel.agent.startNewAgentConversation(); promptInput = "" },
                                             )
                                         }
                                     }
@@ -778,13 +854,17 @@ fun AgentScreen(
                                                 title = src.title,
                                                 detail = src.url,
                                                 leadingIcon = MBrowserIcons.Globe,
-                                                onClick = { viewModel.navigateToInput(src.url) },
+                                                onClick = { viewModel.tabs.navigateToInput(src.url) },
                                             )
                                         }
                                     }
                                 }
                                 MBrowserActionsRow {
-                                    MBrowserSecondaryButton("Остановить", icon = MBrowserIcons.Stop, onClick = viewModel::abortAgentTask)
+                                    MBrowserSecondaryButton(
+                                        label = "Остановить",
+                                        icon = MBrowserIcons.Stop,
+                                        onClick = viewModel.agent::abortAgentTask,
+                                    )
                                 }
                             }
                         }
@@ -801,7 +881,7 @@ fun AgentScreen(
                                 MBrowserActionsRow {
                                     MBrowserPrimaryButton(
                                         label = "Повторить",
-                                        onClick = viewModel::retryAgentTask,
+                                        onClick = viewModel.agent::retryAgentTask,
                                     )
                                 }
                             }
@@ -903,7 +983,7 @@ fun AgentScreen(
                                             MBrowserIconButton(
                                                 icon = MBrowserIcons.Close,
                                                 contentDescription = "Убрать «${att.filename}»",
-                                                onClick = { viewModel.removeAgentAttachment(att.localPath) },
+                                                onClick = { viewModel.agent.removeAgentAttachment(att.localPath) },
                                                 iconSize = 18.dp,
                                             )
                                         }
@@ -1008,7 +1088,7 @@ fun AgentScreen(
                                                     .joinToString { it.filename }
                                                 val text = promptInput.trim().ifBlank { "Вложения: $allNames" }
                                                 composerPanel = ""
-                                                viewModel.runAgentTask(text, explicitMode = "chat")
+                                                viewModel.agent.runAgentTask(text, explicitMode = "chat")
                                                 promptInput = ""
                                             },
                                         contentAlignment = Alignment.Center,
@@ -1115,13 +1195,13 @@ fun AgentScreen(
             isIncognitoSession = state.activeTab.incognito,
             onCameraPrivacyChange = { updated ->
                 if (!state.activeTab.incognito) {
-                    viewModel.updateCameraPrivacy { updated }
+                    viewModel.privacy.updateCameraPrivacy { updated }
                 }
             },
             privateAttachments = state.activeTab.incognito,
             onEditPhoto = { srcUri, memBytes, onResult ->
                 val editTitle = srcUri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Редактирование"
-                viewModel.openLocalMedia(
+                viewModel.docs.openLocalMedia(
                     app.mbrowser.engine.LocalMediaSource(
                         title = editTitle,
                         uri = if (memBytes == null) srcUri else null,
@@ -1140,7 +1220,7 @@ fun AgentScreen(
             },
             onConfirmItems = { items ->
                 items.forEach { item ->
-                    viewModel.addAgentAttachmentFromUri(
+                    viewModel.agent.addAgentAttachmentFromUri(
                         uri = item.uri,
                         isImage = item.isImage,
                         uncompressed = item.uncompressed,
@@ -1155,8 +1235,8 @@ fun AgentScreen(
 
     // Model Picker Sheet (composerModalLayer)
     if (showModelPickerModal) {
-        val revision by viewModel.modelCatalogRevision.collectAsStateWithLifecycle()
-        val offlineInstalled = remember(revision) { viewModel.isOfflineAgentInstalled() }
+        val revision by viewModel.translation.modelCatalogRevision.collectAsStateWithLifecycle()
+        val offlineInstalled = remember(revision) { viewModel.translation.isOfflineAgentInstalled() }
         val autoAgentResolution = remember(
             state.aiModels,
             state.aiFeatureRouting,
@@ -1167,7 +1247,7 @@ fun AgentScreen(
                 models = state.aiModels,
                 routing = state.aiFeatureRouting,
                 enableFallbackModel = state.concurrencySettings.enableFallbackModel,
-            ) { viewModel.resolveModelRuntime(it) != null }
+            ) { viewModel.aiModels.resolveModelRuntime(it) != null }
         }
         MBrowserBottomSheet(
             title = "Модель",
@@ -1183,7 +1263,7 @@ fun AgentScreen(
                     active = state.agentSelectedModelId == null,
                     showBottomDivider = true,
                     showChevron = false,
-                    onClick = { viewModel.setAgentSelectedModel(null); showModelPickerModal = false },
+                    onClick = { viewModel.agent.setAgentSelectedModel(null); showModelPickerModal = false },
                     trailing = if (state.agentSelectedModelId == null) {
                         { Icon(MBrowserIcons.Check, contentDescription = "Выбрано", tint = c.accent, modifier = Modifier.size(20.dp)) }
                     } else null,
@@ -1196,8 +1276,8 @@ fun AgentScreen(
                     showChevron = !offlineInstalled,
                     onClick = {
                         showModelPickerModal = false
-                        if (offlineInstalled) viewModel.setAgentSelectedModel(OFFLINE_AGENT_ID)
-                        else viewModel.navigateScreen(MBrowserScreen.MODELS)
+                        if (offlineInstalled) viewModel.agent.setAgentSelectedModel(OFFLINE_AGENT_ID)
+                        else viewModel.chrome.navigateScreen(MBrowserScreen.MODELS)
                     },
                     trailing = if (offlineAgentSelected) {
                         { Icon(MBrowserIcons.Check, contentDescription = "Выбрано", tint = c.accent, modifier = Modifier.size(20.dp)) }
@@ -1211,7 +1291,7 @@ fun AgentScreen(
                         active = isSel,
                         showBottomDivider = idx < llmModels.lastIndex,
                         showChevron = false,
-                        onClick = { viewModel.setAgentSelectedModel(m.id); showModelPickerModal = false },
+                        onClick = { viewModel.agent.setAgentSelectedModel(m.id); showModelPickerModal = false },
                         trailing = if (isSel) {
                             { Icon(MBrowserIcons.Check, contentDescription = "Выбрано", tint = c.accent, modifier = Modifier.size(20.dp)) }
                         } else null,

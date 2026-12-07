@@ -1,0 +1,181 @@
+package app.mbrowser.viewmodel
+
+import app.mbrowser.data.BrowserProfile
+import app.mbrowser.data.BrowserTabState
+import app.mbrowser.data.ContentPermissionPromptState
+import app.mbrowser.data.DefaultData
+import app.mbrowser.data.PasswordVaultEntry
+import app.mbrowser.data.PersistedProfileState
+import app.mbrowser.data.ProxyProfile
+import app.mbrowser.data.ProxyProtocol
+import app.mbrowser.data.SitePermissionEntry
+import app.mbrowser.data.SiteProxyRule
+import app.mbrowser.rust.CleanUrlResultDto
+import app.mbrowser.rust.ProxyTestResultDto
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
+import kotlinx.coroutines.test.advanceUntilIdle
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.net.Proxy
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class PrivacyProxyCoordinatorTest {
+
+    private class FakePersistence : ProfilePersistencePort {
+        override var suppressPersistenceForPendingRestart: Boolean = false
+        var persistCount = 0
+        override fun persistActiveProfile(immediate: Boolean) { persistCount++ }
+        override fun cancelPendingPersist() = Unit
+        override fun saveProfiles(profiles: List<BrowserProfile>, activeProfileId: String) = Unit
+        override fun loadLatestProfileState(profile: BrowserProfile): PersistedProfileState = PersistedProfileState()
+        override fun loadPasswords(profileId: String): List<PasswordVaultEntry> = emptyList()
+        override fun deleteProfileFiles(profileId: String) = Unit
+        override fun pruneTabSessionStates(profileId: String, activeTabIds: Set<String>) = Unit
+        override fun cacheDirectoryPath(profileId: String): String = ""
+    }
+
+    private class FakeEnginePort : PrivacyEnginePort {
+        var syncConfigCalls = 0
+        var syncTransportCalls = 0
+        var reloadCalls = 0
+        val epochReasons = mutableListOf<String>()
+        var toggledIncognitoTabId: String? = null
+        var lastCopied: Pair<String, String>? = null
+        var updatedBudgets: Pair<Long, Long>? = null
+        var nextProxyResult = ProxyTestResultDto(reachable = true, latencyMs = 42L)
+        var nextCleanUrlResult = CleanUrlResultDto(cleanUrl = "https://example.com/item", removedParams = listOf("utm_source"))
+        var pendingPermResult: Boolean? = null
+
+        override fun syncEngineConfig() { syncConfigCalls++ }
+        override fun syncBrowserTransport(state: MBrowserUiState) { syncTransportCalls++ }
+        override fun reloadActivePage() { reloadCalls++ }
+        override fun bumpNetworkEpoch(reason: String) { epochReasons += reason }
+        override fun toggleIncognitoProxy(tabId: String) { toggledIncognitoTabId = tabId }
+        override fun copyToClipboard(label: String, text: String) { lastCopied = label to text }
+        override fun updateCacheBudgets(maxCacheBytes: Long, perSiteQuotaBytes: Long) {
+            updatedBudgets = maxCacheBytes to perSiteQuotaBytes
+        }
+        override fun testProxy(uri: String): ProxyTestResultDto = nextProxyResult
+        override fun cleanUrl(rawUrl: String): CleanUrlResultDto = nextCleanUrlResult
+        override fun consumePendingContentPermissionCallback(): ((Boolean) -> Unit)? = { granted ->
+            pendingPermResult = granted
+        }
+    }
+
+    private fun build(
+        state: UiStateHolder,
+        scope: TestScope,
+        engine: FakeEnginePort = FakeEnginePort(),
+    ): Pair<PrivacyProxyCoordinator, FakeEnginePort> {
+        val coord = PrivacyProxyCoordinator(
+            state = state,
+            persistence = FakePersistence(),
+            enginePort = engine,
+            scope = scope,
+            ioDispatcher = StandardTestDispatcher(scope.testScheduler),
+        )
+        return coord to engine
+    }
+
+    @Test
+    fun proxyPrecedenceResolvesSiteRuleThenIncognitoThenGlobal() = runTest {
+        val socks = ProxyProfile(id = "socks-1", name = "NL", protocol = ProxyProtocol.SOCKS5, host = "127.0.0.1", port = 1080)
+        val http = ProxyProfile(id = "http-1", name = "DE", protocol = ProxyProtocol.HTTP, host = "10.0.0.2", port = 8080)
+        val direct = ProxyProfile(id = "direct", name = "Direct", protocol = ProxyProtocol.DIRECT, host = "", port = 0)
+        val state = UiStateHolder(
+            MBrowserUiState(
+                proxyProfiles = listOf(direct, socks, http),
+                globalProxyId = "direct",
+                incognitoDefaultProxyId = "socks-1",
+                siteProxyRules = listOf(SiteProxyRule(id = "r1", domainPattern = "*.blocked.example", proxyProfileId = "http-1")),
+            ),
+        )
+        val (privacy, _) = build(state, this)
+
+        assertEquals("http-1", privacy.resolveEffectiveProxyForUrl("https://sub.blocked.example/path", state = state.value)?.id)
+        assertNull(privacy.resolveEffectiveProxyForUrl("https://normal.example", state = state.value))
+        assertEquals("socks-1", privacy.resolveEffectiveProxyForUrl("https://normal.example", incognito = true, privateProxyEnabled = true, state = state.value)?.id)
+
+        privacy.setGlobalProxy("socks-1")
+        assertTrue(privacy.isProxyActiveForCurrentContext())
+        assertTrue(privacy.toggleQuickProxyForActiveContext())
+        assertEquals("direct", state.value.globalProxyId)
+        assertTrue(privacy.toggleQuickProxyForActiveContext())
+        assertEquals("socks-1", state.value.globalProxyId)
+    }
+
+    @Test
+    fun adBlockProxyTestingAndSiteRulesUpdateAndSyncEngine() = runTest {
+        val tab = BrowserTabState(id = "t1", profileId = "default", url = "https://site.example/page", title = "Site")
+        val state = UiStateHolder(MBrowserUiState(tabs = listOf(tab), activeTabId = "t1"))
+        val (privacy, engine) = build(state, this)
+
+        privacy.addCustomAdBlockRule("||ads.example^")
+        assertTrue(state.value.adBlockConfig.customRules.contains("||ads.example^"))
+
+        val added = privacy.addProxyProfile("Work SOCKS", ProxyProtocol.SOCKS5, "127.0.0.1", 9050, "", "", "se")
+        assertEquals("SE", added.countryCode)
+        privacy.testProxyProfile(added.id)
+        advanceUntilIdle()
+        assertEquals("Проверен", state.value.proxyProfiles.first { it.id == added.id }.testStatus)
+        assertEquals("Прокси ответил · 42 мс", state.value.statusBanner)
+
+        privacy.proxyCurrentSite(
+            domainPattern = "site.example",
+            proxyProfileId = added.id,
+            newProtocol = null,
+            newHost = "",
+            newPort = 0,
+            newUser = "",
+            newPass = "",
+            proxyAllSubresources = false,
+        )
+        assertEquals(1, state.value.siteProxyRules.size)
+        assertTrue(engine.epochReasons.isNotEmpty() || engine.syncConfigCalls >= 1)
+
+        val ruleId = state.value.siteProxyRules.single().id
+        privacy.toggleSiteProxyRule(ruleId)
+        assertFalse(state.value.siteProxyRules.single().enabled)
+        privacy.removeSiteProxyRule(ruleId)
+        assertTrue(state.value.siteProxyRules.isEmpty())
+    }
+
+    @Test
+    fun dohCleanUrlPermissionsAndOcrProxyResolution() = runTest {
+        val socks = ProxyProfile(id = "socks-ocr", name = "OCR Proxy", protocol = ProxyProtocol.SOCKS5, host = "127.0.0.1", port = 1088)
+        val state = UiStateHolder(MBrowserUiState(proxyProfiles = DefaultData.defaultProxyProfiles + socks, globalProxyId = "socks-ocr"))
+        val (privacy, engine) = build(state, this)
+
+        assertFalse(privacy.updateBrowserDohResolver("http://insecure.example/dns-query"))
+        assertTrue(privacy.updateBrowserDohResolver("https://dns.quad9.net/dns-query"))
+        assertEquals("https://dns.quad9.net/dns-query", state.value.concurrencySettings.browserDohResolver)
+        assertTrue(engine.syncTransportCalls >= 1)
+
+        val javaProxy = privacy.resolveOcrJavaProxy()
+        assertEquals(Proxy.Type.SOCKS, javaProxy.type())
+
+        privacy.setSitePermission("camera.example") { copy(camera = true) }
+        assertTrue(state.value.sitePermissions.single { it.host == "camera.example" }.camera)
+        state.update {
+            it.copy(pendingContentPermission = ContentPermissionPromptState("cp-1", "camera.example", 0, "Media", "Detail"))
+        }
+        privacy.respondToContentPermission(true)
+        assertEquals(true, engine.pendingPermResult)
+        privacy.resetSitePermissions("camera.example")
+        assertTrue(state.value.sitePermissions.none { it.host == "camera.example" })
+
+        privacy.copyCleanLink("https://example.com/item?utm_source=x", stripTracking = true)
+        assertEquals("https://example.com/item", engine.lastCopied?.second)
+        privacy.openCleanLinkPreview("https://example.com/item?utm_source=x", "Item")
+        assertNotNull(state.value.cleanLinkPreview)
+        privacy.dismissCleanLinkPreview()
+        assertNull(state.value.cleanLinkPreview)
+    }
+}

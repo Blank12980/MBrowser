@@ -16,7 +16,22 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -28,7 +43,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,7 +66,21 @@ import app.mbrowser.data.LibraryBookEntry
 import app.mbrowser.engine.book.BookLibrarySort
 import app.mbrowser.engine.book.DEFAULT_BOOK_SHELVES
 import app.mbrowser.engine.book.filterAndSortLibraryBooks
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.ActionTabRow
+import app.mbrowser.ui.theme.EmptyStateView
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.io.File
@@ -100,7 +133,8 @@ internal fun LibraryBooksSection(
     }
 
     val continueReadingBook = remember(allBooks, search, selectedShelf, favoritesOnly, selectedFormat) {
-        if (search.isNotBlank() || selectedShelf != null || favoritesOnly || selectedFormat != null) null
+        val noActiveFilters = search.isBlank() && selectedShelf == null && !favoritesOnly
+        if (!noActiveFilters || selectedFormat != null) null
         else allBooks
             .filter { it.lastOpenedAtMs > 0L || it.progressFraction in 0.005f..0.989f }
             .maxByOrNull { maxOf(it.lastOpenedAtMs, it.addedAtMs) }
@@ -109,7 +143,7 @@ internal fun LibraryBooksSection(
     fun shareBookFile(entry: LibraryBookEntry) {
         val file = File(entry.localPath)
         if (!file.isFile) {
-            viewModel.notifyStatus("Файл книги не найден")
+            viewModel.diagnostics.notifyStatus("Файл книги не найден")
             return
         }
         runCatching {
@@ -121,7 +155,7 @@ internal fun LibraryBooksSection(
             }
             context.startActivity(Intent.createChooser(intent, entry.title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         }.onFailure {
-            viewModel.notifyStatus("Не удалось поделиться файлом")
+            viewModel.diagnostics.notifyStatus("Не удалось поделиться файлом")
         }
     }
 
@@ -145,7 +179,7 @@ internal fun LibraryBooksSection(
                         Spacer(Modifier.height(14.dp))
                         ContinueReadingHeroCard(
                             entry = continueReadingBook,
-                            onOpen = { viewModel.openLibraryBook(continueReadingBook) },
+                            onOpen = { viewModel.docs.openLibraryBook(continueReadingBook) },
                             onMore = { manageTarget = continueReadingBook },
                         )
                     }
@@ -255,7 +289,7 @@ internal fun LibraryBooksSection(
                                 BookShelfGridCard(
                                     entry = book,
                                     modifier = Modifier.weight(1f),
-                                    onOpen = { viewModel.openLibraryBook(book) },
+                                    onOpen = { viewModel.docs.openLibraryBook(book) },
                                     onMore = { manageTarget = book },
                                 )
                             }
@@ -272,7 +306,7 @@ internal fun LibraryBooksSection(
                     items(filteredBooks, key = { it.id }) { book ->
                         BookLibraryListRow(
                             entry = book,
-                            onOpen = { viewModel.openLibraryBook(book) },
+                            onOpen = { viewModel.docs.openLibraryBook(book) },
                             onMore = { manageTarget = book },
                         )
                         HorizontalDivider(thickness = 1.dp, color = c.divider)
@@ -423,7 +457,7 @@ internal fun LibraryBooksSection(
                         label = sh,
                         active = latest.shelf.equals(sh, ignoreCase = true),
                         onClick = {
-                            viewModel.updateLibraryBookMetadata(latest.id, latest.title, latest.author, sh)
+                            viewModel.docs.updateLibraryBookMetadata(latest.id, latest.title, latest.author, sh)
                         },
                     )
                 }
@@ -435,14 +469,14 @@ internal fun LibraryBooksSection(
                     leadingIcon = MBrowserIcons.Book,
                     onClick = {
                         manageTarget = null
-                        viewModel.openLibraryBook(latest)
+                        viewModel.docs.openLibraryBook(latest)
                     },
                 )
                 RuleListRow(
                     title = if (latest.favorite) "Убрать из избранного" else "В избранное",
                     leadingIcon = MBrowserIcons.Bookmark,
                     active = latest.favorite,
-                    onClick = { viewModel.toggleLibraryBookFavorite(latest.id) },
+                    onClick = { viewModel.docs.toggleLibraryBookFavorite(latest.id) },
                 )
                 RuleListRow(
                     title = "Изменить метаданные и полку",
@@ -457,9 +491,9 @@ internal fun LibraryBooksSection(
                     leadingIcon = MBrowserIcons.Check,
                     onClick = {
                         if (pct >= 99) {
-                            viewModel.markLibraryBookProgress(latest.id, 0f, "Читаю")
+                            viewModel.docs.markLibraryBookProgress(latest.id, 0f, "Читаю")
                         } else {
-                            viewModel.markLibraryBookProgress(latest.id, 1f, "Прочитано")
+                            viewModel.docs.markLibraryBookProgress(latest.id, 1f, "Прочитано")
                         }
                     },
                 )
@@ -524,7 +558,7 @@ internal fun LibraryBooksSection(
                     label = "Сохранить",
                     enabled = draftTitle.isNotBlank(),
                     onClick = {
-                        viewModel.updateLibraryBookMetadata(target.id, draftTitle, draftAuthor, draftShelf)
+                        viewModel.docs.updateLibraryBookMetadata(target.id, draftTitle, draftAuthor, draftShelf)
                         editTarget = null
                     },
                 )
@@ -539,7 +573,7 @@ internal fun LibraryBooksSection(
             detail = "Копия «${target.title}» будет удалена из библиотеки. Заметки и прогресс чтения сохранятся при повторном открытии.",
             onDismiss = { deleteConfirmTarget = null },
             onConfirm = {
-                viewModel.deleteLibraryBook(target.id)
+                viewModel.docs.deleteLibraryBook(target.id)
                 deleteConfirmTarget = null
             },
             confirmLabel = "Удалить",

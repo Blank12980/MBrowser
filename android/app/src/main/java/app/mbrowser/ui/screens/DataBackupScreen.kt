@@ -68,17 +68,17 @@ fun DataBackupScreen(
     var localError by remember { mutableStateOf<String?>(null) }
     var showConfirmImport by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) { viewModel.refreshBackupEstimate() }
+    LaunchedEffect(Unit) { viewModel.updates.refreshBackupEstimate() }
 
     val grantUri = { uri: Uri ->
         val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
         runCatching { context.contentResolver.takePersistableUriPermission(uri, flags) }
     }
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) { grantUri(uri); viewModel.exportBrowserData(uri, exportPass) }
+        if (uri != null) { grantUri(uri); viewModel.updates.exportBrowserData(uri, exportPass) }
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        if (uri != null) { grantUri(uri); localError = null; viewModel.inspectBackupFolder(uri) }
+        if (uri != null) { grantUri(uri); localError = null; viewModel.updates.inspectBackupFolder(uri) }
     }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
@@ -90,9 +90,9 @@ fun DataBackupScreen(
             localError = localError,
             onExportPassphraseChange = { exportPass = it; localError = null },
             onImportPassphraseChange = { importPass = it; localError = null },
-            onUpdateOptions = viewModel::updateBackupOptions,
-            onCancel = viewModel::cancelBackupOperation,
-            onRestart = { viewModel.restartForRestoredData(context) },
+            onUpdateOptions = viewModel.updates::updateBackupOptions,
+            onCancel = viewModel.updates::cancelBackupOperation,
+            onRestart = { viewModel.updates.restartForRestoredData(context) },
             onStartExport = {
                 val needPass = backupState.options.includeVault && (backupState.estimate?.vaultEntryCount ?: 1) > 0
                 if (needPass && exportPass.length < PASSPHRASE_MIN_CHARS) {
@@ -111,7 +111,7 @@ fun DataBackupScreen(
     if (showConfirmImport) {
         BackupConfirmImportSheet(backupState, onDismiss = { showConfirmImport = false }) {
             showConfirmImport = false
-            viewModel.importBrowserData(importPass)
+            viewModel.updates.importBrowserData(importPass)
         }
     }
 }

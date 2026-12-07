@@ -4,17 +4,39 @@
 
 ## [Unreleased]
 
+---
+
+## [1.1.4] - 2026-12-07
+
 ### Добавлено
 - Инженерная документация репозитория: [PASSPORT.md](PASSPORT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DEPLOY.md](DEPLOY.md) и `CHANGELOG.md`, а также перекрёстные ссылки в [README.md](README.md) и [README.en.md](README.en.md).
-- Полный перечень исключений для локальной рабочей директории разработки и служебных файлов AI-инструментов в [.gitignore](.gitignore).
-- Задача `repo-hygiene` в [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) для проверки `git ls-files` на отсутствие локальных рабочих директорий и конфигураций/инструкций AI-агентов.
+- Полный перечень исключений для локальной рабочей директории разработки, многомодульных артефактов сборки (`android/**/build/`, `android/**/.cxx/`) и служебных файлов AI-инструментов в [.gitignore](.gitignore).
+- Задача `repo-hygiene` в [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) для проверки `git ls-files` на отсутствие локальных рабочих директорий и конфигураций/инструкций AI-агентов (расширена также на запрет `webextension/node_modules/` и `android/config/detekt-baseline.xml`).
+- Контур проверки покрытия кода Kover `0.9.11` в [android/build.gradle.kts](android/build.gradle.kts) с порогом `minBound(17)` и расширенным набором JVM unit-тестов координаторов ViewModel и компонентов UI.
+- Контур линтинга и тестирования встроенного WebExtension (`webextension/`): ESLint 9 и `node:test` + `jsdom` в отдельной задаче CI `webextension-check`.
+
+### Изменено
+- Android-проект разделён на 7 ациклических Gradle-модулей (`:core:rust`, `:core:model`, `:core:data`, `:core:designsystem`, `:engine:documents`, `:engine:ml`, `:app`) с централизованным каталогом версий [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml).
+- Декомпозированы [`MBrowserViewModel`](android/app/src/main/java/app/mbrowser/viewmodel/MBrowserViewModel.kt) (сведён к тонкому composition root `< 500` строк и доменным координаторам) и [`MBrowserGeckoEngine`](android/app/src/main/java/app/mbrowser/engine/MBrowserGeckoEngine.kt) (разделён на сфокусированных коллабораторов и делегаты).
+- Удалён `detekt-baseline.xml` (2 569 накопленных записей), все 7 модулей очищены до 0 нарушений Detekt без обхода через `@Suppress`; Detekt (`2.0.0-alpha.7`) закреплён под Kotlin 2.4 / AGP 9 и вынесен в отдельную CI-задачу `detekt`.
+
+### Исправлено
+- Проверена актуальность [`DataBackupEngine`](android/core/data/src/main/java/app/mbrowser/engine/DataBackupEngine.kt) после выноса в модуль `:core:data` и восстановлены зависимости компиляции для `androidTest` в [android/app/build.gradle.kts](android/app/build.gradle.kts).
+
+---
+
+## [1.1.3] - 2026-12-06
+
+### Изменено и исправлено
+- Переведена логика таймаута загрузки страницы на докоммитную модель [`PageLoadResiliencePolicy`](android/app/src/main/java/app/mbrowser/engine/PageLoadResiliencePolicy.kt): сохранён живой прогресс-рендер и кэш изображений во время активной загрузки, добавлена кнопка «Показать страницу».
+- Повышена отказоустойчивость при слабой сети в [`MBrowserGeckoEngine`](android/app/src/main/java/app/mbrowser/engine/MBrowserGeckoEngine.kt) и WebExtension `mbrowser_ext` (`1.3.3`): увеличены таймауты HTTP/2 и TCP keep-alive, добавлены автоповторы транзиентных сбоев и защита потоковой загрузки `<img>`.
 
 ---
 
 ## [1.1.2] - 2026-12-06
 
 ### Добавлено
-- Полноценное резервное копирование и миграция данных через системный выбор папки Android (SAF) в [`DataBackupEngine`](android/app/src/main/java/app/mbrowser/engine/DataBackupEngine.kt) и экране [`DataBackupScreen`](android/app/src/main/java/app/mbrowser/ui/screens/DataBackupScreen.kt): профили, закладки, книги, медиа, сессии и cookies GeckoView, многогигабайтные модели перевода/OCR и `SharedPreferences`.
+- Полноценное резервное копирование и миграция данных через системный выбор папки Android (SAF) в [`DataBackupEngine`](android/core/data/src/main/java/app/mbrowser/engine/DataBackupEngine.kt) и экране [`DataBackupScreen`](android/app/src/main/java/app/mbrowser/ui/screens/DataBackupScreen.kt): профили, закладки, книги, медиа, сессии и cookies GeckoView, многогигабайтные модели перевода/OCR и `SharedPreferences`.
 - Шифрованный экспорт и импорт секретов `SecureVault` (`vault.enc`, PBKDF2-HMAC-SHA256 + AES-256-GCM) с автоматическим переписыванием путей пакета при переносе между `debug`- и релизной сборкой и поэтапным применением при следующем запуске (`pending_data_restore`).
 
 ---
@@ -29,7 +51,7 @@
 ## [1.1.0] - 2026-12-06
 
 ### Добавлено
-- Центр обновлений через GitHub Releases ([`AppUpdateEngine`](android/app/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt), [`UpdateCenterScreen`](android/app/src/main/java/app/mbrowser/ui/screens/UpdateCenterScreen.kt)): просмотр стабильных и предварительных сборок, выбор APK по ABI устройства, загрузка с докачкой через прокси, проверка контрольной суммы `SHA256SUMS.txt` и запуск системного установщика.
+- Центр обновлений через GitHub Releases ([`AppUpdateEngine`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt), [`UpdateCenterScreen`](android/app/src/main/java/app/mbrowser/ui/screens/UpdateCenterScreen.kt)): просмотр стабильных и предварительных сборок, выбор APK по ABI устройства, загрузка с докачкой через прокси, проверка контрольной суммы `SHA256SUMS.txt` и запуск системного установщика.
 - Оптимальные конвейеры перевода изображений и комиксов (`FastVisionPipeline`, `HybridAtlasVlmClient`) с глоссарием серии (`SeriesGlossaryCache`).
 
 ### Исправлено

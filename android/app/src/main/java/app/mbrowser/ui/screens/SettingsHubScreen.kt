@@ -1,6 +1,11 @@
 package app.mbrowser.ui.screens
 
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -12,7 +17,15 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.BuildConfig
 import app.mbrowser.engine.AppUpdateEngine
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusTag
+import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -44,31 +57,31 @@ fun SettingsHubScreen(
                         title = "Профили",
                         detail = state.activeProfile.name,
                         leadingIcon = MBrowserIcons.User,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.PROFILES) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.PROFILES) },
                     )
                     RuleListRow(
                         title = "Оформление",
                         detail = state.customization.theme.label,
                         leadingIcon = MBrowserIcons.Palette,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.APPEARANCE) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.APPEARANCE) },
                     )
                     RuleListRow(
                         title = "Поисковые системы",
                         detail = state.activeSearchEngine.name,
                         leadingIcon = MBrowserIcons.Search,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.SEARCH_SETTINGS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.SEARCH_SETTINGS) },
                     )
                     RuleListRow(
                         title = "Стартовая страница",
                         detail = "Фон, плашка и виджеты",
                         leadingIcon = MBrowserIcons.Home,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.HOME_SETTINGS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.HOME_SETTINGS) },
                     )
                     RuleListRow(
                         title = "Перевод страниц",
                         detail = "Движки, модели для операций и плашка",
                         leadingIcon = MBrowserIcons.Lang,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) },
                     )
                 }
             }
@@ -80,43 +93,43 @@ fun SettingsHubScreen(
                         title = "Приватность",
                         detail = "Блокировка, прокси, камера и разрешения",
                         leadingIcon = MBrowserIcons.Shield,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.PRIVACY) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.PRIVACY) },
                     )
                     RuleListRow(
                         title = "Данные и память",
                         detail = "Хранилище, память и очистка",
                         leadingIcon = MBrowserIcons.Device,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.DATA_MEMORY) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.DATA_MEMORY) },
                     )
                     RuleListRow(
                         title = "Резервная копия и перенос",
                         detail = "Экспорт и импорт профилей, сессий и моделей",
                         leadingIcon = MBrowserIcons.Archive,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.BACKUP) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.BACKUP) },
                     )
                     RuleListRow(
                         title = "Лимиты и потоки",
                         detail = "Кэш, сжатие и пределы",
                         leadingIcon = MBrowserIcons.Archive,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.STORAGE) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.STORAGE) },
                     )
                     RuleListRow(
                         title = "Модели ИИ",
                         detail = "Модели, маршрутизация, ключи и провайдеры",
                         leadingIcon = MBrowserIcons.Agent,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.MODELS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.MODELS) },
                     )
                     RuleListRow(
                         title = "Статистика и журнал ИИ",
                         detail = "Расход, токены и подробности запросов",
                         leadingIcon = MBrowserIcons.History,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
                     )
                     RuleListRow(
                         title = "Справка",
                         detail = "Ответы на вопросы о браузере",
                         leadingIcon = MBrowserIcons.Help,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.HELP_FAQ) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.HELP_FAQ) },
                     )
                 }
             }
@@ -148,13 +161,13 @@ fun SettingsHubScreen(
                                 }
                             }
                         } else null,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.UPDATES) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.UPDATES) },
                     )
                     RuleListRow(
                         title = "Для разработчиков",
                         detail = "Журнал, стресс-тест и проверки",
                         leadingIcon = MBrowserIcons.Settings,
-                        onClick = { viewModel.navigateScreen(MBrowserScreen.DEVELOPER_HUB) },
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.DEVELOPER_HUB) },
                     )
                 }
             }

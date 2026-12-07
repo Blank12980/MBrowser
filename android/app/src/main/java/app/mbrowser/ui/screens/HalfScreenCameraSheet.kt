@@ -12,6 +12,7 @@ import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.graphics.RectF
 import android.graphics.SurfaceTexture
+import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
@@ -43,7 +44,20 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
@@ -51,7 +65,15 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -107,13 +129,63 @@ private data class CameraSelectionInfo(
     val videoSize: Size,
 )
 
+private const val CAPTURE_TIMEOUT_MS = 8_000L
+private const val MIN_VIDEO_MS = 800L
+private const val THUMB_MAX_DIM_PX = 240
+private const val RIGHT_ANGLE_DEG = 90
+private const val STRAIGHT_ANGLE_DEG = 180f
+private const val FULL_CIRCLE_DEG = 360
+private const val ROTATION_QUARTER_OFFSET = 2
+private const val DEFAULT_PREVIEW_W = 1280
+private const val DEFAULT_PREVIEW_H = 960
+private const val HD_MIN_DIM = 720
+private const val DEFAULT_VIDEO_W = 1280
+private const val DEFAULT_VIDEO_H = 720
+
 private fun currentDisplayRotation(context: Context): Int {
-    return if (Build.VERSION.SDK_INT >= 30) {
+    return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
         runCatching { context.display.rotation }.getOrNull() ?: Surface.ROTATION_0
     } else {
         @Suppress("DEPRECATION")
         (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay?.rotation ?: Surface.ROTATION_0
     }
+}
+
+private fun findCameraIdAndChars(
+    manager: CameraManager,
+    preferFront: Boolean,
+): Pair<String, CameraCharacteristics>? {
+    val targetFacing = if (preferFront) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
+    val pairs = manager.cameraIdList.mapNotNull { id ->
+        runCatching { id to manager.getCameraCharacteristics(id) }.getOrNull()
+    }
+    return pairs.firstOrNull { (_, chars) -> chars.get(CameraCharacteristics.LENS_FACING) == targetFacing }
+        ?: pairs.firstOrNull()
+}
+
+private fun choosePreviewSize(outputSizes: List<Size>, sensorRotated: Boolean, targetRatio: Float): Size {
+    val previewCandidates = outputSizes
+        .filter { it.width <= 1920 && it.height <= 1920 && minOf(it.width, it.height) >= 480 }
+        .ifEmpty { outputSizes }
+    return previewCandidates.minByOrNull { sz ->
+        val visualRatio = if (sensorRotated) sz.height.toFloat() / sz.width else sz.width.toFloat() / sz.height
+        val ratioDiff = abs(visualRatio - targetRatio)
+        val resPenalty = if (minOf(sz.width, sz.height) >= HD_MIN_DIM) 0f else 1f
+        ratioDiff + resPenalty
+    } ?: Size(DEFAULT_PREVIEW_W, DEFAULT_PREVIEW_H)
+}
+
+private fun chooseVideoSize(recorderSizes: List<Size>, previewSize: Size): Size {
+    val previewRatio = previewSize.width.toFloat() / previewSize.height.coerceAtLeast(1)
+    val videoCandidates = recorderSizes.filter {
+        it.width <= 1920 && it.height <= 1080 && minOf(it.width, it.height) >= 480
+    }.ifEmpty { recorderSizes.filter { it.width <= 1920 && it.height <= 1080 } }
+        .ifEmpty { recorderSizes }
+    return videoCandidates.maxWithOrNull(
+        compareBy<Size> { if (minOf(it.width, it.height) >= HD_MIN_DIM) 1 else 0 }
+            .thenBy { -abs(it.width.toFloat() / it.height.coerceAtLeast(1) - previewRatio) }
+            .thenBy { it.width.toLong() * it.height.toLong() }
+    ) ?: Size(DEFAULT_VIDEO_W, DEFAULT_VIDEO_H)
 }
 
 private fun chooseCameraSpec(
@@ -122,65 +194,19 @@ private fun chooseCameraSpec(
     viewWidth: Int,
     viewHeight: Int,
 ): CameraSelectionInfo? {
-    val targetFacing = if (preferFront) CameraCharacteristics.LENS_FACING_FRONT else CameraCharacteristics.LENS_FACING_BACK
-    var chosenId: String? = null
-    var chosenChars: CameraCharacteristics? = null
-    for (id in manager.cameraIdList) {
-        val chars = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: continue
-        val facing = chars.get(CameraCharacteristics.LENS_FACING)
-        if (facing == targetFacing) {
-            chosenId = id
-            chosenChars = chars
-            break
-        }
-    }
-    if (chosenId == null) {
-        val fallbackId = manager.cameraIdList.firstOrNull() ?: return null
-        chosenId = fallbackId
-        chosenChars = runCatching { manager.getCameraCharacteristics(fallbackId) }.getOrNull() ?: return null
-    }
-    val chars = chosenChars ?: return null
+    val (chosenId, chars) = findCameraIdAndChars(manager, preferFront) ?: return null
     val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return null
-    val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+    val sensorOrientation = chars.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: RIGHT_ANGLE_DEG
     val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
     val facing = chars.get(CameraCharacteristics.LENS_FACING) ?: CameraCharacteristics.LENS_FACING_BACK
-
-    val outputSizes = map.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty()
+    val sensorRotated = sensorOrientation == RIGHT_ANGLE_DEG || sensorOrientation == 270
+    val targetRatio = if (viewWidth > 0 && viewHeight > 0) viewWidth.toFloat() / viewHeight.toFloat() else 0.8f
+    val previewSize = choosePreviewSize(map.getOutputSizes(SurfaceTexture::class.java)?.toList().orEmpty(), sensorRotated, targetRatio)
     val jpegSizes = map.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
-    val recorderSizes = map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty()
-
-    val sensorRotated = sensorOrientation == 90 || sensorOrientation == 270
-    val targetRatio = if (viewWidth > 0 && viewHeight > 0) {
-        viewWidth.toFloat() / viewHeight.toFloat()
-    } else {
-        0.8f
-    }
-
-    val previewCandidates = outputSizes.filter { it.width <= 1920 && it.height <= 1920 && minOf(it.width, it.height) >= 480 }
-        .ifEmpty { outputSizes }
-    val previewSize = previewCandidates.minByOrNull { sz ->
-        val visualRatio = if (sensorRotated) sz.height.toFloat() / sz.width else sz.width.toFloat() / sz.height
-        val ratioDiff = abs(visualRatio - targetRatio)
-        val resPenalty = if (minOf(sz.width, sz.height) >= 720) 0f else 1f
-        ratioDiff + resPenalty
-    } ?: Size(1280, 960)
-
-    // Pick sharp JPEG up to ~16 MP so uncompressed attachments preserve detail without OOM
-    val captureCandidates = jpegSizes.filter { it.width.toLong() * it.height.toLong() <= 16_000_000L }
+    val captureSize = jpegSizes.filter { it.width.toLong() * it.height.toLong() <= 16_000_000L }
         .ifEmpty { jpegSizes }
-    val captureSize = captureCandidates.maxByOrNull { it.width.toLong() * it.height.toLong() } ?: Size(1920, 1440)
-
-    val previewRatio = previewSize.width.toFloat() / previewSize.height.coerceAtLeast(1)
-    val videoCandidates = recorderSizes.filter {
-        it.width <= 1920 && it.height <= 1080 && minOf(it.width, it.height) >= 480
-    }.ifEmpty { recorderSizes.filter { it.width <= 1920 && it.height <= 1080 } }
-        .ifEmpty { recorderSizes }
-    val videoSize = videoCandidates.maxWithOrNull(
-        compareBy<Size> { if (minOf(it.width, it.height) >= 720) 1 else 0 }
-            .thenBy { -abs(it.width.toFloat() / it.height.coerceAtLeast(1) - previewRatio) }
-            .thenBy { it.width.toLong() * it.height.toLong() }
-    ) ?: Size(1280, 720)
-
+        .maxByOrNull { it.width.toLong() * it.height.toLong() } ?: Size(1920, 1440)
+    val videoSize = chooseVideoSize(map.getOutputSizes(MediaRecorder::class.java)?.toList().orEmpty(), previewSize)
     return CameraSelectionInfo(
         cameraId = chosenId,
         facing = facing,
@@ -216,7 +242,7 @@ private fun configurePreviewTransform(
             viewWidth.toFloat() / previewSize.width.toFloat(),
         )
         matrix.postScale(scale, scale, centerX, centerY)
-        matrix.postRotate((90 * (displayRotation - 2)).toFloat(), centerX, centerY)
+        matrix.postRotate((RIGHT_ANGLE_DEG * (displayRotation - ROTATION_QUARTER_OFFSET)).toFloat(), centerX, centerY)
     } else {
         val sensorRotated = sensorOrientation == 90 || sensorOrientation == 270
         val visualW = if (sensorRotated) previewSize.height.toFloat() else previewSize.width.toFloat()
@@ -234,7 +260,7 @@ private fun configurePreviewTransform(
         }
         matrix.setScale(scaleX, scaleY, centerX, centerY)
         if (displayRotation == Surface.ROTATION_180) {
-            matrix.postRotate(180f, centerX, centerY)
+            matrix.postRotate(STRAIGHT_ANGLE_DEG, centerX, centerY)
         }
     }
     textureView.setTransform(matrix)
@@ -302,9 +328,9 @@ private class HalfScreenCameraController(
             else -> 0
         }
         return if (spec.facing == CameraCharacteristics.LENS_FACING_FRONT) {
-            (spec.sensorOrientation + rotDeg) % 360
+            (spec.sensorOrientation + rotDeg) % FULL_CIRCLE_DEG
         } else {
-            (spec.sensorOrientation - rotDeg + 360) % 360
+            (spec.sensorOrientation - rotDeg + FULL_CIRCLE_DEG) % FULL_CIRCLE_DEG
         }
     }
 
@@ -322,7 +348,8 @@ private class HalfScreenCameraController(
         flashMode = flash
         privacyConfig = privacy
         val tv = activeTextureView
-        if (lensChanged && !isRecording && !isStoppingVideo && tv != null && tv.isAvailable) {
+        val shouldReopen = lensChanged && !isRecording && !isStoppingVideo && tv != null
+        if (shouldReopen && tv.isAvailable) {
             open(tv)
         } else if (flashChanged && isRecording) {
             updateRepeatingRecord()
@@ -332,89 +359,104 @@ private class HalfScreenCameraController(
     @SuppressLint("MissingPermission")
     fun open(textureView: TextureView) {
         activeTextureView = textureView
-        if (!textureView.isAvailable) return
-        if (ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            return
-        }
-
-        if (previewSurface != null && openedFront == isFront) return
+        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val alreadyOpen = previewSurface != null && openedFront == isFront
+        if (!textureView.isAvailable || !hasPerm || alreadyOpen) return
         closeCameraOnly()
         val myGen = generation.get()
         openedFront = isFront
-
-        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: run {
-            mainHandler.post { onStateError("Камера недоступна на этом устройстве") }
-            return
+        val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
+            ?: return postCameraError("Камера недоступна на этом устройстве")
+        val spec = runCatching { chooseCameraSpec(manager, isFront, textureView.width, textureView.height) }.getOrNull()
+        val surfaceTexture = textureView.surfaceTexture
+        if (spec == null) {
+            postCameraError("Не найден модуль камеры")
+        } else if (surfaceTexture != null) {
+            activeSpec = spec
+            notifyCameraCapabilities(manager, textureView, spec)
+            surfaceTexture.setDefaultBufferSize(spec.previewSize.width, spec.previewSize.height)
+            val pSurface = Surface(surfaceTexture).also { previewSurface = it }
+            val reader = createStillImageReader(spec, myGen).also { imageReader = it }
+            openCameraDevice(manager, spec.cameraId, pSurface, reader.surface, myGen)
         }
+    }
+
+    private fun postCameraError(message: String) {
+        mainHandler.post { onStateError(message) }
+    }
+
+    private fun notifyCameraCapabilities(manager: CameraManager, textureView: TextureView, spec: CameraSelectionInfo) {
         val canSwitch = runCatching {
             val facings = manager.cameraIdList.map { manager.getCameraCharacteristics(it).get(CameraCharacteristics.LENS_FACING) }
             CameraCharacteristics.LENS_FACING_FRONT in facings && CameraCharacteristics.LENS_FACING_BACK in facings
         }.getOrDefault(false)
-        val spec = runCatching { chooseCameraSpec(manager, isFront, textureView.width, textureView.height) }.getOrNull() ?: run {
-            mainHandler.post { onStateError("Не найден модуль камеры") }
-            return
-        }
-        activeSpec = spec
         val displayRot = currentDisplayRotation(context)
         mainHandler.post {
             onCapabilitiesChanged(spec.hasFlash, canSwitch)
             configurePreviewTransform(textureView, spec.previewSize, spec.sensorOrientation, displayRot)
         }
+    }
 
-        val handler = ensureBgHandler()
+    private fun createStillImageReader(spec: CameraSelectionInfo, myGen: Int): ImageReader {
         val reader = ImageReader.newInstance(spec.captureSize.width, spec.captureSize.height, ImageFormat.JPEG, 2)
-        reader.setOnImageAvailableListener({ r ->
-            val img = runCatching { r.acquireNextImage() }.getOrNull() ?: return@setOnImageAvailableListener
-            val photoPrivacy = pendingPhotoPrivacy
-            var privateBytes: ByteArray? = null
-            var savedUri: Uri? = null
-            try {
-                val buf = img.planes.firstOrNull()?.buffer
-                if (buf != null) {
-                    val bytes = ByteArray(buf.remaining())
-                    buf.get(bytes)
-                    if (storePhotoInMemory != null) {
-                        val effectivePrivacy = photoPrivacy.copy(stripDeviceMetadata = true)
-                        privateBytes = CameraMetadataEngine.sanitizeJpegBytes(bytes, effectivePrivacy)
-                    } else if (myGen == generation.get()) {
-                        val dir = createCaptureDirectory()
-                        val out = File(dir, "cam_${System.currentTimeMillis()}.jpg")
-                        out.writeBytes(bytes)
-                        if (out.isFile && out.length() > 0L) {
-                            CameraMetadataEngine.applyPhotoMetadataToFile(out, photoPrivacy)
-                            savedUri = Uri.fromFile(out)
-                        }
+        reader.setOnImageAvailableListener({ r -> handleAcquiredStillImage(r, myGen) }, ensureBgHandler())
+        return reader
+    }
+
+    private fun handleAcquiredStillImage(reader: ImageReader, myGen: Int) {
+        val img = runCatching { reader.acquireNextImage() }.getOrNull() ?: return
+        val photoPrivacy = pendingPhotoPrivacy
+        var privateBytes: ByteArray? = null
+        var savedUri: Uri? = null
+        try {
+            val buf = img.planes.firstOrNull()?.buffer
+            if (buf != null) {
+                val bytes = ByteArray(buf.remaining())
+                buf.get(bytes)
+                if (storePhotoInMemory != null) {
+                    privateBytes = CameraMetadataEngine.sanitizeJpegBytes(bytes, photoPrivacy.copy(stripDeviceMetadata = true))
+                } else if (myGen == generation.get()) {
+                    val out = File(createCaptureDirectory(), "cam_${System.currentTimeMillis()}.jpg")
+                    out.writeBytes(bytes)
+                    if (out.isFile && out.length() > 0L) {
+                        CameraMetadataEngine.applyPhotoMetadataToFile(out, photoPrivacy)
+                        savedUri = Uri.fromFile(out)
                     }
                 }
-            } catch (_: Throwable) {
-            } finally {
-                img.close()
             }
-            mainHandler.post {
-                if (myGen != generation.get()) {
-                    savedUri?.path?.let { File(it).delete() }
-                    return@post
-                }
-                val uri = privateBytes?.let { storePhotoInMemory?.invoke(it) } ?: savedUri
-                if (uri != null) {
-                    onStateError(null)
-                    onPhotoSaved(uri)
-                } else {
-                    onStateError("Не удалось сохранить снимок")
-                }
-                finishCapture()
-            }
-        }, handler)
-        imageReader = reader
+        } catch (_: Throwable) {
+        } finally {
+            img.close()
+        }
+        mainHandler.post { dispatchSavedStillImage(myGen, privateBytes, savedUri) }
+    }
 
-        val surfaceTexture = textureView.surfaceTexture ?: return
-        surfaceTexture.setDefaultBufferSize(spec.previewSize.width, spec.previewSize.height)
-        val pSurface = Surface(surfaceTexture)
-        previewSurface = pSurface
+    private fun dispatchSavedStillImage(myGen: Int, privateBytes: ByteArray?, savedUri: Uri?) {
+        if (myGen != generation.get()) {
+            savedUri?.path?.let { File(it).delete() }
+            return
+        }
+        val uri = privateBytes?.let { storePhotoInMemory?.invoke(it) } ?: savedUri
+        if (uri != null) {
+            onStateError(null)
+            onPhotoSaved(uri)
+        } else {
+            onStateError("Не удалось сохранить снимок")
+        }
+        finishCapture()
+    }
 
+    @SuppressLint("MissingPermission")
+    private fun openCameraDevice(
+        manager: CameraManager,
+        cameraId: String,
+        pSurface: Surface,
+        stillSurface: Surface,
+        myGen: Int,
+    ) {
         try {
             manager.openCamera(
-                spec.cameraId,
+                cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
                         if (myGen != generation.get()) {
@@ -422,7 +464,7 @@ private class HalfScreenCameraController(
                             return
                         }
                         cameraDevice = camera
-                        createSession(camera, pSurface, reader.surface, myGen)
+                        createSession(camera, pSurface, stillSurface, myGen)
                     }
 
                     override fun onDisconnected(camera: CameraDevice) {
@@ -443,9 +485,15 @@ private class HalfScreenCameraController(
                 },
                 mainHandler,
             )
-        } catch (t: Exception) {
+        } catch (t: CameraAccessException) {
             closeCameraOnly()
-            mainHandler.post { onStateError("Не удалось запустить камеру: ${t.message ?: "ошибка"}") }
+            postCameraError("Не удалось запустить камеру: ${t.message ?: "ошибка"}")
+        } catch (t: SecurityException) {
+            closeCameraOnly()
+            postCameraError("Нет доступа к камере: ${t.message ?: "ошибка"}")
+        } catch (t: IllegalArgumentException) {
+            closeCameraOnly()
+            postCameraError("Некорректные параметры камеры: ${t.message ?: "ошибка"}")
         }
     }
 
@@ -595,7 +643,7 @@ private class HalfScreenCameraController(
                 }
             }
             captureTimeout = timeout
-            mainHandler.postDelayed(timeout, 8_000)
+            mainHandler.postDelayed(timeout, CAPTURE_TIMEOUT_MS)
             session.capture(
                 captureBuilder.build(),
                 object : CameraCaptureSession.CaptureCallback() {
@@ -625,22 +673,34 @@ private class HalfScreenCameraController(
         val pSurface = previewSurface ?: return
         val spec = activeSpec ?: return
         val myGen = generation.get()
-
         val outFile = File(createCaptureDirectory(), "cam_vid_${System.currentTimeMillis()}.mp4")
         val privacySnapshot = privacyConfig
-        val orientationHint = computeOutputOrientation(spec)
+        val (recorder, recSurface) = prepareVideoRecorder(spec, withAudio, outFile, privacySnapshot) ?: return
 
-        val recorder = if (Build.VERSION.SDK_INT >= 31) {
+        mediaRecorder = recorder
+        recorderSurface = recSurface
+        activeVideoFile = outFile
+        activeVideoPrivacy = privacySnapshot
+        runCatching { captureSession?.close() }
+        captureSession = null
+        startVideoCaptureSession(device, pSurface, recSurface, recorder, outFile, myGen)
+    }
+
+    private fun prepareVideoRecorder(
+        spec: CameraSelectionInfo,
+        withAudio: Boolean,
+        outFile: File,
+        privacySnapshot: CameraPrivacyConfig,
+    ): Pair<MediaRecorder, Surface>? {
+        val orientationHint = computeOutputOrientation(spec)
+        val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             MediaRecorder(context)
         } else {
             @Suppress("DEPRECATION")
             MediaRecorder()
         }
-
-        val prepared = runCatching {
-            if (withAudio) {
-                recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
-            }
+        val recSurface = runCatching {
+            if (withAudio) recorder.setAudioSource(MediaRecorder.AudioSource.MIC)
             recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE)
             recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
             recorder.setOutputFile(outFile.absolutePath)
@@ -659,25 +719,25 @@ private class HalfScreenCameraController(
             }
             recorder.prepare()
             recorder.surface
-        }
-
-        val recSurface = prepared.getOrNull()
+        }.getOrNull()
         if (recSurface == null) {
             runCatching { recorder.reset() }
             runCatching { recorder.release() }
             outFile.delete()
             mainHandler.post { onStateError("Не удалось подготовить запись видео") }
-            return
+            return null
         }
+        return recorder to recSurface
+    }
 
-        mediaRecorder = recorder
-        recorderSurface = recSurface
-        activeVideoFile = outFile
-        activeVideoPrivacy = privacySnapshot
-
-        runCatching { captureSession?.close() }
-        captureSession = null
-
+    private fun startVideoCaptureSession(
+        device: CameraDevice,
+        pSurface: Surface,
+        recSurface: Surface,
+        recorder: MediaRecorder,
+        outFile: File,
+        myGen: Int,
+    ) {
         try {
             @Suppress("DEPRECATION")
             device.createCaptureSession(
@@ -778,7 +838,8 @@ private class HalfScreenCameraController(
             runCatching { recorder?.release() }
             runCatching { recSurf?.release() }
 
-            if (!discard && stopOk && vidFile != null && vidFile.isFile && vidFile.length() > 0L) {
+            val hasRecordedFile = vidFile != null && vidFile.isFile && vidFile.length() > 0L
+            if (!discard && stopOk && hasRecordedFile) {
                 CameraMetadataEngine.applyVideoMetadata(vidFile, vidPrivacy)
                 mainHandler.post {
                     isStoppingVideo = false
@@ -797,7 +858,7 @@ private class HalfScreenCameraController(
                     isStoppingVideo = false
                     onRecordingChanged(false)
                     if (!discard && !stopOk) {
-                        onStateError(if (elapsedMs < 800L) "Запись слишком короткая" else "Не удалось сохранить видео")
+                        onStateError(if (elapsedMs < MIN_VIDEO_MS) "Запись слишком короткая" else "Не удалось сохранить видео")
                     }
                     if (myGen == generation.get()) {
                         restoreStillSession(myGen)
@@ -868,7 +929,7 @@ private suspend fun loadLocalMediaThumb(uri: Uri, isVideo: Boolean): Bitmap? = w
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
         var sample = 1
-        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 240) sample *= 2
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > THUMB_MAX_DIM_PX) sample *= 2
         val opts = BitmapFactory.Options().apply { inSampleSize = sample }
         BitmapFactory.decodeFile(path, opts)
     }.getOrNull()
@@ -961,7 +1022,8 @@ fun HalfScreenCameraSheet(
     }
 
     LaunchedEffect(captureMode, hasPermission) {
-        if (hasPermission && captureMode == CameraCaptureMode.VIDEO && !hasAudioPermission && !requestedAudioOnce) {
+        val shouldRequestAudio = hasPermission && captureMode == CameraCaptureMode.VIDEO
+        if (shouldRequestAudio && !hasAudioPermission && !requestedAudioOnce) {
             requestedAudioOnce = true
             audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
         }
@@ -1105,7 +1167,8 @@ fun HalfScreenCameraSheet(
                         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             StatusBox(
                                 title = "Нужен доступ к камере",
-                                detail = "Разрешите приложению использовать камеру, чтобы снимать фото и видео без перехода на другой экран.",
+                                detail = "Разрешите приложению использовать камеру, " +
+                                    "чтобы снимать фото и видео без перехода на другой экран.",
                                 tone = SemanticTone.NEUTRAL,
                             )
                             MBrowserPrimaryButton(
@@ -1276,13 +1339,15 @@ fun HalfScreenCameraSheet(
                         if (!isRecording && latestMedia != null) {
                             val isUncompressed = latestMedia.uri in uncompressedUris
                             Box {
+                                val previewBorderColor =
+                                    if (!latestMedia.isVideo && isUncompressed) c.accent else Color.White.copy(alpha = 0.28f)
                                 Row(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(16.dp))
                                         .background(Color.Black.copy(alpha = 0.62f))
                                         .border(
                                             width = 1.5.dp,
-                                            color = if (!latestMedia.isVideo && isUncompressed) c.accent else Color.White.copy(alpha = 0.28f),
+                                            color = previewBorderColor,
                                             shape = RoundedCornerShape(16.dp),
                                         )
                                         .combinedClickable(

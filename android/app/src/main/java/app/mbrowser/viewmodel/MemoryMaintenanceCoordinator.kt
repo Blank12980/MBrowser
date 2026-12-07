@@ -1,0 +1,265 @@
+package app.mbrowser.viewmodel
+
+import android.content.Context
+import android.os.SystemClock
+import app.mbrowser.data.MemorySnapshot
+import app.mbrowser.data.tabsToSleep
+import app.mbrowser.engine.DataMemoryMeter
+import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.ocr.OcrEngineManager
+import app.mbrowser.engine.shouldBumpEpochOnForegroundResume
+import app.mbrowser.engine.shouldReloadOnForegroundResume
+import app.mbrowser.engine.translation.OfflineMlRuntimePool
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.ConcurrentHashMap
+
+internal interface MaintenanceSessionStorage {
+    fun saveTabSessionState(profileId: String, tabId: String, serialized: String)
+}
+
+/**
+ * Manages app foreground/background lifecycle, background tab sleeping,
+ * idle ML runtime eviction, session state persistence debouncing, and memory pressure trims.
+ */
+class MemoryMaintenanceCoordinator internal constructor(
+    private val appContext: Context,
+    private val state: UiStateHolder,
+    private val persistence: ProfilePersistencePort,
+    private val logger: AppEventLogger,
+    private val geckoEngine: MBrowserGeckoEngine,
+    private val ocrManager: OcrEngineManager,
+    private val sessionStorage: MaintenanceSessionStorage,
+    private val pageLoadTracker: PageLoadTracker,
+    private val clearDiscoveryCache: () -> Unit,
+    private val isReady: () -> Boolean,
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+) {
+    private val sessionStateSaveJobs = mutableMapOf<String, Job>()
+    private val latestSessionStatePayloads = ConcurrentHashMap<String, Pair<String, String>>()
+    private val firstPaintTabs = ConcurrentHashMap.newKeySet<String>()
+    private var backgroundedAtMs = 0L
+    private var lastTranslationActivityAtMs = 0L
+    private var lastMemoryPressureLogAtMs = 0L
+    private var maintenanceTickCount = 0
+
+    internal fun startPeriodicMaintenanceLoop() {
+        scope.launch {
+            while (isActive) {
+                delay(MAINTENANCE_TICK_MS)
+                runPeriodicMaintenanceTick()
+            }
+        }
+    }
+
+    internal fun markTranslationActivity() {
+        lastTranslationActivityAtMs = elapsedRealtimeMs()
+    }
+
+    internal fun markFirstPaint(tabId: String) {
+        firstPaintTabs.add(tabId)
+    }
+
+    internal fun clearFirstPaint(tabId: String) {
+        firstPaintTabs.remove(tabId)
+    }
+
+    internal fun queueSessionStateSave(tabId: String, profileId: String, serialized: String) {
+        latestSessionStatePayloads[tabId] = profileId to serialized
+        sessionStateSaveJobs.remove(tabId)?.cancel()
+        sessionStateSaveJobs[tabId] = scope.launch(ioDispatcher) {
+            delay(SESSION_SAVE_DEBOUNCE_MS)
+            sessionStorage.saveTabSessionState(profileId, tabId, serialized)
+            latestSessionStatePayloads.remove(tabId, profileId to serialized)
+        }
+    }
+
+    internal fun cancelTabSessionSave(tabId: String) {
+        sessionStateSaveJobs.remove(tabId)?.cancel()
+    }
+
+    fun onAppForegrounded() {
+        geckoEngine.setAppForeground(true)
+        if (!isReady()) return
+        if (backgroundedAtMs > 0L && shouldBumpEpochOnForegroundResume(elapsedRealtimeMs() - backgroundedAtMs)) {
+            geckoEngine.bumpNetworkEpoch("foreground-resume")
+        }
+        val st = state.value
+        val tab = st.activeTab
+        state.update { it.copy(foregroundResumeCounter = it.foregroundResumeCounter + 1) }
+        val isActiveForegroundTab = !st.showNewTabHome && !tab.isOffline && !tab.readerMode
+        val isLiveWebTab = !tab.sleeping && !tab.frozen && tab.url.startsWith("http", ignoreCase = true)
+        if (isActiveForegroundTab && isLiveWebTab) {
+            val recreated = geckoEngine.ensureActiveTabHealthy(tab, st.fingerprintConfig)
+            if (recreated) {
+                pageLoadTracker.finishPageLoad(tab.id)
+            } else {
+                val stalledLoad = st.activePageLoads[tab.id]
+                if (stalledLoad != null &&
+                    shouldReloadOnForegroundResume(
+                        stalledProgress = stalledLoad.progress,
+                        elapsedMs = nowMs() - stalledLoad.startedAtMs,
+                        hasFirstPaint = tab.id in firstPaintTabs,
+                        isCommitted = geckoEngine.isDocumentCommitted(tab.id),
+                    )
+                ) {
+                    geckoEngine.loadUrl(
+                        tabId = tab.id,
+                        url = stalledLoad.targetUrl,
+                        replaceHistory = false,
+                        tabHint = tab,
+                        fingerprintHint = st.fingerprintConfig,
+                        bypassCache = false,
+                    )
+                }
+            }
+        }
+    }
+
+    fun onAppBackgrounded() {
+        geckoEngine.setAppForeground(false)
+        backgroundedAtMs = elapsedRealtimeMs()
+        if (!isReady() || persistence.suppressPersistenceForPendingRestart) return
+        persistence.cancelPendingPersist()
+        flushPendingSessionStates()
+        persistence.persistActiveProfile(immediate = true)
+    }
+
+    fun handleMemoryPressure(aggressive: Boolean) {
+        val st = state.value
+        val sleptCount = sleepBackgroundTabsForMemoryPressure(st, aggressive)
+        if (aggressive) {
+            scope.launch { OfflineMlRuntimePool.evictHeavyOnMemoryPressure() }
+        } else {
+            OfflineMlRuntimePool.tryEvictIdle()
+        }
+        ocrManager.paddle.releaseSessions()
+        ocrManager.clearCache()
+        geckoEngine.storage.trimMemory(clearImageCache = true, aggressive = aggressive)
+        clearDiscoveryCache()
+        if (!st.isTranslating && st.imageTranslationStatuses.isNotEmpty()) {
+            state.update { cur ->
+                if (cur.isTranslating || cur.imageTranslationStatuses.isEmpty()) cur
+                else cur.copy(imageTranslationStatuses = emptyMap())
+            }
+        }
+        logMemoryPressureEvent(sleptCount)
+    }
+
+    internal fun flushPendingSessionStates() {
+        val pending = latestSessionStatePayloads.entries.toList()
+        if (pending.isEmpty()) return
+        sessionStateSaveJobs.values.forEach { it.cancel() }
+        sessionStateSaveJobs.clear()
+        scope.launch(NonCancellable + ioDispatcher) {
+            for ((tabId, pair) in pending) {
+                sessionStorage.saveTabSessionState(pair.first, tabId, pair.second)
+                latestSessionStatePayloads.remove(tabId, pair)
+            }
+        }
+    }
+
+    internal fun sleepIdleBackgroundTabs() {
+        val st = state.value
+        val timeoutMin = st.concurrencySettings.autoSleepTabsMinutes.coerceAtLeast(1)
+        val cutoff = nowMs() - timeoutMin * MILLIS_PER_MINUTE
+        val toSleep = tabsToSleep(st.tabs, st.activeTabId, idleBeforeMs = cutoff)
+        if (toSleep.isEmpty()) return
+        toSleep.forEach { geckoEngine.suspendAndDiscardSession(it.id) }
+        val sleepIds = toSleep.map { it.id }.toSet()
+        state.update { cur ->
+            cur.copy(tabs = cur.tabs.map { if (it.id in sleepIds) it.copy(sleeping = true) else it })
+        }
+        logger.log("Память", "INFO", "Автосон фоновых вкладок: ${toSleep.size}")
+        persistence.persistActiveProfile()
+    }
+
+    internal fun shouldEvictIdleMlRuntimes(st: MBrowserUiState, elapsedNowMs: Long): Boolean {
+        val idleTimeReached = lastTranslationActivityAtMs > 0L &&
+            elapsedNowMs - lastTranslationActivityAtMs >= IDLE_ML_EVICT_MS
+        return !st.isTranslating && !st.isAgentBusy && idleTimeReached
+    }
+
+    internal fun evaluateMemoryPressure(snapshot: MemorySnapshot): Pair<Boolean, Boolean> {
+        val lowAvail = snapshot.systemTotalBytes > 0L &&
+            snapshot.systemAvailableBytes < (snapshot.systemTotalBytes * LOW_AVAILABLE_RAM_RATIO).toLong()
+        val shouldTrim = snapshot.systemLowMemory ||
+            lowAvail ||
+            snapshot.engineBytes >= ENGINE_TRIM_THRESHOLD_BYTES ||
+            snapshot.javaHeapFraction >= JAVA_HEAP_TRIM_THRESHOLD
+        val aggressive = snapshot.systemLowMemory ||
+            (lowAvail && snapshot.engineBytes >= ENGINE_AGGRESSIVE_TRIM_BYTES) ||
+            snapshot.javaHeapFraction >= JAVA_HEAP_AGGRESSIVE_THRESHOLD
+        return shouldTrim to aggressive
+    }
+
+    internal suspend fun runPeriodicMaintenanceTick() {
+        maintenanceTickCount += 1
+        sleepIdleBackgroundTabs()
+        val st = state.value
+        val now = elapsedRealtimeMs()
+        if (shouldEvictIdleMlRuntimes(st, now)) {
+            OfflineMlRuntimePool.tryEvictIdle()
+            ocrManager.paddle.releaseSessions()
+        }
+        if (maintenanceTickCount % MEMORY_CHECK_INTERVAL_TICKS == 0) {
+            val snapshot = withContext(ioDispatcher) { DataMemoryMeter.measureMemory(appContext) }
+            val (shouldTrim, aggressive) = evaluateMemoryPressure(snapshot)
+            if (shouldTrim) handleMemoryPressure(aggressive = aggressive)
+        }
+    }
+
+    private fun sleepBackgroundTabsForMemoryPressure(st: MBrowserUiState, aggressive: Boolean): Int {
+        val candidates = st.tabs
+            .filter { it.id != st.activeTabId && !it.sleeping && !it.frozen && !it.pinned }
+            .sortedBy { it.lastActiveAtMs }
+        val toSleep = if (aggressive) candidates else candidates.dropLast(KEEP_WARM_BG_TABS)
+        if (toSleep.isNotEmpty()) {
+            toSleep.forEach { geckoEngine.suspendAndDiscardSession(it.id) }
+            val sleepIds = toSleep.map { it.id }.toSet()
+            state.update { cur ->
+                cur.copy(tabs = cur.tabs.map { if (it.id in sleepIds) it.copy(sleeping = true) else it })
+            }
+            persistence.persistActiveProfile()
+        }
+        return toSleep.size
+    }
+
+    private fun logMemoryPressureEvent(sleptCount: Int) {
+        val now = elapsedRealtimeMs()
+        if (now - lastMemoryPressureLogAtMs >= MEMORY_PRESSURE_LOG_THROTTLE_MS) {
+            lastMemoryPressureLogAtMs = now
+            val msg = if (sleptCount > 0) {
+                "Освобождена память и фоновые вкладки: $sleptCount"
+            } else {
+                "Очистка кэша изображений и памяти движка"
+            }
+            logger.log("Память", "WARN", msg)
+        }
+    }
+
+    private companion object {
+        const val MAINTENANCE_TICK_MS = 60_000L
+        const val MEMORY_CHECK_INTERVAL_TICKS = 3
+        const val IDLE_ML_EVICT_MS = 120_000L
+        const val MEMORY_PRESSURE_LOG_THROTTLE_MS = 30_000L
+        const val SESSION_SAVE_DEBOUNCE_MS = 350L
+        const val MILLIS_PER_MINUTE = 60_000L
+        const val KEEP_WARM_BG_TABS = 2
+        const val LOW_AVAILABLE_RAM_RATIO = 0.15
+        const val ENGINE_TRIM_THRESHOLD_BYTES = 550L * 1024L * 1024L
+        const val ENGINE_AGGRESSIVE_TRIM_BYTES = 800L * 1024L * 1024L
+        const val JAVA_HEAP_TRIM_THRESHOLD = 0.80f
+        const val JAVA_HEAP_AGGRESSIVE_THRESHOLD = 0.88f
+    }
+}

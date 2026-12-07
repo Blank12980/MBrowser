@@ -4,7 +4,17 @@ package app.mbrowser.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.text.KeyboardOptions
@@ -13,7 +23,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -21,9 +37,43 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import app.mbrowser.data.*
+import app.mbrowser.data.AiApiKey
+import app.mbrowser.data.AiModelConfig
+import app.mbrowser.data.AiModelMetadata
+import app.mbrowser.data.AiModelRole
+import app.mbrowser.data.AiModelRouteResolution
+import app.mbrowser.data.AiProvider
+import app.mbrowser.data.AiRoutingFeature
+import app.mbrowser.data.DefaultData
+import app.mbrowser.data.FISH_AUDIO_DEFAULT_SKILL_MD
+import app.mbrowser.data.TtsModelConfig
+import app.mbrowser.data.TtsVoice
+import app.mbrowser.data.resolveEffectiveTtsVoice
+import app.mbrowser.data.resolveFeatureModelConfigs
+import app.mbrowser.data.selectableModelsForFeature
+import app.mbrowser.data.voicesForTtsModel
 import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.ActionTabRow
+import app.mbrowser.ui.theme.EmptyStateView
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.MBrowserToggleRow
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SectionIntroHeader
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -48,16 +98,16 @@ private fun buildVoiceOptionLabels(voices: List<TtsVoice>): Map<String, String> 
 
 @Composable
 private fun OfflineAgentModelCard(state: MBrowserUiState, viewModel: MBrowserViewModel) {
-    val pack = viewModel.offlineAgentPack
-    val active by viewModel.modelDownloads.collectAsStateWithLifecycle()
-    val imports by viewModel.modelImports.collectAsStateWithLifecycle()
-    val revision by viewModel.modelCatalogRevision.collectAsStateWithLifecycle()
-    val installed = remember(revision) { viewModel.isOfflineAgentInstalled() }
-    val pending = remember(revision) { viewModel.translationModels.hasPendingDownload(pack) }
+    val pack = viewModel.translation.offlineAgentPack
+    val active by viewModel.translation.modelDownloads.collectAsStateWithLifecycle()
+    val imports by viewModel.translation.modelImports.collectAsStateWithLifecycle()
+    val revision by viewModel.translation.modelCatalogRevision.collectAsStateWithLifecycle()
+    val installed = remember(revision) { viewModel.translation.isOfflineAgentInstalled() }
+    val pending = remember(revision) { viewModel.translation.translationModels.hasPendingDownload(pack) }
     val transfer = active[OFFLINE_AGENT_ID] ?: imports[OFFLINE_AGENT_ID]
     val busy = state.isAgentBusy && state.agentSelectedModelId == OFFLINE_AGENT_ID
     val pickWeights = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) viewModel.importOfflineAgentWeights(uri)
+        if (uri != null) viewModel.translation.importOfflineAgentWeights(uri)
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SubheadTitle("Офлайн-ассистент")
@@ -74,22 +124,24 @@ private fun OfflineAgentModelCard(state: MBrowserUiState, viewModel: MBrowserVie
             when {
                 transfer != null -> MBrowserSecondaryButton(
                     label = if (transfer.isImport) "Остановить" else "Приостановить",
-                    onClick = { viewModel.pauseModelTransfer(OFFLINE_AGENT_ID) },
+                    onClick = { viewModel.translation.pauseModelTransfer(OFFLINE_AGENT_ID) },
                 )
                 installed -> {
                     MBrowserPrimaryButton(label = "Открыть ассистента", enabled = !state.isAgentBusy, onClick = {
-                        viewModel.setAgentSelectedModel(OFFLINE_AGENT_ID)
-                        viewModel.openAgentSheet()
+                        viewModel.agent.setAgentSelectedModel(OFFLINE_AGENT_ID)
+                        viewModel.agent.openAgentSheet()
                     })
                     MBrowserDangerButton(
-                        label = "Удалить веса", enabled = !busy, onClick = { viewModel.deleteTranslationModel(OFFLINE_AGENT_ID) },
+                        label = "Удалить веса",
+                        enabled = !busy,
+                        onClick = { viewModel.translation.deleteTranslationModel(OFFLINE_AGENT_ID) },
                     )
                 }
                 else -> {
                     MBrowserPrimaryButton(
                         label = if (pending) "Продолжить" else "Скачать модель",
                         icon = MBrowserIcons.Download,
-                        onClick = { viewModel.downloadTranslationModel(OFFLINE_AGENT_ID) },
+                        onClick = { viewModel.translation.downloadTranslationModel(OFFLINE_AGENT_ID) },
                     )
                     MBrowserTextButton(label = "Импорт GGUF", onClick = { pickWeights.launch(arrayOf("*/*")) })
                 }
@@ -113,13 +165,15 @@ private fun routingFeatureSummary(
     resolution: AiModelRouteResolution,
     enableFallbackModel: Boolean,
 ): String {
+    val primary = resolution.primary
+    val fallback = resolution.fallback
     val primaryText = when {
         resolution.configuredModelDisabled ->
-            "Назначенная модель отключена · авто: ${resolution.primary?.displayName ?: "не задана"}"
-        resolution.usingExplicitRoute && resolution.primary != null ->
-            "Назначена: ${resolution.primary.displayName}"
-        resolution.primary != null ->
-            "Автовыбор: ${resolution.primary.displayName}"
+            "Назначенная модель отключена · авто: ${primary?.displayName ?: "не задана"}"
+        resolution.usingExplicitRoute && primary != null ->
+            "Назначена: ${primary.displayName}"
+        primary != null ->
+            "Автовыбор: ${primary.displayName}"
         feature == AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION ->
             "Нет включённой LLM с Vision"
         feature == AiRoutingFeature.DECISION_GATE ->
@@ -127,10 +181,10 @@ private fun routingFeatureSummary(
         else ->
             "Нет модели (${feature.defaultRole.label})"
     }
-    if (!feature.supportsFallback || resolution.primary == null) return primaryText
+    if (!feature.supportsFallback || primary == null) return primaryText
     val fallbackText = when {
         !enableFallbackModel -> "резерв отключён"
-        resolution.fallback != null -> "резерв: ${resolution.fallback.displayName}"
+        fallback != null -> "резерв: ${fallback.displayName}"
         else -> "резерв не задан"
     }
     return "$primaryText · $fallbackText"
@@ -203,7 +257,9 @@ fun ModelsScreen(
                                 b.mosScore?.let { add("MOS ${String.format(java.util.Locale.US, "%.2f", it)}") }
                                 if (b.contextWindow.isNotBlank()) add("Ctx ${b.contextWindow}")
                                 if (b.inputCostPer1m > 0.0 || b.outputCostPer1m > 0.0) {
-                                    add("$${String.format(java.util.Locale.US, "%.2f", b.inputCostPer1m)}/$${String.format(java.util.Locale.US, "%.2f", b.outputCostPer1m)} /1M")
+                                    val inUsd = String.format(java.util.Locale.US, "%.2f", b.inputCostPer1m)
+                                    val outUsd = String.format(java.util.Locale.US, "%.2f", b.outputCostPer1m)
+                                    add("$$inUsd/$$outUsd /1M")
                                 }
                             }
                             val detail = buildString {
@@ -241,11 +297,11 @@ fun ModelsScreen(
                                 onClick = { editingModel = m; showModelDialog = true },
                                 trailing = {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Switch(checked = m.enabled, onCheckedChange = { viewModel.toggleAiModelEnabled(m.id) })
+                                        Switch(checked = m.enabled, onCheckedChange = { viewModel.aiModels.toggleAiModelEnabled(m.id) })
                                         MBrowserIconButton(
                                             icon = MBrowserIcons.Close,
                                             contentDescription = "Удалить модель",
-                                            onClick = { viewModel.deleteAiModel(m.id) },
+                                            onClick = { viewModel.aiModels.deleteAiModel(m.id) },
                                         )
                                     }
                                 }
@@ -264,7 +320,7 @@ fun ModelsScreen(
                             )
                             MBrowserTextButton(
                                 label = "Статистика",
-                                onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
+                                onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
                             )
                         }
                     }
@@ -277,7 +333,8 @@ fun ModelsScreen(
                             Spacer(Modifier.height(12.dp))
                             StatusBox(
                                 title = "Нет TTS-моделей",
-                                detail = "Голос ссылается на поддерживаемые модели озвучки. Вы можете создать голос сейчас и привязать его к модели позже во вкладке «Модели».",
+                                detail = "Голос ссылается на поддерживаемые модели озвучки. Вы можете создать " +
+                                    "голос сейчас и привязать его к модели позже во вкладке «Модели».",
                                 tone = SemanticTone.WARNING,
                             )
                         }
@@ -327,7 +384,7 @@ fun ModelsScreen(
                                     MBrowserIconButton(
                                         icon = MBrowserIcons.Close,
                                         contentDescription = "Удалить голос",
-                                        onClick = { viewModel.deleteTtsVoice(voice.id) },
+                                        onClick = { viewModel.aiModels.tts.deleteTtsVoice(voice.id) },
                                     )
                                 },
                             )
@@ -365,12 +422,14 @@ fun ModelsScreen(
                             if (!state.concurrencySettings.enableFallbackModel) {
                                 StatusBox(
                                     title = "Резервная модель отключена",
-                                    detail = "При сбое основной модели автоматический переход на резервную модель не выполнится. Включить можно в разделе «Лимиты и потоки».",
+                                    detail = "При сбое основной модели автоматический переход на резервную модель " +
+                                        "не выполнится. Включить можно в разделе «Лимиты и потоки».",
                                     tone = SemanticTone.WARNING,
                                 )
                             } else {
                                 Text(
-                                    text = "Назначьте модель для отдельной функции или оставьте автовыбор по приоритету. Резервный переход (fallback) сохраняется.",
+                                    text = "Назначьте модель для отдельной функции или оставьте автовыбор по приоритету. " +
+                                        "Резервный переход (fallback) сохраняется.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = c.inkSecondary,
                                 )
@@ -401,7 +460,7 @@ fun ModelsScreen(
                                     models = state.aiModels,
                                     routing = state.aiFeatureRouting,
                                     enableFallbackModel = state.concurrencySettings.enableFallbackModel,
-                                ) { viewModel.resolveModelRuntime(it) != null }
+                                ) { viewModel.aiModels.resolveModelRuntime(it) != null }
                                 RuleListRow(
                                     title = feature.title,
                                     detail = routingFeatureSummary(
@@ -421,16 +480,16 @@ fun ModelsScreen(
                                 if (state.aiFeatureRouting.isNotEmpty()) {
                                     MBrowserTextButton(
                                         label = "Сбросить всё",
-                                        onClick = { viewModel.clearAllAiFeatureRoutes() },
+                                        onClick = { viewModel.aiModels.clearAllAiFeatureRoutes() },
                                     )
                                 }
                                 MBrowserTextButton(
                                     label = "Настройки резерва",
-                                    onClick = { viewModel.navigateScreen(MBrowserScreen.STORAGE) },
+                                    onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.STORAGE) },
                                 )
                                 MBrowserTextButton(
                                     label = "Статистика",
-                                    onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
+                                    onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
                                 )
                             }
                         }
@@ -460,7 +519,7 @@ fun ModelsScreen(
                                     MBrowserIconButton(
                                         icon = MBrowserIcons.Close,
                                         contentDescription = "Удалить ключ",
-                                        onClick = { viewModel.deleteApiKey(k.id) },
+                                        onClick = { viewModel.aiModels.deleteApiKey(k.id) },
                                     )
                                 }
                             )
@@ -478,7 +537,7 @@ fun ModelsScreen(
                             )
                             MBrowserTextButton(
                                 label = "Статистика",
-                                onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
+                                onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
                             )
                         }
                     }
@@ -499,7 +558,8 @@ fun ModelsScreen(
                             val routeName = when (p.defaultProxyProfileId) {
                                 "global" -> "маршрут по умолчанию"
                                 "direct" -> "прямой маршрут"
-                                else -> state.proxyProfiles.firstOrNull { it.id == p.defaultProxyProfileId }?.name ?: p.defaultProxyProfileId
+                                else -> state.proxyProfiles.firstOrNull { it.id == p.defaultProxyProfileId }?.name
+                                    ?: p.defaultProxyProfileId
                             }
                             RuleListRow(
                                 title = p.name,
@@ -510,7 +570,7 @@ fun ModelsScreen(
                                     MBrowserIconButton(
                                         icon = MBrowserIcons.Close,
                                         contentDescription = "Удалить провайдера",
-                                        onClick = { viewModel.deleteProvider(p.id) },
+                                        onClick = { viewModel.aiModels.deleteProvider(p.id) },
                                     )
                                 }
                             )
@@ -525,7 +585,7 @@ fun ModelsScreen(
                             )
                             MBrowserTextButton(
                                 label = "Статистика",
-                                onClick = { viewModel.navigateScreen(MBrowserScreen.AI_STATS) },
+                                onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
                             )
                         }
                     }
@@ -565,7 +625,12 @@ fun ModelsScreen(
                 )
             }
             MBrowserTextField(label = "Название", value = name, onValueChange = { name = it })
-            MBrowserTextField(label = "Базовый URL", value = baseUrl, onValueChange = { baseUrl = it }, placeholder = "https://openrouter.ai/api/v1")
+            MBrowserTextField(
+                label = "Базовый URL",
+                value = baseUrl,
+                onValueChange = { baseUrl = it },
+                placeholder = "https://openrouter.ai/api/v1",
+            )
             MBrowserSelectField(
                 label = "Маршрут",
                 options = routeOptions.map { it.second },
@@ -586,7 +651,7 @@ fun ModelsScreen(
                     label = "Сохранить",
                     enabled = name.isNotBlank() && baseUrl.isNotBlank(),
                     onClick = {
-                        viewModel.addOrUpdateProvider(name, baseUrl, proxyId, supportsSub, notes, editingProvider?.id)
+                        viewModel.aiModels.addOrUpdateProvider(name, baseUrl, proxyId, supportsSub, notes, editingProvider?.id)
                         showProviderDialog = false
                     },
                 )
@@ -596,7 +661,9 @@ fun ModelsScreen(
 
     // 2. API Key Edit Sheet
     if (showKeyDialog) {
-        var selectedProvId by remember(editingKey) { mutableStateOf(editingKey?.providerId ?: state.aiProviders.firstOrNull()?.id.orEmpty()) }
+        var selectedProvId by remember(editingKey) {
+            mutableStateOf(editingKey?.providerId ?: state.aiProviders.firstOrNull()?.id.orEmpty())
+        }
         val selectedProvider = state.aiProviders.firstOrNull { it.id == selectedProvId }
         var label by remember(editingKey) { mutableStateOf(editingKey?.label ?: "") }
         var secret by remember(editingKey) { mutableStateOf(editingKey?.secretKey ?: "") }
@@ -641,7 +708,7 @@ fun ModelsScreen(
                     label = "Сохранить",
                     enabled = selectedProvId.isNotBlank() && secret.isNotBlank(),
                     onClick = {
-                        viewModel.addOrUpdateApiKey(
+                        viewModel.aiModels.addOrUpdateApiKey(
                             label = label,
                             providerId = selectedProvId,
                             secretKey = secret,
@@ -658,7 +725,9 @@ fun ModelsScreen(
 
     // 3. Model Edit Sheet
     if (showModelDialog) {
-        var selectedKeyId by remember(editingModel) { mutableStateOf(editingModel?.apiKeyId ?: state.aiApiKeys.firstOrNull()?.id.orEmpty()) }
+        var selectedKeyId by remember(editingModel) {
+            mutableStateOf(editingModel?.apiKeyId ?: state.aiApiKeys.firstOrNull()?.id.orEmpty())
+        }
         val selectedKey = state.aiApiKeys.firstOrNull { it.id == selectedKeyId }
         val selectedProv = state.aiProviders.firstOrNull { it.id == selectedKey?.providerId }
 
@@ -687,7 +756,7 @@ fun ModelsScreen(
         var ttsSkillContent by remember(editingModel) {
             mutableStateOf(
                 if (initialTts.skillFilePath.isNotBlank() || initialTts.skillContent.isNotBlank()) {
-                    viewModel.readTtsSkillMarkdown(initialTts)
+                    viewModel.aiModels.tts.readTtsSkillMarkdown(initialTts)
                 } else ""
             )
         }
@@ -699,7 +768,7 @@ fun ModelsScreen(
 
         val pickSkillLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) {
-                viewModel.importTtsSkillFile(uri)?.let { (name, path, content) ->
+                viewModel.aiModels.tts.importTtsSkillFile(uri)?.let { (name, path, content) ->
                     ttsSkillName = name
                     ttsSkillFilePath = path
                     ttsSkillContent = content
@@ -798,7 +867,8 @@ fun ModelsScreen(
                 val effectiveBaseUrl = selectedKey?.baseUrlOverride ?: selectedProv?.baseUrl.orEmpty()
                 if ("openrouter.ai" in effectiveBaseUrl.lowercase() && ttsApiFormat == "fish_audio") {
                     Text(
-                        text = "Для OpenRouter автоматически используется совместимый эндпоинт /audio/speech (в том числе для моделей Fish Audio).",
+                        text = "Для OpenRouter автоматически используется совместимый эндпоинт /audio/speech " +
+                            "(в том числе для моделей Fish Audio).",
                         style = MaterialTheme.typography.bodySmall,
                         color = c.inkSecondary,
                     )
@@ -885,7 +955,7 @@ fun ModelsScreen(
                     MBrowserTextButton(
                         label = "Шаблон Fish Audio",
                         onClick = {
-                            val (savedName, savedPath) = viewModel.saveTtsSkillMarkdown(
+                            val (savedName, savedPath) = viewModel.aiModels.tts.saveTtsSkillMarkdown(
                                 ttsSkillName.ifBlank { "fish_audio_skill.md" },
                                 FISH_AUDIO_DEFAULT_SKILL_MD,
                             )
@@ -971,7 +1041,11 @@ fun ModelsScreen(
                         b.mosScore?.let { add("MOS: ${String.format(java.util.Locale.US, "%.2f", it)}") }
                     }
                     if (scoreLines.isNotEmpty()) appendLine(scoreLines.joinToString(" · "))
-                    append("Цены /1M: вх $${String.format(java.util.Locale.US, "%.2f", b.inputCostPer1m)}, исх $${String.format(java.util.Locale.US, "%.2f", b.outputCostPer1m)}, кэш $${String.format(java.util.Locale.US, "%.3f", b.cachedCostPer1m)} · TTFT ${b.medianTtftMs} мс · ${b.medianTps.toInt()} т/с")
+                    val inCost = String.format(java.util.Locale.US, "%.2f", b.inputCostPer1m)
+                    val outCost = String.format(java.util.Locale.US, "%.2f", b.outputCostPer1m)
+                    val cacheCost = String.format(java.util.Locale.US, "%.3f", b.cachedCostPer1m)
+                    append("Цены /1M: вх $$inCost, исх $$outCost, кэш $$cacheCost · ")
+                    append("TTFT ${b.medianTtftMs} мс · ${b.medianTps.toInt()} т/с")
                 }
                 StatusBox(
                     title = "Бенчмарки и цены",
@@ -985,7 +1059,7 @@ fun ModelsScreen(
                     onClick = {
                         val finalTtsConfig = if (role == AiModelRole.TTS) {
                             val persistedSkill = if (ttsSkillContent.isNotBlank()) {
-                                val (sName, sPath) = viewModel.saveTtsSkillMarkdown(
+                                val (sName, sPath) = viewModel.aiModels.tts.saveTtsSkillMarkdown(
                                     ttsSkillName.ifBlank { "tts_skill.md" },
                                     ttsSkillContent,
                                 )
@@ -1008,7 +1082,7 @@ fun ModelsScreen(
                             )
                         } else TtsModelConfig()
 
-                        viewModel.addOrUpdateAiModel(
+                        viewModel.aiModels.addOrUpdateAiModel(
                             modelId = modelId,
                             displayName = displayName,
                             apiKeyId = selectedKeyId,
@@ -1028,7 +1102,7 @@ fun ModelsScreen(
                 editingModel?.let { edited ->
                     MBrowserSecondaryButton(
                         label = "Обновить бенчмарки",
-                        onClick = { viewModel.refreshModelBenchmarks(edited.id) },
+                        onClick = { viewModel.aiModels.refreshModelBenchmarks(edited.id) },
                     )
                 }
             }
@@ -1058,7 +1132,7 @@ fun ModelsScreen(
                         label = "Применить скилл",
                         enabled = draftContent.isNotBlank(),
                         onClick = {
-                            val (savedName, savedPath) = viewModel.saveTtsSkillMarkdown(draftName, draftContent)
+                            val (savedName, savedPath) = viewModel.aiModels.tts.saveTtsSkillMarkdown(draftName, draftContent)
                             ttsSkillName = savedName
                             ttsSkillFilePath = savedPath
                             ttsSkillContent = draftContent
@@ -1145,7 +1219,7 @@ fun ModelsScreen(
                 }
                 MBrowserRuleList {
                     ttsModels.forEachIndexed { idx, model ->
-                        val provName = viewModel.resolveModelRuntime(model)?.provider?.name
+                        val provName = viewModel.aiModels.resolveModelRuntime(model)?.provider?.name
                         val subtitle = buildString {
                             append(model.modelId)
                             if (!provName.isNullOrBlank()) {
@@ -1185,7 +1259,7 @@ fun ModelsScreen(
                     label = "Сохранить",
                     enabled = voiceName.isNotBlank() && voiceProviderId.isNotBlank(),
                     onClick = {
-                        val savedVoice = viewModel.addOrUpdateTtsVoice(
+                        val savedVoice = viewModel.aiModels.tts.addOrUpdateTtsVoice(
                             name = voiceName,
                             description = voiceDescription,
                             voiceId = voiceProviderId,
@@ -1234,23 +1308,24 @@ private fun RoutingFeaturePickerSheet(
     val selectable = selectableModelsForFeature(
         feature = feature,
         models = state.aiModels,
-        canResolve = { viewModel.resolveModelRuntime(it) != null },
+        canResolve = { viewModel.aiModels.resolveModelRuntime(it) != null },
     )
     val autoResolution = resolveFeatureModelConfigs(
         feature = feature,
         models = state.aiModels,
         routing = emptyMap(),
         enableFallbackModel = state.concurrencySettings.enableFallbackModel,
-    ) { viewModel.resolveModelRuntime(it) != null }
+    ) { viewModel.aiModels.resolveModelRuntime(it) != null }
     val configuredId = state.aiFeatureRouting[feature.wire]
     val disabledConfigured = configuredId?.let { id ->
-        state.aiModels.firstOrNull { it.id == id && (!it.enabled || viewModel.resolveModelRuntime(it) == null) }
+        state.aiModels.firstOrNull { it.id == id && (!it.enabled || viewModel.aiModels.resolveModelRuntime(it) == null) }
     }
+    val autoPrimary = autoResolution.primary
     val autoSubtitle = when {
-        feature == AiRoutingFeature.DECISION_GATE && autoResolution.primary == null ->
+        feature == AiRoutingFeature.DECISION_GATE && autoPrimary == null ->
             "Сейчас: быстрая эвристика без запроса к модели"
-        autoResolution.primary != null ->
-            "Сейчас: ${autoResolution.primary.displayName} (${autoResolution.primary.modelId})"
+        autoPrimary != null ->
+            "Сейчас: ${autoPrimary.displayName} (${autoPrimary.modelId})"
         else ->
             "По приоритету роли «${feature.defaultRole.label}»"
     }
@@ -1287,14 +1362,14 @@ private fun RoutingFeaturePickerSheet(
                 showBottomDivider = selectable.isNotEmpty(),
                 showChevron = false,
                 onClick = {
-                    viewModel.setAiFeatureRoute(feature, null)
+                    viewModel.aiModels.setAiFeatureRoute(feature, null)
                     onDismiss()
                 },
                 trailing = if (configuredId == null) checkTrailing else null,
             )
             selectable.forEachIndexed { idx, m ->
                 val isSelected = configuredId == m.id
-                val provName = viewModel.resolveModelRuntime(m)?.provider?.name
+                val provName = viewModel.aiModels.resolveModelRuntime(m)?.provider?.name
                 val modelDetail = buildString {
                     append(m.modelId)
                     append(" · ")
@@ -1318,7 +1393,7 @@ private fun RoutingFeaturePickerSheet(
                     showBottomDivider = idx < selectable.lastIndex,
                     showChevron = false,
                     onClick = {
-                        viewModel.setAiFeatureRoute(feature, m.id)
+                        viewModel.aiModels.setAiFeatureRoute(feature, m.id)
                         onDismiss()
                     },
                     trailing = if (isSelected) checkTrailing else null,

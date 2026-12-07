@@ -2911,7 +2911,7 @@
     } catch (_) {}
   }
 
-  let agentUndoSnapshots = [];
+  const agentUndoSnapshots = [];
   function undoAgentPatch() {
     document.getElementById("mbrowser-agent-style")?.remove();
     document.getElementById("mbrowser-agent-banner")?.remove();

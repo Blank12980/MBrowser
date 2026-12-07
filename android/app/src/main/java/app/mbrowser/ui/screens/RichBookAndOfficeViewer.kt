@@ -14,7 +14,22 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -31,7 +46,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -62,7 +85,18 @@ import app.mbrowser.engine.book.BookNote
 import app.mbrowser.engine.book.BookNoteColor
 import app.mbrowser.engine.book.BookReadingMode
 import app.mbrowser.engine.book.BookReadingState
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserExtendedColors
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -116,7 +150,15 @@ internal fun RichBookAndOfficeViewer(
     bookState: BookReadingState? = null,
     onSaveBookProgress: ((sectionIdx: Int, paraIdx: Int, scrollOffsetPx: Int, overallFraction: Float) -> Unit)? = null,
     onVisiblePositionChanged: ((sectionIdx: Int, paraIdx: Int) -> Unit)? = null,
-    onAddOrUpdateNote: ((existingId: String?, sectionIdx: Int, sectionTitle: String, paraIdx: Int, quote: String, noteText: String, colorTag: String) -> Unit)? = null,
+    onAddOrUpdateNote: ((
+        existingId: String?,
+        sectionIdx: Int,
+        sectionTitle: String,
+        paraIdx: Int,
+        quote: String,
+        noteText: String,
+        colorTag: String,
+    ) -> Unit)? = null,
     onDeleteNote: ((String) -> Unit)? = null,
     onToggleBookmark: ((sectionIdx: Int, sectionTitle: String, paraIdx: Int, excerpt: String) -> Unit)? = null,
     onNarrateFromPosition: ((sectionIdx: Int, paraIdx: Int) -> Unit)? = null,
@@ -164,9 +206,10 @@ internal fun RichBookAndOfficeViewer(
     val safeIdx = currentSectionIdx.coerceIn(0, (document.sections.size - 1).coerceAtLeast(0))
     val activeSection = document.sections.getOrElse(safeIdx) { DocumentSection("") }
 
-    val pageBg = if (colorFilter != ReaderColorFilter.ORIGINAL || activeTheme == BookReaderTheme.SYSTEM) c.canvas else activeTheme.bg
-    val pageInk = if (colorFilter != ReaderColorFilter.ORIGINAL || activeTheme == BookReaderTheme.SYSTEM) c.ink else activeTheme.ink
-    val pageSecondary = if (colorFilter != ReaderColorFilter.ORIGINAL || activeTheme == BookReaderTheme.SYSTEM) c.inkSecondary else activeTheme.secondary
+    val useThemeColors = colorFilter != ReaderColorFilter.ORIGINAL || activeTheme == BookReaderTheme.SYSTEM
+    val pageBg = if (useThemeColors) c.canvas else activeTheme.bg
+    val pageInk = if (useThemeColors) c.ink else activeTheme.ink
+    val pageSecondary = if (useThemeColors) c.inkSecondary else activeTheme.secondary
     val fontFamily = if (activeSerifFont) FontFamily.Serif else FontFamily.SansSerif
 
     var selectedParaInfo by remember { mutableStateOf<SelectedParagraphTarget?>(null) }
@@ -186,7 +229,8 @@ internal fun RichBookAndOfficeViewer(
 
     Column(modifier = modifier.fillMaxSize().background(pageBg)) {
         // Keep compact strip ONLY for non-book Word docs; books keep the canvas calm & decluttered
-        if (!isBook && !fullscreen && !editMode && document.format != DocumentFormat.PRESENTATION) {
+        val showWordReaderStrip = !isBook && !fullscreen && !editMode
+        if (showWordReaderStrip && document.format != DocumentFormat.PRESENTATION) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -432,10 +476,11 @@ internal fun RichBookAndOfficeViewer(
                                     HorizontalDivider(thickness = 1.dp, color = c.divider)
                                     Spacer(Modifier.height(4.dp))
                                 }
+                                val headingStyle =
+                                    if (item.level == 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium
                                 Text(
                                     text = item.title,
-                                    style = (if (item.level == 0) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium)
-                                        .copy(fontFamily = fontFamily, fontWeight = FontWeight.Bold),
+                                    style = headingStyle.copy(fontFamily = fontFamily, fontWeight = FontWeight.Bold),
                                     color = pageInk,
                                 )
                             }
@@ -483,7 +528,7 @@ internal fun RichBookAndOfficeViewer(
                 if (activeSection.paragraphs.isNotEmpty()) {
                     activeSection.paragraphs
                 } else {
-                    activeSection.text.split(Regex("\\n\\s*\\n"))
+                    activeSection.text.split(Regex("""\n\s*\n"""))
                         .map { it.trim() }
                         .filter { it.isNotEmpty() }
                         .map { BookParagraph(it) }
@@ -1141,7 +1186,7 @@ private fun BookParagraphRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (para.kind == BookParagraphKind.EPIGRAPH || para.kind == BookParagraphKind.CITE || para.kind == BookParagraphKind.POEM) {
+                    if (para.kind in setOf(BookParagraphKind.EPIGRAPH, BookParagraphKind.CITE, BookParagraphKind.POEM)) {
                         Modifier.padding(start = 14.dp)
                     } else Modifier
                 ),

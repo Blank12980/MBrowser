@@ -9,16 +9,16 @@
 * **Платформа:** Android `8.0+` (`minSdk 26`, `targetSdk 36`, `compileSdk 37.2`).
 * **Канал распространения:** [GitHub Releases](https://github.com/Blank12980/MBrowser/releases) (`Blank12980/MBrowser`).
 * **Публикуемые артефакты:**
-  * подписанный релизный APK для `arm64-v8a`: `MBrowser-<version>-arm64-v8a.apk` (при необходимости дополнительных ABI — отдельные или мульти-ABI APK с тем же соглашением именования);
-  * файл контрольных сумм `SHA256SUMS.txt`, совместимый с парсером [`AppUpdateEngine`](android/app/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) (`<64-hex-sha256>  <filename>`);
+  * подписанный релизный APK для `arm64-v8a`: `MBrowser-v<version>-arm64-v8a.apk` (при необходимости дополнительных ABI — отдельные или мульти-ABI APK с тем же соглашением именования);
+  * файл контрольных сумм `SHA256SUMS.txt`, совместимый с парсером [`AppUpdateEngine`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) (`<64-hex-sha256>  <filename>`);
   * опциональные пакеты офлайн-моделей перевода (`marian-*-ru`) в теге [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1).
-* **CI-артефакты (GitHub Actions):** на каждом push/PR в `main` собирается `MBrowser-debug-apk` (`arm64-v8a,x86_64`) и публикуется `MBrowser-test-reports` (Detekt, Android Lint, JVM unit-тесты, результаты эмулятора API 36).
+* **CI-артефакты (GitHub Actions):** на каждом push/PR в `main` выполняются `repo-hygiene`, `webextension-check` (ESLint 9 + `node:test`), изолированная джоба `detekt` (`MBrowser-detekt-reports`), собирается `MBrowser-debug-apk` (`arm64-v8a,x86_64`) и публикуется `MBrowser-test-reports` (Android Lint, JVM unit-тесты, отчёты Kover и результаты эмулятора API 36).
 
 ---
 
 ## 2. Переменные среды, Gradle-свойства и секреты
 
-MBrowser — полностью клиентское приложение без собственного бэкенда и не использует runtime-файлы `.env`. Пользовательские API-ключи ИИ-провайдеров и пароли вводятся внутри приложения и шифруются в [`SecureVault`](android/app/src/main/java/app/mbrowser/data/SecureVault.kt).
+MBrowser — полностью клиентское приложение без собственного бэкенда и не использует runtime-файлы `.env`. Пользовательские API-ключи ИИ-провайдеров и пароли вводятся внутри приложения и шифруются в [`SecureVault`](android/core/data/src/main/java/app/mbrowser/data/SecureVault.kt).
 
 Для сборки и подписи используются:
 
@@ -76,14 +76,14 @@ rm -rf "$unpacked"
 "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign \
   --ks /path/to/mbrowser-release.jks \
   --ks-key-alias <key-alias> \
-  --out MBrowser-1.1.2-arm64-v8a.apk \
+  --out MBrowser-v1.1.4-arm64-v8a.apk \
   android/app/build/outputs/apk/release/app-release-unsigned.apk
 
-"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose MBrowser-1.1.2-arm64-v8a.apk
-sha256sum MBrowser-1.1.2-arm64-v8a.apk > SHA256SUMS.txt
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose MBrowser-v1.1.4-arm64-v8a.apk
+sha256sum MBrowser-v1.1.4-arm64-v8a.apk > SHA256SUMS.txt
 ```
 
-На Windows для подсчёта хэша можно использовать `Get-FileHash -Algorithm SHA256`, записав результат в `SHA256SUMS.txt` в формате `<lowercase-hex>  MBrowser-<version>-arm64-v8a.apk` (кодировка UTF-8 без BOM).
+На Windows для подсчёта хэша можно использовать `Get-FileHash -Algorithm SHA256`, записав результат в `SHA256SUMS.txt` в формате `<lowercase-hex>  MBrowser-v<version>-arm64-v8a.apk` (кодировка UTF-8 без BOM).
 
 ---
 
@@ -91,10 +91,10 @@ sha256sum MBrowser-1.1.2-arm64-v8a.apk > SHA256SUMS.txt
 
 1. Обновите `versionCode` (монотонно возрастающее целое) и `versionName` (SemVer) в [android/app/build.gradle.kts](android/app/build.gradle.kts).
 2. Перенесите записи из `## [Unreleased]` в новый версионный заголовок с датой в [CHANGELOG.md](CHANGELOG.md).
-3. Выполните полный набор локальных проверок: `cargo test --locked`, `./gradlew :app:detekt :app:lintDebug :app:testDebugUnitTest`, а также проверку чистоты Git-индекса (`git ls-files`) от локальных служебных файлов.
-4. Убедитесь, что CI (`repo-hygiene` и `build`) в GitHub Actions для целевого коммита на `main` прошёл успешно.
+3. Выполните полный набор локальных проверок: `cargo test --locked`, `npm run lint && npm run test:coverage` (в `webextension/`), `./gradlew detekt lintDebug test testDebugUnitTest :koverVerify` (в `android/`), а также проверку чистоты Git-индекса (`git ls-files`) от локальных служебных файлов.
+4. Убедитесь, что CI (`repo-hygiene`, `webextension-check`, `detekt` и `build`) в GitHub Actions для целевого коммита на `main` прошёл успешно.
 5. Соберите release APK, проверьте 16 KiB-выравнивание, подпишите APK и сгенерируйте `SHA256SUMS.txt`.
-6. Создайте аннотированный тег `vX.Y.Z` и опубликуйте GitHub Release с прикреплёнными `MBrowser-X.Y.Z-arm64-v8a.apk`, `SHA256SUMS.txt` и текстом изменений (для тестовых сборок обязательно включайте флаг **Pre-release**, чтобы стабильный канал [`AppUpdateEngine`](android/app/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) не предлагал их по умолчанию).
+6. Создайте аннотированный тег `vX.Y.Z` и опубликуйте GitHub Release с прикреплёнными `MBrowser-vX.Y.Z-arm64-v8a.apk`, `SHA256SUMS.txt` и текстом изменений (для тестовых сборок обязательно включайте флаг **Pre-release**, чтобы стабильный канал [`AppUpdateEngine`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) не предлагал их по умолчанию).
 
 ---
 
@@ -117,7 +117,7 @@ sha256sum MBrowser-1.1.2-arm64-v8a.apk > SHA256SUMS.txt
 
 ## 7. Миграции, резервное копирование и откат
 
-* **Автоматическая миграция `SecureVault`:** при обновлении со старых версий [`SecureVault`](android/app/src/main/java/app/mbrowser/data/SecureVault.kt) автоматически переносит секреты из `EncryptedSharedPreferences` (`mbrowser_secure_vault`) в `noBackupFilesDir/mbrowser_vault_v1` под ключом Android Keystore и удаляет старый файл только после успешной верифицированной записи.
+* **Автоматическая миграция `SecureVault`:** при обновлении со старых версий [`SecureVault`](android/core/data/src/main/java/app/mbrowser/data/SecureVault.kt) автоматически переносит секреты из `EncryptedSharedPreferences` (`mbrowser_secure_vault`) в `noBackupFilesDir/mbrowser_vault_v1` под ключом Android Keystore и удаляет старый файл только после успешной верифицированной записи.
 * **Резервное копирование и перенос данных:** перед рискованными обновлениями или сменой ветки сборки (`debug` ↔ `release`) пользователи создают полный экспорт в системную папку (SAF) через **Настройки → Резервная копия и перенос**. При импорте `DataBackupEngine` автоматически переписывает пути пакета и применяет staged-восстановление при следующем холодном старте.
 * **Процедура отката релиза:**
   * *На стороне распространения:* при обнаружении регрессии немедленно переведите проблемный GitHub Release в статус Draft/Pre-release (или удалите повреждённый ассет) и выпустите исправленный патч с более высоким `versionCode` и тегом `vX.Y.(Z+1)`.

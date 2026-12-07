@@ -57,6 +57,83 @@ enum class ReaderColorFilter(val id: String, val label: String) {
     }
 }
 
+private const val HIGH_CONTRAST_FACTOR = 1.75f
+private const val COLOR_CHANNEL_MAX = 255f
+private const val HALF_OFFSET = 0.5f
+private const val LUMA_RED = 0.2126f
+private const val LUMA_GREEN = 0.7152f
+private const val LUMA_BLUE = 0.0722f
+private const val SEPIA_RR = 0.393f
+private const val SEPIA_RG = 0.769f
+private const val SEPIA_RB = 0.189f
+private const val SEPIA_GR = 0.349f
+private const val SEPIA_GG = 0.686f
+private const val SEPIA_GB = 0.168f
+private const val SEPIA_BR = 0.272f
+private const val SEPIA_BG = 0.534f
+private const val SEPIA_BB = 0.131f
+private val FILTER_ROW_MIN_HEIGHT = 52.dp
+private val FILTER_ROW_CORNER_RADIUS = 12.dp
+private val FILTER_ROW_H_PAD = 12.dp
+private val FILTER_ROW_V_PAD = 10.dp
+private val FILTER_ROW_GAP = 12.dp
+private val FILTER_SWATCH_SIZE = 28.dp
+private val FILTER_CHECK_SIZE = 18.dp
+private val FILTER_DIVIDER_THICKNESS = 0.5.dp
+
+private val GrayscaleDarkCanvas = Color(0xFF141414)
+private val GrayscaleDarkSurface = Color(0xFF1D1D1D)
+private val GrayscaleDarkSurfaceQuiet = Color(0xFF282828)
+private val GrayscaleDarkInk = Color(0xFFEDEDED)
+private val GrayscaleDarkInkSecondary = Color(0xFFA8A8A8)
+private val GrayscaleDarkDivider = Color(0xFF333333)
+private val GrayscaleDarkOutline = Color(0xFF444444)
+private val GrayscaleDarkAccent = Color(0xFFD6D6D6)
+private val GrayscaleDarkAccentQuiet = Color(0xFF2D2D2D)
+
+private val GrayscaleLightCanvas = Color(0xFFF3F3F3)
+private val GrayscaleLightSurface = Color(0xFFFAFAFA)
+private val GrayscaleLightSurfaceQuiet = Color(0xFFE9E9E9)
+private val GrayscaleLightInk = Color(0xFF171717)
+private val GrayscaleLightInkSecondary = Color(0xFF5A5A5A)
+private val GrayscaleLightDivider = Color(0xFFD5D5D5)
+private val GrayscaleLightOutline = Color(0xFFBDBDBD)
+private val GrayscaleLightAccent = Color(0xFF2B2B2B)
+private val GrayscaleLightWhite = Color(0xFFFFFFFF)
+private val GrayscaleLightAccentQuiet = Color(0xFFE2E2E2)
+
+private val HighContrastSurfaceQuiet = Color(0xFFF2F2F2)
+private val HighContrastBlack = Color(0xFF000000)
+private val HighContrastInkSecondary = Color(0xFF1F1F1F)
+private val HighContrastDivider = Color(0xFF222222)
+private val HighContrastAccentQuiet = Color(0xFFE6E6E6)
+
+private val SepiaCanvas = Color(0xFFF4ECD8)
+private val SepiaSurface = Color(0xFFFBF4E4)
+private val SepiaSurfaceQuiet = Color(0xFFEAE0C9)
+private val SepiaInk = Color(0xFF3B2E1E)
+private val SepiaInkSecondary = Color(0xFF6B573F)
+private val SepiaDivider = Color(0xFFD7C8AE)
+private val SepiaOutline = Color(0xFFC3B091)
+private val SepiaAccent = Color(0xFF7D4E24)
+private val SepiaOnAccent = Color(0xFFFFFBF2)
+private val SepiaAccentQuiet = Color(0xFFE6D5BB)
+
+private val InvertedCanvas = Color(0xFF101114)
+private val InvertedSurface = Color(0xFF17191E)
+private val InvertedSurfaceQuiet = Color(0xFF22252D)
+private val InvertedInk = Color(0xFFF2F3F5)
+private val InvertedInkSecondary = Color(0xFFB3B8C4)
+private val InvertedDivider = Color(0xFF2E323C)
+private val InvertedOutline = Color(0xFF3E4452)
+private val InvertedAccent = Color(0xFF8BB0FF)
+private val InvertedOnAccent = Color(0xFF0E1729)
+private val InvertedAccentQuiet = Color(0xFF23304A)
+
+private val GrayscalePageBg = Color(0xFFF5F5F5)
+private val SepiaPageBg = Color(0xFFF6EFE0)
+private val InvertedPageBg = Color(0xFF121212)
+
 fun ReaderColorFilter.toComposeColorFilter(): ColorFilter? = when (this) {
     ReaderColorFilter.ORIGINAL -> null
     ReaderColorFilter.GRAYSCALE -> {
@@ -64,11 +141,10 @@ fun ReaderColorFilter.toComposeColorFilter(): ColorFilter? = when (this) {
         ColorFilter.colorMatrix(m)
     }
     ReaderColorFilter.HIGH_CONTRAST_BW -> {
-        val contrast = 1.75f
-        val offset = (-0.5f * contrast + 0.5f) * 255f
-        val rw = 0.2126f * contrast
-        val gw = 0.7152f * contrast
-        val bw = 0.0722f * contrast
+        val offset = (-HALF_OFFSET * HIGH_CONTRAST_FACTOR + HALF_OFFSET) * COLOR_CHANNEL_MAX
+        val rw = LUMA_RED * HIGH_CONTRAST_FACTOR
+        val gw = LUMA_GREEN * HIGH_CONTRAST_FACTOR
+        val bw = LUMA_BLUE * HIGH_CONTRAST_FACTOR
         ColorFilter.colorMatrix(
             ColorMatrix(
                 floatArrayOf(
@@ -83,9 +159,9 @@ fun ReaderColorFilter.toComposeColorFilter(): ColorFilter? = when (this) {
     ReaderColorFilter.SEPIA -> ColorFilter.colorMatrix(
         ColorMatrix(
             floatArrayOf(
-                0.393f, 0.769f, 0.189f, 0f, 0f,
-                0.349f, 0.686f, 0.168f, 0f, 0f,
-                0.272f, 0.534f, 0.131f, 0f, 0f,
+                SEPIA_RR, SEPIA_RG, SEPIA_RB, 0f, 0f,
+                SEPIA_GR, SEPIA_GG, SEPIA_GB, 0f, 0f,
+                SEPIA_BR, SEPIA_BG, SEPIA_BB, 0f, 0f,
                 0f, 0f, 0f, 1f, 0f,
             ),
         ),
@@ -93,9 +169,9 @@ fun ReaderColorFilter.toComposeColorFilter(): ColorFilter? = when (this) {
     ReaderColorFilter.INVERTED -> ColorFilter.colorMatrix(
         ColorMatrix(
             floatArrayOf(
-                -1f, 0f, 0f, 0f, 255f,
-                0f, -1f, 0f, 0f, 255f,
-                0f, 0f, -1f, 0f, 255f,
+                -1f, 0f, 0f, 0f, COLOR_CHANNEL_MAX,
+                0f, -1f, 0f, 0f, COLOR_CHANNEL_MAX,
+                0f, 0f, -1f, 0f, COLOR_CHANNEL_MAX,
                 0f, 0f, 0f, 1f, 0f,
             ),
         ),
@@ -104,81 +180,83 @@ fun ReaderColorFilter.toComposeColorFilter(): ColorFilter? = when (this) {
 
 fun ReaderColorFilter.applyToPalette(base: MBrowserExtendedColors): MBrowserExtendedColors = when (this) {
     ReaderColorFilter.ORIGINAL -> base
-    ReaderColorFilter.GRAYSCALE -> if (base.isDark) {
-        base.copy(
-            canvas = Color(0xFF141414),
-            surface = Color(0xFF1D1D1D),
-            surfaceQuiet = Color(0xFF282828),
-            ink = Color(0xFFEDEDED),
-            inkSecondary = Color(0xFFA8A8A8),
-            divider = Color(0xFF333333),
-            controlOutline = Color(0xFF444444),
-            accent = Color(0xFFD6D6D6),
-            onAccent = Color(0xFF141414),
-            accentQuiet = Color(0xFF2D2D2D),
-        )
-    } else {
-        base.copy(
-            canvas = Color(0xFFF3F3F3),
-            surface = Color(0xFFFAFAFA),
-            surfaceQuiet = Color(0xFFE9E9E9),
-            ink = Color(0xFF171717),
-            inkSecondary = Color(0xFF5A5A5A),
-            divider = Color(0xFFD5D5D5),
-            controlOutline = Color(0xFFBDBDBD),
-            accent = Color(0xFF2B2B2B),
-            onAccent = Color(0xFFFFFFFF),
-            accentQuiet = Color(0xFFE2E2E2),
-        )
-    }
+    ReaderColorFilter.GRAYSCALE -> applyGrayscalePalette(base)
     ReaderColorFilter.HIGH_CONTRAST_BW -> base.copy(
         isDark = false,
         isHighContrast = true,
-        canvas = Color(0xFFFFFFFF),
-        surface = Color(0xFFFFFFFF),
-        surfaceQuiet = Color(0xFFF2F2F2),
-        ink = Color(0xFF000000),
-        inkSecondary = Color(0xFF1F1F1F),
-        divider = Color(0xFF222222),
-        controlOutline = Color(0xFF000000),
-        accent = Color(0xFF000000),
-        onAccent = Color(0xFFFFFFFF),
-        accentQuiet = Color(0xFFE6E6E6),
+        canvas = GrayscaleLightWhite,
+        surface = GrayscaleLightWhite,
+        surfaceQuiet = HighContrastSurfaceQuiet,
+        ink = HighContrastBlack,
+        inkSecondary = HighContrastInkSecondary,
+        divider = HighContrastDivider,
+        controlOutline = HighContrastBlack,
+        accent = HighContrastBlack,
+        onAccent = GrayscaleLightWhite,
+        accentQuiet = HighContrastAccentQuiet,
     )
     ReaderColorFilter.SEPIA -> base.copy(
         isDark = false,
-        canvas = Color(0xFFF4ECD8),
-        surface = Color(0xFFFBF4E4),
-        surfaceQuiet = Color(0xFFEAE0C9),
-        ink = Color(0xFF3B2E1E),
-        inkSecondary = Color(0xFF6B573F),
-        divider = Color(0xFFD7C8AE),
-        controlOutline = Color(0xFFC3B091),
-        accent = Color(0xFF7D4E24),
-        onAccent = Color(0xFFFFFBF2),
-        accentQuiet = Color(0xFFE6D5BB),
+        canvas = SepiaCanvas,
+        surface = SepiaSurface,
+        surfaceQuiet = SepiaSurfaceQuiet,
+        ink = SepiaInk,
+        inkSecondary = SepiaInkSecondary,
+        divider = SepiaDivider,
+        controlOutline = SepiaOutline,
+        accent = SepiaAccent,
+        onAccent = SepiaOnAccent,
+        accentQuiet = SepiaAccentQuiet,
     )
     ReaderColorFilter.INVERTED -> base.copy(
         isDark = true,
-        canvas = Color(0xFF101114),
-        surface = Color(0xFF17191E),
-        surfaceQuiet = Color(0xFF22252D),
-        ink = Color(0xFFF2F3F5),
-        inkSecondary = Color(0xFFB3B8C4),
-        divider = Color(0xFF2E323C),
-        controlOutline = Color(0xFF3E4452),
-        accent = Color(0xFF8BB0FF),
-        onAccent = Color(0xFF0E1729),
-        accentQuiet = Color(0xFF23304A),
+        canvas = InvertedCanvas,
+        surface = InvertedSurface,
+        surfaceQuiet = InvertedSurfaceQuiet,
+        ink = InvertedInk,
+        inkSecondary = InvertedInkSecondary,
+        divider = InvertedDivider,
+        controlOutline = InvertedOutline,
+        accent = InvertedAccent,
+        onAccent = InvertedOnAccent,
+        accentQuiet = InvertedAccentQuiet,
+    )
+}
+
+private fun applyGrayscalePalette(base: MBrowserExtendedColors): MBrowserExtendedColors = if (base.isDark) {
+    base.copy(
+        canvas = GrayscaleDarkCanvas,
+        surface = GrayscaleDarkSurface,
+        surfaceQuiet = GrayscaleDarkSurfaceQuiet,
+        ink = GrayscaleDarkInk,
+        inkSecondary = GrayscaleDarkInkSecondary,
+        divider = GrayscaleDarkDivider,
+        controlOutline = GrayscaleDarkOutline,
+        accent = GrayscaleDarkAccent,
+        onAccent = GrayscaleDarkCanvas,
+        accentQuiet = GrayscaleDarkAccentQuiet,
+    )
+} else {
+    base.copy(
+        canvas = GrayscaleLightCanvas,
+        surface = GrayscaleLightSurface,
+        surfaceQuiet = GrayscaleLightSurfaceQuiet,
+        ink = GrayscaleLightInk,
+        inkSecondary = GrayscaleLightInkSecondary,
+        divider = GrayscaleLightDivider,
+        controlOutline = GrayscaleLightOutline,
+        accent = GrayscaleLightAccent,
+        onAccent = GrayscaleLightWhite,
+        accentQuiet = GrayscaleLightAccentQuiet,
     )
 }
 
 fun ReaderColorFilter.pageBackground(fallback: Color): Color = when (this) {
     ReaderColorFilter.ORIGINAL -> fallback
-    ReaderColorFilter.GRAYSCALE -> Color(0xFFF5F5F5)
+    ReaderColorFilter.GRAYSCALE -> GrayscalePageBg
     ReaderColorFilter.HIGH_CONTRAST_BW -> Color.White
-    ReaderColorFilter.SEPIA -> Color(0xFFF6EFE0)
-    ReaderColorFilter.INVERTED -> Color(0xFF121212)
+    ReaderColorFilter.SEPIA -> SepiaPageBg
+    ReaderColorFilter.INVERTED -> InvertedPageBg
 }
 
 fun loadSavedReaderColorFilter(context: Context): ReaderColorFilter {
@@ -236,57 +314,70 @@ fun ReaderFilterSelectorSheet(
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             ReaderColorFilter.entries.forEachIndexed { idx, filter ->
-                val selected = filter == current
-                val preview = filter.applyToPalette(c)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 52.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(if (selected) c.accentQuiet else Color.Transparent)
-                        .clickable {
-                            onSelect(filter)
-                            onDismiss()
-                        }
-                        .padding(horizontal = 12.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(28.dp)
-                            .clip(CircleShape)
-                            .background(preview.canvas)
-                            .border(1.dp, c.controlOutline, CircleShape),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        Text(
-                            text = "А",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = preview.ink,
-                        )
-                    }
-                    Text(
-                        text = filter.label,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                        color = c.ink,
-                    )
-                    if (selected) {
-                        Icon(
-                            imageVector = MBrowserIcons.Check,
-                            contentDescription = null,
-                            tint = c.accent,
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                }
+                ReaderFilterOptionRow(
+                    filter = filter,
+                    selected = filter == current,
+                    onClick = {
+                        onSelect(filter)
+                        onDismiss()
+                    },
+                )
                 if (idx < ReaderColorFilter.entries.lastIndex) {
-                    HorizontalDivider(color = c.divider, thickness = 0.5.dp)
+                    HorizontalDivider(color = c.divider, thickness = FILTER_DIVIDER_THICKNESS)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ReaderFilterOptionRow(
+    filter: ReaderColorFilter,
+    selected: Boolean,
+    onClick: () -> Unit,
+) {
+    val c = MBrowserColors
+    val preview = filter.applyToPalette(c)
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = FILTER_ROW_MIN_HEIGHT)
+            .clip(RoundedCornerShape(FILTER_ROW_CORNER_RADIUS))
+            .background(if (selected) c.accentQuiet else Color.Transparent)
+            .clickable(onClick = onClick)
+            .padding(horizontal = FILTER_ROW_H_PAD, vertical = FILTER_ROW_V_PAD),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(FILTER_ROW_GAP),
+    ) {
+        Box(
+            modifier = Modifier
+                .size(FILTER_SWATCH_SIZE)
+                .clip(CircleShape)
+                .background(preview.canvas)
+                .border(1.dp, c.controlOutline, CircleShape),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = "А",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+                color = preview.ink,
+            )
+        }
+        Text(
+            text = filter.label,
+            modifier = Modifier.weight(1f),
+            style = MaterialTheme.typography.bodyMedium,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
+            color = c.ink,
+        )
+        if (selected) {
+            Icon(
+                imageVector = MBrowserIcons.Check,
+                contentDescription = null,
+                tint = c.accent,
+                modifier = Modifier.size(FILTER_CHECK_SIZE),
+            )
         }
     }
 }

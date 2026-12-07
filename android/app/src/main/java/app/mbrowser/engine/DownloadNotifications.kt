@@ -15,9 +15,17 @@ import app.mbrowser.MainActivity
 import app.mbrowser.R
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
+import app.mbrowser.engine.translation.ModelDownloadNotifier
 import app.mbrowser.engine.translation.ModelTransferProgress
 
-internal class DownloadNotifications(private val context: Context) {
+private const val PERCENT_SCALE = 100
+private const val POST_NOTIFICATIONS_API = 33
+private const val BYTES_IN_KB = 1024L
+private const val BYTES_IN_MB_LONG = 1024L * 1024L
+private const val BYTES_IN_MB_DOUBLE = 1024.0 * 1024.0
+
+internal class DownloadNotifications(private val context: Context) : ModelDownloadNotifier {
+    override val modelNotificationId: Int = MODEL_DOWNLOAD_ID
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {
@@ -25,33 +33,19 @@ internal class DownloadNotifications(private val context: Context) {
     }
 
     fun show(entry: DownloadTaskEntry) {
-        if (entry.notificationPrivate || entry.kind != "file" ||
-            Build.VERSION.SDK_INT >= 33 && ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+        if (!canShowDownloadNotification(entry)) return
         val running = !entry.completed && !entry.paused && entry.failedMessage == null
-        val title = when {
-            entry.failedMessage != null -> "Ошибка загрузки"
-            entry.completed -> "Файл скачан"
-            entry.paused -> "Загрузка приостановлена"
-            else -> "Скачивание файла"
-        }
-        val percent = downloadProgress(entry)?.let { (it * 100).toInt() }
-        val progressInfo = buildString {
-            append(entry.filename)
-            if (running || entry.paused) {
-                append(" · ")
-                append(formatTransferBytes(entry.downloadedBytes))
-                if (entry.totalBytes > 0) append(" / ${formatTransferBytes(entry.totalBytes)}")
-                if (percent != null) append(" ($percent%)")
-                downloadEta(entry)?.let { append(" · ~${formatTransferTime(it)}") }
-            } else if (entry.completed && entry.totalBytes > 0) {
-                append(" · ${formatTransferBytes(entry.totalBytes)}")
-            }
-        }
-        val intent = PendingIntent.getActivity(context, 0, Intent(context, MainActivity::class.java).setAction(OPEN_DOWNLOADS),
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val percent = downloadProgress(entry)?.let { (it * PERCENT_SCALE).toInt() }
+        val progressInfo = buildDownloadProgressText(entry, running, percent)
+        val intent = PendingIntent.getActivity(
+            context,
+            0,
+            Intent(context, MainActivity::class.java).setAction(OPEN_DOWNLOADS),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val notification = NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_download_notification)
-            .setContentTitle(title)
+            .setContentTitle(resolveDownloadTitle(entry))
             .setContentText(progressInfo)
             .setStyle(NotificationCompat.BigTextStyle().bigText(progressInfo))
             .setOnlyAlertOnce(true)
@@ -60,12 +54,45 @@ internal class DownloadNotifications(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(intent)
             .setCategory(Notification.CATEGORY_PROGRESS)
-            .apply { if (running) setProgress(100, percent ?: 0, percent == null) }
+            .apply { if (running) setProgress(PERCENT_SCALE, percent ?: 0, percent == null) }
             .build()
         runCatching { manager.notify(entry.id, NOTIFICATION_ID, notification) }
     }
 
+    private fun canShowDownloadNotification(entry: DownloadTaskEntry): Boolean {
+        if (entry.notificationPrivate || entry.kind != "file") return false
+        if (Build.VERSION.SDK_INT < POST_NOTIFICATIONS_API) return true
+        return ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun resolveDownloadTitle(entry: DownloadTaskEntry): String = when {
+        entry.failedMessage != null -> "Ошибка загрузки"
+        entry.completed -> "Файл скачан"
+        entry.paused -> "Загрузка приостановлена"
+        else -> "Скачивание файла"
+    }
+
+    private fun buildDownloadProgressText(
+        entry: DownloadTaskEntry,
+        running: Boolean,
+        percent: Int?,
+    ): String = buildString {
+        append(entry.filename)
+        if (running || entry.paused) {
+            append(" · ")
+            append(formatTransferBytes(entry.downloadedBytes))
+            if (entry.totalBytes > 0) append(" / ${formatTransferBytes(entry.totalBytes)}")
+            if (percent != null) append(" ($percent%)")
+            downloadEta(entry)?.let { append(" · ~${formatTransferTime(it)}") }
+        } else if (entry.completed && entry.totalBytes > 0) {
+            append(" · ${formatTransferBytes(entry.totalBytes)}")
+        }
+    }
+
     fun remove(id: String) = manager.cancel(id, NOTIFICATION_ID)
+
+    override fun modelsNotification(active: Collection<ModelTransferProgress>): Notification = models(active)
 
     fun models(active: Collection<ModelTransferProgress>): Notification {
         val model = active.singleOrNull()
@@ -88,11 +115,11 @@ internal class DownloadNotifications(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
-            .setProgress(100, percent ?: 0, percent == null)
+            .setProgress(PERCENT_SCALE, percent ?: 0, percent == null)
             .build()
     }
 
-    fun updateModels(active: Collection<ModelTransferProgress>) {
+    override fun updateModels(active: Collection<ModelTransferProgress>) {
         runCatching { manager.notify(MODEL_DOWNLOAD_ID, models(active)) }
     }
 
@@ -117,7 +144,7 @@ internal fun downloadEta(entry: DownloadTaskEntry): Long? =
     } else null
 
 internal fun formatTransferBytes(bytes: Long): String = when {
-    bytes < 1024L -> "$bytes Б"
-    bytes < 1024L * 1024L -> "${bytes / 1024L} КБ"
-    else -> String.format(java.util.Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
+    bytes < BYTES_IN_KB -> "$bytes Б"
+    bytes < BYTES_IN_MB_LONG -> "${bytes / BYTES_IN_KB} КБ"
+    else -> String.format(java.util.Locale.US, "%.1f МБ", bytes / BYTES_IN_MB_DOUBLE)
 }

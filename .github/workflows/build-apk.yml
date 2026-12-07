@@ -29,16 +29,85 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Reject tracked /dev/ and local AI agent files
+      - name: Reject tracked /dev/, detekt baseline, node_modules, and local AI agent files
         shell: bash
         run: |
           set -euo pipefail
-          banned_pattern='(^dev/|(^|/)(AGENTS|CLAUDE|QWEN|GEMINI)(\.local)?\.md$|(^|/)\.mcp\.json$|(^|/)\.(codex|qwen|claude|agents|agent|gemini|cursor|cursorrules|windsurf|windsurfrules|roo|roorules|cline|clinerules|continue|junie|openhands)(/|$)|(^|/)\.aider(\.conf\.yml|ignore|\.input\.history|\.chat\.history\.md)$|^\.github/(copilot-instructions\.md|instructions/|prompts/|agents/))'
+          banned_pattern='(^dev/|^webextension/node_modules/|^android/config/detekt-baseline\.xml$|(^|/)(AGENTS|CLAUDE|QWEN|GEMINI)(\.local)?\.md$|(^|/)\.mcp\.json$|(^|/)\.(codex|qwen|claude|agents|agent|gemini|cursor|cursorrules|windsurf|windsurfrules|roo|roorules|cline|clinerules|continue|junie|openhands)(/|$)|(^|/)\.aider(\.conf\.yml|ignore|\.input\.history|\.chat\.history\.md)$|^\.github/(copilot-instructions\.md|instructions/|prompts/|agents/))'
           if matches=$(git ls-files | grep -E "$banned_pattern"); then
-            echo "Forbidden local or /dev/ files are tracked in Git:"
+            echo "Forbidden local, node_modules, baseline, or /dev/ files are tracked in Git:"
             echo "$matches"
             exit 1
           fi
+
+  webextension-check:
+    name: WebExtension lint and unit tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: webextension/package-lock.json
+
+      - name: Install WebExtension devDependencies
+        working-directory: webextension
+        run: npm ci
+
+      - name: Lint WebExtension
+        working-directory: webextension
+        run: npm run lint
+
+      - name: Run WebExtension tests and coverage
+        working-directory: webextension
+        run: npm run test:coverage
+
+  detekt:
+    # Detekt 2.0.0-alpha.7 is strictly pinned for Kotlin 2.4 / AGP 9 compatibility until Detekt 2.0 stable
+    # and is isolated in its own CI job so alpha analyzer updates cannot block native/APK builds unexpectedly.
+    name: Detekt static analysis
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Validate Gradle Wrapper
+        uses: gradle/actions/wrapper-validation@v4
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install minimal Android SDK for Detekt
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          "$SDKMANAGER" --install "build-tools;$BUILD_TOOLS_VERSION" "platforms;android-37.2"
+
+      - name: Run Detekt across all Gradle modules
+        working-directory: android
+        run: ./gradlew detekt -PmbrowserAbis=arm64-v8a --continue
+
+      - name: Upload Detekt reports
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: MBrowser-detekt-reports
+          path: android/**/build/reports/detekt/
+          if-no-files-found: ignore
 
   build:
     name: Build, lint and emulator smoke tests
@@ -97,9 +166,9 @@ jobs:
           cargo test --locked
           cargo ndk --platform 26 -t arm64-v8a -t x86_64 -o ../../android/app/src/main/jniLibs build --release --locked
 
-      - name: Run Detekt, Android Lint and Android unit tests
+      - name: Run Android Lint, unit tests and Kover coverage
         working-directory: android
-        run: ./gradlew :app:detekt :app:lintDebug :app:testDebugUnitTest -PmbrowserAbis=arm64-v8a,x86_64 --continue
+        run: ./gradlew lintDebug test testDebugUnitTest :koverXmlReport :koverHtmlReport :koverVerify -PmbrowserAbis=arm64-v8a,x86_64 --continue
 
       - name: Build debug, instrumentation and release APKs
         working-directory: android
@@ -154,7 +223,7 @@ jobs:
         with:
           name: MBrowser-test-reports
           path: |
-            android/app/build/reports/detekt/
-            android/app/build/reports/lint-results-debug.*
-            android/app/build/test-results/testDebugUnitTest/*.xml
+            android/**/build/reports/lint-results-debug.*
+            android/**/build/test-results/test*/*.xml
+            android/build/reports/kover/
             android/app/build/outputs/androidTest-results/connected/debug/

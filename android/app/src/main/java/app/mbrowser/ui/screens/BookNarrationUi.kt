@@ -6,7 +6,18 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.CircularProgressIndicator
@@ -17,7 +28,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -32,9 +47,27 @@ import app.mbrowser.engine.book.BookNarrationPhase
 import app.mbrowser.engine.book.BookNarrationState
 import app.mbrowser.engine.book.ResolvedBookTtsPipeline
 import app.mbrowser.engine.book.SleepTimerOption
-import app.mbrowser.ui.theme.*
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserBottomSheet
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserDangerButton
+import app.mbrowser.ui.theme.MBrowserDisclosure
+import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserProgressBar
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserToggleRow
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.StatusTag
 import java.util.Locale
 
+private const val BYTES_PER_KB = 1024L
+private const val BYTES_PER_MB = 1024L * 1024L
+private const val MB_DIVISOR = 1024.0 * 1024.0
 private val BUFFER_MINUTE_PRESETS = listOf(1, 2, 3, 5, 10, 15)
 private val SPEED_PRESETS = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
 
@@ -46,9 +79,9 @@ private fun formatAudioMs(ms: Long): String {
 }
 
 private fun formatBytesCompact(bytes: Long): String = when {
-    bytes < 1024L -> "$bytes Б"
-    bytes < 1024L * 1024L -> "${bytes / 1024L} КБ"
-    else -> String.format(Locale.US, "%.1f МБ", bytes / (1024.0 * 1024.0))
+    bytes < BYTES_PER_KB -> "$bytes Б"
+    bytes < BYTES_PER_MB -> "${bytes / BYTES_PER_KB} КБ"
+    else -> String.format(Locale.US, "%.1f МБ", bytes / MB_DIVISOR)
 }
 
 @Composable
@@ -241,7 +274,8 @@ internal fun BookNarrationSheet(
         if (ttsModels.isEmpty() || activePipeline == null) {
             StatusBox(
                 title = "TTS-модель не настроена",
-                detail = "Добавьте модель с ролью «TTS (Текст в речь)» (например Fish Audio или OpenAI TTS) в разделе «Модели ИИ». При желании прикрепите к ней скилл разметки (*.md).",
+                detail = "Добавьте модель с ролью «TTS (Текст в речь)» (например Fish Audio или OpenAI TTS) " +
+                    "в разделе «Модели ИИ». При желании прикрепите к ней скилл разметки (*.md).",
                 tone = SemanticTone.WARNING,
             )
             MBrowserActionsRow {
@@ -630,8 +664,9 @@ internal fun BookNarrationSheet(
             }
             if (activePipeline.skillName.isNotBlank()) {
                 append("\nСкилл: ${activePipeline.skillName}")
-                if (activePipeline.llmEndpoint != null) {
-                    append(" · Разметка: ${activePipeline.llmEndpoint.modelId}")
+                val llmEp = activePipeline.llmEndpoint
+                if (llmEp != null) {
+                    append(" · Разметка: ${llmEp.modelId}")
                 } else {
                     append(" · Нет доступной LLM-модели для разметки")
                 }
@@ -696,7 +731,9 @@ internal fun BookNarrationSheet(
 
         // Cached chunks & chapter pregeneration
         val cachedInSec = narrationState.cachedChunkIndices.size
-        val cacheDetail = "В главе сохранено $cachedInSec из $totalChunks · всего по книге ${narrationState.totalBookCachedChunks} чанков (${formatBytesCompact(narrationState.totalBookCachedBytes)})"
+        val cachedBytesLabel = formatBytesCompact(narrationState.totalBookCachedBytes)
+        val cacheDetail = "В главе сохранено $cachedInSec из $totalChunks · " +
+            "всего по книге ${narrationState.totalBookCachedChunks} чанков ($cachedBytesLabel)"
         Text(
             text = cacheDetail,
             style = MaterialTheme.typography.bodySmall,

@@ -6,29 +6,41 @@
 
 ## 1. Обзор системы
 
-MBrowser построен как автономный Android-клиент без телеметрии, разделённый на Kotlin/Compose-приложение, веб-движок Mozilla GeckoView с встроенным WebExtension, нативное ядро на Rust (`libmbrowser_core.so`) и нативный C++ движок офлайн-LLM (`libmbrowser_offline_llm.so`).
+MBrowser построен как автономный Android-клиент без телеметрии, разделённый на **7 ациклических Gradle-модулей** Kotlin/Compose, веб-движок Mozilla GeckoView с встроенным WebExtension (`mbrowser_ext`), нативное ядро на Rust (`libmbrowser_core.so`) и нативный C++ движок офлайн-LLM (`libmbrowser_offline_llm.so`).
+
+### Ациклический граф Gradle-модулей (`android/`)
+
+| Модуль | Ответственность | Зависимости внутри проекта |
+| --- | --- | --- |
+| `:core:rust` | JNI-обёртка `RustBridge`, сериализуемые DTO, extension-вызовы к `libmbrowser_core.so` | — |
+| `:core:model` | Модели состояния/конфигураций, политики маршрутизации моделей ИИ, `ProfileStateWriter` | `:core:rust` |
+| `:core:data` | `MBrowserRepository`, `SecureVault`, кэши, `DataBackupEngine`, `AppUpdateEngine`, `DownloadManagerEngine`, `OfflinePageHttpServer` | `:core:model`, `:core:rust` |
+| `:core:designsystem` | `MBrowserTheme`, палитры, типографика и базовые Compose-компоненты по [DESIGN.md](DESIGN.md) | `:core:model` |
+| `:engine:documents` | Парсеры/редакторы PDF/книг/офисных форматов, `PhotoEditorEngine`, `BookNarrationService` | `:core:data` |
+| `:engine:ml` | OCR (`PaddleOCR`, `Tesseract 5`, `ML Kit`), `MarianMT`/`LiteRT`, `FastVisionPipeline`, `HybridAtlasVlmClient`, `OfflineAgent` | `:core:data`, `:engine:documents` |
+| `:app` | `MainActivity`, Compose UI-экраны (`ui/`), `MBrowserViewModel` + координаторы, `MBrowserGeckoEngine` + делегаты, C++ JNI | все `:core:*` и `:engine:*` |
 
 ```mermaid
 flowchart TB
-    UI["Jetpack Compose UI (ui/, MBrowserTheme, DESIGN.md)"]
-    VM["State & Projections (MBrowserViewModel, UiProjections, ChromeVisibilityPolicy)"]
-    Engine["GeckoView 161 + mbrowser_ext (WebExtension) + OfflinePageHttpServer"]
-    Rust["Rust Core · libmbrowser_core.so (JNI + Tokio + Reqwest + Adblock)"]
-    LLM["C++17 JNI · libmbrowser_offline_llm.so (llama.cpp + Qwen3.5-0.8B)"]
-    ML["On-Device ML & OCR (ONNX Runtime, LiteRT, Tesseract 5, ML Kit, OpenCV)"]
-    Docs["Local Docs, Media & Books (PDFBox, FB2/EPUB/OOXML, BookNarrationService)"]
-    Store["Local Storage & Crypto (MBrowserRepository, SecureVault, SAF Backup)"]
+    APP[":app (UI Compose, ViewModel + Coordinators, GeckoView, C++ JNI)"]
+    DS[":core:designsystem"]
+    ML[":engine:ml"]
+    DOCS[":engine:documents"]
+    DATA[":core:data"]
+    MODEL[":core:model"]
+    RUST[":core:rust ↔ libmbrowser_core.so"]
 
-    UI --> VM
-    VM --> Engine
-    VM --> Rust
-    VM --> LLM
-    VM --> ML
-    VM --> Docs
-    VM --> Store
-    Engine -->|"nativeMessaging / WebRequest / Proxy"| VM
-    Docs --> ML
-    Rust -->|"AdGuard + uBlock · SOCKS5/HTTP · SitePartitionedCache · AI Orchestrator"| Engine
+    APP --> DS
+    APP --> ML
+    APP --> DOCS
+    APP --> DATA
+    ML --> DOCS
+    ML --> DATA
+    DOCS --> DATA
+    DS --> MODEL
+    DATA --> MODEL
+    DATA --> RUST
+    MODEL --> RUST
 ```
 
 ---
@@ -37,21 +49,22 @@ flowchart TB
 
 ### 2.1 UI и управление состоянием (`app.mbrowser.ui`, `app.mbrowser.viewmodel`)
 
-* [`MBrowserRootScreen`](android/app/src/main/java/app/mbrowser/ui/MBrowserRootScreen.kt) и экраны в `ui/screens/` реализуют интерфейс исключительно на Jetpack Compose поверх токенов, сетки и контрактов из [DESIGN.md](DESIGN.md) ([`MBrowserTheme`](android/app/src/main/java/app/mbrowser/ui/theme/MBrowserTheme.kt)).
-* [`MBrowserViewModel`](android/app/src/main/java/app/mbrowser/viewmodel/MBrowserViewModel.kt) владеет жизненным циклом вкладок, профилей, сетевых операций, ИИ-сессий, перевода и миграций; [`UiProjections`](android/app/src/main/java/app/mbrowser/viewmodel/UiProjections.kt) формирует иммутабельные проекции для UI, а [`ChromeVisibilityPolicy`](android/app/src/main/java/app/mbrowser/viewmodel/ChromeVisibilityPolicy.kt) управляет плавным скрытием и возвратом нижней панели при прокрутке.
+* [`MBrowserRootScreen`](android/app/src/main/java/app/mbrowser/ui/MBrowserRootScreen.kt) и экраны в `ui/screens/` реализуют интерфейс на Jetpack Compose поверх токенов и компонентов из `:core:designsystem` ([`MBrowserTheme`](android/core/designsystem/src/main/java/app/mbrowser/ui/theme/MBrowserTheme.kt), спецификация — [DESIGN.md](DESIGN.md)).
+* [`MBrowserViewModel`](android/app/src/main/java/app/mbrowser/viewmodel/MBrowserViewModel.kt) выступает тонким composition root (`< 500` строк), объединяя общее состояние через `UiStateHolder`, порты (`ProfilePersistencePort`) и сборку в [`MBrowserViewModelWiring`](android/app/src/main/java/app/mbrowser/viewmodel/MBrowserViewModelWiring.kt). Прикладная логика разделена между специализированными доменными координаторами (`NavigationTabsCoordinator`, `BrowserChromeCoordinator`, `LibraryBookmarksCoordinator`, `ArchiveDownloadsCoordinator`, `LocalDocumentCoordinator`, `PrivacyProxyCoordinator`, `ProfileCustomizationCoordinator`, `AiModelsCoordinator`, `AiAgentCoordinator`, `OfflineAgentCoordinator`, `TranslationModelsCoordinator`, `WebPageTranslationCoordinator`, `PointMediaActionsCoordinator`, `PointTextAudioCoordinator`, `DataMemoryDiagnosticsCoordinator`, `UpdateBackupCoordinator`), [`UiProjections`](android/app/src/main/java/app/mbrowser/viewmodel/UiProjections.kt) и [`ChromeVisibilityPolicy`](android/core/model/src/main/java/app/mbrowser/viewmodel/ChromeVisibilityPolicy.kt).
 * [`MainActivity`](android/app/src/main/java/app/mbrowser/MainActivity.kt) выступает единственной `Activity` (`singleTask`): до инициализации интерфейса вызывает `DataBackupEngine.applyPendingRestoreIfPresent`, настраивает edge-to-edge, делегат Android-разрешений для GeckoView и обработку `http`/`https`/`content` `VIEW`-интентов.
 
 ### 2.2 Веб-движок и WebExtension (`MBrowserGeckoEngine`, `mbrowser_ext`)
 
-* [`MBrowserGeckoEngine`](android/app/src/main/java/app/mbrowser/engine/MBrowserGeckoEngine.kt) инкапсулирует `GeckoRuntime` и сессии `GeckoSession` (отдельные контексты для обычных и приватных вкладок, сохранение/восстановление состояния сессии).
+* [`MBrowserGeckoEngine`](android/app/src/main/java/app/mbrowser/engine/MBrowserGeckoEngine.kt) делегирует управление жизненным циклом сессий, промптами, навигацией и мостом сообщений WebExtension специализированным коллабораторам (`GeckoSessionController`, `GeckoSessionDelegates`, `GeckoNavigationDelegate`, `GeckoPromptDelegate`, `GeckoExtensionBridge`, `GeckoExtensionMessageHandler`, `GeckoStorageController`, `GeckoSelectionController`, `GeckoOfflinePageBridge`, `AndroidDeviceActions`).
 * Встроенное расширение [`mbrowser_ext`](android/app/src/main/assets/extensions/mbrowser_ext/manifest.json) (`mbrowser-core@mbrowser.app`, `manifest_version: 2`, `incognito: "spanning"`) работает через разрешения `geckoViewAddons`, `nativeMessaging`, `nativeMessagingFromContent`, `proxy`, `webRequest`, `webRequestBlocking`:
   * `background.js` перехватывает запросы, применяет решения блокировщика и посайтового прокси, фильтрует заголовки/трекинг и обменивается сообщениями с Kotlin-слоем;
-  * `content.js` работает во всех фреймах начиная с `document_start`, применяет косметический CSS, анти-фингерпринт JS, извлечение/подмену DOM при переводе страниц и обработку длинных лент изображений.
-* [`OfflinePageHttpServer`](android/app/src/main/java/app/mbrowser/engine/OfflinePageHttpServer.kt) поднимает эфемерный HTTP-сервер строго на `127.0.0.1` с 128-битным токеном экземпляра и жёсткой политикой CSP `default-src 'none'`. Это позволяет GeckoView надёжно инжектировать `content.js` в сохранённые офлайн-снимки HTML (в отличие от ограничений `file://`), сохраняя полную сетевую изоляцию.
+  * `content.js` работает во всех фреймах начиная с `document_start`, применяет косметический CSS, анти-фингерпринт JS, извлечение/подмену DOM при переводе страниц и обработку длинных лент изображений;
+  * качество и поведение WebExtension проверяются изолированным набором ESLint 9 и `node:test` + `jsdom` в [`webextension/`](webextension/package.json).
+* [`OfflinePageHttpServer`](android/core/data/src/main/java/app/mbrowser/engine/OfflinePageHttpServer.kt) поднимает эфемерный HTTP-сервер строго на `127.0.0.1` с 128-битным токеном экземпляра и жёсткой политикой CSP `default-src 'none'`. Это позволяет GeckoView надёжно инжектировать `content.js` в сохранённые офлайн-снимки HTML (в отличие от ограничений `file://`), сохраняя полную сетевую изоляцию.
 
 ### 2.3 Нативное ядро на Rust (`rust/mbrowser-core` ↔ `RustBridge`)
 
-[`RustBridge`](android/app/src/main/java/app/mbrowser/rust/RustBridge.kt) взаимодействует с `libmbrowser_core.so` через 38 JNI-функций `Java_app_mbrowser_rust_RustBridge_*` в [`jni_bridge.rs`](rust/mbrowser-core/src/jni_bridge.rs). Центральное состояние [`MBrowserKernel`](rust/mbrowser-core/src/lib.rs) разделено по областям ответственности:
+[`RustBridge`](android/core/rust/src/main/java/app/mbrowser/rust/RustBridge.kt) взаимодействует с `libmbrowser_core.so` через 38 JNI-функций `Java_app_mbrowser_rust_RustBridge_*` в [`jni_bridge.rs`](rust/mbrowser-core/src/jni_bridge.rs). Центральное состояние [`MBrowserKernel`](rust/mbrowser-core/src/lib.rs) разделено по областям ответственности:
 
 * **Блокировка рекламы и посайтовый прокси** ([`proxy_and_adblock.rs`](rust/mbrowser-core/src/proxy_and_adblock.rs)): `DualAdBlockEngine` (AdGuard + uBlock Origin поверх крейта `adblock`) защищён `RwLock` для параллельного чтения без взаимных блокировок; при перезагрузке правил движок пересобирается вне блокировки и подменяется атомарно. Там же реализованы парсинг/резолв SOCKS5/HTTP маршрутов, проверка доступности прокси и очистка URL от трекинг-параметров.
 * **Секционированный кэш и архивы** ([`cache_and_archive.rs`](rust/mbrowser-core/src/cache_and_archive.rs), [`comic_archive.rs`](rust/mbrowser-core/src/comic_archive.rs)): `SitePartitionedCache` (ленивая инициализация под `Mutex<KernelCache>`) с глобальными и посайтовыми квотами, TTL, промежуточным сжатием изображений WebP/JPEG, упаковкой офлайн-страниц в ZIP и распаковкой комиксов CBR/CBZ (`rar-reader`, `zip`).
@@ -62,24 +75,24 @@ flowchart TB
 ### 2.4 Офлайн-LLM и локальный агент (`cpp/offline_llm.cpp`, `OfflineAgent`)
 
 * Нативная библиотека `libmbrowser_offline_llm.so` ([`CMakeLists.txt`](android/app/src/main/cpp/CMakeLists.txt), [`offline_llm.cpp`](android/app/src/main/cpp/offline_llm.cpp)) компилируется с C++17 против исходников `llama.cpp` из проверенного по SHA-256 архива `llama-cpp-sys-2` (`0.1.155`).
-* [`OfflineAgent`](android/app/src/main/java/app/mbrowser/engine/agent/OfflineAgent.kt) запускает локальную модель `Qwen3.5-0.8B` (GGUF) через типизированный протокол `OfflineCommand` / `OfflineAction` со строгой валидацией на границе: `NONE` (без аргументов), `TEXT` (непустая строка длиной ≤ 3 200 символов) и `ID` (целое число `1..100`).
+* [`OfflineAgent`](android/engine/ml/src/main/java/app/mbrowser/engine/agent/OfflineAgent.kt) запускает локальную модель `Qwen3.5-0.8B` (GGUF) через типизированный протокол `OfflineCommand` / `OfflineAction` со строгой валидацией на границе: `NONE` (без аргументов), `TEXT` (непустая строка длиной ≤ 3 200 символов) и `ID` (целое число `1..100`).
 
-### 2.5 Офлайн-ML, OCR и конвейеры перевода (`engine/ocr/`, `engine/translation/`)
+### 2.5 Офлайн-ML, OCR и конвейеры перевода (`:engine:ml`: `engine/ocr/`, `engine/translation/`)
 
-* **OCR** (`engine/ocr/`): единый менеджер [`OcrEngineManager`](android/app/src/main/java/app/mbrowser/engine/ocr/OcrEngineManager.kt) маршрутизирует распознавание между **PaddleOCR (ONNX Runtime)**, **Tesseract 5**, **Google ML Kit** (Latin / Chinese / Japanese / Korean) и fallback-адаптером **Xiaomi / Vision AI**.
-* **Перевод текста и изображений** (`engine/translation/`): поддержка **MarianMT ONNX INT8**, **LiteRT**, **ML Kit Translate**, локального SLM-переводчика и облачных LLM; для комиксов и длинных полос используются конвейеры [`FastVisionPipeline`](android/app/src/main/java/app/mbrowser/engine/translation/FastVisionPipeline.kt) и [`HybridAtlasVlmClient`](android/app/src/main/java/app/mbrowser/engine/translation/HybridAtlasVlmClient.kt), кэш глоссария серии [`SeriesGlossaryCache`](android/app/src/main/java/app/mbrowser/engine/translation/SeriesGlossaryCache.kt) и ретушь/перерисовка текста на OpenCV ([`TranslationRetouching`](android/app/src/main/java/app/mbrowser/engine/translation/TranslationRetouching.kt)).
+* **OCR** (`engine/ocr/`): единый менеджер [`OcrEngineManager`](android/engine/ml/src/main/java/app/mbrowser/engine/ocr/OcrEngineManager.kt) маршрутизирует распознавание между **PaddleOCR (ONNX Runtime)**, **Tesseract 5**, **Google ML Kit** (Latin / Chinese / Japanese / Korean) и fallback-адаптером **Xiaomi / Vision AI**.
+* **Перевод текста и изображений** (`engine/translation/`): поддержка **MarianMT ONNX INT8**, **LiteRT**, **ML Kit Translate**, локального SLM-переводчика и облачных LLM; для комиксов и длинных полос используются конвейеры [`FastVisionPipeline`](android/engine/ml/src/main/java/app/mbrowser/engine/translation/FastVisionPipeline.kt) и [`HybridAtlasVlmClient`](android/engine/ml/src/main/java/app/mbrowser/engine/translation/HybridAtlasVlmClient.kt), кэш глоссария серии [`SeriesGlossaryCache`](android/engine/ml/src/main/java/app/mbrowser/engine/translation/SeriesGlossaryCache.kt) и ретушь/перерисовка текста на OpenCV ([`TranslationRetouching`](android/engine/ml/src/main/java/app/mbrowser/engine/translation/TranslationRetouching.kt)).
 
-### 2.6 Документы, медиа, читалка и TTS (`engine/`, `engine/book/`)
+### 2.6 Документы, медиа, читалка и TTS (`:engine:documents`: `engine/`, `engine/book/`)
 
 * Локальные просмотрщики и экспортёры: PDF (`pdfbox-android` — текст, регионы изображений, аннотации, экспорт переведённого PDF), книги (`EPUB`, `FB2`/`FB2.ZIP`, `MOBI`/`PRC`/`AZW`/`AZW3`), комиксы (`CBZ`/`CBR`), офисные и текстовые форматы (`DOCX`, `XLSX`, `PPTX`, `ODT`, `ODS`, `ODP`, `RTF`, `Markdown`, `JSON`, `HTML`, `CSV/TSV`, исходный код).
 * Очистка и подмена метаданных медиафайлов (`CameraMetadataEngine` — EXIF в JPEG и `©xyz` в MP4) и встроенный фоторедактор (`PhotoEditorEngine`).
-* [`BookNarrationService`](android/app/src/main/java/app/mbrowser/engine/book/BookNarrationService.kt) работает как foreground-сервис (`foregroundServiceType="mediaPlayback"`), буферизуя аудио-чанки наперёд через `BookAudioChunkStore` и `TtsSynthesisClient`.
+* [`BookNarrationService`](android/engine/documents/src/main/java/app/mbrowser/engine/book/BookNarrationService.kt) работает как foreground-сервис (`foregroundServiceType="mediaPlayback"`), буферизуя аудио-чанки наперёд через `BookAudioChunkStore` и `TtsSynthesisClient`.
 
-### 2.7 Загрузки, центр обновлений и резервное копирование
+### 2.7 Загрузки, центр обновлений и резервное копирование (`:core:data`)
 
-* [`DownloadManagerEngine`](android/app/src/main/java/app/mbrowser/engine/DownloadManagerEngine.kt) и [`ModelDownloadService`](android/app/src/main/java/app/mbrowser/engine/translation/ModelDownloads.kt) (`foregroundServiceType="dataSync"`) загружают файлы и ML-модели с поддержкой докачки, прокси-маршрутов и проверки SHA-256.
-* [`AppUpdateEngine`](android/app/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) опрашивает GitHub Releases API, фильтрует стабильные/pre-release сборки, выбирает APK под ABI устройства и сверяет хэш по `SHA256SUMS.txt` перед передачей в системный установщик ([`AppUpdateInstaller`](android/app/src/main/java/app/mbrowser/engine/AppUpdateInstaller.kt)).
-* [`DataBackupEngine`](android/app/src/main/java/app/mbrowser/engine/DataBackupEngine.kt) выполняет потоковый экспорт/импорт данных через Android SAF (`BackupChunkStream`, `BackupRestoreStaging`, `BackupVaultCrypto`, `BackupPathRewriter`).
+* [`DownloadManagerEngine`](android/core/data/src/main/java/app/mbrowser/engine/DownloadManagerEngine.kt) и [`ModelDownloadService`](android/engine/ml/src/main/java/app/mbrowser/engine/translation/ModelDownloads.kt) (`foregroundServiceType="dataSync"`) загружают файлы и ML-модели с поддержкой докачки, прокси-маршрутов и проверки SHA-256.
+* [`AppUpdateEngine`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) опрашивает GitHub Releases API, фильтрует стабильные/pre-release сборки, выбирает APK под ABI устройства и сверяет хэш по `SHA256SUMS.txt` перед передачей в системный установщик ([`AppUpdateInstaller`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateInstaller.kt)).
+* [`DataBackupEngine`](android/core/data/src/main/java/app/mbrowser/engine/DataBackupEngine.kt) выполняет потоковый экспорт/импорт данных через Android SAF (`BackupChunkStream`, `BackupRestoreStaging`, `BackupVaultCrypto`, `BackupPathRewriter`).
 
 ---
 
@@ -116,7 +129,7 @@ flowchart TB
 ### Формат резервной копии (Backup Format v1)
 
 Каталог резервной копии в SAF содержит:
-* `manifest.json` ([`BackupManifest`](android/app/src/main/java/app/mbrowser/engine/BackupCryptoAndPaths.kt)): версия формата (`1`), `appVersionName`, `appVersionCode`, `sourcePackageName`, `sourceFilesDir`, `hasEncryptedVault`, `vaultEntryCount`, `profileCount`, `includedSections`, `totalFiles`, `totalBytes`, `payloadChunks`.
+* `manifest.json` ([`BackupManifest`](android/core/data/src/main/java/app/mbrowser/engine/BackupCryptoAndPaths.kt)): версия формата (`1`), `appVersionName`, `appVersionCode`, `sourcePackageName`, `sourceFilesDir`, `hasEncryptedVault`, `vaultEntryCount`, `profileCount`, `includedSections`, `totalFiles`, `totalBytes`, `payloadChunks`.
 * Набор чанков полезной нагрузки (`payloadChunks`) для устойчивой передачи многогигабайтных каталогов моделей и медиа.
 * Снимок настроек `BackupPrefsPayload`.
 * Опциональный файл зашифрованного хранилища секретов (`vault.enc`): заголовок `MBVK` (4 байта) + версия `1` (1 байт) + число итераций `PBKDF2WithHmacSHA256` (`210_000`, минимум при чтении `10_000`, 4 байта) + 16-байтная соль + 12-байтный IV + шифротекст `AES-256-GCM` с 128-битным тегом.

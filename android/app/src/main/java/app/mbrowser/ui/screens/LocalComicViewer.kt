@@ -1,12 +1,23 @@
 package app.mbrowser.ui.screens
 
+import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
@@ -15,7 +26,16 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -28,6 +48,8 @@ import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.translation.decodeOcrBitmap
 import app.mbrowser.rust.ComicPageDto
 import app.mbrowser.rust.RustBridge
+import app.mbrowser.rust.comicImage
+import app.mbrowser.rust.comicPages
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserCompactTopBar
@@ -87,49 +109,15 @@ internal fun LocalComicViewer(
         onDispose { image?.recycle() }
     }
     LaunchedEffect(source) {
-        try {
-            val file = withContext(Dispatchers.IO) {
-                source.path?.let(::File) ?: File.createTempFile("comic-", ".${source.extension}", context.cacheDir).also { temp ->
-                    try {
-                        source.open(context).use { input ->
-                            temp.outputStream().use { output ->
-                                val bytes = ByteArray(64 * 1024)
-                                var total = 0L
-                                while (true) {
-                                    ensureActive()
-                                    val count = input.read(bytes)
-                                    if (count < 0) break
-                                    total += count
-                                    check(total <= 1024L * 1024 * 1024) { "Архив превышает допустимый объём" }
-                                    output.write(bytes, 0, count)
-                                }
-                            }
-                        }
-                    } catch (failure: Throwable) {
-                        temp.delete()
-                        throw failure
-                    }
-                }
-            }
+        runCatching {
+            val file = withContext(Dispatchers.IO) { prepareComicArchiveFile(context, source) }
             archive = file
-            pages = withContext(Dispatchers.IO) {
-                val result = RustBridge.comicPages(file.absolutePath, cbr)
-                check(result.error == null) { result.error.orEmpty() }
-                result.pages.sortedBy { naturalKey(it.name) }.also {
-                    check(it.isNotEmpty()) { "В архиве нет изображений" }
-                }
-            }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
+            pages = withContext(Dispatchers.IO) { loadSortedComicPages(file, cbr) }
+        }.onFailure { failure ->
+            if (failure is CancellationException) throw failure
             message = failure.message ?: "Не удалось открыть комикс"
         }
     }
-
-    fun readPage(file: File, item: ComicPageDto): Bitmap =
-        checkNotNull(decodeOcrBitmap(RustBridge.comicImage(file.absolutePath, cbr, item.index), 2000)) {
-            "Не удалось открыть страницу ${item.name}"
-        }
 
     LaunchedEffect(page) {
         val file = archive ?: return@LaunchedEffect
@@ -137,49 +125,29 @@ internal fun LocalComicViewer(
         original = null
         translated = null
         showTranslation = false
-        try {
-            original = withContext(Dispatchers.IO) { readPage(file, item) }
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (failure: Exception) {
+        runCatching {
+            original = withContext(Dispatchers.IO) { readComicPageBitmap(file, cbr, item) }
+        }.onFailure { failure ->
+            if (failure is CancellationException) throw failure
             message = failure.message
         }
     }
 
-    val export = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/vnd.comicbook+zip")) { uri ->
+    val export = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/vnd.comicbook+zip"),
+    ) { uri ->
         val file = archive
-        if (uri != null && file != null && job == null) job = scope.launch {
-            try {
-                withContext(Dispatchers.IO) {
-                    val temp = Files.createTempFile(context.cacheDir.toPath(), "translated-comic-", ".cbz").toFile()
-                    try {
-                        ZipOutputStream(temp.outputStream().buffered()).use { output ->
-                            for ((i, item) in pages.withIndex()) {
-                                currentCoroutineContext().ensureActive()
-                                val image = readPage(file, item)
-                                val rendering = try { onTranslate(image).getOrThrow() } finally { image.recycle() }
-                                try {
-                                    output.putNextEntry(ZipEntry("%04d.png".format(i + 1)))
-                                    check(rendering.compress(Bitmap.CompressFormat.PNG, 100, output)) { "Не удалось сохранить страницу" }
-                                    output.closeEntry()
-                                } finally {
-                                    rendering.recycle()
-                                }
-                            }
-                        }
-                        checkNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
-                            temp.inputStream().use { it.copyTo(out) }
-                        }
-                    } finally {
-                        temp.delete()
+        if (uri != null && file != null && job == null) {
+            job = scope.launch {
+                runCatching {
+                    withContext(Dispatchers.IO) {
+                        exportTranslatedComicCbz(context, file, cbr, pages, uri, onTranslate)
                     }
+                    message = "Переведённый CBZ сохранён"
+                }.onFailure { failure ->
+                    if (failure is CancellationException) throw failure
+                    message = failure.message ?: "Не удалось сохранить CBZ"
                 }
-                message = "Переведённый CBZ сохранён"
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (failure: Exception) {
-                message = failure.message ?: "Не удалось сохранить CBZ"
-            } finally {
                 job = null
             }
         }
@@ -191,7 +159,10 @@ internal fun LocalComicViewer(
     Box(
         Modifier
             .fillMaxSize()
-            .background(if (fullscreen) colorFilter.pageBackground(Color(0xFF101114)) else colorFilter.pageBackground(c.canvas)),
+            .background(
+                if (fullscreen) colorFilter.pageBackground(Color(DARK_COMIC_BG_COLOR))
+                else colorFilter.pageBackground(c.canvas),
+            ),
     ) {
         Column(
             Modifier
@@ -279,7 +250,7 @@ internal fun LocalComicViewer(
                     .align(Alignment.BottomCenter)
                     .padding(bottom = 18.dp),
                 shape = CircleShape,
-                color = Color(0xCC181A20),
+                color = Color(FULLSCREEN_PILL_BG_COLOR),
                 shadowElevation = 6.dp,
             ) {
                 Row(
@@ -388,6 +359,90 @@ internal fun LocalComicViewer(
     }
 }
 
+private const val COMIC_COPY_BUFFER_BYTES = 64 * 1024
+private const val MAX_COMIC_ARCHIVE_BYTES = 1024L * 1024 * 1024
+private const val COMIC_MAX_DECODE_PX = 2000
+private const val PNG_FULL_QUALITY = 100
+private const val NATURAL_KEY_PAD_WIDTH = 20
+private const val DARK_COMIC_BG_COLOR = 0xFF101114
+private const val FULLSCREEN_PILL_BG_COLOR = 0xCC181A20
+
+private suspend fun prepareComicArchiveFile(context: Context, source: LocalDocumentSource): File {
+    source.path?.let { return File(it) }
+    val temp = File.createTempFile("comic-", ".${source.extension}", context.cacheDir)
+    runCatching {
+        source.open(context).use { input ->
+            temp.outputStream().use { output ->
+                val bytes = ByteArray(COMIC_COPY_BUFFER_BYTES)
+                var total = 0L
+                while (true) {
+                    currentCoroutineContext().ensureActive()
+                    val count = input.read(bytes)
+                    if (count < 0) break
+                    total += count
+                    check(total <= MAX_COMIC_ARCHIVE_BYTES) { "Архив превышает допустимый объём" }
+                    output.write(bytes, 0, count)
+                }
+            }
+        }
+    }.onFailure { failure ->
+        temp.delete()
+        throw failure
+    }
+    return temp
+}
+
+private fun loadSortedComicPages(file: File, cbr: Boolean): List<ComicPageDto> {
+    val result = RustBridge.comicPages(file.absolutePath, cbr)
+    check(result.error == null) { result.error.orEmpty() }
+    return result.pages.sortedBy { naturalKey(it.name) }.also {
+        check(it.isNotEmpty()) { "В архиве нет изображений" }
+    }
+}
+
+private fun readComicPageBitmap(file: File, cbr: Boolean, item: ComicPageDto): Bitmap =
+    checkNotNull(decodeOcrBitmap(RustBridge.comicImage(file.absolutePath, cbr, item.index), COMIC_MAX_DECODE_PX)) {
+        "Не удалось открыть страницу ${item.name}"
+    }
+
+private suspend fun exportTranslatedComicCbz(
+    context: Context,
+    file: File,
+    cbr: Boolean,
+    pages: List<ComicPageDto>,
+    uri: Uri,
+    onTranslate: suspend (Bitmap) -> Result<Bitmap>,
+) {
+    val temp = Files.createTempFile(context.cacheDir.toPath(), "translated-comic-", ".cbz").toFile()
+    try {
+        ZipOutputStream(temp.outputStream().buffered()).use { output ->
+            for ((i, item) in pages.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                val image = readComicPageBitmap(file, cbr, item)
+                val rendering = try {
+                    onTranslate(image).getOrThrow()
+                } finally {
+                    image.recycle()
+                }
+                try {
+                    output.putNextEntry(ZipEntry("%04d.png".format(i + 1)))
+                    check(rendering.compress(Bitmap.CompressFormat.PNG, PNG_FULL_QUALITY, output)) {
+                        "Не удалось сохранить страницу"
+                    }
+                    output.closeEntry()
+                } finally {
+                    rendering.recycle()
+                }
+            }
+        }
+        checkNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
+            temp.inputStream().use { it.copyTo(out) }
+        }
+    } finally {
+        temp.delete()
+    }
+}
+
 private val numericRun = Regex("\\d+")
 private fun naturalKey(path: String): String =
-    numericRun.replace(path.lowercase(java.util.Locale.ROOT)) { it.value.padStart(20, '0') }
+    numericRun.replace(path.lowercase(java.util.Locale.ROOT)) { it.value.padStart(NATURAL_KEY_PAD_WIDTH, '0') }
