@@ -4,8 +4,15 @@
 
 ## [Unreleased]
 
+---
+
+## [1.1.6] - 2026-12-11
+
 ### Добавлено
 - Разделы «В планах» и «Сравнение Android-браузеров» (сравнение возможностей, стенд, методика и результаты бенчмарков MBrowser 1.1.5 против Chrome, Firefox, Brave и Яндекс Браузера на Android 14 и 17) в [README.md](README.md) и [README.en.md](README.en.md).
+
+### Безопасность
+- GeckoView обновлён до `162.0.20261204170453` с исправлениями движка Gecko ([MFSA 2026-136](https://www.mozilla.org/en-US/security/advisories/mfsa2026-136/)).
 
 ---
 
@@ -95,7 +102,8 @@
 - Встроенная библиотека, просмотрщики PDF (`pdfbox-android`), книг (`EPUB`, `FB2`/`FB2.ZIP`, `MOBI`/`PRC`/`AZW`/`AZW3`), комиксов (`CBZ`/`CBR`), офисных/текстовых документов и фоновая TTS-озвучка книг (`BookNarrationService`).
 - Очистка EXIF и `©xyz` метаданных камеры (`CameraMetadataEngine`), раздел «Данные и память» с замером RAM PSS и выгрузкой фоновых вкладок, шифрованное хранилище секретов `SecureVault` на Android Keystore с миграцией старого формата, поддержка 16 KiB Page Size, лицензия Apache-2.0 и CI-пайплайн с Detekt, Android Lint, Rust/Android unit-тестами и smoke-тестами на эмуляторе API 36.
 
-[Unreleased]: https://github.com/Blank12980/MBrowser/compare/v1.1.5...HEAD
+[Unreleased]: https://github.com/Blank12980/MBrowser/compare/v1.1.6...HEAD
+[1.1.6]: https://github.com/Blank12980/MBrowser/compare/v1.1.5...v1.1.6
 [1.1.5]: https://github.com/Blank12980/MBrowser/compare/v1.1.4...v1.1.5
 [1.1.4]: https://github.com/Blank12980/MBrowser/compare/v1.1.3...v1.1.4
 [1.1.3]: https://github.com/Blank12980/MBrowser/compare/v1.1.2...v1.1.3
