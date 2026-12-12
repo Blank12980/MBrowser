@@ -36,6 +36,7 @@ import app.mbrowser.ui.screens.AttachmentPickerTab
 import app.mbrowser.ui.screens.AudioTranscriptDialog
 import app.mbrowser.ui.screens.BrowserMenuModalSheet
 import app.mbrowser.ui.screens.CameraCaptureMode
+import app.mbrowser.ui.screens.DubbingSheet
 import app.mbrowser.ui.screens.CleanLinkPreviewDialog
 import app.mbrowser.ui.screens.LocalDocumentScreen
 import app.mbrowser.ui.screens.MBrowserAttachmentPickerSheet
@@ -242,6 +243,7 @@ internal fun RootOverlaysHost(
     state.cleanLinkPreview?.let { preview ->
         CleanLinkPreviewDialog(preview = preview, viewModel = viewModel)
     }
+    DubbingSheet(state, viewModel)
     state.audioTranscriptState?.let { audio ->
         AudioTranscriptDialog(audioState = audio, viewModel = viewModel)
     }

@@ -5,5 +5,6 @@ internal enum class ModelCatalogFilter(val label: String) {
     INSTALLED("Установленные"),
     TRANSLATION("Перевод"),
     OCR_VISION("OCR и графика"),
+    SPEECH("Речь"),
     ML_KIT("Google ML Kit"),
 }

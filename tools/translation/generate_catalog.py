@@ -99,12 +99,14 @@ def main():
     root = Path(__file__).resolve().parents[2]
     assets = root / "android/app/src/main/assets"
     catalog = assets / "translation-models.json"
+    existing = json.loads(catalog.read_text(encoding="utf-8")) if catalog.exists() else []
+    # The speech packages use pinned files from release archives, outside the Hugging Face generator.
+    entries.extend(pack for pack in existing if pack["runtime"] == "speech")
     if args.marian_directory is not None:
         entries.extend(json.loads(path.read_text(encoding="utf-8"))
                        for path in sorted(args.marian_directory.glob("marian-*-ru.json")))
-    elif catalog.exists():
-        entries.extend(pack for pack in json.loads(catalog.read_text(encoding="utf-8"))
-                       if pack["runtime"] == "marian")
+    else:
+        entries.extend(pack for pack in existing if pack["runtime"] == "marian")
     catalog.write_text(
         json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

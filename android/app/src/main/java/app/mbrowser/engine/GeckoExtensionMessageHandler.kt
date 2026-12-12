@@ -107,7 +107,9 @@ internal class GeckoExtensionMessageHandler(
                 val audioUrl = json.optString("audioUrl")
                 if (audioUrl.isBlank()) return
                 lastContentContextAudio = RecentImageContext(tabId, audioUrl, SystemClock.elapsedRealtime())
-                engine.onLongPressAudio?.invoke(audioUrl, json.optString("title", "Audio"))
+                val documentId = json.optString("documentId")
+                if (documentId.isNotBlank() && contentPort != null) imageDocumentPorts[tabId to documentId] = contentPort
+                engine.onLongPressAudio?.invoke(audioUrl, json.optString("title", "Audio"), documentId)
             }
         }
     }

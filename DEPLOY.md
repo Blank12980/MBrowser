@@ -76,11 +76,11 @@ rm -rf "$unpacked"
 "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign \
   --ks /path/to/mbrowser-release.jks \
   --ks-key-alias <key-alias> \
-  --out MBrowser-v1.1.6-arm64-v8a.apk \
+  --out MBrowser-v1.2.0-arm64-v8a.apk \
   android/app/build/outputs/apk/release/app-release-unsigned.apk
 
-"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose MBrowser-v1.1.6-arm64-v8a.apk
-sha256sum MBrowser-v1.1.6-arm64-v8a.apk > SHA256SUMS.txt
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose MBrowser-v1.2.0-arm64-v8a.apk
+sha256sum MBrowser-v1.2.0-arm64-v8a.apk > SHA256SUMS.txt
 ```
 
 На Windows для подсчёта хэша можно использовать `Get-FileHash -Algorithm SHA256`, записав результат в `SHA256SUMS.txt` в формате `<lowercase-hex>  MBrowser-v<version>-arm64-v8a.apk` (кодировка UTF-8 без BOM).
@@ -106,6 +106,8 @@ sha256sum MBrowser-v1.1.6-arm64-v8a.apk > SHA256SUMS.txt
 * `tools/translation/generate_catalog.py` — регенерация метаданных моделей в `android/app/src/main/assets/`.
 
 ---
+
+Пакеты речевого перевода устанавливаются отдельно от APK. В [каталоге](android/app/src/main/assets/translation-models.json) зафиксированы имена, размеры и SHA‑256. Для SenseVoice и Piper поддерживаются исходные архивы TAR.BZ2 из релизов sherpa-onnx и ZIP с указанными файлами в корне. Для Silero используется отдельный файл при скачивании или ZIP при импорте. При смене весов обновите ревизию и контрольные суммы, проверьте условия распространения каждой модели и голосов. Генератор каталога сохраняет записи `speech` при обновлении MarianMT.
 
 ## 6. Проверки здоровья, диагностика и smoke-тесты
 

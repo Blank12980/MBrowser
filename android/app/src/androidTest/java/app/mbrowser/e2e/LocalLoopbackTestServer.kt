@@ -12,7 +12,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * Deterministic loopback HTTP/1.1 test server bound to 127.0.0.1:0 for Android E2E tests.
  */
-class LocalLoopbackTestServer : AutoCloseable {
+class LocalLoopbackTestServer(private val audio: ByteArray? = null) : AutoCloseable {
     private val serverSocket = ServerSocket(0, 50, InetAddress.getByName("127.0.0.1"))
     private val closed = AtomicBoolean(false)
     private val executor = Executors.newCachedThreadPool { runnable ->
@@ -42,10 +42,12 @@ class LocalLoopbackTestServer : AutoCloseable {
             }
             val rawPath = requestLine.split(' ').getOrNull(1).orEmpty().substringBefore('?')
             val (status, body) = routeResponse(rawPath)
-            val bodyBytes = body.toByteArray(StandardCharsets.UTF_8)
+            val media = audio?.takeIf { rawPath == "/tone.wav" }
+            val bodyBytes = media ?: body.toByteArray(StandardCharsets.UTF_8)
+            val type = if (media != null) "audio/wav" else "text/html; charset=utf-8"
             val header = buildString {
                 append("HTTP/1.1 ").append(status).append("\r\n")
-                append("Content-Type: text/html; charset=utf-8\r\n")
+                append("Content-Type: $type\r\n")
                 append("Content-Length: ").append(bodyBytes.size).append("\r\n")
                 append("Connection: close\r\n\r\n")
             }.toByteArray(StandardCharsets.US_ASCII)
@@ -59,6 +61,13 @@ class LocalLoopbackTestServer : AutoCloseable {
     private fun routeResponse(path: String): Pair<String, String> = when (path) {
         "", "/" -> "200 OK" to HOME_HTML
         "/article" -> "200 OK" to ARTICLE_HTML
+        "/tone.wav" -> "200 OK" to ""
+        "/dubbing" -> "200 OK" to """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width"></head>
+            <body style="height:100vh;margin:0" onclick="document.querySelector('audio').play()">
+            <audio preload="auto" src="/tone.wav" oncanplay="this.oncanplay=null;document.title='Ready to dub'"
+             onvolumechange="if(this.volume < 0.25) document.title='Dubbing active'"></audio></body></html>
+        """.trimIndent()
         "/proxy-link" -> "200 OK" to """
             <!doctype html><html><head><meta name="viewport" content="width=device-width"></head>
             <body><a style="display:block;position:fixed;inset:0" href="https://target.invalid:8443/item?q=1">Link</a>

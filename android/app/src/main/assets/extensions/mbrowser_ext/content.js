@@ -56,6 +56,8 @@
   let imageDomReadyListenerAttached = false;
   let imageFrameConnected = false;
   let lastLongPressedAudioUrl = "";
+  let selectedMedia = null;
+  let dubbing = null;
   let lastTrackedBaseUrl = location.href.split("#")[0];
   let memoryPruneInterval = null;
 
@@ -122,6 +124,7 @@
       port.onDisconnect.addListener(() => {
         if (nativePort === port) {
           nativePort = null;
+          stopDubbing();
           releaseTextDiscovery();
           releaseImageDiscovery();
         }
@@ -293,6 +296,7 @@
     }
   }
   window.addEventListener("pagehide", () => {
+    stopDubbing();
     pageVisible = false;
     stopImageObservers();
     stopImageBadgesTicker();
@@ -611,9 +615,12 @@
     const audio = target.closest ? target.closest("audio, video") : null;
     const audioSrc = audio ? (audio.currentSrc || audio.src || audio.querySelector("source")?.src || "") : "";
     if (audio && audioSrc) {
+      imageFrameConnected = true;
+      connectToApp();
       lastLongPressedAudioUrl = audioSrc;
+      selectedMedia = audio;
       postToApp({
-        type: "contextAudio",
+        type: "contextAudio", documentId,
         audioUrl: lastLongPressedAudioUrl,
         title: audio.title || document.title || "Audio"
       });
@@ -3128,6 +3135,215 @@
     return true;
   }
 
+  function mediaSource(el) {
+    return el.currentSrc || el.src || el.querySelector("source")?.src || "";
+  }
+
+  function stopDubVoice(session) {
+    if (session.voice) {
+      session.voice.stop();
+      session.voice.disconnect();
+      session.voice = null;
+    }
+  }
+
+  function applyDubVolume(s, speaking) {
+    const level = s.volume * (speaking ? 0.15849 : 1);
+    s.applied = level;
+    if (s.media.volume !== level) s.media.volume = level;
+    s.applied = s.media.volume;
+  }
+
+  function stopDubbing() {
+    const s = dubbing;
+    if (!s) return;
+    dubbing = null;
+    clearInterval(s.tick);
+    s.pending?.abort();
+    stopDubVoice(s);
+    if (s.media.volume === s.applied) applyDubVolume(s, false);
+    for (const name of s.events) s.media.removeEventListener(name, s.sync);
+    document.removeEventListener("click", s.unlock, true);
+    document.removeEventListener("keydown", s.unlock, true);
+    document.removeEventListener("touchstart", s.unlock, true);
+    s.context.close().catch(() => { s.failed = true; });
+    if (s.resume && s.media.isConnected && mediaSource(s.media) === s.url) {
+      s.media.play().catch(() => { s.resume = false; });
+    }
+  }
+
+  function syncDubbing(s) {
+    if (dubbing !== s) return;
+    const el = s.media;
+    if (!el.isConnected || mediaSource(el) !== s.url || Date.now() > s.expires) {
+      stopDubbing();
+      return;
+    }
+    if (el.volume !== s.applied) {
+      s.volume = el.volume;
+      s.gain.gain.value = s.volume;
+      applyDubVolume(s, !!s.voice);
+    }
+    const now = el.currentTime;
+    if (!s.eof && now >= s.until && !el.paused && !el.ended) {
+      s.resume = true;
+      el.pause();
+    }
+    const clip = s.clips.find(c => now >= c.at && now < c.end);
+    const silent = el.paused || el.ended || el.muted || el.seeking || el.readyState < 3 || !clip;
+    if (silent) {
+      stopDubVoice(s);
+      applyDubVolume(s, false);
+      return;
+    }
+    const rate = el.playbackRate;
+    const drift = s.voice ? Math.abs(s.anchor + (s.context.currentTime - s.started) * s.rate - now) : Infinity;
+    if (s.voice && s.voice.buffer === clip.audio && s.rate === rate && drift < 0.12) return;
+    stopDubVoice(s);
+    if (s.context.state !== "running") {
+      applyDubVolume(s, false);
+      return;
+    }
+    s.voice = s.context.createBufferSource();
+    s.voice.buffer = clip.audio;
+    s.voice.playbackRate.value = rate;
+    s.voice.connect(s.gain);
+    s.rate = rate;
+    s.started = s.context.currentTime;
+    s.anchor = now;
+    s.voice.start(0, now - clip.at);
+    applyDubVolume(s, true);
+  }
+
+  function startDubbing(msg) {
+    const all = Array.from(document.querySelectorAll("audio,video"));
+    const el = msg.url ? (selectedMedia?.isConnected && mediaSource(selectedMedia) === msg.url
+      ? selectedMedia : all.find(m => mediaSource(m) === msg.url)) : all.find(m => !m.paused) || all[0];
+    if (!el || el.mediaKeys || !/^(https?:|blob:)/i.test(mediaSource(el))) return { error: "no_media" };
+    stopDubbing();
+    const context = new AudioContext();
+    const gain = context.createGain();
+    gain.gain.value = el.volume;
+    gain.connect(context.destination);
+    const s = {
+      id: msg.session, url: mediaSource(el), media: el, context, gain, volume: el.volume,
+      clips: [], since: el.currentTime, until: el.currentTime, expires: Date.now() + 15000, resume: !el.paused,
+      applied: el.volume, events: ["pause", "playing", "ratechange", "volumechange", "seeking", "seeked", "waiting", "ended"]
+    };
+    dubbing = s;
+    // Gecko can defer AudioContext activation until a trusted gesture inside this document.
+    s.unlock = () => {
+      if (s.context.state !== "running") s.context.resume().then(() => syncDubbing(s)).catch(() => { s.failed = true; });
+    };
+    document.addEventListener("click", s.unlock, true);
+    document.addEventListener("keydown", s.unlock, true);
+    document.addEventListener("touchstart", s.unlock, true);
+    s.sync = () => syncDubbing(s);
+    for (const name of s.events) el.addEventListener(name, s.sync);
+    el.pause();
+    s.tick = setInterval(s.sync, 60);
+    s.unlock();
+    return { documentId, time: el.currentTime, title: el.title || document.title };
+  }
+
+  // Read only the selected element. Never accept an arbitrary fetch URL from a range request.
+  async function readMediaRange(s, start, size) {
+    if (!Number.isSafeInteger(start) || start < 0 || !Number.isInteger(size) || size < 1 || size > 524288) {
+      return { error: "range" };
+    }
+    if (s.whole) {
+      if (start >= s.whole.size) return { error: "range" };
+      const part = s.whole.slice(start, start + size);
+      return { total: s.whole.size, data: (await blobAsDataUrl(part)).split(",")[1] };
+    }
+    const ctrl = new AbortController();
+    s.pending = ctrl;
+    const timeout = setTimeout(() => ctrl.abort(), 12000);
+    try {
+      const response = await fetch(s.url, {
+        headers: { Range: "bytes=" + start + "-" + (start + size - 1) },
+        credentials: "include", signal: ctrl.signal
+      });
+      const rawLength = response.headers.get("Content-Length");
+      const length = rawLength != null && rawLength !== "" ? Number(rawLength) : NaN;
+      const range = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(response.headers.get("Content-Range") || "");
+      const full = response.status === 200 && start === 0 && length > 0 && length <= 16 * 1024 * 1024;
+      if (s.url.startsWith("blob:") && response.status === 200 && start === 0 && !Number.isFinite(length)) {
+        const wholeBlob = await response.blob();
+        if (!wholeBlob || !wholeBlob.size || wholeBlob.size > 16 * 1024 * 1024 || s !== dubbing) return { error: "range" };
+        s.whole = wholeBlob;
+        const data = (await blobAsDataUrl(wholeBlob.slice(0, size))).split(",")[1];
+        return { total: wholeBlob.size, data };
+      }
+      if (!full && (response.status !== 206 || !range || +range[1] !== start || +range[2] >= start + size ||
+          +range[2] < start || +range[3] <= +range[2])) return { error: "unseekable" };
+      const expected = full ? length : +range[2] - start + 1;
+      const reader = response.body.getReader();
+      const bytes = new Uint8Array(expected);
+      let n = 0;
+      while (true) {
+        const part = await reader.read();
+        if (part.done) break;
+        if (n + part.value.length > expected) return { error: "range" };
+        bytes.set(part.value, n);
+        n += part.value.length;
+      }
+      if (n !== expected || s !== dubbing) return { error: "range" };
+      const blob = new Blob([bytes]);
+      if (full) s.whole = blob;
+      const data = (await blobAsDataUrl(blob.slice(0, size))).split(",")[1];
+      return { total: full ? length : +range[3], data };
+    } finally {
+      clearTimeout(timeout);
+      ctrl.abort();
+      s.pending = null;
+    }
+  }
+
+  async function dubbingCommand(msg) {
+    if (msg.action === "start") return startDubbing(msg);
+    const s = dubbing;
+    if (!s || s.id !== msg.session || s.failed || mediaSource(s.media) !== s.url) return { error: "expired" };
+    s.expires = Date.now() + 15000;
+    if (msg.action === "stop") {
+      stopDubbing();
+      return { ok: true };
+    }
+    if (msg.action === "read") return await readMediaRange(s, msg.offset, msg.size);
+    if (msg.action === "reset") {
+      stopDubVoice(s);
+      s.clips = [];
+      s.since = s.media.currentTime;
+      s.eof = false;
+      s.until = s.media.currentTime;
+      syncDubbing(s);
+    }
+    if (msg.action === "push") {
+      const now = s.media.currentTime;
+      s.since = Math.max(s.since, now - 20);
+      s.clips = s.clips.filter(c => c.end >= s.since);
+      for (const item of msg.clips) {
+        const raw = atob(item.data);
+        const audio = s.context.createBuffer(1, raw.length / 2, 16000);
+        const track = audio.getChannelData(0);
+        for (let i = 0; i < track.length; i++) {
+          const value = raw.charCodeAt(i * 2) | raw.charCodeAt(i * 2 + 1) << 8;
+          track[i] = (value << 16 >> 16) / 32768;
+        }
+        const at = item.at / 1000;
+        s.clips.push({ at, end: at + audio.duration, audio });
+      }
+      s.until = msg.until / 1000;
+      s.eof = msg.eof;
+      if (s.resume && (now < s.until || s.eof)) {
+        s.resume = false;
+        s.media.play().catch(() => { s.resume = false; });
+      }
+      syncDubbing(s);
+    }
+    return { time: s.media.currentTime, since: s.since, ended: s.media.ended, paused: s.media.paused, audio: s.context.state };
+  }
+
   async function fetchMediaBase64(url) {
     try {
       const resp = await fetch(url, { credentials: "include" });
@@ -3171,6 +3387,7 @@
   }
 
   async function handleTabCommand(msg) {
+    if (msg.command === "dubbing") return await dubbingCommand(msg);
     if (!topFrame && !["fetchImageBase64", "swapImageSrc", "updateImageTranslationBadges"].includes(msg.command)) return { ok: false };
     if (["extractTextBlocks", "captureSnapshot", "extractReader", "extractAgentContext", "offlineAgentSnapshot"].includes(msg.command) &&
         document.readyState === "loading") {

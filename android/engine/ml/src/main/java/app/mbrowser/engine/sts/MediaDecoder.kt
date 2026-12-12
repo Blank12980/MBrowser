@@ -1,0 +1,188 @@
+package app.mbrowser.engine.sts
+
+import android.content.Context
+import android.media.AudioFormat
+import android.media.MediaCodec
+import android.media.MediaDataSource
+import android.media.MediaExtractor
+import android.media.MediaFormat
+import android.net.Uri
+import android.os.SystemClock
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+internal const val US_PER_SEC = 1_000_000L
+internal const val US_PER_MS = 1000L
+internal const val WAIT_US = 10_000L
+internal const val STALL_MS = 30_000L
+private const val VOICE_LIMIT = 30 * RATE * Short.SIZE_BYTES
+private const val FIRST_SECONDS = 4
+private const val WINDOW_SECONDS = 10
+private const val MAX_RATE = 96_000
+
+sealed interface SpeechMedia {
+    class Document(val context: Context, val uri: Uri) : SpeechMedia
+    class Web(val data: MediaDataSource) : SpeechMedia
+}
+
+internal fun SpeechMedia.bind(extractor: MediaExtractor) {
+    when (this) {
+        is SpeechMedia.Document -> {
+            require(uri.scheme == "content") { "Выберите файл через системный проводник" }
+            extractor.setDataSource(context, uri, null)
+        }
+        is SpeechMedia.Web -> extractor.setDataSource(data)
+    }
+}
+
+internal fun MediaExtractor.track(prefix: String): Int? = (0 until trackCount).firstOrNull {
+    getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith(prefix) == true
+}
+
+internal suspend fun decodeVoice(data: MediaDataSource): FloatArray {
+    val buffer = ByteArrayOutputStream()
+    decode(SpeechMedia.Web(data)).collect { window ->
+        val bytes = pcmBytes(window.mono())
+        check(buffer.size() + bytes.size <= VOICE_LIMIT) { "Слишком длинный ответ TTS" }
+        buffer.write(bytes)
+    }
+    val pcm = ByteBuffer.wrap(buffer.toByteArray()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+    return FloatArray(pcm.remaining()) { pcm.get() / FULL_SCALE }
+}
+
+internal fun decode(source: SpeechMedia, startMs: Long = 0): Flow<AudioWindow> = flow {
+    val extractor = MediaExtractor()
+    try {
+        source.bind(extractor)
+        val track = checkNotNull(extractor.track("audio/")) { "Нет доступной звуковой дорожки" }
+        val format = extractor.getTrackFormat(track)
+        extractor.selectTrack(track)
+        if (startMs > 0) extractor.seekTo(startMs * US_PER_MS, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+        val mime = checkNotNull(format.getString(MediaFormat.KEY_MIME))
+        val decoder = MediaCodec.createDecoderByType(mime)
+        try {
+            decoder.configure(format, null, null, 0)
+            decoder.start()
+            val windows = WindowBuffer(startMs)
+            pump(extractor, decoder, windows) { emit(it) }
+            windows.finish()?.let { emit(it) }
+        } finally {
+            decoder.release()
+        }
+    } finally {
+        extractor.release()
+    }
+}
+
+private suspend fun pump(
+    extractor: MediaExtractor,
+    codec: MediaCodec,
+    windows: WindowBuffer,
+    output: suspend (AudioWindow) -> Unit,
+) {
+    val info = MediaCodec.BufferInfo()
+    var eof = false
+    var last = SystemClock.elapsedRealtime()
+    while (true) {
+        currentCoroutineContext().ensureActive()
+        check(SystemClock.elapsedRealtime() - last < STALL_MS) { "Декодер перестал отвечать" }
+        if (!eof) {
+            val index = codec.dequeueInputBuffer(WAIT_US)
+            if (index >= 0) {
+                eof = feed(extractor, codec, index)
+                last = SystemClock.elapsedRealtime()
+            }
+        }
+        val index = codec.dequeueOutputBuffer(info, if (eof) WAIT_US else 0)
+        if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) windows.configure(codec.outputFormat)
+        if (index >= 0) {
+            if (!windows.configured) windows.configure(codec.outputFormat)
+            val complete = try {
+                if (info.size > 0) windows.append(checkNotNull(codec.getOutputBuffer(index)), info) else null
+            } finally {
+                codec.releaseOutputBuffer(index, false)
+            }
+            if (complete != null) output(complete)
+            last = SystemClock.elapsedRealtime()
+            if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return
+        }
+    }
+}
+
+private fun feed(extractor: MediaExtractor, codec: MediaCodec, index: Int): Boolean {
+    val input = checkNotNull(codec.getInputBuffer(index))
+    val n = extractor.readSampleData(input, 0)
+    val eof = n < 0
+    if (eof) {
+        codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+    } else {
+        check(extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0) { "Дорожка защищена" }
+        codec.queueInputBuffer(index, 0, n, extractor.sampleTime, 0)
+        extractor.advance()
+    }
+    return eof
+}
+
+private class WindowBuffer(private val seekMs: Long) {
+    private var rate = 0
+    val configured: Boolean get() = rate > 0
+    private var channels = 0
+    private var baseUs = -1L
+    private var frames = 0L
+    private var buffer = ShortArray(0)
+    private var used = 0
+
+    fun configure(format: MediaFormat) {
+        val newRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+        val count = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+        check(count in 1..2 && newRate in 8000..MAX_RATE) { "Нужна моно- или стереодорожка до 96 кГц" }
+        check(!format.containsKey(MediaFormat.KEY_PCM_ENCODING) ||
+            format.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_16BIT) { "Нужен PCM 16 бит" }
+        check(rate == 0 || (rate == newRate && count == channels)) { "Формат аудио изменился" }
+        if (rate == 0) {
+            rate = newRate
+            channels = count
+            buffer = ShortArray(FIRST_SECONDS * rate * channels)
+        }
+    }
+
+    fun append(data: ByteBuffer, info: MediaCodec.BufferInfo): AudioWindow? {
+        check(rate > 0)
+        val start = maxOf(seekMs * US_PER_MS, info.presentationTimeUs)
+        data.position(info.offset)
+        data.limit(info.offset + info.size)
+        val pcm = data.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val skip = (start - info.presentationTimeUs) * rate / US_PER_SEC * channels
+        if (skip >= pcm.remaining()) return null
+        if (baseUs < 0) baseUs = start
+        pcm.position(skip.toInt())
+        val n = minOf(pcm.remaining(), buffer.size - used)
+        pcm.get(buffer, used, n)
+        used += n
+        if (used < buffer.size) return null
+        val full = buffer
+        used = speechBoundary(full, rate, channels)
+        val remaining = full.size - used
+        val result = finish()
+        buffer = ShortArray(WINDOW_SECONDS * rate * channels)
+        full.copyInto(buffer, 0, full.size - remaining)
+        used = remaining + pcm.remaining()
+        check(used <= buffer.size)
+        pcm.get(buffer, remaining, used - remaining)
+        return result
+    }
+
+    fun finish(): AudioWindow? {
+        if (used == 0) return null
+        val time = (baseUs + frames * US_PER_SEC / rate) / US_PER_MS
+        val samples = if (used == buffer.size) buffer else buffer.copyOf(used)
+        frames += used / channels
+        used = 0
+        return AudioWindow(time, samples, rate, channels)
+    }
+}

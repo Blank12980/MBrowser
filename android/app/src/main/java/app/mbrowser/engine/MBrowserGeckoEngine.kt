@@ -68,7 +68,7 @@ class MBrowserGeckoEngine(
     var onLoadRetryAttempt: ((tabId: String, uri: String, attempt: Int, maxAttempts: Int, reason: String) -> Unit)? = null
     var onLongPressImage: ((tabId: String, image: PointImageContextState) -> Unit)? = null
     var onLongPressLink: ((tabId: String, link: PointLinkContextState) -> Unit)? = null
-    var onLongPressAudio: ((audioUrl: String, title: String) -> Unit)? = null
+    var onLongPressAudio: ((audioUrl: String, title: String, documentId: String) -> Unit)? = null
     var onTextSelectionChanged: ((ActiveTextSelection?) -> Unit)? = null
     var onRequestAndroidPermissions: ((permissions: Array<String>, callback: GeckoSession.PermissionDelegate.Callback) -> Unit)? = null
     var onMediaPermissionRequest: ((MediaPermissionRequest) -> Unit)? = null

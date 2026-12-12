@@ -237,7 +237,7 @@ internal class GeckoSessionDelegates(
             GeckoSession.ContentDelegate.ContextElement.TYPE_AUDIO,
             GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO -> if (src != null) {
                 postDelayedContextEvent(tab.id, src, CONTEXT_IMAGE_DELAY_MS, { extensionBridge.lastContentContextAudio }) {
-                    engine.onLongPressAudio?.invoke(src, element.title ?: "Аудио на странице")
+                    engine.onLongPressAudio?.invoke(src, element.title ?: "Аудио на странице", "")
                 }
             }
             else -> if (linkUri != null) {

@@ -1,0 +1,200 @@
+package app.mbrowser.engine.sts
+
+import app.mbrowser.engine.book.TtsEndpointConfig
+import app.mbrowser.engine.translation.ModelTranslator
+import app.mbrowser.engine.translation.TranslationBlock
+import app.mbrowser.engine.translation.TranslationEngineKind
+import app.mbrowser.engine.translation.TranslationModelStore
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.buffer
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import java.io.Closeable
+import java.io.File
+
+enum class StsMode(val label: String) {
+    CLOUD("Облачный"),
+    HYBRID("Гибридный"),
+    OFFLINE("Офлайн"),
+}
+
+data class StsOptions(
+    val mode: StsMode = StsMode.OFFLINE,
+    val source: String = "en",
+    val target: String = "ru",
+    val voice: String = "dmitri",
+    val reduceCenter: Boolean = false,
+    val keepOriginal: Boolean = false,
+)
+
+data class StsCloud(val translation: TtsEndpointConfig, val speech: TtsEndpointConfig, val skill: String)
+
+internal data class Line(val subtitle: String, val speech: String)
+
+internal interface DubbingEngine {
+    suspend fun translate(phrases: List<Phrase>): List<Line?>
+    suspend fun speak(line: Line): FloatArray
+}
+
+internal class StsPipeline(
+    private val engine: DubbingEngine,
+    private val detector: ((FloatArray) -> Boolean)? = null,
+) {
+    private val synthesis = Semaphore(4)
+    private val translation = Semaphore(3)
+    private var carry = emptyList<Dub>()
+
+    suspend fun run(windows: Flow<AudioWindow>, output: suspend (AudioWindow, List<Dub>) -> Unit) = coroutineScope {
+        // One window is playing/writing, one can be translating and one decoding. No unbounded media queues.
+        windows.map { window ->
+            val phrases = detectSpeech(window.mono(), detector)
+            async {
+                val spoken = phrases.chunked(MAX_BATCH).map { batch -> async { render(batch) } }.flatMap { it.await() }
+                window to spoken
+            }
+        }.buffer(0).collect { pending ->
+            val (window, spoken) = pending.await()
+            val length = (window.durationMs * PER_MS).toInt()
+            val clips = position(spoken, length)
+            output(window, clips)
+        }
+    }
+
+    private suspend fun render(batch: List<Phrase>) = coroutineScope {
+        val lines = translation.withPermit { engine.translate(batch) }
+        check(lines.size == batch.size) { "Неполный перевод реплик" }
+        lines.mapIndexedNotNull { index, line ->
+            line?.let { entry ->
+                async {
+                    val pcm = synthesis.withPermit { engine.speak(entry) }
+                    pcm.takeIf { it.isNotEmpty() }?.let { audio -> Spoken(batch[index], entry.subtitle, audio) }
+                }
+            }
+        }.mapNotNull { it.await() }
+    }
+
+    // Finish overlong final utterances on a silent bed when exporting the file.
+    fun remaining(): List<Dub> = carry
+
+    private data class Spoken(val phrase: Phrase, val text: String, val pcm: FloatArray)
+
+    private fun position(spoken: List<Spoken>, length: Int): List<Dub> {
+        val clips = carry.toMutableList()
+        spoken.forEachIndexed { index, part ->
+            val next = spoken.getOrNull(index + 1)?.phrase?.offset ?: length
+            val earliest = clips.lastOrNull()?.end ?: 0
+            SpeechTiming.fitOrNull(part.pcm, part.phrase, next, earliest, part.text)?.let { clips += it }
+        }
+        carry = clips.filter { it.end > length }.map {
+            it.copy(offset = it.offset - length, text = if (it.offset >= length) it.text else "")
+        }
+        check((carry.lastOrNull()?.end ?: 0) < MAX_DELAY) {
+            "Озвучка слишком длинная. Выберите более быстрый голос"
+        }
+        return clips.filter { it.offset < length }
+    }
+
+    private companion object {
+        const val MAX_BATCH = 3
+        const val MAX_DELAY = RATE * 10
+    }
+}
+
+internal class SpeechModels(
+    private val store: TranslationModelStore,
+    private val options: StsOptions,
+    cloud: StsCloud?,
+) : Closeable, DubbingEngine {
+    private val sessions = mutableListOf<SpeechSession>()
+    private val modelLeases = mutableListOf<() -> Unit>()
+    private val network = cloud?.let { CloudSpeech(it, options) }
+    private val localAsr = Mutex()
+    private val localTranslation = Mutex()
+    private val localSpeech = Mutex()
+    private var recognizer: SenseVoice? = null
+    private var piper: Piper? = null
+    private var translator: ModelTranslator? = null
+
+    private fun session(file: File) = SpeechSession(file).also { sessions += it }
+
+    private fun model(id: String): File {
+        val (dir, release) = store.leaseInstalledPath(id) ?: error(missingModelMessage(id))
+        modelLeases += release
+        return dir
+    }
+
+    private fun missingModelMessage(id: String): String {
+        val label = store.packages.firstOrNull { it.id == id }?.displayTitle ?: id
+        return "Установите «$label» в каталоге моделей перевода"
+    }
+
+    fun prepare(): StsPipeline {
+        require(options.target in TARGETS)
+        require(options.mode == StsMode.CLOUD || options.source in SOURCES)
+        require((network == null) == (options.mode == StsMode.OFFLINE))
+        if (options.mode == StsMode.OFFLINE) {
+            require(options.target == "ru" && options.voice in setOf("dmitri", "irina"))
+            val id = "marian-${options.source}-ru"
+            model(id)
+            val voice = File(model("sts-${options.voice}"), "ru_RU-${options.voice}-medium.onnx")
+            translator = store.installedTranslator(TranslationEngineKind.MARIAN, id, options.target)
+            piper = Piper(session(voice), voice)
+        }
+        if (options.mode != StsMode.CLOUD) {
+            val directory = model("sts-sensevoice")
+            recognizer = SenseVoice(session(File(directory, "model.int8.onnx")), directory)
+        }
+        val vad = store.leaseInstalledPath("sts-silero")?.let { (dir, release) ->
+            modelLeases += release
+            Silero(session(File(dir, "silero_vad_v5.onnx")))
+        }
+        return StsPipeline(this, vad?.let { it::active })
+    }
+
+    override suspend fun translate(phrases: List<Phrase>): List<Line?> {
+        currentCoroutineContext().ensureActive()
+        val asr = recognizer ?: return checkNotNull(network).translate(phrases, null)
+        val texts = localAsr.withLock { phrases.map { asr.recognize(it.pcm, options.source) } }
+        val indices = texts.indices.filter { texts[it].isNotBlank() }
+        val lines = MutableList<Line?>(texts.size) { null }
+        if (indices.isEmpty()) return lines
+        val translated = if (network != null) {
+            network.translate(indices.map(phrases::get), indices.map(texts::get))
+        } else {
+            val blocks = indices.map { TranslationBlock(it.toString(), texts[it], options.source) }
+            localTranslation.withLock {
+                checkNotNull(translator).translate(blocks, options.target, options.source).map { Line(it, it) }
+            }
+        }
+        indices.forEachIndexed { i, key -> lines[key] = translated[i] }
+        return lines
+    }
+
+    override suspend fun speak(line: Line): FloatArray {
+        currentCoroutineContext().ensureActive()
+        return network?.speak(line) ?: localSpeech.withLock { checkNotNull(piper).synthesize(line.subtitle) }
+    }
+
+    override fun close() {
+        try {
+            translator?.close()
+            sessions.asReversed().forEach(SpeechSession::close)
+            sessions.clear()
+        } finally {
+            modelLeases.asReversed().forEach { it() }
+            modelLeases.clear()
+        }
+    }
+
+    private companion object {
+        val SOURCES = setOf("en", "ja", "ko", "zh")
+        val TARGETS = SOURCES + setOf("ru", "fr", "de", "es")
+    }
+}

@@ -135,7 +135,8 @@ internal fun TranslationSettingsScreen(
                     ModelCatalogFilter.ALL -> true
                     ModelCatalogFilter.INSTALLED -> pack.id in installedIds
                     ModelCatalogFilter.TRANSLATION -> pack.category == ModelPackageCategory.TRANSLATION
-                    ModelCatalogFilter.OCR_VISION -> pack.category != ModelPackageCategory.TRANSLATION
+                    ModelCatalogFilter.SPEECH -> pack.category == ModelPackageCategory.SPEECH
+                    ModelCatalogFilter.OCR_VISION -> pack.category !in setOf(ModelPackageCategory.TRANSLATION, ModelPackageCategory.SPEECH)
                     ModelCatalogFilter.ML_KIT -> false
                 }
                 val matchesQuery = q.isEmpty() ||
@@ -249,7 +250,9 @@ internal fun TranslationSettingsScreen(
                     c = c,
                     onRequestImportZip = { packId ->
                         importModelId = packId
-                        zipPicker.launch(arrayOf("application/zip", "application/octet-stream"))
+                        zipPicker.launch(
+                            arrayOf("application/zip", "application/octet-stream", "application/x-bzip2", "application/x-bzip")
+                        )
                     },
                 )
             }

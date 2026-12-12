@@ -46,6 +46,7 @@ dependencies {
     api(project(":engine:documents"))
     implementation(libs.pdfbox.android)
     implementation(libs.onnxruntime.android)
+    implementation(libs.commons.compress)
     implementation(libs.litert)
     implementation(libs.tesseract4android)
     implementation(libs.opencv)

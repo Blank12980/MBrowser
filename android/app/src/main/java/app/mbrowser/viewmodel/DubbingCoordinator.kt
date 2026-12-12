@@ -1,0 +1,242 @@
+package app.mbrowser.viewmodel
+
+import android.content.Context
+import android.net.Uri
+import app.mbrowser.data.AiRoutingFeature
+import app.mbrowser.data.AudioTranscriptState
+import app.mbrowser.data.ResolvedAiModelRuntime
+import app.mbrowser.data.resolveEffectiveTtsVoice
+import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.book.TtsEndpointConfig
+import app.mbrowser.engine.sts.SpeechMedia
+import app.mbrowser.engine.sts.SpeechProcessor
+import app.mbrowser.engine.sts.StsCloud
+import app.mbrowser.engine.sts.StsMode
+import app.mbrowser.engine.sts.StsOptions
+import app.mbrowser.engine.translation.TranslationModelStore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.UUID
+
+internal data class DubbingState(
+    val visible: Boolean = false,
+    val selected: AudioTranscriptState? = null,
+    val file: Uri? = null,
+    val running: Boolean = false,
+    val message: String = "",
+    val error: String = "",
+    val done: Boolean = false,
+    val progress: Float? = null,
+    val saving: Boolean = false,
+    val options: StsOptions = StsOptions(),
+    val llmId: String = "",
+)
+
+internal class DubbingCoordinator(
+    private val context: Context,
+    private val state: UiStateHolder,
+    private val models: TranslationModelStore,
+    private val ai: AiRuntimeResolverPort,
+    private val gecko: MBrowserGeckoEngine,
+    private val scope: CoroutineScope,
+) {
+    private val current = MutableStateFlow(DubbingState())
+    val ui = current.asStateFlow()
+    private var task: Job? = null
+    private var saving: Job? = null
+    private var page: WebDubbing? = null
+    private var result: File? = null
+    @Volatile private var generation = 0L
+    private var owner: String? = null
+    private var tab: String? = null
+    private var online = false
+
+    init {
+        scope.launch {
+            state.flow.collect { snapshot ->
+                val changed = owner != null && owner != snapshot.activeProfileId
+                val switched = tab != null && tab != snapshot.activeTabId
+                val blocked = online && snapshot.translationSettings.offlineOnly
+                if (changed || switched || blocked) stop()
+            }
+        }
+    }
+
+    fun open(selected: AudioTranscriptState? = null) {
+        if (selected != null && selected.tabId.isNotBlank() && selected.tabId != state.value.activeTabId) return
+        owner = state.value.activeProfileId
+        current.update {
+            if (it.running || it.done) it.copy(visible = true)
+            else it.copy(visible = true, selected = selected, file = null, error = "")
+        }
+        if (selected != null) {
+            if (current.value.file == null) tab = state.value.activeTabId
+            state.update { it.copy(audioTranscriptState = null) }
+        }
+    }
+
+    fun chooseFile(uri: Uri?) {
+        if (current.value.running || current.value.done) return
+        tab = null
+        current.update { it.copy(selected = null, file = uri, error = "") }
+    }
+
+    fun dismiss() {
+        if (current.value.saving) return
+        if (current.value.running) current.update { it.copy(visible = false) } else stop()
+    }
+
+    fun stop() {
+        generation++
+        saving?.cancel()
+        saving = null
+        task?.cancel()
+        task = null
+        page?.stop()
+        page = null
+        owner = null
+        tab = null
+        online = false
+        result = null
+        current.value = DubbingState()
+    }
+
+    fun start(options: StsOptions, llmId: String) {
+        val initial = current.value
+        if (!initial.visible || initial.running || initial.done) return
+        val snapshot = state.value
+        val id = ++generation
+        if (initial.file == null) tab = snapshot.activeTabId
+        online = options.mode != StsMode.OFFLINE
+        current.update {
+            it.copy(running = true, error = "", message = "Подготовка моделей…", progress = null, options = options, llmId = llmId)
+        }
+        task = scope.launch {
+            runCatching {
+                val cloud = if (online) endpoints(snapshot, options, llmId) else null
+                val processor = SpeechProcessor(models, options, cloud)
+                if (initial.file != null) {
+                    export(processor, initial.file, id)
+                } else {
+                    val session = WebDubbing(gecko, snapshot.activeTabId, initial.selected)
+                    page = session
+                    session.play(processor) { text -> updateIfCurrent(id) { it.copy(message = text) } }
+                    if (generation == id) stop()
+                }
+            }.onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                if (generation == id) {
+                    page = null
+                    current.update {
+                        it.copy(visible = true, running = false, error = describe(failure), message = "", progress = null)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun endpoints(snapshot: MBrowserUiState, options: StsOptions, llmId: String): StsCloud {
+        check(!snapshot.translationSettings.offlineOnly) { "Включён режим «Только офлайн»" }
+        val llm = snapshot.aiModels.firstOrNull { it.enabled && it.id == llmId }
+            ?.let { ai.resolveModelRuntime(it, snapshot) } ?: error("Добавьте модель перевода в «Модели ИИ»")
+        val tts = ai.resolveFeatureModels(AiRoutingFeature.TTS, snapshot).first ?: error("Добавьте TTS в «Модели ИИ»")
+        val voice = resolveEffectiveTtsVoice(tts.model, snapshot.ttsVoices, options.voice)
+        return StsCloud(endpoint(llm), endpoint(tts).copy(voiceId = voice.effectiveVoiceId), tts.model.ttsConfig.skillContent)
+    }
+
+    private fun endpoint(runtime: ResolvedAiModelRuntime): TtsEndpointConfig {
+        val (proxy, credentials) = ai.resolveJavaProxyForRuntime(runtime)
+        check(runtime.effectiveSecretKey.isNotBlank()) { "Проверьте API-ключ в «Модели ИИ»" }
+        return TtsEndpointConfig(
+            runtime.provider.name, runtime.effectiveBaseUrl, runtime.effectiveSecretKey, runtime.model.modelId,
+            apiFormat = runtime.model.ttsConfig.apiFormat, audioFormat = runtime.model.ttsConfig.audioFormat,
+            proxy = proxy, proxyCredentials = credentials, proxyLabel = runtime.effectiveProxyProfileId,
+        )
+    }
+
+    private suspend fun export(processor: SpeechProcessor, uri: Uri, id: Long) {
+        val dir = File(File(context.cacheDir, "dubbing"), UUID.randomUUID().toString())
+        try {
+            withContext(Dispatchers.IO) {
+                check(dir.mkdirs()) { "Не удалось создать временную папку" }
+                processor.export(SpeechMedia.Document(context, uri), File(dir, MOVIE), File(dir, SRT)) { progress ->
+                    val ratio = progress.totalMs.takeIf { it > 0 }?.let { (progress.positionMs.toFloat() / it).coerceIn(0f, 1f) }
+                    updateIfCurrent(id) { it.copy(message = "Переведено реплик — ${progress.phrases}", progress = ratio) }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            result = dir
+            current.update { it.copy(visible = true, message = "Перевод готов", running = false, done = true) }
+            // Keep the files for both SAF exports. Closing the sheet or the ViewModel cancels this job.
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { removeResult(dir) }
+        }
+    }
+
+    fun save(uri: Uri, subtitles: Boolean) {
+        val dir = result ?: return
+        if (current.value.saving) return
+        val source = File(dir, if (subtitles) SRT else MOVIE)
+        val id = generation
+        current.update { it.copy(saving = true, error = "") }
+        saving = scope.launch {
+            val saved = runCatching {
+                withContext(Dispatchers.IO) {
+                    val stream = checkNotNull(context.contentResolver.openOutputStream(uri, "wt"))
+                    stream.use { output ->
+                        source.inputStream().use { input ->
+                            val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val n = input.read(buf)
+                                if (n < 0) break
+                                output.write(buf, 0, n)
+                            }
+                        }
+                    }
+                }
+            }
+            currentCoroutineContext().ensureActive()
+            updateIfCurrent(id) {
+                if (saved.isSuccess) it.copy(saving = false, message = "Файл сохранён")
+                else it.copy(saving = false, error = "Не удалось сохранить. Выберите другую папку")
+            }
+        }
+    }
+
+    private fun updateIfCurrent(id: Long, change: (DubbingState) -> DubbingState) {
+        current.update { if (generation == id) change(it) else it }
+    }
+
+    private fun removeResult(dir: File) {
+        File(dir, MOVIE).delete()
+        File(dir, SRT).delete()
+        dir.delete()
+    }
+
+    private fun describe(failure: Throwable): String = when (failure) {
+        is IllegalStateException -> failure.message?.takeIf { it.isNotEmpty() && it.first() in 'А'..'Я' }
+            ?: "Не удалось обработать дорожку. Проверьте формат медиа и настройки моделей"
+        is java.io.IOException -> "Не удалось прочитать данные. Проверьте источник, сеть и настройки прокси"
+        is org.json.JSONException -> "Неверный формат ответа. Проверьте поддержку аудио и JSON у модели"
+        else -> "Проверьте формат файла, свободное место и установленные модели"
+    }
+
+    private companion object {
+        const val MOVIE = "dub.mp4"
+        const val SRT = "dub.srt"
+    }
+}

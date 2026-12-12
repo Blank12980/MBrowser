@@ -1266,6 +1266,87 @@
     ]
   },
   {
+    "id": "sts-sensevoice",
+    "runtime": "speech",
+    "repository": "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09",
+    "revision": "onnx1",
+    "license": "",
+    "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+    "files": [
+      {
+        "name": "model.int8.onnx",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+        "bytes": 237115547,
+        "sha256": "12ca1a2ae7ecf3e0019ef2822307ee0b5cadc9196569e379b4c4026f8205276d"
+      },
+      {
+        "name": "tokens.txt",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09.tar.bz2",
+        "bytes": 315894,
+        "sha256": "f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc"
+      }
+    ]
+  },
+  {
+    "id": "sts-dmitri",
+    "runtime": "speech",
+    "repository": "vits-piper-ru_RU-dmitri-medium-int8",
+    "revision": "onnx1",
+    "license": "",
+    "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium-int8.tar.bz2",
+    "files": [
+      {
+        "name": "ru_RU-dmitri-medium.onnx",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium-int8.tar.bz2",
+        "bytes": 18579710,
+        "sha256": "e8b5eb00aba2b96497361c1ac11ad7f6c19e4f92fb25099afd589f1d4ac5ccc6"
+      },
+      {
+        "name": "ru_RU-dmitri-medium.onnx.json",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-dmitri-medium-int8.tar.bz2",
+        "bytes": 4824,
+        "sha256": "667ef3117bc642c2892dff7690d8bdc8ca4228aeaa783b2dc1416df632855e0d"
+      }
+    ]
+  },
+  {
+    "id": "sts-irina",
+    "runtime": "speech",
+    "repository": "vits-piper-ru_RU-irina-medium-int8",
+    "revision": "onnx1",
+    "license": "",
+    "archiveUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-irina-medium-int8.tar.bz2",
+    "files": [
+      {
+        "name": "ru_RU-irina-medium.onnx",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-irina-medium-int8.tar.bz2",
+        "bytes": 18579710,
+        "sha256": "024e07e0c2d3bacde9ebbb1b0801642662a07fe769b0899471b0a44a62c70bae"
+      },
+      {
+        "name": "ru_RU-irina-medium.onnx.json",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/tts-models/vits-piper-ru_RU-irina-medium-int8.tar.bz2",
+        "bytes": 4765,
+        "sha256": "c2ec28bb38e2b59e93b959b3e40348c1afebbd272f30fed5d41205d08e98a9d7"
+      }
+    ]
+  },
+  {
+    "id": "sts-silero",
+    "runtime": "speech",
+    "repository": "snakers4/silero-vad",
+    "revision": "v5",
+    "license": "mit",
+    "files": [
+      {
+        "name": "silero_vad_v5.onnx",
+        "url": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx",
+        "bytes": 2313101,
+        "sha256": "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396"
+      }
+    ]
+  },
+  {
     "id": "marian-en-ru",
     "source": "en",
     "target": "ru",

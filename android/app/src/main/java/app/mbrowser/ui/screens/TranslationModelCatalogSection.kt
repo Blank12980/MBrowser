@@ -400,7 +400,8 @@ private fun TranslationPackageCard(
                         enabled = online,
                         onClick = onDownload,
                     )
-                    MBrowserSecondaryButton(label = "Импорт ZIP", icon = MBrowserIcons.File, onClick = onImport)
+                    val importText = if (pack.archiveUrl?.endsWith(".tar.bz2") == true) "Импорт TAR.BZ2 или ZIP" else "Импорт ZIP"
+                    MBrowserSecondaryButton(label = importText, icon = MBrowserIcons.File, onClick = onImport)
                 }
             }
         }

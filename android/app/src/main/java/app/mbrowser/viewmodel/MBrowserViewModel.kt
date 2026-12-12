@@ -165,6 +165,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     )
 
     private val translationModelStore = TranslationModelStore(application, fileTransfer)
+    internal val dubbing = DubbingCoordinator(appContext, stateHolder, translationModelStore, aiModels, geckoEngine, viewModelScope)
     private val translationEngine = TranslationEngine(pageTranslationCache, translationModelStore)
     private val seriesGlossaryCache by lazy { SeriesGlossaryCache(File(appContext.filesDir, "translation-glossaries")) }
     private val webCaptureHelper = WebImageCaptureHelper(
@@ -467,6 +468,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun onAppBackgrounded() = maintenance.onAppBackgrounded()
 
     override fun onCleared() {
+        dubbing.stop()
         OfflineMlRuntimePool.tryEvictIdle()
         ocrManager.paddle.releaseSessions()
         persistencePort.close()

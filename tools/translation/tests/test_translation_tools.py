@@ -220,6 +220,10 @@ def test_generate_catalog_builds_manifest_and_validates_ocr_sha(monkeypatch, tmp
         encoding="utf-8",
     )
 
+    speech = {"id": "sts-sensevoice", "runtime": "speech", "files": []}
+    (fake_root / "android/app/src/main/assets/translation-models.json").write_text(
+        json.dumps([speech]), encoding="utf-8",
+    )
     monkeypatch.setattr(sys, "argv", ["generate_catalog.py", "--marian-directory", str(marian_dir)])
     generate_catalog.main()
 
@@ -228,5 +232,6 @@ def test_generate_catalog_builds_manifest_and_validates_ocr_sha(monkeypatch, tmp
         (fake_root / "android/app/src/main/assets/translation-ocr-dictionaries.json").read_text(encoding="utf-8")
     )
     assert any(p["id"] == "marian-en-ru" for p in catalog)
+    assert catalog.count(speech) == 1
     assert dicts["paddle-v6-rec"] == ["a", "b", "я"]
     assert hashlib.sha256(yml_bytes).hexdigest() == yml_sha

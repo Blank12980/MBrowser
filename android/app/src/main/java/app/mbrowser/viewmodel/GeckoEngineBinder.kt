@@ -370,8 +370,10 @@ internal class GeckoEngineBinder(
             }
         }
         geckoEngine.onLongPressImage = ::handleLongPressImage
-        geckoEngine.onLongPressAudio = { audioUrl, title ->
-            state.update { it.copy(audioTranscriptState = AudioTranscriptState(audioUrl = audioUrl, title = title)) }
+        geckoEngine.onLongPressAudio = { audioUrl, title, documentId ->
+            state.update {
+                it.copy(audioTranscriptState = AudioTranscriptState(audioUrl, title, documentId = documentId, tabId = it.activeTabId))
+            }
         }
         geckoEngine.onCredentialsSubmitted = { host, username, password ->
             library.handleCapturedCredentials(host, username, password)

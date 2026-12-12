@@ -29,6 +29,7 @@ enum class ModelPackageCategory(val label: String) {
     DETECTION("Детекция и макет"),
     INPAINT("Восстановление фона"),
     OFFLINE_AGENT("Офлайн-ассистент"),
+    SPEECH("Речевой перевод"),
 }
 
 enum class ModelTransferPhase(val label: String) {
@@ -114,6 +115,7 @@ data class TranslationModelPackage(
 ) {
     val category: ModelPackageCategory
         get() = when (runtime) {
+            "speech" -> ModelPackageCategory.SPEECH
             "ocr" -> ModelPackageCategory.OCR
             "detector" -> ModelPackageCategory.DETECTION
             "inpaint" -> ModelPackageCategory.INPAINT
@@ -132,6 +134,10 @@ data class TranslationModelPackage(
 
     val displayTitle: String
         get() = when (id) {
+            "sts-sensevoice" -> "SenseVoice · INT8"
+            "sts-dmitri" -> "Piper · Дмитрий"
+            "sts-irina" -> "Piper · Ирина"
+            "sts-silero" -> "Silero VAD · v5"
             "offline-agent-qwen35" -> "Qwen3.5-0.8B · Q4_K_M"
             "manga-ocr" -> "Manga OCR · Японский"
             "comic-detector" -> "Детектор комиксов и манги"
@@ -154,6 +160,9 @@ data class TranslationModelPackage(
 
     val subtitle: String
         get() = when (id) {
+            "sts-sensevoice" -> "Распознавание речи для гибридного и офлайн-перевода"
+            "sts-dmitri", "sts-irina" -> "Русский голос для офлайн-перевода речи"
+            "sts-silero" -> "Обнаружение речи во всех режимах вместо анализа громкости"
             "offline-agent-qwen35" -> "Локальный чат, работа со страницей, вкладками и библиотекой"
             "manga-ocr" -> "Распознавание вертикальных и горизонтальных реплик манги"
             "comic-detector" -> "Поиск облачков, текста и звуковых эффектов на страницах"
@@ -223,6 +232,24 @@ class TranslationModelStore(
     fun installedPath(id: String): File? =
         packages.firstOrNull { it.id == id && installed(it) }?.let(::path)
 
+    fun leaseInstalledPath(id: String): Pair<File, () -> Unit>? {
+        val pack = packages.firstOrNull { it.id == id } ?: return null
+        val directory = path(pack)
+        synchronized(leases) {
+            if (!installed(pack)) return null
+            leases[directory] = (leases[directory] ?: 0) + 1
+        }
+        var released = false
+        return directory to {
+            synchronized(leases) {
+                if (released) return@synchronized
+                released = true
+                val count = leases[directory] ?: return@synchronized
+                if (count <= 1) leases.remove(directory) else leases[directory] = count - 1
+            }
+        }
+    }
+
     fun installedComicDetectorPath(): File? =
         installedPath("comic-detector-v4-int8") ?: installedPath("comic-detector")
 
@@ -257,8 +284,8 @@ class TranslationModelStore(
             val pending = pendingPath(pack)
             check(pending.isDirectory || pending.mkdir()) { "Не удалось подготовить загрузку модели" }
             if (pack.archiveUrl != null) {
+                val name = if (pack.archiveUrl.endsWith(".tar.bz2")) "Архив TAR.BZ2" else "Архив ZIP"
                 val archive = File(pending, "package.zip")
-                val name = "Архив ZIP"
                 if (!archive.isFile) {
                     emit(ModelTransferPhase.CONNECTING, name, 1, 1, 0, 0)
                     transfer.download(pack.archiveUrl, archive, options(pack.archiveUrl)) { progress ->
@@ -483,6 +510,29 @@ class TranslationModelStore(
 }
 
 private suspend fun extractVerified(
+    input: InputStream,
+    pack: TranslationModelPackage,
+    staging: File,
+    update: (Long) -> Unit,
+) {
+    if (pack.archiveUrl?.endsWith(".tar.bz2") == true) {
+        val stream = input.buffered()
+        stream.mark(1)
+        val bzip = stream.read() == 'B'.code
+        stream.reset()
+        if (bzip) {
+            extractSpeechArchive(stream, pack) { entry, data ->
+                copyVerified(data, File(staging, entry.name), entry, update)
+            }
+        } else {
+            extractZipVerified(stream, pack, staging, update)
+        }
+    } else {
+        extractZipVerified(input, pack, staging, update)
+    }
+}
+
+private suspend fun extractZipVerified(
     input: InputStream,
     pack: TranslationModelPackage,
     staging: File,

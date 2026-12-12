@@ -131,6 +131,15 @@
 - **Image, Manga & Comic Pipelines**: **FastVision** and **Hybrid Atlas VLM** pipelines with per-series glossaries (`SeriesGlossaryCache`), **OpenCV**-powered retouching and text replacement, and gutter-aware slicing for tall manga strips.
 - **Multi-Engine OCR**: **PaddleOCR (ONNX Runtime)**, **Tesseract 5**, **Google ML Kit** (Latin / CJK), and **Xiaomi-OCR-0 / Vision AI** fallback.
 
+### Speech-to-Speech Translation for Audio and Video
+
+Open **Menu → Speech translation**. Use the active player or long-press the specific audio or video on a page and choose **Translate speech**. To process a recording on your device, choose **Select file**. Review the mode, language and voice before starting.
+
+- **Cloud** sends speech clips to an audio-capable LLM and translated text to TTS. **Hybrid** uses SenseVoice on the device and sends only text to both models. Configure providers under AI Models. Both services may incur charges.
+- **Offline** translates English, Japanese, Korean or Chinese into Russian. Install SenseVoice, the MarianMT language pair and a Piper voice (Dmitri or Irina) from the model catalog. Silero VAD is optional. Loading a video from a website still requires connectivity.
+- **On a page**, collapse the sheet and press play. Return to Speech translation to stop dubbing. Large files require HTTP byte ranges. Protected media and MediaSource streams without a readable source file are unsupported.
+- **For a file**, save the MP4 and SRT subtitles before closing the result sheet. Compatible video tracks are copied without re-encoding. You can include the original audio as a second track.
+
 ### Library, Documents, Books, Comics & TTS Narration
 - **Bookmarks & Offline Archives**: Netscape HTML bookmark import/export (folders, tags, notes), offline reading snapshots, full-page ZIP archiving, and a local HTTP server for offline playback.
 - **Built-in File Viewers**:
@@ -152,7 +161,7 @@
 
 - Installing extensions from the **Firefox Add-ons (AMO)** directory.
 - Transcription of all audio and video files on the currently open page.
-- Real-time speech-to-speech (STS) translation of audio and video on a page with voice selection or preservation of the original speaker's voice.
+- Live stream translation and preservation of the original speaker’s voice.
 - Integration with **Cloudflare Workers** or **Google Cloud Run** to reduce AI request latency and selectively proxy traffic through those services.
 - Support for custom MBrowser plugins.
 - Integration with the **Tor** network.

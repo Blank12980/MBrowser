@@ -31,6 +31,7 @@ object DataMemoryMeter {
         "web_pdfs",
         "archive_jobs",
         "translation-documents",
+        "dubbing",
         "app_updates",
     )
 

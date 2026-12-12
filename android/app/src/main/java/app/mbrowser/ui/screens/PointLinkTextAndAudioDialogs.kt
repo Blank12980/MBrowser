@@ -405,7 +405,8 @@ fun AudioTranscriptDialog(
             StatusBox(title = "Расшифровка", detail = audioState.transcript, tone = SemanticTone.POSITIVE)
         }
         MBrowserActionsRow {
-            MBrowserPrimaryButton("Распознать речь", onClick = { viewModel.pointText.transcribeActiveAudio() })
+            MBrowserPrimaryButton("Перевести речь", enabled = !audioState.loading, onClick = { viewModel.dubbing.open(audioState) })
+            MBrowserSecondaryButton("Распознать речь", onClick = { viewModel.pointText.transcribeActiveAudio() })
             if (audioState.transcript.isNotBlank()) {
                 val ttsBtnLabel = when {
                     isPlayingTts -> "Остановить"

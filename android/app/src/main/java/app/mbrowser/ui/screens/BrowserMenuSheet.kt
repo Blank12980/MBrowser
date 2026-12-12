@@ -114,6 +114,11 @@ fun BrowserMenuModalSheet(
         SubheadTitle("Перейти к")
         MBrowserRuleList(modifier = Modifier.testTag(MBrowserTestTags.BROWSER_MENU_SHEET)) {
             RuleListRow(
+                title = "Перевод речи",
+                leadingIcon = MBrowserIcons.Lang,
+                onClick = { viewModel.dubbing.open(); onDismiss() },
+            )
+            RuleListRow(
                 title = "Библиотека",
                 leadingIcon = MBrowserIcons.Bookmark,
                 onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.LIBRARY); onDismiss() },

@@ -985,6 +985,8 @@ data class AudioTranscriptState(
     val transcript: String = "",
     val loading: Boolean = false,
     val ttsAudioBase64: String? = null,
+    val documentId: String = "",
+    val tabId: String = "",
 )
 
 data class ReaderArticleContent(
