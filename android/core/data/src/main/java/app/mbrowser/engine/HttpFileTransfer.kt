@@ -48,6 +48,7 @@ class HttpFileTransfer(
         val routeKey: String = "",
         val maxConnections: Int = DEFAULT_MAX_CONNECTIONS,
         val allowMobileSegments: Boolean = false,
+        val checkDestination: ((String) -> Unit)? = null,
     )
 
     data class Progress(val bytes: Long, val total: Long, val resumable: Boolean, val speedBytesPerSec: Long = 0L)
@@ -497,6 +498,7 @@ class HttpFileTransfer(
     ): HttpURLConnection {
         if (Thread.currentThread().isInterrupted) throw InterruptedException()
         check(url.protocol in ALLOWED_PROTOCOLS) { "Допустимы только ссылки HTTP и HTTPS" }
+        options.checkDestination?.invoke(url.toString())
         val networkBlocked = network != null && (url.protocol != "https" || !network.available() || interactive())
         if (networkBlocked) throw IOException("Дополнительная сеть недоступна")
         return (network?.open?.invoke(url) ?: url.openConnection(options.proxy) as HttpURLConnection).apply {

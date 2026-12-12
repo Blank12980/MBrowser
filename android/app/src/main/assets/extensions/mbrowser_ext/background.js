@@ -44,12 +44,12 @@ const state = {
 };
 
 let nativeConfigApplied = false;
-let storageHydrated = false;
+let nativeConnected = false;
 let resolveConfigReady = null;
 const configReadyPromise = new Promise((resolve) => {
   resolveConfigReady = resolve;
 });
-// Safety timeout so boot never deadlocks permanently if native fails to start
+// Bound boot waits. A timeout releases the waiters to cancel, never to assume direct.
 setTimeout(() => {
   if (resolveConfigReady) {
     resolveConfigReady();
@@ -64,13 +64,13 @@ function markConfigReady() {
   }
 }
 
-// Hydrate last persisted config immediately on extension startup before nativePort finishes connecting
+// Cached cosmetics can be used early. Only the current native profile can authorize network traffic.
 browser.storage.local.get(STORAGE_CONFIG_KEY).then((res) => {
   const saved = res && res[STORAGE_CONFIG_KEY];
   if (!nativeConfigApplied && saved && typeof saved === "object") {
-    applyConfigObject(saved);
-    storageHydrated = true;
-    markConfigReady();
+    const { adblock, fingerprint, cachedImagesDefault, cachedImageHosts } = saved;
+    applyConfigObject({ adblock, fingerprint, cachedImagesDefault, cachedImageHosts });
+    syncListeners();
   }
 }).catch(() => {});
 
@@ -95,10 +95,13 @@ function connectNative() {
     nativePort = port;
     connectRetryMs = 150;
     port.onMessage.addListener((msg) => {
-      handleNativeMessage(msg);
+      if (port === nativePort) handleNativeMessage(msg);
     });
     port.onDisconnect.addListener(() => {
-      if (nativePort === port) nativePort = null;
+      if (nativePort !== port) return;
+      nativePort = null;
+      nativeConnected = false;
+      proxyAuthAttempts.clear();
       scheduleConnectNative();
     });
   } catch (_) {
@@ -134,15 +137,17 @@ function applyConfigObject(cfg) {
 
 function handleNativeMessage(msg) {
   if (msg?.type !== "updateConfig" || !msg.config) return;
-  nativeConfigApplied = true;
+  nativeConnected = false;
   applyConfigObject(msg.config);
+  nativeConfigApplied = true;
+  syncListeners();
+  nativeConnected = true;
   markConfigReady();
-  // Persist proxy/adblock config (without giant inline JS if needed, though small here) for instant next cold start
+  // Replacing the old object also removes proxy credentials persisted by older versions.
   try {
     browser.storage.local.set({
       [STORAGE_CONFIG_KEY]: {
         adblock: msg.config.adblock,
-        proxy: msg.config.proxy,
         fingerprint: msg.config.fingerprint,
         cachedImageHosts: msg.config.cachedImageHosts,
         cachedImagesDefault: msg.config.cachedImagesDefault
@@ -162,7 +167,7 @@ function parseUrlSafe(urlStr) {
 
 function getHostname(urlStr) {
   const u = parseUrlSafe(urlStr);
-  return u ? u.hostname.toLowerCase() : "";
+  return u ? u.hostname.toLowerCase().replace(/\.$/, "") : "";
 }
 
 function isLoopbackHost(host) {
@@ -196,21 +201,20 @@ function isCachedImageHost(host) {
   return Boolean(state.cachedImagesDefault);
 }
 
-function toGeckoProxyInfo(proxyCfg) {
+function unbracketHost(host) {
+  return String(host || "").toLowerCase().replace(/^\[|\]$/g, "");
+}
+
+function toGeckoProxyInfo(proxyCfg, isolationKey) {
   const epoch = Number(state.proxy?.networkEpoch) || 1;
-  if (!proxyCfg || !proxyCfg.host || proxyCfg.protocol === "direct") {
-    return {
-      type: "direct",
-      connectionIsolationKey: "mb-direct-" + epoch
-    };
-  }
+  const host = unbracketHost(proxyCfg.host);
   if (proxyCfg.protocol === "socks" || proxyCfg.protocol === "socks5") {
     const info = {
       type: "socks",
-      host: proxyCfg.host,
-      port: Number(proxyCfg.port) || 1080,
+      host,
+      port: Number(proxyCfg.port),
       proxyDNS: true,
-      connectionIsolationKey: "mb-socks-" + epoch + "-" + (proxyCfg.username || "anon")
+      connectionIsolationKey: "mb-socks-" + epoch + "-" + isolationKey
     };
     if (proxyCfg.username) info.username = proxyCfg.username;
     if (proxyCfg.password) info.password = proxyCfg.password;
@@ -218,22 +222,25 @@ function toGeckoProxyInfo(proxyCfg) {
   }
   const info = {
     type: "http",
-    host: proxyCfg.host,
-    port: Number(proxyCfg.port) || 8080,
-    connectionIsolationKey: "mb-http-" + epoch + "-" + (proxyCfg.username || "anon")
+    host,
+    port: Number(proxyCfg.port),
+    connectionIsolationKey: "mb-http-" + epoch + "-" + isolationKey
   };
   if (proxyCfg.username) {
     const credentials = new TextEncoder().encode(proxyCfg.username + ":" + (proxyCfg.password || ""));
     info.proxyAuthorizationHeader = "Basic " + btoa(String.fromCharCode(...credentials));
-    info.connectionIsolationKey = "mb-http-" + epoch + "-" + info.proxyAuthorizationHeader;
   }
   return info;
 }
 
 let directRoute = { raw: null, info: { type: "direct", connectionIsolationKey: "mb-direct-1" } };
+// A canceled request must not return a direct proxy choice during parallel proxy resolution.
+const blockedRoute = { blocked: true, info: { type: "socks", host: "127.0.0.1", port: 1, proxyDNS: true } };
 let globalRoute = directRoute;
 let privateRoute = directRoute;
+const privateTabIds = new Map();
 let siteRoutes = [];
+let hasProxyRoutes = false;
 let blockedDomainRules = new Map(); // domain -> Array<{ domain, pathPrefix, thirdParty, engine, rawRule }>
 let requestHeaderOverrides = new Map();
 
@@ -263,14 +270,30 @@ function parseRuleItem(item, engine) {
 function prepareRequestFilters() {
   const epoch = Number(state.proxy?.networkEpoch) || 1;
   directRoute = { raw: null, info: { type: "direct", connectionIsolationKey: "mb-direct-" + epoch } };
-  const route = raw => raw ? { raw, info: toGeckoProxyInfo(raw) } : directRoute;
+  const route = raw => {
+    if (!raw || raw.protocol === "direct") return directRoute;
+    const port = Number(raw.port);
+    if (!["http", "socks", "socks5"].includes(raw.protocol) ||
+        typeof raw.host !== "string" || !raw.host || /[\s/@?#]/.test(raw.host) ||
+        !Number.isInteger(port) || port < 1 || port > 65535) {
+      return state.proxy.killSwitch ? blockedRoute : directRoute;
+    }
+    return { raw, info: toGeckoProxyInfo(raw, raw.id || generateArchiveToken()) };
+  };
   globalRoute = route(state.proxy.globalProxy);
   privateRoute = route(state.proxy.incognitoDefaultProxy);
+  for (const [id, key] of privateTabIds) {
+    if (typeof state.proxy.incognitoTabPolicies?.[key] !== "boolean") privateTabIds.delete(id);
+  }
   siteRoutes = (state.proxy.siteRules || []).filter(rule => rule.enabled).map(rule => ({
     domain: normalizedDomain(rule.domainPattern),
     allResources: rule.proxyAllSubresources,
     route: route(rule.proxy)
   }));
+
+  hasProxyRoutes = globalRoute !== directRoute ||
+    (privateRoute !== directRoute && state.proxy.hasIncognitoTabs !== false) ||
+    siteRoutes.some(r => r.route !== directRoute);
 
   blockedDomainRules = new Map();
   if (state.adblock.adGuardEnabled) {
@@ -325,7 +348,6 @@ function prepareRequestFilters() {
   requestHeaderOverrides = new Map(
     overridePairs.map(([name, value]) => [name.toLowerCase(), { name, value }])
   );
-  syncListeners();
 }
 
 function getTopLevelHost(details) {
@@ -347,24 +369,24 @@ function getTopLevelHost(details) {
   return getHostname(docUrl || originUrl || details.url);
 }
 
-function selectProxy(details) {
-  const reqHost = getHostname(details.url);
+function selectProxy(details, reqHost = getHostname(details.url)) {
   if (isLoopbackHost(reqHost)) {
     return directRoute;
   }
   const topLevel = details.type === "main_frame";
   if (siteRoutes.length) {
-    const docHost = getTopLevelHost(details);
-    for (const rule of siteRoutes) {
-      if (topLevel ? hostMatchesDomain(reqHost, rule.domain)
-          : rule.allResources && (hostMatchesDomain(docHost, rule.domain) || hostMatchesDomain(reqHost, rule.domain))) {
-        return rule.route;
-      }
-    }
+    const docHost = topLevel ? "" : getTopLevelHost(details);
+    const parent = docHost && siteRoutes.find(r => r.allResources && hostMatchesDomain(docHost, r.domain));
+    if (state.proxy.killSwitch && parent && parent.route !== directRoute) return parent.route;
+    const target = siteRoutes.find(r => (topLevel || r.allResources) && hostMatchesDomain(reqHost, r.domain));
+    if (target || parent) return (target || parent).route;
   }
   if (details.incognito) {
-    if (state.proxy?.incognitoActiveProxyEnabled === false) return directRoute;
-    return privateRoute;
+    const policies = state.proxy.incognitoTabPolicies;
+    const policy = policies?.[privateTabIds.get(details.tabId)];
+    // Before a new tab identifies itself, never inherit another tab's opt-out.
+    const fallback = policies ? state.proxy.hasIncognitoTabs : state.proxy.incognitoActiveProxyEnabled;
+    return (policy ?? fallback) === false ? directRoute : privateRoute;
   }
   return globalRoute;
 }
@@ -417,18 +439,32 @@ function computeArchiveReferer(rawReferer, reqUrl, policy) {
   return sameOrigin ? refParsed.href : refParsed.origin + "/";
 }
 
+function guardedRoute(details, host) {
+  if (!nativeConfigApplied) return blockedRoute;
+  if (!hasProxyRoutes && !(details.incognito && privateRoute !== directRoute)) return directRoute;
+  const route = selectProxy(details, host);
+  if (state.proxy.killSwitch && route !== directRoute && !nativeConnected) return blockedRoute;
+  return route;
+}
+
+function proxyChoice(details) {
+  const route = guardedRoute(details);
+  // A terminating null excludes Gecko's default proxy from the fallback chain.
+  return route.blocked || (state.proxy.killSwitch && route !== directRoute)
+    ? [route.info, null] : route.info;
+}
+
 function handleProxyRequest(details) {
-  if (!nativeConfigApplied && !storageHydrated) {
-    return configReadyPromise.then(() => selectProxy(details).info);
-  }
-  return selectProxy(details).info;
+  if (nativeConfigApplied) return proxyChoice(details);
+  if (isLoopbackHost(getHostname(details.url))) return directRoute.info;
+  return configReadyPromise.then(() => proxyChoice(details));
 }
 
 function handleAuthRequired(details) {
   if (!details.isProxy) return {};
-  const proxy = selectProxy(details).raw;
+  const proxy = guardedRoute(details).raw;
   if (proxy?.protocol !== "http" || !proxy.username ||
-      proxy.host.toLowerCase() !== details.challenger?.host?.toLowerCase() ||
+      unbracketHost(proxy.host) !== unbracketHost(details.challenger?.host) ||
       Number(proxy.port) !== Number(details.challenger.port)) return {};
   if (proxyAuthAttempts.has(details.requestId)) return { cancel: true };
   proxyAuthAttempts.add(details.requestId);
@@ -498,8 +534,17 @@ function isSameSiteHost(a, b) {
 function handleBeforeRequest(details) {
   const parsed = parseUrlSafe(details.url);
   if (!parsed) return {};
-  const host = parsed.hostname.toLowerCase();
-  if (!host || isLoopbackHost(host)) return {};
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
+  if (!host || isLoopbackHost(host) || !/^(https?|wss?):$/.test(parsed.protocol)) return {};
+  if (blockedDomainRules.size && blockAdRequest(details, parsed, host)) return { cancel: true };
+  if (!nativeConfigApplied) {
+    return configReadyPromise.then(() => nativeConfigApplied ? handleBeforeRequest(details) : { cancel: true });
+  }
+  if (state.proxy.killSwitch && guardedRoute(details, host).blocked) return { cancel: true };
+  return {};
+}
+
+function blockAdRequest(details, parsed, host) {
   const isMainFrame = details.type === "main_frame";
   const topHost = isMainFrame ? host : getTopLevelHost(details);
   const isThirdParty = !isMainFrame && !isSameSiteHost(host, topHost);
@@ -512,17 +557,27 @@ function handleBeforeRequest(details) {
         if (r.pathPrefix && !parsed.pathname.startsWith(r.pathPrefix)) continue;
         recordBlocked(details, host, r.rawRule, r.engine);
         scheduleBlockedElementCollapse(details);
-        return { cancel: true };
+        return true;
       }
     }
     const dot = candidate.indexOf(".");
     candidate = dot >= 0 ? candidate.slice(dot + 1) : "";
   }
-  return {};
+  return false;
 }
 
 function handleBeforeSendHeaders(details) {
-  if (isLoopbackHost(getHostname(details.url))) return {};
+  const host = getHostname(details.url);
+  if (isLoopbackHost(host)) return {};
+  const checkRoute = hasProxyRoutes || (details.incognito && privateRoute !== directRoute);
+  if (checkRoute && state.proxy.killSwitch && /^(https?|wss?):/i.test(details.url)) {
+    const expected = guardedRoute(details, host);
+    const actual = details.proxyInfo;
+    if (expected.blocked || (expected !== directRoute && (
+      !actual || actual.type !== expected.info.type || actual.port !== expected.info.port ||
+      unbracketHost(actual.host) !== unbracketHost(expected.info.host)
+    ))) return { cancel: true };
+  }
   const fp = state.fingerprint || {};
   const previous = details.requestHeaders || [];
   const next = [];
@@ -702,7 +757,7 @@ function syncListeners() {
 
   const needsAuth = (
     routeNeedsHttpAuth(globalRoute) ||
-    (Boolean(state.proxy.hasIncognitoTabs) && routeNeedsHttpAuth(privateRoute)) ||
+    routeNeedsHttpAuth(privateRoute) ||
     siteRoutes.some(r => routeNeedsHttpAuth(r.route))
   );
   if (needsAuth !== authListenerActive) {
@@ -719,7 +774,8 @@ function syncListeners() {
     }
   }
 
-  const needsAdblock = blockedDomainRules.size > 0;
+  const guardRequests = Boolean(state.proxy.killSwitch && hasProxyRoutes);
+  const needsAdblock = !nativeConfigApplied || guardRequests || blockedDomainRules.size > 0;
   if (needsAdblock !== adblockListenerActive) {
     adblockListenerActive = needsAdblock;
     if (needsAdblock) browser.webRequest.onBeforeRequest.addListener(handleBeforeRequest, allRequests, ["blocking"]);
@@ -728,7 +784,7 @@ function syncListeners() {
 
   const fp = state.fingerprint || {};
   pruneArchiveSessions();
-  const needsHeaders = Boolean(state.proxy?.hasIncognitoTabs) ||
+  const needsHeaders = guardRequests || Boolean(state.proxy?.hasIncognitoTabs) ||
     archiveSessions.size > 0 ||
     !fp.sendClientHints ||
     !fp.sendDnt ||
@@ -760,6 +816,13 @@ function syncListeners() {
 
 // Relay content script events back to Kotlin
 browser.runtime.onMessage.addListener((msg, sender) => {
+  if (msg?.type === "bindPrivateTab") {
+    const tabId = sender?.tab?.id;
+    if (sender?.tab?.incognito && sender.frameId === 0 && tabId >= 0 && typeof msg.policyId === "string") {
+      privateTabIds.set(tabId, msg.policyId);
+    }
+    return Promise.resolve({ ok: privateTabIds.get(tabId) === msg.policyId });
+  }
   if (msg && msg.type === "getFingerprintScript") {
     return Promise.resolve({
       js: (sender?.tab?.incognito ? state.fingerprint.incognitoAntiFingerprintJs : state.fingerprint.antiFingerprintJs) || ""
@@ -813,6 +876,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     syncListeners();
     return Promise.resolve({ ok: true });
   }
+  if (msg?.type === "configApplied") return Promise.resolve({ ok: false });
   postToNative({
     ...msg,
     tabUrl: sender?.tab?.url || ""
@@ -821,4 +885,5 @@ browser.runtime.onMessage.addListener((msg, sender) => {
 });
 
 prepareRequestFilters();
+syncListeners();
 connectNative();

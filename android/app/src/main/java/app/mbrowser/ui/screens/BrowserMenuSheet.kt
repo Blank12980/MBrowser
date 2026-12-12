@@ -2,7 +2,6 @@
 
 package app.mbrowser.ui.screens
 
-import android.net.Uri
 import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -50,6 +49,7 @@ import app.mbrowser.ui.theme.RuleListRow
 import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.ui.theme.pressScale
 import app.mbrowser.viewmodel.MBrowserScreen
+import app.mbrowser.viewmodel.activeProxyRoute
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 
@@ -80,19 +80,9 @@ fun BrowserMenuModalSheet(
 ) {
     val tab = state.activeTab
     val isHome = state.showNewTabHome
-    val host = remember(tab.url) { runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("") }
-    val proxyActive = viewModel.privacy.isProxyActiveForCurrentContext(state)
-    val activeSiteRule = state.siteProxyRules.firstOrNull {
-        it.enabled && host.isNotBlank() &&
-            (host.equals(it.domainPattern.removePrefix("*."), true) || host.endsWith("." + it.domainPattern.removePrefix("*."), true))
-    }
-    val activeSiteProxyName = activeSiteRule?.let { r ->
-        state.proxyProfiles.firstOrNull { it.id == r.proxyProfileId }?.name
-    } ?: if (tab.incognito && tab.incognitoProxyEnabled) {
-        state.proxyProfiles.firstOrNull { it.id == state.incognitoDefaultProxyId }?.name ?: "Инкогнито прокси"
-    } else {
-        state.proxyProfiles.firstOrNull { it.id == state.globalProxyId }?.name ?: "Прямой"
-    }
+    val route = state.activeProxyRoute()
+    val proxyActive = route.required
+    val activeSiteProxyName = route.label
 
     MBrowserBottomSheet(
         title = "Меню браузера",

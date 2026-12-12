@@ -5,6 +5,7 @@ import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.DefaultData
 import app.mbrowser.data.FingerprintConfig
 import app.mbrowser.data.ProxyProfile
+import app.mbrowser.data.ProxyProtocol
 import app.mbrowser.data.SiteProxyRule
 import app.mbrowser.rust.RustBridge
 import org.json.JSONArray
@@ -34,16 +35,13 @@ internal class GeckoExtensionConfigBuilder(
         private set
 
     @Volatile
-    private var lastSyncedGlobalProxy: ProxyProfile? = null
+    private var routing = ProxyRouting(emptyList(), emptyList(), "direct", "direct", true)
 
     @Volatile
-    private var lastSyncedIncogProxy: ProxyProfile? = null
+    private var cachedAdBlock: Pair<Triple<Boolean, Boolean, List<String>>, JSONObject>? = null
 
     @Volatile
-    private var lastSyncedSiteRules: List<SiteProxyRule> = emptyList()
-
-    @Volatile
-    private var lastSyncedProxyProfiles: List<ProxyProfile> = emptyList()
+    private var cachedFingerprint: Pair<String, JSONObject>? = null
 
     fun buildConfigPayload(
         adBlock: AdBlockConfig,
@@ -51,23 +49,19 @@ internal class GeckoExtensionConfigBuilder(
         siteRules: List<SiteProxyRule>,
         globalProxyId: String,
         incognitoDefaultProxyId: String,
+        proxyKillSwitch: Boolean,
         tabs: List<BrowserTabState>,
         fingerprint: FingerprintConfig,
         siteCachedImageHosts: List<String>,
         cachedImagesDefault: Boolean,
     ): JSONObject {
-        val globalProxy = proxyProfiles.firstOrNull { it.id == globalProxyId }
-        val incogProxy = proxyProfiles.firstOrNull { it.id == incognitoDefaultProxyId }
-        lastSyncedGlobalProxy = globalProxy
-        lastSyncedIncogProxy = incogProxy
-        lastSyncedSiteRules = siteRules
-        lastSyncedProxyProfiles = proxyProfiles
-
+        val policy = ProxyRouting(proxyProfiles, siteRules, globalProxyId, incognitoDefaultProxyId, proxyKillSwitch)
+        routing = policy
         return JSONObject().apply {
             put("type", "updateConfig")
             put("config", JSONObject().apply {
                 put("adblock", buildAdblockConfigJson(adBlock))
-                put("proxy", buildProxyConfigJson(proxyProfiles, siteRules, globalProxy, incogProxy, tabs))
+                put("proxy", buildProxyConfigJson(policy, tabs))
                 put("fingerprint", buildFingerprintConfigJson(fingerprint, tabs))
                 put("cachedImageHosts", JSONArray(siteCachedImageHosts))
                 put("cachedImagesDefault", cachedImagesDefault)
@@ -75,23 +69,12 @@ internal class GeckoExtensionConfigBuilder(
         }
     }
 
-    fun isMandatoryProxyFor(
-        url: String?,
-        incognito: Boolean,
-        incognitoProxyEnabled: Boolean = true,
-    ): Boolean {
-        val host = parseHttpHost(url)
-        val matchedRule = if (host.isNotBlank()) {
-            lastSyncedSiteRules.firstOrNull { it.enabled && domainMatchesPatternApex(host, it.domainPattern) }
-        } else null
-        return when {
-            matchedRule != null -> isConfiguredProxy(lastSyncedProxyProfiles.firstOrNull { it.id == matchedRule.proxyProfileId })
-            incognito && incognitoProxyEnabled && isConfiguredProxy(lastSyncedIncogProxy) -> true
-            else -> isConfiguredProxy(lastSyncedGlobalProxy)
-        }
-    }
+    fun resolveProxy(url: String?, incognito: Boolean, incognitoProxyEnabled: Boolean): ProxyRoute =
+        routing.resolve(url, incognito, incognitoProxyEnabled)
 
     private fun buildAdblockConfigJson(adBlock: AdBlockConfig): JSONObject {
+        val key = Triple(adBlock.adGuardEnabled, adBlock.uBlockEnabled, adBlock.customRules)
+        cachedAdBlock?.takeIf { it.first == key }?.let { return it.second }
         val parsedAdGuard = (DefaultData.defaultAdGuardRules + adBlock.customRules)
             .mapNotNull(::parseAdBlockRuleForExtension)
             .distinctBy { Triple(it.domain, it.pathPrefix, it.thirdParty) }
@@ -123,7 +106,7 @@ internal class GeckoExtensionConfigBuilder(
             )
             put("uBlockDomains", JSONArray(parsedUBlock.filter { !it.thirdParty && it.pathPrefix.isEmpty() }.map { it.domain }.distinct()))
             put("cosmeticCss", cosmeticCss)
-        }
+        }.also { cachedAdBlock = key to it }
     }
 
     private fun buildCosmeticCss(adBlock: AdBlockConfig): String {
@@ -148,44 +131,36 @@ internal class GeckoExtensionConfigBuilder(
         }
     }
 
-    private fun buildProxyConfigJson(
-        proxyProfiles: List<ProxyProfile>,
-        siteRules: List<SiteProxyRule>,
-        globalProxy: ProxyProfile?,
-        incogProxy: ProxyProfile?,
-        tabs: List<BrowserTabState>,
-    ): JSONObject {
-        val siteRulesArr = buildSiteRulesArray(proxyProfiles, siteRules)
+    private fun buildProxyConfigJson(policy: ProxyRouting, tabs: List<BrowserTabState>): JSONObject {
+        val global = policy.route(policy.globalId)
+        val privateRoute = policy.route(policy.privateId)
         val hasIncogProxyTabs = tabs.any { it.incognito && it.incognitoProxyEnabled }
         val activeIncogTab = state.visibleTabId?.let { vid -> tabs.firstOrNull { it.id == vid && it.incognito } }
             ?: tabs.firstOrNull { it.incognito }
-        val hasRuleProxy = siteRules.any { rule ->
-            rule.enabled && isConfiguredProxy(proxyProfiles.firstOrNull { it.id == rule.proxyProfileId })
-        }
-        hasActiveProxyConfig =
-            isConfiguredProxy(globalProxy) || (hasIncogProxyTabs && isConfiguredProxy(incogProxy)) || hasRuleProxy
+        val hasRuleProxy = policy.rules.any { it.enabled && policy.route(it.proxyProfileId).required }
+        hasActiveProxyConfig = global.required || (hasIncogProxyTabs && privateRoute.required) || hasRuleProxy
         return JSONObject().apply {
-            put("globalProxy", proxyJson(globalProxy) ?: JSONObject.NULL)
-            put("incognitoDefaultProxy", proxyJson(incogProxy) ?: JSONObject.NULL)
+            put("killSwitch", policy.killSwitch)
+            put("globalProxy", proxyJson(global))
+            put("incognitoDefaultProxy", proxyJson(privateRoute))
+            put("incognitoTabPolicies", JSONObject().apply {
+                tabs.filter { it.incognito }.forEach { put(it.id, it.incognitoProxyEnabled) }
+            })
             put("hasAnyIncognitoTabs", tabs.any { it.incognito })
             put("hasIncognitoTabs", hasIncogProxyTabs)
             put("incognitoActiveProxyEnabled", activeIncogTab?.incognitoProxyEnabled ?: hasIncogProxyTabs)
             put("networkEpoch", state.networkEpoch)
-            put("siteRules", siteRulesArr)
+            put("siteRules", buildSiteRulesArray(policy))
         }
     }
 
-    private fun buildSiteRulesArray(
-        proxyProfiles: List<ProxyProfile>,
-        siteRules: List<SiteProxyRule>,
-    ): JSONArray = JSONArray().apply {
-        siteRules.forEach { r ->
-            val p = proxyProfiles.firstOrNull { it.id == r.proxyProfileId }
+    private fun buildSiteRulesArray(policy: ProxyRouting): JSONArray = JSONArray().apply {
+        policy.rules.filter { it.enabled }.forEach { rule ->
             put(JSONObject().apply {
-                put("domainPattern", r.domainPattern)
-                put("enabled", r.enabled)
-                put("proxyAllSubresources", r.proxyAllSubresources)
-                put("proxy", proxyJson(p) ?: JSONObject.NULL)
+                put("domainPattern", normalizedProxyPattern(rule.domainPattern) ?: rule.domainPattern)
+                put("enabled", true)
+                put("proxyAllSubresources", rule.proxyAllSubresources)
+                put("proxy", proxyJson(policy.route(rule.proxyProfileId)))
             })
         }
     }
@@ -203,6 +178,7 @@ internal class GeckoExtensionConfigBuilder(
             put("blockClipboardRead", blockClipboardRead)
         }.toString()
         state.blockThirdPartyCookiesPref = fingerprint.blockThirdPartyCookies
+        cachedFingerprint?.takeIf { it.first == fpJson }?.let { return it.second }
         val customHeadersObj = runCatching {
             val raw = fingerprint.customHeadersJson.trim()
             if (raw.startsWith("{")) JSONObject(raw) else JSONObject()
@@ -219,19 +195,16 @@ internal class GeckoExtensionConfigBuilder(
             put("customHeaders", customHeadersObj)
             put("antiFingerprintJs", RustBridge.buildAntiFingerprintJs(fpJson, false))
             put("incognitoAntiFingerprintJs", RustBridge.buildAntiFingerprintJs(fpJson, true))
-        }
+        }.also { cachedFingerprint = fpJson to it }
     }
 
-    private fun isConfiguredProxy(profile: ProxyProfile?): Boolean {
-        if (profile == null || profile.protocol.name == "DIRECT") return false
-        return profile.host.isNotBlank() && profile.port > 0
-    }
-
-    private fun proxyJson(profile: ProxyProfile?): JSONObject? {
-        if (profile == null || profile.protocol.name == "DIRECT") return null
+    private fun proxyJson(route: ProxyRoute): Any {
+        if (route.blocked) return JSONObject().put("protocol", "blocked")
+        val profile = route.profile ?: return JSONObject.NULL
         return JSONObject().apply {
-            put("protocol", if (profile.protocol.name == "SOCKS5") "socks" else "http")
-            put("host", profile.host)
+            put("id", profile.id)
+            put("protocol", if (profile.protocol == ProxyProtocol.SOCKS5) "socks" else "http")
+            put("host", normalizedProxyHost(profile.host)?.let(::proxyEndpointHost))
             put("port", profile.port)
             put("username", profile.username)
             put("password", profile.password)

@@ -516,6 +516,7 @@ data class DownloadTaskEntry(
     val failedMessage: String? = null,
     val summary: String? = null,
     val notificationPrivate: Boolean = false,
+    val requiredProxyId: String? = null,
     val createdAtMs: Long = System.currentTimeMillis(),
     @kotlinx.serialization.Transient val speedBytesPerSec: Long = 0L,
 )
@@ -1076,6 +1077,7 @@ data class PersistedProfileState(
     val siteProxyRules: List<SiteProxyRule> = emptyList(),
     val globalProxyId: String = "direct",
     val incognitoDefaultProxyId: String = "socks-nl",
+    val proxyKillSwitch: Boolean = true,
     val adBlockConfig: AdBlockConfig = AdBlockConfig(),
     val fingerprintConfig: FingerprintConfig = FingerprintConfig(),
     val cameraPrivacyConfig: CameraPrivacyConfig = CameraPrivacyConfig(),

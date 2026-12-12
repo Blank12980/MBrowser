@@ -125,10 +125,16 @@ internal fun RootOverlaysHost(
             source = media,
             ocrManager = viewModel.ocrManager,
             ocrSettings = state.ocrSettings,
-            ocrProxy = remember(state.globalProxyId, state.proxyProfiles, state.activeTab.incognito) {
-                viewModel.privacy.resolveOcrJavaProxy()
-            },
-            visionFallback = remember(state.aiModels, state.aiProviders, state.aiApiKeys, state.aiFeatureRouting) {
+            ocrProxy = viewModel.privacy::resolveOcrJavaProxy,
+            visionFallback = remember(
+                state.aiModels,
+                state.aiProviders,
+                state.aiApiKeys,
+                state.aiFeatureRouting,
+                state.proxyProfiles,
+                state.globalProxyId,
+                state.proxyKillSwitch,
+            ) {
                 viewModel.aiModels.resolveOcrVisionFallback()
             },
             onSaveToGalleryAndDownloads = viewModel.docs::saveEditedPhotoBytesToGalleryAndDownloads,
@@ -146,10 +152,15 @@ internal fun RootOverlaysHost(
         OcrSettingsSheet(
             settings = state.ocrSettings,
             ocrManager = viewModel.ocrManager,
-            proxy = remember(state.globalProxyId, state.proxyProfiles, state.activeTab.incognito) {
-                viewModel.privacy.resolveOcrJavaProxy()
-            },
-            hasVisionFallback = remember(state.aiModels, state.aiProviders, state.aiApiKeys, state.aiFeatureRouting) {
+            hasVisionFallback = remember(
+                state.aiModels,
+                state.aiProviders,
+                state.aiApiKeys,
+                state.aiFeatureRouting,
+                state.proxyProfiles,
+                state.globalProxyId,
+                state.proxyKillSwitch,
+            ) {
                 viewModel.aiModels.resolveOcrVisionFallback() != null
             },
             onUpdate = viewModel.profiles::updateOcrSettings,
@@ -223,7 +234,7 @@ internal fun RootOverlaysHost(
         PointImageDialog(contextState = ctx, viewModel = viewModel)
     }
     state.pointLinkContext?.let { link ->
-        PointLinkDialog(contextState = link, viewModel = viewModel)
+        PointLinkDialog(contextState = link, viewModel = viewModel, state = state)
     }
     state.pointTextState?.let { txt ->
         PointTextDialog(textState = txt, viewModel = viewModel)

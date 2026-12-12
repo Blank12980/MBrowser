@@ -55,13 +55,11 @@ import app.mbrowser.ui.theme.SubheadTitle
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import java.net.Proxy
 
 @Composable
 internal fun OcrSettingsSheet(
     settings: OcrSettings,
     ocrManager: OcrEngineManager,
-    proxy: Proxy,
     hasVisionFallback: Boolean,
     onUpdate: (OcrSettings) -> Unit,
     onDismiss: () -> Unit,
@@ -247,7 +245,7 @@ internal fun OcrSettingsSheet(
                     downloadProgress = 0.02f
                     downloadJob = scope.launch {
                         try {
-                            ocrManager.store.downloadPaddleOcrPack(paddlePackGroup, proxy) { stage, prog ->
+                            ocrManager.store.downloadPaddleOcrPack(paddlePackGroup) { stage, prog ->
                                 downloadLabel = stage
                                 downloadProgress = prog
                             }.onSuccess {
@@ -340,7 +338,7 @@ internal fun OcrSettingsSheet(
                                     downloadProgress = 0.05f
                                     downloadJob = scope.launch {
                                         try {
-                                            ocrManager.store.downloadTesseractLanguage(pack.code, proxy) { p ->
+                                            ocrManager.store.downloadTesseractLanguage(pack.code) { p ->
                                                 downloadProgress = p
                                             }.onSuccess {
                                                 downloadLabel = null

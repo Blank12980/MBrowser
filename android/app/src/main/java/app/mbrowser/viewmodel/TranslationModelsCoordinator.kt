@@ -156,7 +156,6 @@ class TranslationModelsCoordinator internal constructor(
         val pack = store.packages.firstOrNull { it.id == packageId } ?: return
         val profile = state.value
         val urls = pack.archiveUrl?.let(::listOf) ?: pack.files.map { it.url }
-        val options = urls.distinct().associateWith { proxyPort.modelTransferOptions(it, profile) }
         ModelDownloads.start(
             appContext,
             ModelTransferProgress(
@@ -167,6 +166,7 @@ class TranslationModelsCoordinator internal constructor(
                 totalFiles = pack.files.size,
             ),
         ) { onProgress ->
+            val options = urls.distinct().associateWith { proxyPort.modelTransferOptions(it, profile) }
             store.downloadDetailed(pack.id, options::getValue, onProgress)
         }
     }

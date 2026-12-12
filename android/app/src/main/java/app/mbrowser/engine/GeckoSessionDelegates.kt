@@ -48,11 +48,11 @@ internal class GeckoSessionDelegates(
     fun buildProgressDelegate(tab: BrowserTabState): GeckoSession.ProgressDelegate =
         object : GeckoSession.ProgressDelegate {
             override fun onPageStart(session: GeckoSession, url: String) {
-                handlePageStart(tab, url)
+                if (state.sessions[tab.id] === session) handlePageStart(tab, url)
             }
 
             override fun onPageStop(session: GeckoSession, success: Boolean) {
-                handlePageStop(tab, session, success)
+                if (state.sessions[tab.id] === session) handlePageStop(tab, session, success)
             }
 
             override fun onProgressChange(session: GeckoSession, progress: Int) {
@@ -114,11 +114,11 @@ internal class GeckoSessionDelegates(
         }
 
         override fun onFirstContentfulPaint(session: GeckoSession) {
+            if (state.sessions[tab.id] !== session) return
             val curSeq = state.sessionLoadSeq[tab.id] ?: 0L
             state.loadPhases[tab.id] = onContentVisiblyRendered(state.loadPhases[tab.id])
                 ?: PageLoadPhaseState(seq = curSeq, url = lastDocumentUrlRef(), committed = true, painted = true)
             sessionOps.cancelLoadWatchdog(tab.id)
-            state.loadRetryCounts.keys.removeAll { it.first == tab.id }
             state.pendingOnlineRetries.remove(tab.id)
             engine.onFirstPaint?.invoke(tab.id)
         }
@@ -144,7 +144,7 @@ internal class GeckoSessionDelegates(
             if (uri.isNullOrBlank()) return
             val disp = response.headers["Content-Disposition"] ?: response.headers["content-disposition"]
             val filename = disp?.let { CONTENT_DISP_FILENAME_REGEX.find(it)?.groupValues?.getOrNull(1)?.trim()?.trim('"') }
-            engine.onExternalDownload?.invoke(uri, filename)
+            engine.onExternalDownload?.invoke(tab.id, uri, filename)
         }
     }
 
@@ -202,7 +202,6 @@ internal class GeckoSessionDelegates(
         val curSeq = state.sessionLoadSeq[tab.id] ?: 0L
         val startedSeq = state.sessionStartedSeq[tab.id] ?: 0L
         if (success) {
-            state.loadRetryCounts.keys.removeAll { it.first == tab.id }
             state.pendingOnlineRetries.remove(tab.id)
             engine.onPageLoaded?.invoke(tab.id)
             engine.onProgressChanged?.invoke(tab.id, COMPLETE_PROGRESS)

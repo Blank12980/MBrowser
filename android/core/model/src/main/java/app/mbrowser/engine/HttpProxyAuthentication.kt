@@ -33,10 +33,11 @@ object HttpProxyAuthentication : Authenticator() {
             requestingProtocol.equals("SOCKS5", ignoreCase = true) ||
             requestingProtocol.equals("SOCKS", ignoreCase = true)
         if (!isProxyRequest || requestingPort != request.address.port) return null
+        val expectedHost = request.address.hostString.removeSurrounding("[", "]")
         val hostMatches = requestingHost.isNullOrBlank() ||
-            requestingHost.equals(request.address.hostString, ignoreCase = true) ||
-            requestingSite?.hostAddress.equals(request.address.hostString, ignoreCase = true) ||
-            requestingSite?.hostName.equals(request.address.hostString, ignoreCase = true) ||
+            requestingHost.removeSurrounding("[", "]").equals(expectedHost, ignoreCase = true) ||
+            requestingSite?.hostAddress?.removeSurrounding("[", "]").equals(expectedHost, ignoreCase = true) ||
+            requestingSite?.hostName?.removeSurrounding("[", "]").equals(expectedHost, ignoreCase = true) ||
             (request.address.address != null && request.address.address == requestingSite)
         if (!hostMatches) return null
         return PasswordAuthentication(request.credentials.username, request.credentials.password.toCharArray())

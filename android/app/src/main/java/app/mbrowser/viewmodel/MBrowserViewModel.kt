@@ -423,9 +423,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     }
 
     private suspend fun loadStartupProfile() {
-        geckoEngine.warmupRuntime()
-        val bundle = withContext(Dispatchers.IO) {
-            loadStartupProfileBundle(repo, downloads) { _startupPhase.value = it }
+        val (bundle, initialState) = withContext(Dispatchers.IO) {
+            val loaded = loadStartupProfileBundle(repo, downloads) { _startupPhase.value = it }
+            loaded to buildInitialUiState(loaded.profiles, loaded.profile, loaded.state, loaded.tab, loaded.initialPasswords)
         }
         val activeProf = bundle.profile
         val profileState = bundle.state
@@ -433,7 +433,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         val offlineFile = bundle.offlineFile
         if (activeTab.title != "Новая вкладка") engineBinder.setPreloadedSession(activeTab.id, bundle.sessionState)
         if (offlineFile != null) geckoEngine.offline.prepareOfflineFile(activeTab.id, offlineFile)
-        stateHolder.value = buildInitialUiState(bundle.profiles, activeProf, profileState, activeTab, bundle.initialPasswords)
+        stateHolder.value = initialState
 
         engineBinder.recordInitialAdBlockRules(stateHolder.value.adBlockConfig)
         diagnostics.log("Интерфейс", "INFO", "Сессия браузера запущена", mapOf("profile" to activeProf.name))

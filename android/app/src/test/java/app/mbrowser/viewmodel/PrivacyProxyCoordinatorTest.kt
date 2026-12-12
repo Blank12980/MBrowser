@@ -85,6 +85,71 @@ class PrivacyProxyCoordinatorTest {
     }
 
     @Test
+    fun savingALinkDoesNotNavigateAndKeepsTheExactSubdomain() = runTest {
+        val state = UiStateHolder()
+        val (privacy, engine) = build(state, this)
+        privacy.proxyCurrentSite("M.Target.example.", "socks-nl", null, "", 0, "", "", true, reloadCurrentPage = false)
+        assertEquals("m.target.example", state.value.siteProxyRules.single().domainPattern)
+        assertNull(privacy.resolveEffectiveProxyForUrl("https://target.example", state = state.value))
+        assertEquals(0, engine.reloadCalls)
+        privacy.proxyCurrentSite("m.target.example", null, ProxyProtocol.HTTP, "proxy.example", 65536, "", "", true, false)
+        assertEquals("socks-nl", state.value.siteProxyRules.single().proxyProfileId)
+        privacy.proxyCurrentSite("m.target.example", null, null, "", 0, "", "", true, false)
+        assertTrue(state.value.siteProxyRules.isEmpty())
+        assertEquals(0, engine.reloadCalls)
+
+        privacy.addSiteProxyRule("пример.рф", "socks-nl", true)
+        state.update { it.copy(siteProxyRules = listOf(SiteProxyRule("legacy", "пример.рф", "socks-nl"))) }
+        privacy.proxyCurrentSite("xn--e1afmkfd.xn--p1ai", "http-edge", null, "", 0, "", "", false, false)
+        assertEquals(1, state.value.siteProxyRules.size)
+        assertEquals("http-edge", state.value.siteProxyRules.single().proxyProfileId)
+        privacy.proxyCurrentSite("пример.рф", null, null, "", 0, "", "", true, false)
+        assertTrue(state.value.siteProxyRules.isEmpty())
+    }
+
+    @Test
+    fun killSwitchIsProfileScopedAndHonorsExplicitDirectRules() = runTest {
+        val state = UiStateHolder(MBrowserUiState(globalProxyId = "missing"))
+        val (privacy, engine) = build(state, this)
+        assertTrue(state.value.proxyKillSwitch)
+        assertNull(privacy.resolveOcrJavaProxy("https://ocr.example/v1"))
+        assertEquals(Proxy.NO_PROXY, privacy.resolveOcrJavaProxy("http://127.0.0.1:8000/v1"))
+        privacy.addSiteProxyRule("public.example", "direct", true)
+        val options = privacy.modelTransferOptions("https://public.example/file", state.value)
+        assertEquals(Proxy.NO_PROXY, options.proxy)
+        val checkRedirect = requireNotNull(options.checkDestination)
+        assertTrue(runCatching { checkRedirect("https://other.example") }.exceptionOrNull() is java.io.IOException)
+        privacy.setProxyKillSwitch(false)
+        privacy.setProxyKillSwitch(false)
+        assertFalse(state.value.proxyKillSwitch)
+        assertEquals(2, engine.syncConfigCalls)
+        assertEquals(Proxy.NO_PROXY, privacy.modelTransferOptions("https://other.example/file", state.value).proxy)
+        assertTrue(PersistedProfileState().proxyKillSwitch)
+    }
+
+    @Test
+    fun aMissingSiteProxyMustNotBecomeADirectDownload() = runTest {
+        val st = MBrowserUiState(siteProxyRules = listOf(SiteProxyRule("r", "secure.example", "missing")))
+        val (privacy, _) = build(UiStateHolder(st), this)
+        val blocked = runCatching { privacy.modelTransferOptions("https://secure.example/file", st) }
+        assertTrue(blocked.exceptionOrNull() is java.io.IOException)
+        assertEquals(Proxy.NO_PROXY, privacy.modelTransferOptions("https://public.example/file", st).proxy)
+    }
+
+    @Test
+    fun privateOptOutAndProtectedDocumentResourcesAgreeWithGecko() = runTest {
+        val st = MBrowserUiState(
+            globalProxyId = "http-edge",
+            siteProxyRules = listOf(SiteProxyRule("r", "*.secure.example", "socks-nl")),
+        )
+        val (privacy, _) = build(UiStateHolder(st), this)
+        assertNull(privacy.resolveEffectiveProxyForUrl("https://normal.example", true, privateProxyEnabled = false, state = st))
+        assertEquals("socks-nl", privacy.resolveEffectiveProxyForUrl(
+            "https://cdn.example/asset", documentUrl = "https://secure.example./page", state = st,
+        )?.id)
+    }
+
+    @Test
     fun proxyPrecedenceResolvesSiteRuleThenIncognitoThenGlobal() = runTest {
         val socks = ProxyProfile(id = "socks-1", name = "NL", protocol = ProxyProtocol.SOCKS5, host = "127.0.0.1", port = 1080)
         val http = ProxyProfile(id = "http-1", name = "DE", protocol = ProxyProtocol.HTTP, host = "10.0.0.2", port = 8080)
@@ -104,7 +169,7 @@ class PrivacyProxyCoordinatorTest {
         assertEquals("socks-1", privacy.resolveEffectiveProxyForUrl("https://normal.example", incognito = true, privateProxyEnabled = true, state = state.value)?.id)
 
         privacy.setGlobalProxy("socks-1")
-        assertTrue(privacy.isProxyActiveForCurrentContext())
+        assertTrue(state.value.activeProxyRoute().required)
         assertTrue(privacy.toggleQuickProxyForActiveContext())
         assertEquals("direct", state.value.globalProxyId)
         assertTrue(privacy.toggleQuickProxyForActiveContext())
@@ -158,8 +223,8 @@ class PrivacyProxyCoordinatorTest {
         assertEquals("https://dns.quad9.net/dns-query", state.value.concurrencySettings.browserDohResolver)
         assertTrue(engine.syncTransportCalls >= 1)
 
-        val javaProxy = privacy.resolveOcrJavaProxy()
-        assertEquals(Proxy.Type.SOCKS, javaProxy.type())
+        val javaProxy = privacy.resolveOcrJavaProxy("https://ocr.example/v1")
+        assertEquals(Proxy.Type.SOCKS, javaProxy?.type())
 
         privacy.setSitePermission("camera.example") { copy(camera = true) }
         assertTrue(state.value.sitePermissions.single { it.host == "camera.example" }.camera)

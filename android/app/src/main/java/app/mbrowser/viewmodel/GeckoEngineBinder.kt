@@ -85,6 +85,7 @@ internal class GeckoEngineBinder(
             siteRules = st.siteProxyRules,
             globalProxyId = st.globalProxyId,
             incognitoDefaultProxyId = st.incognitoDefaultProxyId,
+            proxyKillSwitch = st.proxyKillSwitch,
             tabs = st.tabs,
             fingerprint = st.fingerprintConfig,
             siteCachedImageHosts = st.siteCachedImageHosts,
@@ -152,8 +153,8 @@ internal class GeckoEngineBinder(
         geckoEngine.onOfflineLink = { tabId, url ->
             if (state.value.activeTabId == tabId) tabs.navigateToUrl(url, replaceHistory = true)
         }
-        geckoEngine.onExternalDownload = { url, filenameHint ->
-            downloads.startDownload(url, filenameHint)
+        geckoEngine.onExternalDownload = { tabId, url, filenameHint ->
+            state.value.tabs.firstOrNull { it.id == tabId }?.let { downloads.startDownload(url, filenameHint, it) }
         }
         geckoEngine.onArchiveProgress = { tabId, operationId, completed, total ->
             val fraction = if (total > 0) completed.toFloat().div(total).coerceIn(0f, 1f) else 1f
@@ -522,6 +523,7 @@ internal class GeckoEngineBinder(
                 activeTabsCollection = if (incognito) 1 else 0,
             )
         }
+        if (incognito) syncEngineConfig()
         return popupSession
     }
 

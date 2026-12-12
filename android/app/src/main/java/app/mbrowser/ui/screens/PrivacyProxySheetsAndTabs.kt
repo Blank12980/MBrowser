@@ -2,6 +2,9 @@
 
 package app.mbrowser.ui.screens
 
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import app.mbrowser.engine.isValidProxyEndpoint
+import app.mbrowser.engine.normalizedProxyPattern
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -406,13 +409,16 @@ internal fun AddProxyProfileSheet(
         MBrowserTextField(label = "Сервер", value = host, onValueChange = { host = it }, placeholder = "proxy.example")
         MBrowserTextField(label = "Порт", value = port, onValueChange = { port = it })
         MBrowserTextField(label = "Логин", value = user, onValueChange = { user = it })
-        MBrowserTextField(label = "Пароль", value = pass, onValueChange = { pass = it })
+        MBrowserTextField(
+            label = "Пароль", value = pass, onValueChange = { pass = it },
+            visualTransformation = PasswordVisualTransformation(),
+        )
         MBrowserActionsRow {
             MBrowserPrimaryButton(
                 label = "Сохранить",
-                enabled = host.isNotBlank(),
+                enabled = isValidProxyEndpoint(host, port.toIntOrNull() ?: 0),
                 onClick = {
-                    viewModel.privacy.addProxyProfile(name, proto, host, port.toIntOrNull() ?: 1080, user, pass, proto.name)
+                    viewModel.privacy.addProxyProfile(name, proto, host, port.toInt(), user, pass, proto.name)
                     onDismiss()
                 },
             )
@@ -454,7 +460,7 @@ internal fun AddSiteProxyRuleSheet(
         MBrowserActionsRow {
             MBrowserPrimaryButton(
                 label = "Применить",
-                enabled = newSitePattern.isNotBlank(),
+                enabled = normalizedProxyPattern(newSitePattern) != null,
                 onClick = {
                     val pId = state.proxyProfiles.firstOrNull { it.name == selectedProxyName }?.id ?: "direct"
                     viewModel.privacy.addSiteProxyRule(newSitePattern, pId, proxyAllSub)

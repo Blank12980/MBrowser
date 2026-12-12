@@ -204,6 +204,7 @@ class ProfileCustomizationCoordinator internal constructor(
             siteProxyRules = loaded.siteProxyRules,
             globalProxyId = loaded.globalProxyId,
             incognitoDefaultProxyId = loaded.incognitoDefaultProxyId,
+            proxyKillSwitch = loaded.proxyKillSwitch,
             adBlockConfig = loaded.adBlockConfig,
             fingerprintConfig = loaded.fingerprintConfig,
             cameraPrivacyConfig = loaded.cameraPrivacyConfig,

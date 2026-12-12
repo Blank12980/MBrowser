@@ -198,6 +198,7 @@ data class MBrowserUiState(
     val siteProxyRules: List<SiteProxyRule> = emptyList(),
     val globalProxyId: String = "direct",
     val incognitoDefaultProxyId: String = "socks-nl",
+    val proxyKillSwitch: Boolean = true,
     val adBlockConfig: AdBlockConfig = AdBlockConfig(),
     val blockedEvents: List<BlockedTrackerEvent> = emptyList(),
     val fingerprintConfig: FingerprintConfig = FingerprintConfig(),

@@ -169,6 +169,22 @@ class HttpFileTransferTest {
     }
 
     @Test
+    fun redirectedDownloadChecksTheNewRouteBeforeOpeningASecondConnection() = withServer {
+        handler = { exchange, _ ->
+            exchange.responseHeaders.set("Location", "/protected")
+            exchange.respond(302)
+        }
+        val options = single.copy(checkDestination = { target ->
+            if (target.endsWith("/protected")) throw IOException("blocked")
+        })
+        val output = destination()
+        val result = runCatching { engine().download(url, output, options) }
+        assertEquals("blocked", result.exceptionOrNull()?.message)
+        assertEquals(1, requests.size)
+        assertFalse(output.exists())
+    }
+
+    @Test
     fun obtainsAFreshRedirectForEachRange() = withServer {
         handler = { exchange, range ->
             if (exchange.requestURI.path == "/model" && range != null) {

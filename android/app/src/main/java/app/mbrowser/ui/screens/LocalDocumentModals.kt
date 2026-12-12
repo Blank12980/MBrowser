@@ -63,10 +63,16 @@ internal fun LocalDocumentSpecializedDialog(
                     source = source,
                     ocrManager = viewModel.ocrManager,
                     ocrSettings = state.ocrSettings,
-                    ocrProxy = remember(state.globalProxyId, state.proxyProfiles, state.activeTab.incognito) {
-                        viewModel.privacy.resolveOcrJavaProxy()
-                    },
-                    visionFallback = remember(state.aiModels, state.aiProviders, state.aiApiKeys, state.aiFeatureRouting) {
+                    ocrProxy = viewModel.privacy::resolveOcrJavaProxy,
+                    visionFallback = remember(
+                        state.aiModels,
+                        state.aiProviders,
+                        state.aiApiKeys,
+                        state.aiFeatureRouting,
+                        state.proxyProfiles,
+                        state.globalProxyId,
+                        state.proxyKillSwitch,
+                    ) {
                         viewModel.aiModels.resolveOcrVisionFallback()
                     },
                     onTranslateSnippet = viewModel.translation::translateSnippetQuick,

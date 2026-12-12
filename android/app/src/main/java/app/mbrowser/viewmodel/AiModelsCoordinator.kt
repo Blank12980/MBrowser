@@ -17,6 +17,9 @@ import app.mbrowser.data.pruneTtsVoices
 import app.mbrowser.data.resolveEffectiveTtsVoice
 import app.mbrowser.data.resolveFeatureModelConfigs
 import app.mbrowser.engine.HttpProxyCredentials
+import app.mbrowser.engine.PROXY_BLOCKED_MESSAGE
+import app.mbrowser.engine.ProxyRoute
+import app.mbrowser.engine.proxyEndpointHost
 import app.mbrowser.engine.book.LlmEndpointConfig
 import app.mbrowser.engine.book.ResolvedBookTtsPipeline
 import app.mbrowser.engine.book.TtsEndpointConfig
@@ -208,8 +211,13 @@ class AiModelsCoordinator internal constructor(
         val proxyId = model.proxyProfileIdOverride
             ?: key?.proxyProfileIdOverride
             ?: provider?.defaultProxyProfileId
-            ?: st.globalProxyId
-        val proxyUri = st.proxyProfiles.firstOrNull { it.id == proxyId }?.toUri()
+            ?: "global"
+        val route = resolveAiProxyRoute(st, proxyId, baseUrl)
+        if (route.blocked) {
+            if (!silent) state.setStatus(PROXY_BLOCKED_MESSAGE)
+            return
+        }
+        val proxyUri = route.profile?.toUri()
         scope.launch(ioDispatcher) {
             val online = gateway.fetchBenchmarksOnline(model.modelId, model.role.wire, baseUrl, proxyUri)
             withContext(mainDispatcher) {
@@ -306,11 +314,8 @@ class AiModelsCoordinator internal constructor(
         val provider = state.aiProviders.firstOrNull { it.id == key.providerId } ?: return null
         val effectiveBaseUrl = key.baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider.baseUrl
         val effectiveProxyId = model.proxyProfileIdOverride ?: key.proxyProfileIdOverride ?: provider.defaultProxyProfileId
-        val proxyUri = when (effectiveProxyId) {
-            "direct" -> null
-            "global" -> state.proxyProfiles.firstOrNull { it.id == state.globalProxyId }?.toUri()
-            else -> state.proxyProfiles.firstOrNull { it.id == effectiveProxyId }?.toUri()
-        }
+        val route = resolveAiProxyRoute(state, effectiveProxyId, effectiveBaseUrl)
+        val proxyUri = if (route.blocked) BLOCKED_PROXY_URI else route.profile?.toUri()
         return ResolvedAiModelRuntime(
             model = model,
             apiKey = key,
@@ -346,18 +351,28 @@ class AiModelsCoordinator internal constructor(
 
     override fun resolveJavaProxyForRuntime(rt: ResolvedAiModelRuntime): Pair<Proxy, HttpProxyCredentials?> {
         val st = state.value
-        val profile = when (rt.effectiveProxyProfileId) {
-            "direct" -> null
-            "global" -> st.proxyProfiles.firstOrNull { it.id == st.globalProxyId }
-            else -> st.proxyProfiles.firstOrNull { it.id == rt.effectiveProxyProfileId }
-        }?.takeIf { it.protocol != ProxyProtocol.DIRECT } ?: return Proxy.NO_PROXY to null
+        val route = resolveAiProxyRoute(st, rt.effectiveProxyProfileId, rt.effectiveBaseUrl)
+        if (route.blocked) {
+            return Proxy(
+                Proxy.Type.SOCKS,
+                InetSocketAddress.createUnresolved("127.0.0.1", BLOCKED_PROXY_PORT),
+            ) to null
+        }
+        val profile = route.profile ?: return Proxy.NO_PROXY to null
         val javaProxy = Proxy(
             if (profile.protocol == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
-            InetSocketAddress.createUnresolved(profile.host.trim(), profile.port),
+            InetSocketAddress.createUnresolved(proxyEndpointHost(profile.host), profile.port),
         )
         val creds = profile.takeIf { it.username.isNotBlank() }?.let { HttpProxyCredentials(it.username, it.password) }
         return javaProxy to creds
     }
+
+    private fun resolveAiProxyRoute(state: MBrowserUiState, effectiveProxyId: String, targetUrl: String): ProxyRoute =
+        when (effectiveProxyId) {
+            "direct" -> ProxyRoute()
+            "global" -> state.proxyRouting().resolve(targetUrl, state.activeTab.incognito, state.activeTab.incognitoProxyEnabled)
+            else -> state.proxyRouting().route(effectiveProxyId)
+        }
 
     fun resolveImageTextLlm(settings: TranslationSettings): ResolvedAiModelRuntime? =
         resolveFeatureModels(
@@ -450,6 +465,8 @@ class AiModelsCoordinator internal constructor(
     companion object {
         const val MAX_AI_LOG_ENTRIES = 250
         private const val MAX_TTS_BUFFER_MINUTES = 15
+        private const val BLOCKED_PROXY_URI = "blocked://kill-switch"
+        private const val BLOCKED_PROXY_PORT = 1
 
         fun prependAiLogs(
             added: List<AiRequestTelemetryDto>,

@@ -77,7 +77,10 @@ internal class GeckoSessionController(
         forceRecycleSession: Boolean = false,
     ) = state.runOnMain {
         if (state.disposed) return@runOnMain
-        if (tabHint != null) state.lastKnownTabs[tabId] = tabHint
+        if (tabHint != null) {
+            state.lastKnownTabs[tabId] = tabHint
+            state.loadRetryCounts.keys.removeAll { it.first == tabId }
+        }
         if (fingerprintHint != null) state.lastKnownFingerprint = fingerprintHint
         if (forceRecycleSession) {
             recycleSessionForRetry(tabId)
@@ -120,6 +123,7 @@ internal class GeckoSessionController(
     }
 
     fun stopLoading(tabId: String) = state.runOnMain {
+        state.loadRetryCounts.keys.removeAll { it.first == tabId }
         state.pendingLoads.remove(tabId)
         cancelLoadWatchdog(tabId)
         state.loadPhases.remove(tabId)
@@ -397,7 +401,7 @@ internal class GeckoSessionController(
             is AutoRetryDecision.Retry -> {
                 state.loadRetryCounts[tabId to url] = decision.nextAttempt
                 Log.w(SESSION_TAG, "Load watchdog triggered for $tabId ($url), attempt=${decision.nextAttempt}")
-                if (decision.bumpEpoch) onBumpNetworkEpoch("load-watchdog")
+                if (decision.bumpEpoch && !decision.recycleSession) onBumpNetworkEpoch("load-watchdog")
                 engine.onLoadRetryAttempt?.invoke(tabId, url, decision.nextAttempt, decision.maxAttempts, decision.reason)
                 loadUrl(
                     tabId = tabId,

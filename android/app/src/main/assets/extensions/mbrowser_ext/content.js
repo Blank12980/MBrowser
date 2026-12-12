@@ -3177,6 +3177,8 @@
       await new Promise(resolve => document.addEventListener("DOMContentLoaded", resolve, { once: true }));
     }
     switch (msg.command) {
+      case "bindPrivateTab":
+        return browser.runtime.sendMessage({ type: "bindPrivateTab", policyId: msg.policyId });
       case "extractTextBlocks":
         return {
           documentId, url: location.href, language: document.documentElement?.lang || "",

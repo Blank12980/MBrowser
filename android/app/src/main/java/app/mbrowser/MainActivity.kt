@@ -25,10 +25,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
@@ -134,27 +132,21 @@ class MainActivity : ComponentActivity() {
     @androidx.compose.runtime.Composable
     private fun SplashScreenHost(ready: Boolean, overlayKeyboard: Boolean, startupPhase: StartupPhase) {
         val reducedMotion = LocalReducedMotion.current
-        // Заставку держим только при холодном старте. Если ViewModel уже готов (активность
-        // пересоздана при живом процессе), искусственная пауза только задерживает контент.
-        val readyAtLaunch = remember { viewModel.ready.value }
-        var minSplashElapsed by remember { mutableStateOf(readyAtLaunch) }
-        LaunchedEffect(Unit) {
-            if (!readyAtLaunch) {
-                kotlinx.coroutines.delay(SPLASH_MIN_DELAY_MS)
-                minSplashElapsed = true
-            }
-        }
-        val showStartupSplash = !ready || (!reducedMotion && !minSplashElapsed)
         val splashEasing = CubicBezierEasing(SPLASH_EASE_X1, 1f, SPLASH_EASE_X2, 1f)
         val exitDuration = if (reducedMotion) 0 else SPLASH_EXIT_MS
         Box(Modifier.fillMaxSize()) {
             if (ready) {
+                // A restored page can request the lazy runtime immediately. Home gets its first frame first.
+                LaunchedEffect(viewModel) {
+                    withFrameNanos { }
+                    viewModel.geckoEngine.warmupRuntime()
+                }
                 CompositionLocalProvider(LocalKeyboardOverlaysContent provides overlayKeyboard) {
                     MBrowserRootScreen(viewModel = viewModel)
                 }
             }
             AnimatedVisibility(
-                visible = showStartupSplash,
+                visible = !ready,
                 exit = fadeOut(tween(durationMillis = exitDuration, easing = splashEasing)) +
                     scaleOut(targetScale = 1.04f, animationSpec = tween(durationMillis = exitDuration, easing = splashEasing)),
             ) {
@@ -164,8 +156,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
-        const val SPLASH_MIN_DELAY_MS = 760L
-        const val SPLASH_EXIT_MS = 220
+        const val SPLASH_EXIT_MS = 160
         const val SPLASH_EASE_X1 = 0.23f
         const val SPLASH_EASE_X2 = 0.32f
     }

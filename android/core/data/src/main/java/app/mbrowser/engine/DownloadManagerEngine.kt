@@ -42,6 +42,7 @@ class DownloadManagerEngine(
         userAgent: String? = null,
         maxConnections: Int = 4,
         allowMobileSegments: Boolean = false,
+        checkDestination: ((String) -> Unit)? = null,
     ) {
         val job = scope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
             val runningJob = coroutineContext[Job]
@@ -57,7 +58,7 @@ class DownloadManagerEngine(
                     userAgent,
                     maxConnections,
                     allowMobileSegments,
-                )
+                ).copy(checkDestination = checkDestination)
                 executeDownloadJob(entry, runningJob, targetFile, options)
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
@@ -86,7 +87,7 @@ class DownloadManagerEngine(
         val proxy = if (!proxyHost.isNullOrBlank() && proxyPort > 0) {
             Proxy(
                 if (isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP,
-                InetSocketAddress.createUnresolved(proxyHost, proxyPort),
+                InetSocketAddress.createUnresolved(proxyHost.trim().removeSurrounding("[", "]"), proxyPort),
             )
         } else {
             Proxy.NO_PROXY

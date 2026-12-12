@@ -37,8 +37,8 @@ internal fun parseAdBlockRuleForExtension(rule: String): ParsedAdBlockRule? {
 }
 
 internal fun domainMatchesPatternApex(host: String, pattern: String): Boolean {
-    val cleanHost = host.trim().lowercase().removePrefix("*.")
-    val cleanPattern = pattern.trim().lowercase().removePrefix("*.")
+    val cleanHost = host.trim().lowercase().removePrefix("*.").removeSuffix(".")
+    val cleanPattern = pattern.trim().lowercase().removePrefix("*.").removeSuffix(".")
     if (cleanHost.isEmpty() || cleanPattern.isEmpty()) return false
     if (cleanHost == cleanPattern || cleanHost.endsWith(".$cleanPattern")) return true
     val bareHost = cleanHost.removePrefix("www.")

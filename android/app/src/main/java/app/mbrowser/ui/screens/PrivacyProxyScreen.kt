@@ -164,7 +164,7 @@ fun PrivacyProxyScreen(
                             val scopeLabel = if (rule.proxyAllSubresources) "все ресурсы сайта" else "только документ"
                             RuleListRow(
                                 title = rule.domainPattern,
-                                detail = "${prof?.name ?: rule.proxyProfileId} · $scopeLabel",
+                                detail = "${prof?.name ?: "Профиль не найден"} · $scopeLabel",
                                 leadingIcon = MBrowserIcons.Globe,
                                 showChevron = false,
                                 trailing = {
@@ -327,9 +327,16 @@ private fun PrivacyProxyDefaultsSection(
             onClick = onOpenAddProxy,
         )
     }
+    MBrowserToggleRow(
+        title = "Kill Switch",
+        subtitle = "Если назначенный прокси недоступен, блокировать запросы через него. Прямые маршруты остаются доступны.",
+        checked = state.proxyKillSwitch,
+        onCheckedChange = viewModel.privacy::setProxyKillSwitch,
+    )
     SubheadTitle("Маршруты по умолчанию")
     val allNames = state.proxyProfiles.map { it.name }
-    val currentGlobalName = state.proxyProfiles.firstOrNull { it.id == state.globalProxyId }?.name ?: "Прямой"
+    val missingLabel = if (state.proxyKillSwitch) "Профиль не найден · Заблокировано" else "Прямой"
+    val currentGlobalName = state.proxyProfiles.firstOrNull { it.id == state.globalProxyId }?.name ?: missingLabel
     MBrowserSelectField(
         label = "Обычные вкладки",
         options = allNames,
@@ -341,7 +348,7 @@ private fun PrivacyProxyDefaultsSection(
     Spacer(Modifier.height(10.dp))
     val incogProxies = state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }
     val currentIncogName = incogProxies.firstOrNull { it.id == state.incognitoDefaultProxyId }?.name
-        ?: incogProxies.firstOrNull()?.name ?: "Север"
+        ?: if (state.incognitoDefaultProxyId == "direct") "Прямой" else missingLabel
     MBrowserSelectField(
         label = "Вкладки инкогнито",
         options = incogProxies.map { it.name },

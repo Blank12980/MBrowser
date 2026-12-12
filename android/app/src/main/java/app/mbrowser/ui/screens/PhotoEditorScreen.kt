@@ -96,7 +96,7 @@ internal fun PhotoEditorScreen(
     source: LocalMediaSource,
     ocrManager: OcrEngineManager,
     ocrSettings: OcrSettings,
-    ocrProxy: Proxy,
+    ocrProxy: (String) -> Proxy?,
     visionFallback: XiaomiOcrEngine.EndpointConfig?,
     onSaveToGalleryAndDownloads: suspend (name: String, bytes: ByteArray, mime: String) -> Result<String>,
     onTranslateSnippet: suspend (String) -> Result<String>,
@@ -192,7 +192,7 @@ internal fun PhotoEditorScreen(
                 bitmap = rendered,
                 settings = ocrSettings,
                 visionFallbackEndpoint = visionFallback,
-                proxy = ocrProxy,
+                proxyForUrl = ocrProxy,
             ).onSuccess { res ->
                 ocrLines = res.lines
                 ocrEngineTag = res.engine.label
@@ -228,7 +228,7 @@ internal fun PhotoEditorScreen(
                 forceEngine = if (markdownMode) OcrEngineKind.XIAOMI_OCR_0 else null,
                 markdownMode = markdownMode,
                 visionFallbackEndpoint = visionFallback,
-                proxy = ocrProxy,
+                proxyForUrl = ocrProxy,
             ).onSuccess { res ->
                 if (markdownMode && !res.markdown.isNullOrBlank()) {
                     markdownSheetBody = res.markdown

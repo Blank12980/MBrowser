@@ -1,5 +1,6 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.engine.ProxyRouteBlocked
 import android.net.Uri
 import app.mbrowser.data.BlockedTrackerEvent
 import app.mbrowser.data.BrowserTabState
@@ -296,12 +297,16 @@ internal class PageLoadTracker(
     }
 
     private fun resolveRouteDisplayLabel(url: String, incognito: Boolean, st: MBrowserUiState): String {
-        val proxy = proxyPort.resolveEffectiveProxyForUrl(
-            url = url,
-            incognito = incognito,
-            privateProxyEnabled = st.activeTab.incognitoProxyEnabled,
-            state = st,
-        )
+        val proxy = try {
+            proxyPort.resolveEffectiveProxyForUrl(
+                url = url,
+                incognito = incognito,
+                privateProxyEnabled = st.activeTab.incognitoProxyEnabled,
+                state = st,
+            )
+        } catch (_: ProxyRouteBlocked) {
+            return "Заблокировано · Kill Switch"
+        }
         return proxy?.let { "${it.name} (${it.protocol.label})" } ?: "Прямое соединение"
     }
 

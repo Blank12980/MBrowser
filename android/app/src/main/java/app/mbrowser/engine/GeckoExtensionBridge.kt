@@ -13,6 +13,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
+import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
@@ -46,10 +47,19 @@ internal class GeckoExtensionBridge(
         @Volatile var port: WebExtension.Port? = null,
     )
 
+    private class PendingNavGate(
+        val tabId: String,
+        val url: String,
+        val incognito: Boolean,
+        val privateEnabled: Boolean,
+        val result: GeckoResult<AllowOrDeny>,
+    )
+
     private val contentPorts = ConcurrentHashMap<String, WebExtension.Port>()
     private val portWaiters = ConcurrentHashMap<String, CompletableDeferred<WebExtension.Port>>()
     private val pendingTabCommands = ConcurrentHashMap<String, PendingTabCommand>()
     private val imageDocumentPorts = ConcurrentHashMap<Pair<String, String>, WebExtension.Port>()
+    private val pendingNavGates = mutableListOf<PendingNavGate>()
 
     private val configBuilder = GeckoExtensionConfigBuilder(state)
     private val messageHandler = GeckoExtensionMessageHandler(
@@ -88,11 +98,16 @@ internal class GeckoExtensionBridge(
     @Volatile
     private var appliedConfigRevision = -1
 
+    private var installingExtension = false
+
     fun installBuiltInExtension(rt: GeckoRuntime) {
+        if (installingExtension || state.disposed) return
+        installingExtension = true
         val controller = rt.webExtensionController
         controller.ensureBuiltIn(EXT_URI, EXT_ID).accept(
             { ext ->
-                if (ext != null) {
+                installingExtension = false
+                if (ext != null && !state.disposed) {
                     if (ext.metaData?.allowedInPrivateBrowsing == true) {
                         attachExtension(ext)
                     } else {
@@ -103,7 +118,10 @@ internal class GeckoExtensionBridge(
                     }
                 }
             },
-            { err -> Log.e(EXT_TAG, "Failed to install mbrowser_ext", err) },
+            { err ->
+                installingExtension = false
+                Log.e(EXT_TAG, "Failed to install mbrowser_ext", err)
+            },
         )
     }
 
@@ -130,6 +148,14 @@ internal class GeckoExtensionBridge(
         portWaiters.remove(tabId)?.cancel()
         contentPorts.remove(tabId)
         imageDocumentPorts.keys.removeAll { it.first == tabId }
+        val iter = pendingNavGates.iterator()
+        while (iter.hasNext()) {
+            val gate = iter.next()
+            if (gate.tabId == tabId) {
+                iter.remove()
+                gate.result.complete(AllowOrDeny.DENY)
+            }
+        }
     }
 
     fun pruneStalePorts(activeSessionIds: Set<String>) {
@@ -197,6 +223,7 @@ internal class GeckoExtensionBridge(
         siteRules: List<SiteProxyRule>,
         globalProxyId: String,
         incognitoDefaultProxyId: String,
+        proxyKillSwitch: Boolean = true,
         tabs: List<BrowserTabState>,
         fingerprint: FingerprintConfig,
         siteCachedImageHosts: List<String> = emptyList(),
@@ -209,6 +236,7 @@ internal class GeckoExtensionBridge(
             siteRules = siteRules,
             globalProxyId = globalProxyId,
             incognitoDefaultProxyId = incognitoDefaultProxyId,
+            proxyKillSwitch = proxyKillSwitch,
             tabs = tabs,
             fingerprint = fingerprint,
             siteCachedImageHosts = siteCachedImageHosts,
@@ -224,7 +252,11 @@ internal class GeckoExtensionBridge(
         incognitoProxyEnabled: Boolean = true,
         action: () -> Unit,
     ) {
-        val task = Runnable { action() }
+        state.pendingLoads.remove(tabId)
+        if (blockUnsafeNavigation(tabId, urlHint, incognito, incognitoProxyEnabled, requireAck = false)) return
+        val task = Runnable {
+            if (!blockUnsafeNavigation(tabId, urlHint, incognito, incognitoProxyEnabled)) action()
+        }
         val needsGate = hasActiveProxyConfig && appliedConfigRevision != configRevision
         if (!needsGate) {
             task.run()
@@ -234,8 +266,47 @@ internal class GeckoExtensionBridge(
         ensureExtensionAttached(runtimeProvider())
         extensionConfig?.let { cfg -> runCatching { nativePort?.postMessage(cfg) } }
         state.mainHandler.postDelayed({
-            handleProxyGateTimeout(tabId, urlHint, incognito, incognitoProxyEnabled, task)
+            handleProxyGateTimeout(tabId, urlHint, task)
         }, PROXY_READY_TIMEOUT_MS)
+    }
+
+    fun awaitSafeNavigation(
+        tabId: String,
+        url: String,
+        incognito: Boolean,
+        privateEnabled: Boolean,
+    ): GeckoResult<AllowOrDeny> {
+        val route = configBuilder.resolveProxy(url, incognito, privateEnabled)
+        if (route.blocked) {
+            engine.onLoadError?.invoke(tabId, url, PROXY_BLOCKED_MESSAGE, true)
+            return GeckoResult.fromValue(AllowOrDeny.DENY)
+        }
+        val ready = !route.required || appliedConfigRevision == configRevision
+        if (ready || state.disposed) {
+            return GeckoResult.fromValue(if (ready) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+        }
+        val result = GeckoResult<AllowOrDeny>()
+        val gate = PendingNavGate(tabId, url, incognito, privateEnabled, result)
+        pendingNavGates.add(gate)
+        ensureExtensionAttached(runtimeProvider())
+        extensionConfig?.let { cfg -> runCatching { nativePort?.postMessage(cfg) } }
+        state.mainHandler.postDelayed({ handleNavGateTimeout(gate) }, PROXY_READY_TIMEOUT_MS)
+        return result
+    }
+
+    fun blockUnsafeNavigation(
+        tabId: String,
+        url: String?,
+        incognito: Boolean,
+        privateEnabled: Boolean,
+        requireAck: Boolean = true,
+    ): Boolean {
+        val route = configBuilder.resolveProxy(url, incognito, privateEnabled)
+        val awaitingConfig = requireAck && route.required && appliedConfigRevision != configRevision
+        if (!route.blocked && !awaitingConfig) return false
+        val message = if (route.blocked) PROXY_BLOCKED_MESSAGE else "Прокси ещё не готов. Повторите загрузку."
+        engine.onLoadError?.invoke(tabId, url, message, true)
+        return true
     }
 
     fun onNetworkRestored() {
@@ -251,8 +322,13 @@ internal class GeckoExtensionBridge(
     }
 
     fun dispose() {
+        // GeckoRuntime outlives an Activity. Never let a reconnect bind to the old profile's delegate.
+        installedExtension?.setMessageDelegate(null, NATIVE_APP)
+        installedExtension = null
         nativePort?.disconnect()
         nativePort = null
+        pendingNavGates.toList().forEach { it.result.complete(AllowOrDeny.DENY) }
+        pendingNavGates.clear()
         portWaiters.values.forEach { it.cancel() }
         portWaiters.clear()
         pendingTabCommands.values.forEach { it.deferred.cancel() }
@@ -267,6 +343,51 @@ internal class GeckoExtensionBridge(
         val loads = state.pendingLoads.values.toList()
         state.pendingLoads.clear()
         loads.forEach { it.run() }
+        val gates = pendingNavGates.toList()
+        pendingNavGates.clear()
+        gates.forEach(::completeNavGateOnAck)
+    }
+
+    private fun completeNavGateOnAck(gate: PendingNavGate) {
+        val blocked = blockUnsafeNavigation(
+            gate.tabId,
+            gate.url,
+            gate.incognito,
+            gate.privateEnabled,
+            requireAck = true,
+        )
+        gate.result.complete(if (blocked) AllowOrDeny.DENY else AllowOrDeny.ALLOW)
+    }
+
+    private fun handleNavGateTimeout(gate: PendingNavGate) {
+        if (gate !in pendingNavGates) return
+        val tab = state.lastKnownTabs[gate.tabId]
+        val route = configBuilder.resolveProxy(
+            gate.url,
+            tab?.incognito ?: gate.incognito,
+            tab?.incognitoProxyEnabled ?: gate.privateEnabled,
+        )
+        if (!route.blocked && (appliedConfigRevision == configRevision || !route.required)) {
+            pendingNavGates.remove(gate)
+            gate.result.complete(AllowOrDeny.ALLOW)
+            return
+        }
+        ensureExtensionAttached(runtimeProvider())
+        extensionConfig?.let { cfg -> runCatching { nativePort?.postMessage(cfg) } }
+        state.mainHandler.postDelayed({ finishNavGateTimeout(gate) }, PROXY_RETRY_TIMEOUT_MS)
+    }
+
+    private fun finishNavGateTimeout(gate: PendingNavGate) {
+        if (!pendingNavGates.remove(gate)) return
+        val tab = state.lastKnownTabs[gate.tabId]
+        val blocked = blockUnsafeNavigation(
+            gate.tabId,
+            gate.url,
+            tab?.incognito ?: gate.incognito,
+            tab?.incognitoProxyEnabled ?: gate.privateEnabled,
+            requireAck = true,
+        )
+        gate.result.complete(if (blocked) AllowOrDeny.DENY else AllowOrDeny.ALLOW)
     }
 
     private fun attachExtension(extension: WebExtension) {
@@ -283,10 +404,15 @@ internal class GeckoExtensionBridge(
             }
 
             override fun onConnect(port: WebExtension.Port) {
+                if (state.disposed) {
+                    port.disconnect()
+                    return
+                }
+                appliedConfigRevision = -1
                 nativePort = port
                 port.setDelegate(object : WebExtension.PortDelegate {
                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
-                        messageHandler.handle(message)
+                        if (nativePort === port) messageHandler.handle(message)
                     }
 
                     override fun onDisconnect(port: WebExtension.Port) {
@@ -308,6 +434,9 @@ internal class GeckoExtensionBridge(
                 if (port.sender.isTopLevel) {
                     contentPorts[tabId] = port
                     portWaiters.remove(tabId)?.complete(port)
+                }
+                if (port.sender.isTopLevel && state.lastKnownTabs[tabId]?.incognito == true) {
+                    sendTabCommand("bindPrivateTab", tabId) { put("policyId", tabId) }
                 }
                 port.setDelegate(object : WebExtension.PortDelegate {
                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
@@ -406,9 +535,6 @@ internal class GeckoExtensionBridge(
         fingerprint: FingerprintConfig,
     ) {
         state.runOnMain {
-            if (hasActiveProxyConfig && processRuntimeProvider() == null && !state.disposed) {
-                runtimeProvider()
-            }
             processRuntimeProvider()?.settings?.contentBlocking?.let { cb ->
                 val behavior = resolveGeckoCookieBehavior(fingerprint.blockThirdPartyCookies)
                 cb.setCookieBehavior(behavior)
@@ -430,13 +556,12 @@ internal class GeckoExtensionBridge(
     private fun handleProxyGateTimeout(
         tabId: String,
         urlHint: String?,
-        incognito: Boolean,
-        incognitoProxyEnabled: Boolean,
         task: Runnable,
     ) {
         if (state.pendingLoads[tabId] !== task) return
-        val canProceedUnacked = appliedConfigRevision == configRevision ||
-            !configBuilder.isMandatoryProxyFor(urlHint, incognito, incognitoProxyEnabled)
+        val tab = state.lastKnownTabs[tabId]
+        val required = configBuilder.resolveProxy(urlHint, tab?.incognito == true, tab?.incognitoProxyEnabled != false).required
+        val canProceedUnacked = appliedConfigRevision == configRevision || !required
         if (canProceedUnacked) {
             state.pendingLoads.remove(tabId)
             task.run()
@@ -451,7 +576,7 @@ internal class GeckoExtensionBridge(
             if (appliedConfigRevision == configRevision) {
                 task.run()
             } else {
-                Log.w(EXT_TAG, "Blocked unproxied load for $tabId ($urlHint): proxy config not applied")
+                Log.w(EXT_TAG, "Blocked unproxied load for $tabId: proxy config not applied")
                 engine.onLoadError?.invoke(
                     tabId,
                     urlHint,

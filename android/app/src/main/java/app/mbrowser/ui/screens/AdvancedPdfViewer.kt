@@ -76,7 +76,7 @@ internal fun AdvancedPdfViewer(
     source: LocalDocumentSource,
     ocrManager: OcrEngineManager,
     ocrSettings: OcrSettings,
-    ocrProxy: Proxy,
+    ocrProxy: (String) -> Proxy?,
     visionFallback: XiaomiOcrEngine.EndpointConfig?,
     onTranslateSnippet: suspend (String) -> Result<String>,
     onTranslatePage: suspend (Bitmap, PdfPageTextLayer) -> Result<Bitmap>,
@@ -249,7 +249,7 @@ internal fun AdvancedPdfViewer(
                     forceEngine = if (markdownMode) OcrEngineKind.XIAOMI_OCR_0 else null,
                     markdownMode = markdownMode,
                     visionFallbackEndpoint = visionFallback,
-                    proxy = ocrProxy,
+                    proxyForUrl = ocrProxy,
                 ).onSuccess { res ->
                     val md = res.markdown
                     if (markdownMode && !md.isNullOrBlank()) {

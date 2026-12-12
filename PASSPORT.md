@@ -14,7 +14,7 @@
 | **JDK / Bytecode target** | JDK `21` (CI, Temurin) / `JVM_17` (`sourceCompatibility` и `targetCompatibility`) | [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml), [android/app/build.gradle.kts](android/app/build.gradle.kts) |
 | **Android SDK / NDK / CMake** | `compileSdk 37` (`minorApiLevel = 2`, `platforms;android-37.2`), `targetSdk 36`, `minSdk 26`, `build-tools 37.0.0`, NDK `27.2.12479018`, CMake `3.22.1` | [android/app/build.gradle.kts](android/app/build.gradle.kts), [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) |
 | **Jetpack Compose BOM** | `2026.11.01` (Material 3, Icons Extended, Activity Compose `1.9.3`, Lifecycle `2.8.6`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [android/app/build.gradle.kts](android/app/build.gradle.kts) |
-| **Mozilla GeckoView** | `161.0.20261118180411` + встроенный WebExtension `mbrowser-core@mbrowser.app` (`1.3.3`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [manifest.json](android/app/src/main/assets/extensions/mbrowser_ext/manifest.json) |
+| **Mozilla GeckoView** | `162.0.20261204170453` + встроенный WebExtension `mbrowser-core@mbrowser.app` (`1.3.4`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [manifest.json](android/app/src/main/assets/extensions/mbrowser_ext/manifest.json) |
 | **Rust Core (`mbrowser-core`)** | Rust `edition = "2021"`, `libmbrowser_core.so` (`cdylib` + `rlib`), `cargo-ndk 4.1.2` (Linux/macOS/CI); ключевые крейты: `jni 0.21`, `tokio 1.42`, `reqwest 0.12`, `adblock 0.13`, `image 0.25`, `zip 2.2`, `sentencepiece-rs 0.2.2`, `rar-reader 0.1.0` | [Cargo.toml](rust/mbrowser-core/Cargo.toml), [Cargo.lock](rust/mbrowser-core/Cargo.lock) |
 | **Native C++ LLM (`mbrowser_offline_llm`)** | C++17 (`libmbrowser_offline_llm.so`), `llama.cpp` из архива `llama-cpp-sys-2 0.1.155` с проверкой SHA-256 | [CMakeLists.txt](android/app/src/main/cpp/CMakeLists.txt) |
 | **On-device ML / OCR / Документы** | `onnxruntime-android 1.21.1`, `litert 2.4.0`, `tesseract4android 4.9.0`, `opencv 4.12.0`, ML Kit (`translate 17.0.3`, `language-id 17.0.6`, `text-recognition* 16.0.1`), `pdfbox-android 2.0.27.0`, `zxing:core 3.5.3` | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [android/engine/ml/build.gradle.kts](android/engine/ml/build.gradle.kts), [android/engine/documents/build.gradle.kts](android/engine/documents/build.gradle.kts) |
@@ -23,7 +23,7 @@
 | **WebExtension-тесты и линт** | Node.js `22`, ESLint `9` (`eslint ^9.18.0`), `node:test` + `jsdom ^25.0.1`, V8-покрытие (`node:inspector`: `background.js >= 75%`, `content.js >= 65%`) | [webextension/package.json](webextension/package.json), [test-coverage.mjs](webextension/test-coverage.mjs) |
 | **Утилиты подготовки моделей** | Python 3 (`tools/translation/`: `export_marian.py`, `verify_marian.py`, `generate_catalog.py`) + `pytest` (`tools/translation/tests/`) | [tools/translation/export_marian.py](tools/translation/export_marian.py), [test_translation_tools.py](tools/translation/tests/test_translation_tools.py) |
 
-Текущая версия приложения в коде: `versionCode = 8`, `versionName = "1.1.5"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
+Текущая версия приложения в коде: `versionCode = 9`, `versionName = "1.1.6"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
 
 ---
 

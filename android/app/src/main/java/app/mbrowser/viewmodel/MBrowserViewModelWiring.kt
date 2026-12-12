@@ -371,6 +371,7 @@ internal fun buildInitialUiState(
         siteProxyRules = profileState.siteProxyRules,
         globalProxyId = profileState.globalProxyId,
         incognitoDefaultProxyId = profileState.incognitoDefaultProxyId,
+        proxyKillSwitch = profileState.proxyKillSwitch,
         adBlockConfig = profileState.adBlockConfig,
         fingerprintConfig = profileState.fingerprintConfig,
         cameraPrivacyConfig = profileState.cameraPrivacyConfig,

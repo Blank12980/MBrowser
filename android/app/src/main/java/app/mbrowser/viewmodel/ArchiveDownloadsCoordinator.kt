@@ -1,5 +1,6 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.engine.ProxyRouteBlocked
 import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -515,7 +516,7 @@ class ArchiveDownloadsCoordinator internal constructor(
             .forEach(downloadNotifications::show)
     }
 
-    fun startDownload(url: String, filenameHint: String? = null) {
+    fun startDownload(url: String, filenameHint: String? = null, sourceTab: BrowserTabState? = null) {
         val uri = Uri.parse(url)
         if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || uri.host.isNullOrBlank()) {
             state.setStatus("Укажите HTTP- или HTTPS-адрес файла")
@@ -526,14 +527,20 @@ class ArchiveDownloadsCoordinator internal constructor(
             .substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}:*?\"<>|]"), "_")
             .takeLast(MAX_FILENAME_CHARS).trim().takeUnless { it == "." || it == ".." }.orEmpty().ifBlank { fallbackName }
         val id = "dl-${UUID.randomUUID()}"
+        val st = state.value
+        val origin = sourceTab ?: st.activeTab
+        val route = if (sourceTab != null) st.proxyRouting().downloadRoute(url, sourceTab)
+        else st.proxyRouting().resolve(url, origin.incognito, origin.incognitoProxyEnabled)
+        if (route.blocked) return state.setStatus(app.mbrowser.engine.PROXY_BLOCKED_MESSAGE)
         val entry = DownloadTaskEntry(
             id = id,
             filename = name,
             sourceUrl = url,
             localPath = File(File(repo.downloadsDirectory(), id), name).absolutePath,
-            notificationPrivate = state.value.activeTab.incognito,
+            notificationPrivate = origin.incognito,
+            requiredProxyId = route.profile?.id?.takeIf { st.proxyKillSwitch },
         )
-        resumeFileDownload(entry)
+        resumeFileDownload(entry, origin.incognitoProxyEnabled)
     }
 
     fun retryDownload(item: DownloadTaskEntry) {
@@ -551,16 +558,25 @@ class ArchiveDownloadsCoordinator internal constructor(
         resumeFileDownload(current)
     }
 
-    private fun resumeFileDownload(item: DownloadTaskEntry) {
+    private fun resumeFileDownload(item: DownloadTaskEntry, privateEnabled: Boolean = true) {
         if (downloadManager.isRunning(item.id)) return
         val reset = item.copy(failedMessage = null, paused = false, speedBytesPerSec = 0L)
+        val st = state.value
+        val policy = st.proxyRouting()
+        val proxy = try {
+            item.requiredProxyId?.takeIf { st.proxyKillSwitch }?.let { policy.route(it).checkedProfile() }
+                ?: proxyPort.resolveEffectiveProxyForUrl(
+                    url = item.sourceUrl,
+                    incognito = item.notificationPrivate,
+                    privateProxyEnabled = privateEnabled,
+                    state = st,
+                )
+        } catch (error: ProxyRouteBlocked) {
+            upsertDownload(reset.copy(failedMessage = error.message, paused = true))
+            state.setStatus(error.message)
+            return
+        }
         upsertDownload(reset)
-        val proxy = proxyPort.resolveEffectiveProxyForUrl(
-            url = item.sourceUrl,
-            incognito = item.notificationPrivate,
-            privateProxyEnabled = state.value.activeTab.incognitoProxyEnabled,
-            state = state.value,
-        )
         downloadManager.startOrResume(
             entry = reset,
             proxyHost = proxy?.host,
@@ -570,7 +586,8 @@ class ArchiveDownloadsCoordinator internal constructor(
             proxyPass = proxy?.password,
             userAgent = state.value.fingerprintConfig.customUserAgent,
             maxConnections = state.value.concurrencySettings.downloadConnections,
-            allowMobileSegments = state.value.concurrencySettings.downloadOverWifiAndMobile,
+            allowMobileSegments = st.concurrencySettings.downloadOverWifiAndMobile,
+            checkDestination = if (proxy != null) null else policy.checkDirectDestination(item.notificationPrivate, privateEnabled),
         )
     }
 

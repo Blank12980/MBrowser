@@ -1,5 +1,6 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.engine.ProxyRouteBlocked
 import android.content.Context
 import android.net.Uri
 import android.os.Build
@@ -185,9 +186,13 @@ class UpdateBackupCoordinator internal constructor(
         else if (updateCheckJob?.isActive == true) return
         _appUpdateState.update { it.copy(isChecking = true, errorMessage = null) }
         val st = state.value
-        val options = proxyPort.modelTransferOptions(GITHUB_RELEASES_API_URL, st)
         val job = scope.launch {
-            val result = gateway.fetchReleases(options, gateway.supportedAbis, st.customization.includePrereleaseUpdates)
+            val result = try {
+                val options = proxyPort.modelTransferOptions(GITHUB_RELEASES_API_URL, st)
+                gateway.fetchReleases(options, gateway.supportedAbis, st.customization.includePrereleaseUpdates)
+            } catch (error: ProxyRouteBlocked) {
+                Result.failure(error)
+            }
             val nowMs = System.currentTimeMillis()
             result.onSuccess { releases -> applyReleasesResult(releases, nowMs) }
                 .onFailure { err ->
@@ -246,7 +251,7 @@ class UpdateBackupCoordinator internal constructor(
     fun downloadReleaseUpdate(release: AppReleaseInfo) {
         updateDownloadJob?.cancel()
         val dest = File(gateway.updatesDir, release.apkAsset.name)
-        val options = proxyPort.modelTransferOptions(release.apkAsset.downloadUrl, state.value)
+        val profile = state.value
         _appUpdateState.update {
             it.copy(
                 downloadingTag = release.tagName,
@@ -260,6 +265,7 @@ class UpdateBackupCoordinator internal constructor(
         }
         val job = scope.launch {
             try {
+                val options = proxyPort.modelTransferOptions(release.apkAsset.downloadUrl, profile)
                 gateway.downloadFile(
                     release.apkAsset.downloadUrl,
                     dest,

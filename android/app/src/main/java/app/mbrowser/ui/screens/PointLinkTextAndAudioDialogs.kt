@@ -46,6 +46,9 @@ import androidx.compose.ui.unit.dp
 import app.mbrowser.data.AudioTranscriptState
 import app.mbrowser.data.CleanLinkPreviewState
 import app.mbrowser.data.PointLinkContextState
+import app.mbrowser.engine.isLoopbackProxyHost
+import app.mbrowser.engine.proxySiteHost
+import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.data.PointTextTranslationState
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -68,7 +71,20 @@ import java.io.File
 fun PointLinkDialog(
     contextState: PointLinkContextState,
     viewModel: MBrowserViewModel,
+    state: MBrowserUiState,
 ) {
+    val host = remember(contextState.url) { proxySiteHost(contextState.url)?.takeUnless(::isLoopbackProxyHost) }
+    var editingRoute by remember(contextState.url) { mutableStateOf(false) }
+    if (editingRoute && host != null) {
+        ProxyCurrentSiteDialog(
+            state = state,
+            viewModel = viewModel,
+            linkHost = host,
+            onDismiss = { editingRoute = false },
+            onApplied = viewModel.pointActions::dismissPointLinkContext,
+        )
+        return
+    }
     val c = MBrowserColors
     var showQr by remember(contextState.url) { mutableStateOf(false) }
     val qrBitmap by produceState<Bitmap?>(null, contextState.url, showQr) {
@@ -135,6 +151,14 @@ fun PointLinkDialog(
                     leadingIcon = MBrowserIcons.Globe,
                     onClick = { viewModel.pointActions.openPointLinkInCurrentTab(contextState.url) },
                 )
+                if (host != null) {
+                    RuleListRow(
+                        title = "Прокси для сайта",
+                        detail = host,
+                        leadingIcon = MBrowserIcons.Route,
+                        onClick = { editingRoute = true },
+                    )
+                }
                 RuleListRow(
                     title = "Скопировать ссылку",
                     leadingIcon = MBrowserIcons.Copy,

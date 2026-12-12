@@ -471,6 +471,7 @@ class NavigationTabsCoordinator internal constructor(
                 undoBanner = resolveCloseUndoBanner(it.undoBanner, offerUndo, target.incognito),
             )
         }
+        if (target.incognito) hooks.syncEngineConfig()
         persistence.persistActiveProfile()
     }
 

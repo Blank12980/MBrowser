@@ -45,6 +45,7 @@ internal class ProfilePersistenceAdapter(
             siteProxyRules = st.siteProxyRules,
             globalProxyId = st.globalProxyId,
             incognitoDefaultProxyId = st.incognitoDefaultProxyId,
+            proxyKillSwitch = st.proxyKillSwitch,
             adBlockConfig = st.adBlockConfig,
             fingerprintConfig = st.fingerprintConfig,
             cameraPrivacyConfig = st.cameraPrivacyConfig,

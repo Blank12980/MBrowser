@@ -115,7 +115,8 @@
 
 ### Privacy, AdBlock & Per-Site Proxy
 - **Dual Rust Ad-Blocker** (`adblock` crate): **AdGuard** and **uBlock Origin** rule engines (including EasyList RU), custom filter rules, DOM collapsing of blocked ad containers, and URL tracking parameter stripping.
-- **Per-Site SOCKS5 / HTTP Routing**: domain-level proxy rules, mandatory forced proxy in **Incognito** mode, and live route verification from the Site Info sheet.
+- **Per-site proxy.** Long-press an HTTP or HTTPS link and choose “Прокси для сайта”. Check the destination domain, select a SOCKS5 or HTTP profile, and tap “Применить”. The current page stays open. Enable “Для всех ресурсов сайта” to include third-party images, scripts, and WebSockets. Site Info also lets you change the current page’s route.
+- **Kill Switch** is on by default under Privacy → Proxy. If the assigned proxy is missing or unreachable, protected requests fail without switching to a direct connection. Check the settings and tap Retry. Explicit direct routes, sites without an assigned proxy, and offline copies remain available. The setting applies to the browser profile and does not control other apps.
 - **Anti-Fingerprinting & Camera Metadata Privacy**: Rust-generated anti-fingerprint JS, JPEG EXIF and MP4 ISO-BMFF (`©xyz`) device/GPS metadata stripping or city-preset spoofing, plus a built-in half-screen camera sheet.
 - **Encrypted local vault** for passwords and API keys, backed by an AES-256 key in Android Keystore.
 
@@ -154,6 +155,11 @@
 - Real-time speech-to-speech (STS) translation of audio and video on a page with voice selection or preservation of the original speaker's voice.
 - Integration with **Cloudflare Workers** or **Google Cloud Run** to reduce AI request latency and selectively proxy traffic through those services.
 - Support for custom MBrowser plugins.
+- Integration with the **Tor** network.
+- Integration with the **GNUnet** network.
+- Integration with the **ZeroNet** network.
+- Integration with the **Freenet** network.
+- Integration with the **I2P** network.
 
 ---
 

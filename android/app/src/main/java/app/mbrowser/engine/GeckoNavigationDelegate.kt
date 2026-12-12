@@ -33,6 +33,7 @@ internal class GeckoNavigationDelegate(
             session: GeckoSession,
             request: GeckoSession.NavigationDelegate.LoadRequest,
         ): GeckoResult<AllowOrDeny> {
+            if (state.sessions[tab.id] !== session) return GeckoResult.fromValue(AllowOrDeny.DENY)
             val reqUri = request.uri ?: return GeckoResult.fromValue(AllowOrDeny.ALLOW)
             return evaluateLoadRequest(tab, reqUri, request, lastDocumentUrlRef())
         }
@@ -43,6 +44,7 @@ internal class GeckoNavigationDelegate(
             perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
             hasUserGesture: Boolean,
         ) {
+            if (state.sessions[tab.id] !== session) return
             if (url?.startsWith("http", ignoreCase = true) == true && !OfflinePageHttpServer.isOfflineUrl(url)) {
                 onDocumentUrlChanged(url)
                 handleLocationCommitted(tab, url)
@@ -78,8 +80,15 @@ internal class GeckoNavigationDelegate(
         val isOfflineLoopback = OfflinePageHttpServer.isOfflineUrl(reqUri)
         val offlineDecision = evaluateOfflineRequest(tab, reqUri, request, isOfflineLoopback)
         if (offlineDecision != null) return offlineDecision
-        val blocked = isHttpOrHttpsUrl(reqUri) && isNavigationAdblocked(reqUri, lastDocumentUrl)
-        return GeckoResult.fromValue(if (blocked) AllowOrDeny.DENY else AllowOrDeny.ALLOW)
+        if (!isHttpOrHttpsUrl(reqUri)) return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+        if (isNavigationAdblocked(reqUri, lastDocumentUrl)) return GeckoResult.fromValue(AllowOrDeny.DENY)
+        val currentTab = state.lastKnownTabs[tab.id] ?: tab
+        return extensionBridge.awaitSafeNavigation(
+            tabId = tab.id,
+            url = reqUri,
+            incognito = currentTab.incognito,
+            privateEnabled = currentTab.incognitoProxyEnabled,
+        )
     }
 
     private fun evaluateOfflineRequest(
@@ -148,6 +157,8 @@ internal class GeckoNavigationDelegate(
             state.loadPhases[tab.id] = onDocumentCommitted(state.loadPhases[tab.id], url)
                 ?: PageLoadPhaseState(seq = seq, url = url, committed = true)
             sessionOps.cancelLoadWatchdog(tab.id)
+            // Only a committed web document resets the budget. A recycled session can paint
+            // and stop its initial blank document before the last retry reaches the proxy.
             state.loadRetryCounts.keys.removeAll { it.first == tab.id }
             state.pendingOnlineRetries.remove(tab.id)
         }
@@ -168,6 +179,7 @@ internal class GeckoNavigationDelegate(
         uri: String?,
         error: WebRequestError,
     ): GeckoResult<String>? {
+        if (state.sessions[tab.id] !== session) return GeckoResult.fromValue(null)
         sessionOps.cancelLoadWatchdog(tab.id)
         state.loadPhases.remove(tab.id)
         val isHttp = uri?.startsWith("http", ignoreCase = true) == true && !OfflinePageHttpServer.isOfflineUrl(uri)
@@ -203,8 +215,12 @@ internal class GeckoNavigationDelegate(
         when (retryDecision) {
             is AutoRetryDecision.Retry -> {
                 state.loadRetryCounts[tab.id to uri] = retryDecision.nextAttempt
+                val retrySeq = state.sessionLoadSeq[tab.id]
                 state.mainHandler.postDelayed({
                     if (state.disposed || state.sessions[tab.id] !== session) return@postDelayed
+                    if (state.sessionLoadSeq[tab.id] != retrySeq || state.loadRetryCounts[tab.id to uri] != retryDecision.nextAttempt) {
+                        return@postDelayed
+                    }
                     if (!state.isNetworkOnline) {
                         state.pendingOnlineRetries[tab.id] = uri
                         engine.onLoadError?.invoke(
@@ -213,7 +229,9 @@ internal class GeckoNavigationDelegate(
                         )
                         return@postDelayed
                     }
-                    if (retryDecision.bumpEpoch) engine.bumpNetworkEpoch("auto-retry-${retryDecision.nextAttempt}")
+                    if (retryDecision.bumpEpoch && !retryDecision.recycleSession) {
+                        engine.bumpNetworkEpoch("auto-retry-${retryDecision.nextAttempt}")
+                    }
                     engine.onLoadRetryAttempt?.invoke(
                         tab.id, uri, retryDecision.nextAttempt, retryDecision.maxAttempts, retryDecision.reason,
                     )

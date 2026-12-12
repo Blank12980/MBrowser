@@ -80,7 +80,7 @@ class MBrowserGeckoEngine(
     var onLoadError: ((tabId: String, uri: String?, errorMessage: String, isProxyError: Boolean) -> Unit)? = null
     var onHistoryStateChanged: ((tabId: String, canGoBack: Boolean?, canGoForward: Boolean?) -> Unit)? = null
     var onOfflineLink: ((tabId: String, uri: String) -> Unit)? = null
-    var onExternalDownload: ((url: String, filenameHint: String?) -> Unit)? = null
+    var onExternalDownload: ((tabId: String, url: String, filenameHint: String?) -> Unit)? = null
     var onNewTabSession: ((parentTabId: String, uri: String, incognito: Boolean) -> GeckoSession?)? = null
     var onCloseTabRequested: ((tabId: String) -> Unit)? = null
     var onFilePromptRequest: ((WebFilePromptRequest) -> Unit)? = null
@@ -200,6 +200,7 @@ class MBrowserGeckoEngine(
         siteRules: List<SiteProxyRule>,
         globalProxyId: String,
         incognitoDefaultProxyId: String,
+        proxyKillSwitch: Boolean = true,
         tabs: List<BrowserTabState>,
         fingerprint: FingerprintConfig,
         siteCachedImageHosts: List<String> = emptyList(),
@@ -210,6 +211,7 @@ class MBrowserGeckoEngine(
         siteRules = siteRules,
         globalProxyId = globalProxyId,
         incognitoDefaultProxyId = incognitoDefaultProxyId,
+        proxyKillSwitch = proxyKillSwitch,
         tabs = tabs,
         fingerprint = fingerprint,
         siteCachedImageHosts = siteCachedImageHosts,

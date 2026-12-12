@@ -244,7 +244,8 @@ internal class WebImageCaptureHelper(
                 check(!settings.offlineOnly && settings.engine(true) !in setOf(TranslationEngineKind.LLM, TranslationEngineKind.LEGACY)) {
                     "Для PaddleOCR-VL выберите локальный перевод и выключите режим «Только офлайн»"
                 }
-                paddleVlOcr(tile, settings.paddleVlEndpoint, privacy.resolveOcrJavaProxy())
+                val proxy = privacy.resolveOcrJavaProxy(settings.paddleVlEndpoint) ?: throw app.mbrowser.engine.ProxyRouteBlocked()
+                paddleVlOcr(tile, settings.paddleVlEndpoint, proxy)
             }
             TranslationOcr.PADDLE, TranslationOcr.PADDLE_TINY, TranslationOcr.TESSERACT ->
                 recognizePaddleOrTesseractTile(tile, group, tab, effectiveOcr, ocr, pack, det, rec, comicRegions, engine)

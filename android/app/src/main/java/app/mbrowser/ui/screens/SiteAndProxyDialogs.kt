@@ -15,7 +15,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import app.mbrowser.data.ProxyProtocol
+import app.mbrowser.engine.domainMatchesPatternApex
+import app.mbrowser.engine.isValidProxyEndpoint
+import app.mbrowser.engine.normalizedProxyPattern
+import app.mbrowser.engine.proxySiteHost
+import app.mbrowser.viewmodel.activeProxyRoute
 import app.mbrowser.data.ReaderTheme
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -41,33 +47,31 @@ fun ProxyCurrentSiteDialog(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
     onDismiss: () -> Unit,
+    linkHost: String? = null,
+    onApplied: () -> Unit = onDismiss,
 ) {
-    val host = remember(state.activeTab.url) {
-        runCatching { Uri.parse(state.activeTab.url).host.orEmpty() }.getOrDefault("")
-            .removePrefix("www.")
-            .removePrefix("m.")
-    }
+    val host = linkHost ?: remember(state.activeTab.url) { proxySiteHost(state.activeTab.url).orEmpty() }
     var domainPattern by remember(host) { mutableStateOf(host) }
-
     val existingProfiles = state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }
-    val routeOptions = listOf("Наследовать", "Прямой") + existingProfiles.map { it.name } + listOf("Новый SOCKS5", "Новый HTTP")
-    val initialRoute = remember(host, state.siteProxyRules, existingProfiles) {
-        val rule = state.siteProxyRules.firstOrNull {
-            it.enabled && host.isNotBlank() &&
-                (host.equals(it.domainPattern.removePrefix("*."), true) || host.endsWith("." + it.domainPattern.removePrefix("*."), true))
-        }
-        when {
-            rule == null -> "Наследовать"
-            rule.proxyProfileId == "direct" -> "Прямой"
-            else -> existingProfiles.firstOrNull { it.id == rule.proxyProfileId }?.name ?: "Наследовать"
-        }
+    val profileLabels = existingProfiles.mapIndexed { index, profile -> "${index + 1}. ${profile.name}" }
+    val routeOptions = listOf("Наследовать", "Прямой") + profileLabels + listOf("Новый SOCKS5", "Новый HTTP")
+    val rule = state.siteProxyRules.firstOrNull { it.enabled && domainMatchesPatternApex(host, it.domainPattern) }
+    val missingLabel = "Профиль не найден"
+    val initialRoute = when (rule?.proxyProfileId) {
+        null -> "Наследовать"
+        "direct" -> "Прямой"
+        else -> profileLabels.getOrNull(existingProfiles.indexOfFirst { it.id == rule.proxyProfileId }) ?: missingLabel
     }
-    var selectedRoute by remember(initialRoute) { mutableStateOf(initialRoute) }
+    var selectedRoute by remember(host, initialRoute) { mutableStateOf(initialRoute) }
     var customHost by remember { mutableStateOf("127.0.0.1") }
     var customPort by remember { mutableStateOf("1080") }
     var customUser by remember { mutableStateOf("") }
     var customPass by remember { mutableStateOf("") }
-    var proxyAllSub by remember { mutableStateOf(true) }
+    var proxyAllSub by remember(host) { mutableStateOf(rule?.proxyAllSubresources ?: true) }
+    val createProxy = selectedRoute == "Новый SOCKS5" || selectedRoute == "Новый HTTP"
+    val port = customPort.toIntOrNull() ?: 0
+    val validEndpoint = !createProxy || isValidProxyEndpoint(customHost, port)
+    val validPattern = normalizedProxyPattern(domainPattern) != null
 
     MBrowserBottomSheet(
         title = "Маршрут сайта",
@@ -76,9 +80,9 @@ fun ProxyCurrentSiteDialog(
             MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                 MBrowserPrimaryButton(
                     label = "Применить",
-                    enabled = domainPattern.isNotBlank(),
+                    enabled = validPattern && validEndpoint && selectedRoute in routeOptions,
                     onClick = {
-                        val matchedProfile = existingProfiles.firstOrNull { it.name == selectedRoute }
+                        val matchedProfile = existingProfiles.getOrNull(profileLabels.indexOf(selectedRoute))
                         viewModel.privacy.proxyCurrentSite(
                             domainPattern = domainPattern,
                             proxyProfileId = if (selectedRoute == "Прямой") "direct" else matchedProfile?.id,
@@ -89,18 +93,24 @@ fun ProxyCurrentSiteDialog(
                                 else -> null
                             },
                             newHost = customHost,
-                            newPort = customPort.toIntOrNull() ?: 1080,
+                            newPort = port,
                             newUser = customUser,
                             newPass = customPass,
                             proxyAllSubresources = selectedRoute == "Прямой" || proxyAllSub,
+                            reloadCurrentPage = linkHost == null,
                         )
-                        onDismiss()
+                        onApplied()
                     },
                 )
             }
         },
     ) {
-        MBrowserTextField(label = "Домен или маска", value = domainPattern, onValueChange = { domainPattern = it })
+        MBrowserTextField(
+            label = "Домен или маска",
+            value = domainPattern,
+            onValueChange = { domainPattern = it },
+            errorText = if (!validPattern) "Введите домен без пути и порта" else null,
+        )
         MBrowserSelectField(
             label = "Маршрут",
             options = routeOptions,
@@ -111,13 +121,19 @@ fun ProxyCurrentSiteDialog(
                 if (opt == "Новый HTTP") customPort = "8080"
             },
         )
-        if (selectedRoute == "Новый SOCKS5" || selectedRoute == "Новый HTTP") {
+        if (createProxy) {
             MBrowserTextField(label = "Сервер", value = customHost, onValueChange = { customHost = it })
-            MBrowserTextField(label = "Порт", value = customPort, onValueChange = { customPort = it })
+            MBrowserTextField(
+                label = "Порт", value = customPort, onValueChange = { customPort = it },
+                errorText = if (!validEndpoint) "Проверьте сервер и порт от 1 до 65535" else null,
+            )
             MBrowserTextField(label = "Логин", value = customUser, onValueChange = { customUser = it })
-            MBrowserTextField(label = "Пароль", value = customPass, onValueChange = { customPass = it })
+            MBrowserTextField(
+                label = "Пароль", value = customPass, onValueChange = { customPass = it },
+                visualTransformation = PasswordVisualTransformation(),
+            )
         }
-        if (selectedRoute != "Прямой" && selectedRoute != "Наследовать") {
+        if (createProxy || selectedRoute in profileLabels) {
             MBrowserToggleRow(
                 title = "Для всех ресурсов сайта",
                 subtitle = "Изображения, запросы страницы и WebSocket",
@@ -143,16 +159,7 @@ fun SiteInfoDialog(
     val isHttp = tab.url.startsWith("http://", ignoreCase = true)
     val insecureConnection = !isOffline && (!tab.isConnectionSecure || isHttp || !tab.insecureConnectionWarning.isNullOrBlank())
 
-    val matchedRule = state.siteProxyRules.firstOrNull {
-        it.enabled && host.isNotBlank() &&
-            (host.equals(it.domainPattern.removePrefix("*."), true) || host.endsWith("." + it.domainPattern.removePrefix("*."), true))
-    }
-    val proxyName = matchedRule?.let { r -> state.proxyProfiles.firstOrNull { it.id == r.proxyProfileId }?.name }
-        ?: if (tab.incognito && tab.incognitoProxyEnabled) {
-            state.proxyProfiles.firstOrNull { it.id == state.incognitoDefaultProxyId }?.name ?: "Инкогнито прокси"
-        } else {
-            state.proxyProfiles.firstOrNull { it.id == state.globalProxyId }?.name ?: "Прямой"
-        }
+    val proxyName = state.activeProxyRoute().label
     val perms = state.sitePermissions.firstOrNull { it.host.equals(host, ignoreCase = true) }
     var confirmClearSite by remember { mutableStateOf(false) }
 

@@ -126,7 +126,7 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
         forceEngine: OcrEngineKind? = null,
         markdownMode: Boolean = false,
         visionFallbackEndpoint: XiaomiOcrEngine.EndpointConfig? = null,
-        proxy: Proxy = Proxy.NO_PROXY,
+        proxyForUrl: (String) -> Proxy? = { Proxy.NO_PROXY },
         cacheResult: Boolean = true,
     ): Result<OcrResult> {
         val target = forceEngine ?: OcrEngineKind.fromWire(settings.preferredEngine)
@@ -137,12 +137,12 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
             if (cacheResult) cache.get(fullKey)?.let { cached -> return@withLock Result.success(cached) }
             val result = when {
                 markdownMode || target == OcrEngineKind.XIAOMI_OCR_0 ->
-                    runXiaomiOrFallback(bitmap, settings, markdownMode, visionFallbackEndpoint, proxy)
+                    runXiaomiOrFallback(bitmap, settings, markdownMode, visionFallbackEndpoint, proxyForUrl)
                 target == OcrEngineKind.PADDLE_OCR ->
                     paddle.recognize(bitmap)
                 target == OcrEngineKind.TESSERACT_5 ->
                     tesseract.recognize(bitmap, settings.languages)
-                else -> recognizeAuto(bitmap, settings, visionFallbackEndpoint, proxy)
+                else -> recognizeAuto(bitmap, settings, visionFallbackEndpoint, proxyForUrl)
             }
             if (cacheResult) result.onSuccess { res -> cache.put(fullKey, res) }
             result
@@ -153,7 +153,7 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
         bitmap: Bitmap,
         settings: OcrSettings,
         visionFallbackEndpoint: XiaomiOcrEngine.EndpointConfig?,
-        proxy: Proxy,
+        proxyForUrl: (String) -> Proxy?,
     ): Result<OcrResult> {
         val canFallbackVision =
             settings.xiaomiBaseUrl.isNotBlank() || (settings.allowVisionFallback && visionFallbackEndpoint != null)
@@ -163,14 +163,14 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
                 when {
                     primary.isSuccess && !primary.getOrNull()?.fullText.isNullOrBlank() -> primary
                     store.isTesseractReady(settings.languages) -> tesseract.recognize(bitmap, settings.languages)
-                    canFallbackVision -> runXiaomiOrFallback(bitmap, settings, false, visionFallbackEndpoint, proxy)
+                    canFallbackVision -> runXiaomiOrFallback(bitmap, settings, false, visionFallbackEndpoint, proxyForUrl)
                     else -> primary
                 }
             }
             store.isTesseractReady(settings.languages) ->
                 tesseract.recognize(bitmap, settings.languages)
             canFallbackVision ->
-                runXiaomiOrFallback(bitmap, settings, false, visionFallbackEndpoint, proxy)
+                runXiaomiOrFallback(bitmap, settings, false, visionFallbackEndpoint, proxyForUrl)
             else -> Result.failure(
                 IllegalStateException(
                     "Ни один OCR-движок не настроен. Скачайте PaddleOCR / Tesseract 5 или укажите сервер Xiaomi-OCR-0."
@@ -184,23 +184,29 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
         settings: OcrSettings,
         markdownMode: Boolean,
         visionFallbackEndpoint: XiaomiOcrEngine.EndpointConfig?,
-        proxy: Proxy,
+        proxyForUrl: (String) -> Proxy?,
     ): Result<OcrResult> {
+        suspend fun recognizeEndpoint(endpoint: XiaomiOcrEngine.EndpointConfig): Result<OcrResult> {
+            val route = proxyForUrl(endpoint.baseUrl)
+                ?: return Result.failure(java.io.IOException("Kill Switch заблокировал сетевое распознавание"))
+            val config = if (route == Proxy.NO_PROXY) endpoint else endpoint.copy(proxy = route)
+            return xiaomi.recognize(bitmap, config, markdownMode)
+        }
+
         val dedicatedUrl = settings.xiaomiBaseUrl.trim()
         if (dedicatedUrl.isNotBlank()) {
             val dedicatedCfg = XiaomiOcrEngine.EndpointConfig(
                 baseUrl = dedicatedUrl,
                 modelName = settings.xiaomiModel.ifBlank { "xiaomi-ocr-0" },
                 apiKey = settings.xiaomiApiKey,
-                proxy = proxy,
             )
-            val res = xiaomi.recognize(bitmap, dedicatedCfg, markdownMode)
+            val res = recognizeEndpoint(dedicatedCfg)
             if (res.isSuccess || !settings.allowVisionFallback || visionFallbackEndpoint == null) {
                 return res
             }
         }
         if (settings.allowVisionFallback && visionFallbackEndpoint != null) {
-            return xiaomi.recognize(bitmap, visionFallbackEndpoint.copy(proxy = proxy), markdownMode)
+            return recognizeEndpoint(visionFallbackEndpoint)
         }
         return Result.failure(
             IllegalStateException(

@@ -44,7 +44,7 @@ internal class GeckoExtensionMessageHandler(
     ) {
         val json = message as? JSONObject ?: return
         when (val type = json.optString("type")) {
-            "configApplied" -> onConfigAppliedRevision(json.optInt("revision", -1))
+            "configApplied" -> if (tabId == null) onConfigAppliedRevision(json.optInt("revision", -1))
             "adBlockedBatch" -> handleAdBlockedBatch(json)
             "tabCommandResult" -> handleTabCommandResult(json)
             "contextImage", "contextLink", "contextAudio" ->

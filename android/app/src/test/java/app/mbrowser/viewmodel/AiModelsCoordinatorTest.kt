@@ -10,6 +10,9 @@ import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.BrowserProfile
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
+import app.mbrowser.data.ProxyProfile
+import app.mbrowser.data.ProxyProtocol
+import app.mbrowser.data.SiteProxyRule
 import app.mbrowser.data.TtsModelConfig
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.ModelBenchmarkDto
@@ -24,6 +27,8 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.net.InetSocketAddress
+import java.net.Proxy
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class AiModelsCoordinatorTest {
@@ -44,11 +49,15 @@ class AiModelsCoordinatorTest {
     private class FakeGateway : AiModelsGateway {
         var lookupResult = ModelBenchmarkDto(provider = "OpenRouter", mmluPro = 78.5, arenaElo = 1350.0)
         var onlineResult = ModelBenchmarkDto(provider = "OpenRouter", mmluPro = 81.0, arenaElo = 1390.0)
+        var onlineFetchCount = 0
         val deletedSkills = mutableListOf<String>()
         var skillFiles = mutableMapOf<String, String>()
 
         override fun lookupBenchmarks(modelId: String, roleWire: String): ModelBenchmarkDto = lookupResult
-        override fun fetchBenchmarksOnline(modelId: String, roleWire: String, baseUrl: String, proxyUri: String?): ModelBenchmarkDto = onlineResult
+        override fun fetchBenchmarksOnline(modelId: String, roleWire: String, baseUrl: String, proxyUri: String?): ModelBenchmarkDto {
+            onlineFetchCount++
+            return onlineResult
+        }
         override fun deleteTtsSkillFile(path: String) { deletedSkills += path }
         override fun importTtsSkillFromUri(uri: Uri): Pair<String, String>? = "custom.md" to "/tmp/custom.md"
         override fun readTtsSkillContent(path: String, inlineFallback: String): String = skillFiles[path] ?: inlineFallback
@@ -171,5 +180,47 @@ class AiModelsCoordinatorTest {
         coord.tts.deleteTtsVoice("v1")
         assertTrue(state.value.ttsVoices.isEmpty())
         assertTrue(gw.deletedSkills.isEmpty())
+    }
+
+    @Test
+    fun modelRoutingFollowsGlobalSiteRulesAndKillSwitch() = runTest {
+        val socks = ProxyProfile("socks-1", "NL", ProxyProtocol.SOCKS5, "[2001:db8::1]", 1080)
+        val state = UiStateHolder(
+            MBrowserUiState(
+                proxyProfiles = listOf(socks),
+                globalProxyId = "direct",
+                siteProxyRules = listOf(SiteProxyRule("r1", "openrouter.ai", "socks-1")),
+                proxyKillSwitch = true,
+            ),
+        )
+        val (coord, gateway) = build(state, this)
+        coord.addOrUpdateProvider("OpenRouter", "https://openrouter.ai/api/v1", "global", false, "")
+        val provId = state.value.aiProviders.single().id
+        coord.addOrUpdateApiKey("Key", provId, "sk-1", null, null)
+        val keyId = state.value.aiApiKeys.single().id
+        coord.addOrUpdateAiModel("m1", "M1", keyId, AiModelRole.LLM, false, "", 1, null, metadata = AiModelMetadata())
+        advanceUntilIdle()
+        assertEquals(1, gateway.onlineFetchCount)
+
+        val rt = requireNotNull(coord.resolveModelRuntime(state.value.aiModels.single()))
+        assertEquals("socks5h://[2001:db8::1]:1080", rt.effectiveProxyUri)
+        val (javaProxy, _) = coord.resolveJavaProxyForRuntime(rt)
+        assertEquals(Proxy.Type.SOCKS, javaProxy.type())
+        assertEquals("2001:db8::1", (javaProxy.address() as InetSocketAddress).hostString)
+
+        state.update { it.copy(siteProxyRules = listOf(SiteProxyRule("r1", "openrouter.ai", "missing"))) }
+        coord.refreshModelBenchmarks(state.value.aiModels.single().id)
+        advanceUntilIdle()
+        assertEquals(1, gateway.onlineFetchCount)
+        val blockedRt = requireNotNull(coord.resolveModelRuntime(state.value.aiModels.single()))
+        assertEquals("blocked://kill-switch", blockedRt.effectiveProxyUri)
+        val (blockedProxy, _) = coord.resolveJavaProxyForRuntime(blockedRt)
+        assertEquals(Proxy.Type.SOCKS, blockedProxy.type())
+        assertEquals(1, (blockedProxy.address() as InetSocketAddress).port)
+
+        state.update { it.copy(proxyKillSwitch = false) }
+        val directRt = requireNotNull(coord.resolveModelRuntime(state.value.aiModels.single()))
+        assertNull(directRt.effectiveProxyUri)
+        assertEquals(Proxy.NO_PROXY, coord.resolveJavaProxyForRuntime(directRt).first)
     }
 }

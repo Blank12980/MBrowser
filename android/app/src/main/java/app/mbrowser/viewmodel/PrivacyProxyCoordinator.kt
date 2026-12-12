@@ -14,7 +14,14 @@ import app.mbrowser.data.SiteProxyRule
 import app.mbrowser.engine.HttpFileTransfer
 import app.mbrowser.engine.HttpProxyAuthentication
 import app.mbrowser.engine.HttpProxyCredentials
+import app.mbrowser.engine.ProxyRouteBlocked
+import app.mbrowser.engine.ProxyRouting
 import app.mbrowser.engine.domainMatchesPatternApex
+import app.mbrowser.engine.isValidProxyEndpoint
+import app.mbrowser.engine.normalizedProxyHost
+import app.mbrowser.engine.normalizedProxyPattern
+import app.mbrowser.engine.proxyEndpointHost
+import app.mbrowser.engine.proxySiteHost
 import app.mbrowser.rust.CleanUrlResultDto
 import app.mbrowser.rust.ProxyTestResultDto
 import app.mbrowser.rust.RustBridge
@@ -30,6 +37,13 @@ import java.net.Proxy
 import java.net.URI
 import java.net.URL
 import java.util.Locale
+
+internal fun MBrowserUiState.proxyRouting() = ProxyRouting(
+    proxyProfiles, siteProxyRules, globalProxyId, incognitoDefaultProxyId, proxyKillSwitch,
+)
+
+internal fun MBrowserUiState.activeProxyRoute() =
+    proxyRouting().resolve(activeTab.url, activeTab.incognito, activeTab.incognitoProxyEnabled)
 
 internal interface PrivacyEnginePort {
     fun syncEngineConfig()
@@ -73,11 +87,12 @@ class PrivacyProxyCoordinator internal constructor(
         pass: String,
         country: String,
     ): ProxyProfile {
+        require(isValidProxyEndpoint(host, port)) { "Укажите сервер и порт от 1 до 65535" }
         val profile = ProxyProfile(
             id = "proxy-${System.currentTimeMillis()}",
             name = name.ifBlank { "$protocol · $host" },
             protocol = protocol,
-            host = host.trim(),
+            host = requireNotNull(normalizedProxyHost(host)),
             port = port,
             username = user.trim(),
             password = pass,
@@ -120,6 +135,13 @@ class PrivacyProxyCoordinator internal constructor(
         }
     }
 
+    fun setProxyKillSwitch(enabled: Boolean) {
+        if (state.value.proxyKillSwitch == enabled) return
+        state.update { it.copy(proxyKillSwitch = enabled) }
+        enginePort.syncEngineConfig()
+        persistence.persistActiveProfile()
+    }
+
     fun setGlobalProxy(proxyId: String) {
         state.update { it.copy(globalProxyId = proxyId) }
         enginePort.syncEngineConfig()
@@ -133,8 +155,7 @@ class PrivacyProxyCoordinator internal constructor(
     }
 
     fun addSiteProxyRule(domainPattern: String, proxyProfileId: String, proxyAllSubresources: Boolean) {
-        if (domainPattern.isBlank()) return
-        val clean = domainPattern.trim().lowercase(Locale.ROOT)
+        val clean = normalizedProxyPattern(domainPattern) ?: return state.setStatus("Проверьте домен сайта")
         val rule = SiteProxyRule(
             id = "rule-${System.currentTimeMillis()}",
             domainPattern = clean,
@@ -143,7 +164,11 @@ class PrivacyProxyCoordinator internal constructor(
             enabled = true,
         )
         state.update {
-            it.copy(siteProxyRules = listOf(rule) + it.siteProxyRules.filterNot { r -> r.domainPattern.equals(clean, ignoreCase = true) })
+            it.copy(
+                siteProxyRules = listOf(rule) + it.siteProxyRules.filterNot { r ->
+                    (normalizedProxyPattern(r.domainPattern) ?: r.domainPattern).equals(clean, ignoreCase = true)
+                },
+            )
         }
         enginePort.syncEngineConfig()
         persistence.persistActiveProfile()
@@ -158,12 +183,16 @@ class PrivacyProxyCoordinator internal constructor(
         newUser: String,
         newPass: String,
         proxyAllSubresources: Boolean,
+        reloadCurrentPage: Boolean = true,
     ) {
+        val clean = normalizedProxyPattern(domainPattern) ?: return state.setStatus("Проверьте домен сайта")
         val targetProfileId = when {
             proxyProfileId != null -> proxyProfileId
-            newProtocol != null && newProtocol != ProxyProtocol.DIRECT && newHost.isNotBlank() ->
+            newProtocol != null && newProtocol != ProxyProtocol.DIRECT && !isValidProxyEndpoint(newHost, newPort) ->
+                return state.setStatus("Проверьте адрес и порт прокси")
+            newProtocol != null && newProtocol != ProxyProtocol.DIRECT ->
                 addProxyProfile(
-                    name = "${newProtocol.label} · ${domainPattern.removePrefix("*.")}",
+                    name = "${newProtocol.label} · ${clean.removePrefix("*.")}",
                     protocol = newProtocol,
                     host = newHost,
                     port = newPort,
@@ -174,20 +203,22 @@ class PrivacyProxyCoordinator internal constructor(
             else -> {
                 state.update { st ->
                     st.copy(
-                        siteProxyRules = st.siteProxyRules.filterNot { it.domainPattern.equals(domainPattern, ignoreCase = true) },
-                        statusBanner = "$domainPattern использует маршрут по умолчанию",
+                        siteProxyRules = st.siteProxyRules.filterNot {
+                            (normalizedProxyPattern(it.domainPattern) ?: it.domainPattern).equals(clean, ignoreCase = true)
+                        },
+                        statusBanner = "$clean использует маршрут по умолчанию",
                     )
                 }
                 enginePort.syncEngineConfig()
                 persistence.persistActiveProfile()
-                enginePort.reloadActivePage()
+                if (reloadCurrentPage) enginePort.reloadActivePage()
                 return
             }
         }
-        addSiteProxyRule(domainPattern, targetProfileId, proxyAllSubresources)
+        addSiteProxyRule(clean, targetProfileId, proxyAllSubresources)
         val profName = state.value.proxyProfiles.firstOrNull { it.id == targetProfileId }?.name ?: targetProfileId
-        state.setStatus("Для $domainPattern выбран прокси $profName")
-        enginePort.reloadActivePage()
+        state.setStatus("Для $clean выбран прокси $profName")
+        if (reloadCurrentPage) enginePort.reloadActivePage()
     }
 
     fun toggleSiteProxyRule(ruleId: String) {
@@ -204,24 +235,6 @@ class PrivacyProxyCoordinator internal constructor(
         persistence.persistActiveProfile()
     }
 
-    fun isProxyActiveForCurrentContext(st: MBrowserUiState = state.value): Boolean {
-        val tab = st.activeTab
-        if (tab.incognito) {
-            val incog = st.proxyProfiles.firstOrNull { it.id == st.incognitoDefaultProxyId }
-            return tab.incognitoProxyEnabled && incog != null && incog.protocol != ProxyProtocol.DIRECT
-        }
-        val host = parseHostLower(tab.url)
-        val siteRule = if (host.isNotBlank()) {
-            st.siteProxyRules.firstOrNull { domainMatchesPatternApex(host, it.domainPattern) }
-        } else null
-        if (siteRule != null) {
-            val ruleProxy = st.proxyProfiles.firstOrNull { it.id == siteRule.proxyProfileId }
-            return siteRule.enabled && ruleProxy != null && ruleProxy.protocol != ProxyProtocol.DIRECT
-        }
-        val global = st.proxyProfiles.firstOrNull { it.id == st.globalProxyId }
-        return global != null && global.protocol != ProxyProtocol.DIRECT
-    }
-
     fun toggleQuickProxyForActiveContext(): Boolean {
         val st = state.value
         val tab = st.activeTab
@@ -230,7 +243,7 @@ class PrivacyProxyCoordinator internal constructor(
             enginePort.bumpNetworkEpoch("incog-proxy-toggle")
             return true
         }
-        val host = parseHostLower(tab.url)
+        val host = proxySiteHost(tab.url).orEmpty()
         val siteRule = if (host.isNotBlank() && !st.showNewTabHome) {
             st.siteProxyRules.firstOrNull { domainMatchesPatternApex(host, it.domainPattern) }
         } else null
@@ -402,26 +415,7 @@ class PrivacyProxyCoordinator internal constructor(
         documentUrl: String?,
         privateProxyEnabled: Boolean,
         state: MBrowserUiState,
-    ): ProxyProfile? {
-        val host = parseHostLower(url)
-        val documentHost = documentUrl?.let(::parseHostLower).orEmpty()
-        val rule = state.siteProxyRules.firstOrNull { rule ->
-            val pattern = rule.domainPattern.lowercase(Locale.ROOT).trim().removePrefix("*.")
-            rule.enabled && pattern.isNotEmpty() &&
-                (documentUrl == null || rule.proxyAllSubresources) &&
-                (host == pattern || host.endsWith(".$pattern") ||
-                    documentHost == pattern || documentHost.endsWith(".$pattern"))
-        }
-        val proxyId = when {
-            rule != null -> rule.proxyProfileId
-            incognito && privateProxyEnabled -> state.incognitoDefaultProxyId
-            incognito && documentUrl != null -> "direct"
-            else -> state.globalProxyId
-        }
-        return state.proxyProfiles.firstOrNull {
-            it.id == proxyId && it.protocol != ProxyProtocol.DIRECT && it.host.isNotBlank() && it.port > 0
-        }
-    }
+    ): ProxyProfile? = state.proxyRouting().resolve(url, incognito, privateProxyEnabled, documentUrl).checkedProfile()
 
     override fun modelTransferOptions(url: String, state: MBrowserUiState): HttpFileTransfer.Options {
         val activeRoute = resolveEffectiveProxyForUrl(
@@ -433,7 +427,7 @@ class PrivacyProxyCoordinator internal constructor(
         val proxy = activeRoute?.let {
             Proxy(
                 if (it.protocol == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
-                InetSocketAddress.createUnresolved(it.host, it.port),
+                InetSocketAddress.createUnresolved(proxyEndpointHost(it.host), it.port),
             )
         } ?: Proxy.NO_PROXY
         return HttpFileTransfer.Options(
@@ -445,21 +439,21 @@ class PrivacyProxyCoordinator internal constructor(
             unmeteredOnly = state.concurrencySettings.modelDownloadsUnmeteredOnly,
             maxConnections = state.concurrencySettings.downloadConnections,
             allowMobileSegments = state.concurrencySettings.downloadOverWifiAndMobile && !state.activeTab.incognito,
+            checkDestination = if (activeRoute != null) null else state.proxyRouting().checkDirectDestination(
+                state.activeTab.incognito, state.activeTab.incognitoProxyEnabled,
+            ),
         )
     }
 
-    fun resolveOcrJavaProxy(): Proxy {
+    fun resolveOcrJavaProxy(url: String): Proxy? {
         val st = state.value
         val tab = st.activeTab
-        val proxy = resolveEffectiveProxyForUrl(
-            url = "https://huggingface.co",
-            incognito = tab.incognito,
-            privateProxyEnabled = tab.incognitoProxyEnabled,
-            state = st,
-        ) ?: return Proxy.NO_PROXY
+        val route = st.proxyRouting().resolve(url, tab.incognito, tab.incognitoProxyEnabled)
+        if (route.blocked) return null
+        val proxy = route.profile ?: return Proxy.NO_PROXY
         return Proxy(
             if (proxy.protocol == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
-            InetSocketAddress(proxy.host, proxy.port),
+            InetSocketAddress.createUnresolved(proxyEndpointHost(proxy.host), proxy.port),
         )
     }
 
@@ -477,7 +471,7 @@ class PrivacyProxyCoordinator internal constructor(
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
         return runCatching {
             fetchHttpBytesWithRedirects(url, incognito, imageDocumentUrl, imageReferrerPolicy, maxBytes, bypassCache)
-        }.getOrNull()
+        }.onFailure { if (it is ProxyRouteBlocked) state.setStatus(it.message) }.getOrNull()
     }
 
     private fun fetchHttpBytesWithRedirects(
@@ -490,17 +484,19 @@ class PrivacyProxyCoordinator internal constructor(
     ): Pair<ByteArray, String>? {
         var current = url
         val st = state.value
+        var pinnedProxy: ProxyProfile? = null
         for (hop in 0..MAX_REDIRECT_HOPS) {
-            val profile = resolveEffectiveProxyForUrl(
+            val profile = pinnedProxy ?: resolveEffectiveProxyForUrl(
                 url = current,
                 incognito = incognito,
                 documentUrl = imageDocumentUrl,
                 privateProxyEnabled = st.activeTab.incognitoProxyEnabled,
                 state = st,
             )
+            if (st.proxyKillSwitch) pinnedProxy = profile
             val proxy = if (profile == null) Proxy.NO_PROXY else Proxy(
                 if (profile.protocol == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
-                InetSocketAddress(profile.host, profile.port),
+                InetSocketAddress.createUnresolved(proxyEndpointHost(profile.host), profile.port),
             )
             val conn = URL(current).openConnection(proxy) as HttpURLConnection
             val credentials = profile?.takeIf { it.username.isNotBlank() }?.let { HttpProxyCredentials(it.username, it.password) }
@@ -609,9 +605,6 @@ class PrivacyProxyCoordinator internal constructor(
         val dstPort = target.port.takeIf { it >= 0 } ?: if (target.scheme == "https") HTTPS_PORT else HTTP_PORT
         return source.scheme == target.scheme && source.host.equals(target.host, true) && srcPort == dstPort
     }
-
-    private fun parseHostLower(rawUrl: String): String =
-        runCatching { URI(rawUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
 
     private companion object {
         const val BYTES_PER_MB = 1024L * 1024L

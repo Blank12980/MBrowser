@@ -59,6 +59,12 @@ class LocalLoopbackTestServer : AutoCloseable {
     private fun routeResponse(path: String): Pair<String, String> = when (path) {
         "", "/" -> "200 OK" to HOME_HTML
         "/article" -> "200 OK" to ARTICLE_HTML
+        "/proxy-link" -> "200 OK" to """
+            <!doctype html><html><head><meta name="viewport" content="width=device-width"></head>
+            <body><a style="display:block;position:fixed;inset:0" href="https://target.invalid:8443/item?q=1">Link</a>
+            <script>requestAnimationFrame(() => requestAnimationFrame(() => document.title = "Proxy link ready"))</script>
+            </body></html>
+        """.trimIndent()
         "/page2" -> "200 OK" to PAGE2_HTML
         "/404" -> "404 Not Found" to NOT_FOUND_HTML
         "/slow" -> {
