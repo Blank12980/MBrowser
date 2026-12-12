@@ -127,7 +127,7 @@ test("blob media without Content-Length falls back cleanly and rejects past-EOF 
       status: 200,
       headers: { get: () => null },
       async blob() {
-        return new Blob([new Uint8Array([10, 20, 30, 40])]);
+        return new c.window.Blob([new Uint8Array([10, 20, 30, 40])]);
       }
     });
     assert.deepEqual(await send("read", { offset: 0, size: 2 }), { total: 4, data: "ChQ=" });
