@@ -213,7 +213,7 @@ jobs:
             adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
             cd android && ./gradlew :app:connectedDebugAndroidTest -PmbrowserAbis=arm64-v8a,x86_64 -Pandroid.testInstrumentationRunnerArguments.annotation=androidx.test.filters.SmallTest
             adb shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS || true
-            ./gradlew :app:connectedDebugAndroidTest -PmbrowserAbis=arm64-v8a,x86_64 -Pandroid.testInstrumentationRunnerArguments.annotation=androidx.test.filters.LargeTest
+            cd android && ./gradlew :app:connectedDebugAndroidTest -PmbrowserAbis=arm64-v8a,x86_64 -Pandroid.testInstrumentationRunnerArguments.annotation=androidx.test.filters.LargeTest
 
       - name: Verify 16 KiB APK and ELF alignment
         shell: bash
