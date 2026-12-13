@@ -21,7 +21,9 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,6 +32,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicBoolean
 
 private const val MIN_ZOOM_PCT = 50
 private const val MAX_ZOOM_PCT = 200
@@ -38,6 +41,7 @@ private const val SUGGESTION_DEBOUNCE_MS = 250L
 private const val SUGGESTION_MAX_BYTES = 128 * 1024
 private const val SUBSCRIPTION_AUTO_UPDATE_MS = 24L * 60L * 60L * 1000L
 private const val SUBSCRIPTION_MAX_BYTES = 8 * 1024 * 1024
+private val processAutoUpdatingAdBlock = AtomicBoolean(false)
 
 data class BiometricSessionState(
     val passwordsUnlocked: Boolean = false,
@@ -289,43 +293,69 @@ class BrowserIntegrationCoordinator internal constructor(
             if (force) state.setStatus("Нет активных подписок AdBlock для обновления")
             return
         }
+        val acquiredAutoLock = !force && processAutoUpdatingAdBlock.compareAndSet(false, true)
+        if (!force && !acquiredAutoLock) return
         _adBlockUpdating.value = true
         scope.launch {
-            val counts = cfg.subscriptionRuleCounts.toMutableMap()
-            val updatedAt = cfg.subscriptionUpdatedAtMs.toMutableMap()
-            var succeeded = 0
-            val ts = nowMs()
-            withContext(ioDispatcher) {
-                for (spec in specs) {
-                    val bytes = runCatching {
-                        proxyPort.fetchBytesWithProxy(
-                            url = spec.url,
-                            incognito = false,
-                            maxBytes = SUBSCRIPTION_MAX_BYTES,
-                            bypassCache = true,
-                        )?.first
-                    }.getOrNull() ?: continue
-                    val res = subscriptionStore.saveDownloadedList(spec.id, bytes, ts)
-                    res.onSuccess { count ->
-                        counts[spec.id.key] = count
-                        updatedAt[spec.id.key] = ts
-                        succeeded += 1
-                    }
-                }
+            try {
+                val counts = cfg.subscriptionRuleCounts.toMutableMap()
+                val updatedAt = cfg.subscriptionUpdatedAtMs.toMutableMap()
+                val ts = nowMs()
+                val succeeded = downloadAndSaveSubscriptions(specs, counts, updatedAt, ts)
+                applySubscriptionUpdateResult(force, specs.size, succeeded, ts, counts, updatedAt)
+            } finally {
+                _adBlockUpdating.value = false
+                if (acquiredAutoLock) processAutoUpdatingAdBlock.set(false)
             }
-            _adBlockUpdating.value = false
-            if (succeeded > 0) {
-                hooks.updateAdBlock {
-                    copy(
-                        lastSubscriptionsUpdateMs = ts,
-                        subscriptionRuleCounts = counts,
-                        subscriptionUpdatedAtMs = updatedAt,
-                    )
-                }
-                if (force) state.setStatus("Обновлено списков AdBlock: $succeeded из ${specs.size}")
-            } else if (force) {
-                state.setStatus("Не удалось обновить списки AdBlock (проверьте сеть или прокси)")
+        }
+    }
+
+    private suspend fun downloadAndSaveSubscriptions(
+        specs: List<app.mbrowser.engine.AdBlockSubscriptionSpec>,
+        counts: MutableMap<String, Int>,
+        updatedAt: MutableMap<String, Long>,
+        ts: Long,
+    ): Int = withContext(ioDispatcher) {
+        var succeeded = 0
+        for (spec in specs) {
+            currentCoroutineContext().ensureActive()
+            val bytes = runCatching {
+                proxyPort.fetchBytesWithProxy(
+                    url = spec.url,
+                    incognito = false,
+                    maxBytes = SUBSCRIPTION_MAX_BYTES,
+                    bypassCache = true,
+                )?.first
+            }.getOrNull() ?: continue
+            currentCoroutineContext().ensureActive()
+            subscriptionStore.saveDownloadedList(spec.id, bytes, ts).onSuccess { count ->
+                counts[spec.id.key] = count
+                updatedAt[spec.id.key] = ts
+                succeeded += 1
             }
+        }
+        succeeded
+    }
+
+    private fun applySubscriptionUpdateResult(
+        force: Boolean,
+        totalCount: Int,
+        succeeded: Int,
+        ts: Long,
+        counts: Map<String, Int>,
+        updatedAt: Map<String, Long>,
+    ) {
+        if (succeeded > 0) {
+            hooks.updateAdBlock {
+                copy(
+                    lastSubscriptionsUpdateMs = ts,
+                    subscriptionRuleCounts = counts,
+                    subscriptionUpdatedAtMs = updatedAt,
+                )
+            }
+            if (force) state.setStatus("Обновлено списков AdBlock: $succeeded из $totalCount")
+        } else if (force) {
+            state.setStatus("Не удалось обновить списки AdBlock (проверьте сеть или прокси)")
         }
     }
 

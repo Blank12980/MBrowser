@@ -66,4 +66,34 @@ class AdBlockSubscriptionsTest {
         assertEquals(3, meta?.ruleCount)
         assertEquals(1234L, meta?.updatedAtMs)
     }
+
+    @Test
+    fun concurrentSaveDownloadedListDoesNotThrowOrCorruptFiles() {
+        val dir = tempFolder.newFolder("concurrent")
+        val payload = """
+            [Adblock Plus 2.0]
+            ||doubleclick.net^
+            ||ads.example.com^${'$'}script
+        """.trimIndent().toByteArray(Charsets.UTF_8)
+        val latch = java.util.concurrent.CountDownLatch(1)
+        val results = java.util.Collections.synchronizedList(mutableListOf<Result<Int>>())
+        val threads = (0 until 8).map { idx ->
+            Thread {
+                latch.await()
+                val store = AdBlockSubscriptionStore(dir)
+                results += store.saveDownloadedList(
+                    AdBlockListId.ADGUARD_BASE,
+                    payload,
+                    nowMs = 5_000L + idx,
+                )
+            }.apply { start() }
+        }
+        latch.countDown()
+        threads.forEach { it.join(5_000) }
+        assertEquals(8, results.size)
+        assertTrue(results.all { it.isSuccess && it.getOrNull() == 2 })
+        val verifyStore = AdBlockSubscriptionStore(dir)
+        assertEquals(2, verifyStore.loadMetadata()[AdBlockListId.ADGUARD_BASE.key]?.ruleCount)
+        assertTrue(verifyStore.listFile(AdBlockListId.ADGUARD_BASE).isFile)
+    }
 }

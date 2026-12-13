@@ -8,10 +8,12 @@ import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
 import java.security.MessageDigest
+import java.util.UUID
 
 private const val MAX_SUBSCRIPTION_BYTES = 8 * 1024 * 1024
 private const val HEX_RADIX = 16
 private const val BYTE_MASK = 0xff
+private val adBlockStoreWriteLock = Any()
 
 enum class AdBlockEngineGroup {
     ADGUARD,
@@ -294,16 +296,20 @@ class AdBlockSubscriptionStore(
         if (ruleCount == 0) {
             return Result.failure(IllegalArgumentException("Список не содержит активных правил"))
         }
-        val target = listFile(id)
-        writeAtomic(target, contentBytes)
-        val updatedMeta = loadMetadata().toMutableMap()
-        updatedMeta[id.key] = AdBlockListMeta(
-            ruleCount = ruleCount,
-            updatedAtMs = nowMs,
-            byteSize = contentBytes.size.toLong(),
-        )
-        writeAtomic(metaFile, json.encodeToString(updatedMeta).toByteArray(Charsets.UTF_8))
-        return Result.success(ruleCount)
+        return runCatching {
+            synchronized(adBlockStoreWriteLock) {
+                val target = listFile(id)
+                writeAtomic(target, contentBytes)
+                val updatedMeta = loadMetadata().toMutableMap()
+                updatedMeta[id.key] = AdBlockListMeta(
+                    ruleCount = ruleCount,
+                    updatedAtMs = nowMs,
+                    byteSize = contentBytes.size.toLong(),
+                )
+                writeAtomic(metaFile, json.encodeToString(updatedMeta).toByteArray(Charsets.UTF_8))
+                ruleCount
+            }
+        }
     }
 
     private fun countActiveRules(text: String): Int {
@@ -351,15 +357,22 @@ class AdBlockSubscriptionStore(
 
     private fun writeAtomic(target: File, bytes: ByteArray) {
         target.parentFile?.mkdirs()
-        val tmp = File(target.parentFile, "${target.name}.tmp")
-        FileOutputStream(tmp).use { out ->
-            out.write(bytes)
-            out.fd.sync()
+        val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
+        var moved = false
+        try {
+            FileOutputStream(tmp).use { out ->
+                out.write(bytes)
+                out.fd.sync()
+            }
+            if (tmp.renameTo(target)) {
+                moved = true
+                return
+            }
+            if (target.exists()) target.delete()
+            check(tmp.renameTo(target)) { "Не удалось сохранить ${target.name}" }
+            moved = true
+        } finally {
+            if (!moved) runCatching { tmp.delete() }
         }
-        if (target.exists() && !target.delete()) {
-            check(tmp.renameTo(target)) { "Не удалось обновить ${target.name}" }
-            return
-        }
-        check(tmp.renameTo(target)) { "Не удалось сохранить ${target.name}" }
     }
 }
