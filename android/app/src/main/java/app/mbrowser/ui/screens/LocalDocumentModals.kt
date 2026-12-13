@@ -6,7 +6,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.window.Dialog
@@ -44,6 +49,16 @@ internal fun LocalDocumentSpecializedDialog(
                     onExit = onClose,
                     isInLibrary = comicInLib,
                     onAddToLibrary = { viewModel.docs.addLocalDocumentToLibrary(source) },
+                    onPageProgressChanged = { curPage, totalPages ->
+                        if (totalPages > 0) {
+                            val frac = if (totalPages == 1) 1f else ((curPage + 1).toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
+                            viewModel.docs.syncLibraryBookProgress(
+                                source = source,
+                                progressFraction = frac,
+                                locationLabel = "Стр. ${curPage + 1} / $totalPages",
+                            )
+                        }
+                    },
                 )
             }
         }
@@ -52,6 +67,10 @@ internal fun LocalDocumentSpecializedDialog(
 
     if (source.extension == "pdf") {
         val pdfInLib = remember(state.libraryBooks, source) { viewModel.docs.isSourceInLibrary(source) }
+        var lastPdfFrac by remember(source) { mutableFloatStateOf(0f) }
+        var lastPdfLoc by remember(source) { mutableStateOf("") }
+        var lastBmCount by remember(source) { mutableIntStateOf(0) }
+        var lastAnnCount by remember(source) { mutableIntStateOf(0) }
         Dialog(
             onDismissRequest = onClose,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),

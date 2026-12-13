@@ -56,7 +56,9 @@ internal fun PdfTopAppBar(
     activeSession: PdfViewerSession?,
     currentPageIndex: Int,
     hasNativeLayer: Boolean,
+    isCurrentPageBookmarked: Boolean = false,
     onClose: () -> Unit,
+    onToggleBookmark: (() -> Unit)? = null,
     onToggleSearch: () -> Unit,
     onOpenNav: () -> Unit,
     onEnterFullscreen: () -> Unit,
@@ -90,6 +92,14 @@ internal fun PdfTopAppBar(
             }
         }
         MBrowserIconButton(MBrowserIcons.Search, "Поиск по PDF", onClick = onToggleSearch)
+        if (onToggleBookmark != null) {
+            MBrowserIconButton(
+                icon = MBrowserIcons.Bookmark,
+                contentDescription = if (isCurrentPageBookmarked) "Убрать закладку" else "Закладка страницы",
+                tint = if (isCurrentPageBookmarked) c.accent else c.ink,
+                onClick = onToggleBookmark,
+            )
+        }
         MBrowserIconButton(MBrowserIcons.Layout, "Оглавление и страницы", onClick = onOpenNav)
         MBrowserIconButton(MBrowserIcons.Fullscreen, "Полноэкранное чтение", onClick = onEnterFullscreen)
         MBrowserIconButton(MBrowserIcons.TextScan, "Распознать текст (OCR)", onClick = onRunOcr)

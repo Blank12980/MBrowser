@@ -52,24 +52,47 @@ import androidx.compose.ui.unit.dp
 import app.mbrowser.data.OcrSettings
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.PdfAnnotation
-import app.mbrowser.engine.PdfAnnotator
+import app.mbrowser.engine.PdfBookmark
 import app.mbrowser.engine.PdfOutlineEntry
 import app.mbrowser.engine.PdfPageTextLayer
 import app.mbrowser.engine.PdfPasswordRequiredException
+import app.mbrowser.engine.PdfReadingState
 import app.mbrowser.engine.PdfSearchHit
+import app.mbrowser.engine.PdfStateStore
 import app.mbrowser.engine.PdfTextExtractor
 import app.mbrowser.engine.PdfViewerSession
-import app.mbrowser.engine.ocr.OcrEngineKind
+import app.mbrowser.engine.computePdfId
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.XiaomiOcrEngine
 import app.mbrowser.engine.openPdfViewer
+import app.mbrowser.engine.toPdfAnnotation
+import app.mbrowser.engine.toStored
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.SemanticTone
 import app.mbrowser.ui.theme.StatusBox
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.Proxy
+import java.util.UUID
+
+private const val MAX_PDF_ZOOM = 5f
+private const val DOUBLE_TAP_PDF_ZOOM = 2.2f
+private const val ZOOM_ACTIVE_EPSILON = 1.02f
+private const val ZOOM_SCROLL_EPSILON = 1.05f
+private const val DOUBLE_TAP_RESET_THRESHOLD = 1.15f
+private const val PAN_X_FACTOR = 0.5f
+private const val PAN_Y_FACTOR = 0.35f
+private const val HIGH_RES_ZOOM_THRESHOLD = 1.6f
+private const val HIGH_RES_RENDER_PX = 2200
+private const val STD_RENDER_PX = 1320
+private const val OCR_RENDER_PX = 1920
+private const val SEARCH_DEBOUNCE_MS = 250L
+private const val DARK_PDF_BG_COLOR = 0xFF101114
+private const val SAVE_STATE_DEBOUNCE_MS = 350L
 
 @Composable
 internal fun AdvancedPdfViewer(
@@ -89,11 +112,13 @@ internal fun AdvancedPdfViewer(
     isInLibrary: Boolean = false,
     onAddToLibrary: (() -> Unit)? = null,
     onPageProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
+    onCountsChanged: ((bookmarksCount: Int, annotationsCount: Int) -> Unit)? = null,
     narrationDeps: PdfNarrationDeps? = null,
 ) {
     val c = MBrowserColors
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val stateStore = remember { PdfStateStore(File(context.filesDir, "pdf_state")) }
 
     var passwordPromptRequired by remember { mutableStateOf(false) }
     var wrongPasswordAttempted by remember { mutableStateOf(false) }
@@ -104,6 +129,8 @@ internal fun AdvancedPdfViewer(
     var session by remember { mutableStateOf<PdfViewerSession?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var loading by remember { mutableStateOf(true) }
+    var pdfId by remember(source) { mutableStateOf<String?>(null) }
+    var stateLoaded by remember(source) { mutableStateOf(false) }
 
     LaunchedEffect(source, enteredPassword) {
         loading = true
@@ -176,6 +203,7 @@ internal fun AdvancedPdfViewer(
 
     var activeTool by remember { mutableStateOf(PdfAnnotationTool.NONE) }
     val annotations = remember(source) { mutableStateListOf<PdfAnnotation>() }
+    var bookmarks by remember(source) { mutableStateOf<List<PdfBookmark>>(emptyList()) }
 
     var markdownSheetTitle by remember { mutableStateOf<String?>(null) }
     var markdownSheetBody by remember { mutableStateOf("") }
@@ -204,8 +232,37 @@ internal fun AdvancedPdfViewer(
 
     LaunchedEffect(activeSession) {
         if (activeSession == null) return@LaunchedEffect
+        val id = computePdfId(source.name, source.path ?: source.uri?.toString(), activeSession.pageCount)
+        pdfId = id
+        val saved = withContext(Dispatchers.IO) { stateStore.load(id, source.name) }
+        annotations.clear()
+        annotations.addAll(saved.annotations.mapNotNull { it.toPdfAnnotation() })
+        bookmarks = saved.bookmarks
+        onCountsChanged?.invoke(saved.bookmarks.size, annotations.size)
+        if (saved.lastPageIndex in 1 until activeSession.pageCount) {
+            listState.scrollToItem(saved.lastPageIndex)
+        }
+        stateLoaded = true
         outlineEntries = runCatching { activeSession.getOrOpenTextSession(context, source).extractOutline() }.getOrDefault(emptyList())
     }
+
+    LaunchedEffect(activeSession, stateLoaded, currentPageIndex, bookmarks, annotations.size) {
+        val s = activeSession ?: return@LaunchedEffect
+        val id = pdfId ?: return@LaunchedEffect
+        if (!stateLoaded) return@LaunchedEffect
+        onCountsChanged?.invoke(bookmarks.size, annotations.size)
+        delay(SAVE_STATE_DEBOUNCE_MS)
+        val snap = PdfReadingState(
+            pdfId = id,
+            title = source.name,
+            lastPageIndex = currentPageIndex,
+            totalPages = s.pageCount,
+            bookmarks = bookmarks,
+            annotations = annotations.map { it.toStored() },
+        )
+        withContext(Dispatchers.IO) { stateStore.save(snap) }
+    }
+
     LaunchedEffect(activeSession, currentPageIndex) {
         if (activeSession == null) return@LaunchedEffect
         onPageProgressChanged?.invoke(currentPageIndex, activeSession.pageCount)
@@ -217,6 +274,7 @@ internal fun AdvancedPdfViewer(
             }
         }
     }
+
     LaunchedEffect(activeSession, searchQuery) {
         if (activeSession == null) return@LaunchedEffect
         val q = searchQuery.trim()
@@ -225,7 +283,7 @@ internal fun AdvancedPdfViewer(
             searchHitIdx = 0
             return@LaunchedEffect
         }
-        kotlinx.coroutines.delay(250L)
+        delay(SEARCH_DEBOUNCE_MS)
         indexingAllPages = true
         val extractedAll = runCatching { activeSession.getOrOpenTextSession(context, source).extractAllPages() }.getOrDefault(emptyMap())
         val merged = HashMap(extractedAll)
@@ -237,48 +295,50 @@ internal fun AdvancedPdfViewer(
         if (hits.isNotEmpty()) listState.animateScrollToItem(hits.first().pageIndex)
     }
 
-    fun runOcrOnPage(pageIdx: Int, markdownMode: Boolean = false) {
-        val s = activeSession ?: return
-        if (ocrBusyPages[pageIdx] == true) return
-        scope.launch {
-            ocrBusyPages[pageIdx] = true
-            try {
-                val bmp = s.renderPage(pageIdx, targetWidthPx = 1920, cache = false)
-                val cacheKey = "pdf:${source.name}:${source.path ?: source.uri}:${pageIdx}"
-                ocrManager.recognize(
-                    cacheKey = cacheKey,
-                    bitmap = bmp,
-                    settings = ocrSettings,
-                    forceEngine = if (markdownMode) OcrEngineKind.XIAOMI_OCR_0 else null,
-                    markdownMode = markdownMode,
-                    visionFallbackEndpoint = visionFallback,
-                    proxyForUrl = ocrProxy,
-                ).onSuccess { res ->
-                    val md = res.markdown
-                    if (markdownMode && !md.isNullOrBlank()) {
-                        markdownSheetTitle = "Страница ${pageIdx + 1} · ${res.engine.label}"
-                        markdownSheetBody = md
-                    } else if (res.lines.isNotEmpty()) {
-                        textLayers[pageIdx] = PdfPageTextLayer(pageIdx, res.lines, res.fullText)
-                        onNotify("Распознано строк: ${res.lines.size} (${res.engine.label})")
-                    } else {
-                        onNotify("Текст на странице ${pageIdx + 1} не найден")
-                    }
-                }.onFailure { err -> onNotify(err.message ?: "Ошибка распознавания текста") }
-            } finally {
-                ocrBusyPages[pageIdx] = false
-            }
+    fun toggleBookmarkAtCurrentPage() {
+        val exists = bookmarks.any { it.pageIndex == currentPageIndex }
+        bookmarks = if (exists) {
+            bookmarks.filterNot { it.pageIndex == currentPageIndex }
+        } else {
+            val outlineMatch = outlineEntries.lastOrNull { it.pageIndex <= currentPageIndex }?.title.orEmpty()
+            bookmarks + PdfBookmark(
+                id = UUID.randomUUID().toString(),
+                pageIndex = currentPageIndex,
+                label = outlineMatch.ifBlank { "Страница ${currentPageIndex + 1}" },
+            )
         }
     }
 
+    fun runOcrOnPage(pageIdx: Int, markdownMode: Boolean = false) {
+        val s = activeSession ?: return
+        launchPdfOcrOnPage(
+            scope = scope,
+            activeSession = s,
+            source = source,
+            pageIdx = pageIdx,
+            markdownMode = markdownMode,
+            ocrManager = ocrManager,
+            ocrSettings = ocrSettings,
+            visionFallback = visionFallback,
+            ocrProxy = ocrProxy,
+            ocrBusyPages = ocrBusyPages,
+            textLayers = textLayers,
+            onMarkdownResult = { t, body ->
+                markdownSheetTitle = t
+                markdownSheetBody = body
+            },
+            onNotify = onNotify,
+        )
+    }
+
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
-        val nextZoom = (zoom * zoomChange).coerceIn(1f, 5f)
+        val nextZoom = (zoom * zoomChange).coerceIn(1f, MAX_PDF_ZOOM)
         zoom = nextZoom
-        if (nextZoom <= 1.02f) {
+        if (nextZoom <= ZOOM_ACTIVE_EPSILON) {
             pan = Offset.Zero
         } else {
-            val maxPanX = (viewportSize.width * (nextZoom - 1f)) * 0.5f
-            val maxPanY = (viewportSize.height * (nextZoom - 1f)) * 0.35f
+            val maxPanX = (viewportSize.width * (nextZoom - 1f)) * PAN_X_FACTOR
+            val maxPanY = (viewportSize.height * (nextZoom - 1f)) * PAN_Y_FACTOR
             pan = Offset((pan.x + panChange.x).coerceIn(-maxPanX, maxPanX), (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY))
         }
     }
@@ -286,7 +346,7 @@ internal fun AdvancedPdfViewer(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (fullscreen) colorFilter.pageBackground(Color(0xFF101114)) else c.canvas)
+            .background(if (fullscreen) colorFilter.pageBackground(Color(DARK_PDF_BG_COLOR)) else c.canvas)
             .then(if (fullscreen) Modifier else Modifier.statusBarsPadding().navigationBarsPadding()),
     ) {
         if (!fullscreen) {
@@ -295,7 +355,9 @@ internal fun AdvancedPdfViewer(
                 activeSession = activeSession,
                 currentPageIndex = currentPageIndex,
                 hasNativeLayer = textLayers[currentPageIndex]?.hasText == true,
+                isCurrentPageBookmarked = bookmarks.any { it.pageIndex == currentPageIndex },
                 onClose = onClose,
+                onToggleBookmark = { toggleBookmarkAtCurrentPage() },
                 onToggleSearch = { showSearchBar = !showSearchBar },
                 onOpenNav = { showNavSheet = true },
                 onEnterFullscreen = { fullscreen = true },
@@ -323,20 +385,15 @@ internal fun AdvancedPdfViewer(
                     else if (currentResult) showTranslatedPage = !showTranslatedPage
                     else if (activeSession != null) {
                         val p = currentPageIndex
-                        pageTranslationJob = scope.launch {
-                            runCatching {
-                                val layer = textLayers[p] ?: activeSession.getOrOpenTextSession(context, source).extractPage(p)
-                                val image = activeSession.renderPage(p, targetWidthPx = 1920, cache = false)
-                                onTranslatePage(image, layer).onSuccess { result ->
-                                    translatedPage = p to result
-                                    showTranslatedPage = true
-                                }.onFailure { onNotify(it.message ?: "Не удалось перевести страницу") }
-                            }.onFailure { failure ->
-                                if (failure is kotlinx.coroutines.CancellationException) throw failure
-                                onNotify(failure.message ?: "Не удалось перевести страницу")
-                            }
-                            pageTranslationJob = null
-                        }
+                        pageTranslationJob = launchPdfPageTranslation(
+                            context, scope, activeSession, source, p, textLayers, onTranslatePage,
+                            onSuccess = { result ->
+                                translatedPage = p to result
+                                showTranslatedPage = true
+                            },
+                            onNotify = onNotify,
+                            onDone = { pageTranslationJob = null },
+                        )
                     }
                 },
                 onExportPdf = { raster ->
@@ -348,20 +405,13 @@ internal fun AdvancedPdfViewer(
                 onSelectTool = { tool -> activeTool = if (activeTool == tool) PdfAnnotationTool.NONE else tool },
                 onUndoAnnotation = { if (annotations.isNotEmpty()) annotations.removeAt(annotations.lastIndex) },
                 onSaveAnnotated = {
-                    val base = source.name.removeSuffix(".pdf").ifBlank { "annotated" }
-                    val pdfDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-                    val outFile = File(File(pdfDir, "pdf_edited"), "${base}_annotated_${System.currentTimeMillis() % 10000}.pdf")
-                    scope.launch {
-                        PdfAnnotator.saveAnnotatedPdf(context, source, annotations.toList(), outFile, enteredPassword)
-                            .onSuccess { saved -> onNotify("Сохранено: ${saved.name}") }
-                            .onFailure { err -> onNotify(err.message ?: "Не удалось сохранить PDF") }
-                    }
+                    saveAnnotatedPdfToDownloads(context, scope, source, annotations.toList(), enteredPassword, onNotify)
                 },
                 onOpenFilterSheet = { showFilterSheet = true },
                 onEnterFullscreen = { fullscreen = true },
                 onZoomChange = { nextZoom ->
-                    zoom = nextZoom.coerceIn(1f, 5f)
-                    if (zoom <= 1.02f) pan = Offset.Zero
+                    zoom = nextZoom.coerceIn(1f, MAX_PDF_ZOOM)
+                    if (zoom <= ZOOM_ACTIVE_EPSILON) pan = Offset.Zero
                 },
                 onPrint = { printPdfDocument(context, activeSession, source, onNotify) },
                 onNarrate = if (narrationDeps != null) ({ showNarrationSheet = true }) else null,
@@ -416,14 +466,18 @@ internal fun AdvancedPdfViewer(
                         .then(
                             if (activeTool == PdfAnnotationTool.NONE) {
                                 Modifier
-                                    .transformable(state = transformState, canPan = { zoom > 1.02f }, lockRotationOnZoomPan = true)
+                                    .transformable(
+                                        state = transformState,
+                                        canPan = { zoom > ZOOM_ACTIVE_EPSILON },
+                                        lockRotationOnZoomPan = true,
+                                    )
                                     .pointerInput(Unit) {
                                         detectTapGestures(
                                             onDoubleTap = {
-                                                if (zoom > 1.15f) {
+                                                if (zoom > DOUBLE_TAP_RESET_THRESHOLD) {
                                                     zoom = 1f
                                                     pan = Offset.Zero
-                                                } else zoom = 2.2f
+                                                } else zoom = DOUBLE_TAP_PDF_ZOOM
                                             },
                                         )
                                     }
@@ -441,13 +495,13 @@ internal fun AdvancedPdfViewer(
                         modifier = pageModifier,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
-                        userScrollEnabled = activeTool == PdfAnnotationTool.NONE && zoom <= 1.05f,
+                        userScrollEnabled = activeTool == PdfAnnotationTool.NONE && zoom <= ZOOM_SCROLL_EPSILON,
                     ) {
                         items(activeSession.pageCount, key = { it }) { pageIdx ->
                             PdfPageCard(
                                 activeSession = activeSession,
                                 pageIdx = pageIdx,
-                                desiredPx = if (zoom >= 1.6f) 2200 else 1320,
+                                desiredPx = if (zoom >= HIGH_RES_ZOOM_THRESHOLD) HIGH_RES_RENDER_PX else STD_RENDER_PX,
                                 zoom = zoom,
                                 colorFilter = colorFilter,
                                 pageLayer = textLayers[pageIdx],
@@ -480,39 +534,28 @@ internal fun AdvancedPdfViewer(
                 }
             }
 
-            val selLayer = if (selectionPageIdx >= 0) textLayers[selectionPageIdx] else null
-            val selWords = remember(selLayer) { selLayer?.lines?.flatMap { it.words }.orEmpty() }
-            val sWord = selStartWord
-            val eWord = selEndWord
-            val hasWordBounds = sWord != null && eWord != null
-            if (selLayer != null && hasWordBounds && selWords.isNotEmpty()) {
-                val lo = minOf(requireNotNull(sWord), requireNotNull(eWord)).coerceIn(0, selWords.lastIndex)
-                val hi = maxOf(requireNotNull(sWord), requireNotNull(eWord)).coerceIn(0, selWords.lastIndex)
-                val selText = remember(selLayer, lo, hi) { extractTextForWordRange(selLayer.lines, lo..hi) }
-                if (selText.isNotBlank()) {
-                    OcrSelectionActionBar(
-                        selectedText = selText,
-                        canSelectAll = lo > 0 || hi < selWords.lastIndex,
-                        onCopy = { copyPdfTextToClipboard(context, selText, onNotify) },
-                        onSelectAll = {
-                            selStartWord = 0
-                            selEndWord = selWords.lastIndex
-                        },
-                        onTranslate = { translateSelectionInline(selText) },
-                        onAskAi = { onAskAi(selText) },
-                        onSearch = {
-                            showSearchBar = true
-                            searchQuery = selText
-                        },
-                        onClear = {
-                            selectionPageIdx = -1
-                            selStartWord = null
-                            selEndWord = null
-                        },
-                        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
-                    )
-                }
-            }
+            PdfOcrSelectionBarHost(
+                context = context,
+                selLayer = if (selectionPageIdx >= 0) textLayers[selectionPageIdx] else null,
+                selStartWord = selStartWord,
+                selEndWord = selEndWord,
+                onSelectRange = { s, e ->
+                    selStartWord = s
+                    selEndWord = e
+                },
+                onTranslate = ::translateSelectionInline,
+                onAskAi = onAskAi,
+                onSearch = { selText ->
+                    showSearchBar = true
+                    searchQuery = selText
+                },
+                onClear = {
+                    selectionPageIdx = -1
+                    selStartWord = null
+                    selEndWord = null
+                },
+                onNotify = onNotify,
+            )
 
             if (fullscreen) PdfFullscreenPill(colorFilter, { showFilterSheet = true }, { fullscreen = false })
         }
@@ -524,76 +567,24 @@ internal fun AdvancedPdfViewer(
         )
     }
 
-    if (showFilterSheet) {
-        ReaderFilterSelectorSheet(
-            current = colorFilter,
-            onSelect = {
-                colorFilter = it
-                saveReaderColorFilter(context, it)
-            },
-            onDismiss = { showFilterSheet = false },
-        )
-    }
-    if (showNavSheet && activeSession != null) {
-        PdfNavigationSheet(
-            activeSession = activeSession,
-            outlineEntries = outlineEntries,
-            currentPageIndex = currentPageIndex,
-            colorFilter = colorFilter,
-            onJumpToPage = { idx -> scope.launch { listState.animateScrollToItem(idx) } },
-            onDismiss = { showNavSheet = false },
-        )
-    }
-    pendingNotePage?.let { (pIdx, nx, ny) ->
-        PdfNoteInputSheet(
-            pageIndex = pIdx,
-            noteDraft = noteDraft,
-            onNoteDraftChange = { noteDraft = it },
-            onAddNote = {
-                annotations += PdfAnnotation.TextNote(pIdx, nx, ny, noteDraft.trim())
-                pendingNotePage = null
-            },
-            onDismiss = { pendingNotePage = null },
-        )
-    }
-    markdownSheetTitle?.let { title ->
-        PdfMarkdownResultSheet(
-            title = title,
-            body = markdownSheetBody,
-            onCopy = { copyPdfTextToClipboard(context, markdownSheetBody, onNotify) },
-            onAskAi = {
-                val body = markdownSheetBody
-                markdownSheetTitle = null
-                onAskAi("Разбери содержимое страницы PDF:\n$body")
-            },
-            onDismiss = { markdownSheetTitle = null },
-        )
-    }
-    translationSheetSource?.let { srcText ->
-        PdfTranslationSheet(
-            sourceText = srcText,
-            translationBusy = translationBusy,
-            translationResult = translationSheetResult,
-            onCopyTranslation = { copyPdfTextToClipboard(context, translationSheetResult.orEmpty(), onNotify) },
-            onAskAi = {
-                translationSheetSource = null
-                onAskAi("Объясни этот фрагмент:\n$srcText")
-            },
-            onDismiss = { translationSheetSource = null },
-        )
-    }
-    if (showPdfMenuSheet) {
-        PdfFileMenuSheet(
-            isInLibrary = isInLibrary,
-            colorFilter = colorFilter,
-            onAddToLibrary = onAddToLibrary,
-            onNotifyAlreadyInLibrary = { onNotify("Книга уже в библиотеке") },
-            onOpenFilterSheet = { showFilterSheet = true },
-            onEnterFullscreen = { fullscreen = true },
-            onPrint = { printPdfDocument(context, activeSession, source, onNotify) },
-            onShare = { scope.launch { sharePdfDocument(context, activeSession, source, onNotify) } },
-            onOpenOcrSettings = onOpenOcrSettings,
-            onDismiss = { showPdfMenuSheet = false },
-        )
-    }
+    PdfViewerModalsHost(
+        context, scope, source, activeSession, outlineEntries, bookmarks, annotations.size, currentPageIndex, colorFilter, isInLibrary,
+        showFilterSheet, showNavSheet, showPdfMenuSheet, pendingNotePage, noteDraft, markdownSheetTitle, markdownSheetBody,
+        translationSheetSource, translationBusy, translationSheetResult,
+        onUpdateColorFilter = { colorFilter = it },
+        onJumpToPage = { idx -> scope.launch { listState.animateScrollToItem(idx) } },
+        onToggleBookmark = ::toggleBookmarkAtCurrentPage,
+        onDeleteBookmark = { bmId -> bookmarks = bookmarks.filterNot { it.id == bmId } },
+        onNoteDraftChange = { noteDraft = it },
+        onConfirmAddNote = { pIdx, nx, ny, text -> annotations += PdfAnnotation.TextNote(pIdx, nx, ny, text); pendingNotePage = null },
+        onDismissFilterSheet = { showFilterSheet = false },
+        onDismissNavSheet = { showNavSheet = false },
+        onDismissNoteSheet = { pendingNotePage = null },
+        onDismissMarkdownSheet = { markdownSheetTitle = null },
+        onDismissTranslationSheet = { translationSheetSource = null },
+        onDismissMenuSheet = { showPdfMenuSheet = false },
+        onOpenFilterSheet = { showFilterSheet = true },
+        onAddToLibrary = onAddToLibrary, onEnterFullscreen = { fullscreen = true },
+        onOpenOcrSettings = onOpenOcrSettings, onAskAi = onAskAi, onNotify = onNotify,
+    )
 }

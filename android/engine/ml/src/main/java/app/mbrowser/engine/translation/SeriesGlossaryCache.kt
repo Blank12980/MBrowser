@@ -28,9 +28,43 @@ private val TITLECASE_WORD_REGEX = Regex("""(?<!^)(?<![.!?]\s)\b([A-Z][a-z]{2,18
 private val CYRILLIC_CAP_REGEX = Regex(
     """(?<!^)(?<![.!?]\s)(?<![А-ЯЁа-яё])([А-ЯЁ][а-яё]{2,20}(?:-[а-яё]{2,8})?)(?![А-ЯЁа-яё])""",
 )
+private val CYRILLIC_ANY_CAP_REGEX = Regex(
+    """(?<![А-ЯЁа-яё-])([А-ЯЁ][а-яё]{2,20}(?:-[а-яё]{2,8})?)(?![А-ЯЁа-яё])""",
+)
+private val KATAKANA_NAME_REGEX = Regex("""([\u30A0-\u30FFー]{2,12})""")
+private val KANJI_NAME_REGEX = Regex("""([\u4E00-\u9FFF]{2,4})(?:さん|くん|ちゃん|様|殿|先生)?""")
+private val HANGUL_NAME_REGEX = Regex("""([\uAC00-\uD7A3]{2,4})(?:씨|님|군|양|은|는|이|가|을|를|에게|한테)""")
+
+private val CJK_STOP_WORDS = setOf(
+    "ゴゴゴ", "ドドド", "ザザザ", "バン", "ドン", "ドキ", "パン",
+    "今日", "明日", "昨日", "自分", "世界", "人間", "時間", "本当", "大丈夫", "問題",
+    "그녀", "우리", "사람", "오늘", "지금", "여기", "저기",
+)
+private val CYRILLIC_STOP_WORDS = setOf(
+    "Это", "Она", "Они", "Нет", "Как", "Что", "Где", "Когда", "Почему", "Привет",
+    "Спасибо", "Подожди", "Давай", "Здесь", "Теперь", "Потом", "Тогда", "Просто", "Очень", "Только", "Если",
+)
+
 private const val MIN_TERM_LENGTH = 3
+private const val MIN_CJK_TERM_LENGTH = 2
 private const val MAX_GLOSSARY_ITEMS = 80
 private const val MIN_NAME_FREQUENCY = 2
+private const val KEY_HASH_BYTES = 8
+private const val HAN_CJK_START = '\u4E00'
+private const val HAN_CJK_END = '\u9FFF'
+private const val HIRAGANA_START = '\u3040'
+private const val KATAKANA_END = '\u30FF'
+private const val HANGUL_START = '\uAC00'
+private const val HANGUL_END = '\uD7AF'
+
+private fun containsCjk(text: String): Boolean = text.any { ch ->
+    ch in HIRAGANA_START..KATAKANA_END ||
+        ch in HAN_CJK_START..HAN_CJK_END ||
+        ch in HANGUL_START..HANGUL_END
+}
+
+private fun minTermLengthFor(term: String): Int =
+    if (containsCjk(term)) MIN_CJK_TERM_LENGTH else MIN_TERM_LENGTH
 
 /** Computes a stable per-series cache key by stripping chapter/episode path segments. */
 fun seriesKeyForUrl(url: String): String {
@@ -40,7 +74,7 @@ fun seriesKeyForUrl(url: String): String {
     val stripped = rawPath.replace(CHAPTER_SUFFIX_REGEX, "").replace(TRAILING_NUM_REGEX, "")
     val digest = MessageDigest.getInstance("SHA-256")
         .digest("$host$stripped".toByteArray(Charsets.UTF_8))
-        .take(8)
+        .take(KEY_HASH_BYTES)
         .joinToString("") { "%02x".format(it) }
     return "${host}_$digest"
 }
@@ -66,7 +100,7 @@ class SeriesGlossaryCache(private val rootDir: File) {
             for ((k, v) in entries) {
                 val ks = k.trim()
                 val vs = v.trim()
-                if (ks.length >= MIN_TERM_LENGTH && vs.isNotEmpty() && ks !in STOP_WORDS) {
+                if (isEligibleTerm(ks, vs)) {
                     base[ks] = vs
                 }
             }
@@ -99,7 +133,7 @@ class SeriesGlossaryCache(private val rootDir: File) {
 
     fun extractProperNouns(sources: List<String>, translated: List<String>): Map<String, String> {
         if (sources.isEmpty() || translated.isEmpty()) return emptyMap()
-        val frequentNames = collectFrequentTitlecaseNames(sources)
+        val frequentNames = collectFrequentTitlecaseNames(sources) + collectFrequentCjkNames(sources)
         val pairs = sources.zip(translated)
         val out = LinkedHashMap<String, String>()
         for (name in frequentNames) {
@@ -119,15 +153,47 @@ class SeriesGlossaryCache(private val rootDir: File) {
         return counts.filterValues { it >= MIN_NAME_FREQUENCY }.keys
     }
 
-    private fun findCyrillicCounterpart(name: String, pairs: List<Pair<String, String>>): String? =
-        pairs.firstOrNull { (src, tr) -> name in src && tr.isNotBlank() }
-            ?.second
-            ?.let { CYRILLIC_CAP_REGEX.find(it)?.groupValues?.get(1) }
+    private fun collectFrequentCjkNames(sources: List<String>): Set<String> {
+        val counts = LinkedHashMap<String, Int>()
+        val patterns = listOf(KATAKANA_NAME_REGEX, KANJI_NAME_REGEX, HANGUL_NAME_REGEX)
+        for (src in sources) {
+            for (pattern in patterns) {
+                pattern.findAll(src).forEach { m ->
+                    val tok = m.groupValues[1].trim()
+                    if (tok.length >= MIN_CJK_TERM_LENGTH && tok !in CJK_STOP_WORDS) {
+                        counts[tok] = (counts[tok] ?: 0) + 1
+                    }
+                }
+            }
+        }
+        return counts.filterValues { it >= MIN_NAME_FREQUENCY }.keys
+    }
+
+    private fun findCyrillicCounterpart(name: String, pairs: List<Pair<String, String>>): String? {
+        val matchingTranslations = pairs.filter { (src, tr) -> name in src && tr.isNotBlank() }.map { it.second }
+        val midSentence = matchingTranslations.firstNotNullOfOrNull { tr ->
+            CYRILLIC_CAP_REGEX.find(tr)?.groupValues?.get(1)?.takeUnless { it in CYRILLIC_STOP_WORDS }
+        }
+        if (midSentence != null) return midSentence
+        val candidates = LinkedHashMap<String, Int>()
+        for (tr in matchingTranslations) {
+            CYRILLIC_ANY_CAP_REGEX.findAll(tr).forEach { m ->
+                val word = m.groupValues[1]
+                if (word !in CYRILLIC_STOP_WORDS) candidates[word] = (candidates[word] ?: 0) + 1
+            }
+        }
+        return candidates.maxByOrNull { it.value }?.key
+    }
 
     fun formatPromptBlock(entries: Map<String, String>, maxItems: Int = 20): String {
         if (entries.isEmpty()) return ""
         return "Glossary (keep consistent names/terms):\n" + entries.entries.take(maxItems)
             .joinToString("\n") { (k, v) -> "- $k -> $v" }
+    }
+
+    private fun isEligibleTerm(key: String, value: String): Boolean {
+        val longEnough = key.length >= minTermLengthFor(key) && value.isNotEmpty()
+        return longEnough && key !in STOP_WORDS && key !in CJK_STOP_WORDS
     }
 
     private fun loadDiskLocked(key: String): Map<String, String> {

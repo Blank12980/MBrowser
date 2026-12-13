@@ -10,6 +10,7 @@ import com.tom_roush.pdfbox.pdmodel.graphics.color.PDColor
 import com.tom_roush.pdfbox.pdmodel.graphics.color.PDDeviceRGB
 import com.tom_roush.pdfbox.pdmodel.graphics.state.PDExtendedGraphicsState
 import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationText
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationTextMarkup
 import com.tom_roush.pdfbox.util.Matrix
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -102,9 +103,44 @@ object PdfAnnotator {
         }
         val pageAnnotations = page.annotations
         for (ann in annotations) {
-            if (ann is PdfAnnotation.TextNote) {
-                pageAnnotations.add(createTextNoteAnnotation(vpWidth, vpHeight, toPage, ann))
+            when (ann) {
+                is PdfAnnotation.TextNote -> pageAnnotations.add(createTextNoteAnnotation(vpWidth, vpHeight, toPage, ann))
+                is PdfAnnotation.Highlight -> pageAnnotations.add(createHighlightMarkupAnnotation(vpWidth, vpHeight, toPage, ann))
+                is PdfAnnotation.InkStroke -> Unit
             }
+        }
+    }
+
+    private fun createHighlightMarkupAnnotation(
+        pw: Float,
+        ph: Float,
+        toPage: Matrix,
+        ann: PdfAnnotation.Highlight,
+    ): PDAnnotationTextMarkup {
+        val leftX = ann.rect.left * pw
+        val rightX = ann.rect.right * pw
+        val bottomY = (1f - ann.rect.bottom) * ph
+        val topY = (1f - ann.rect.top) * ph
+        val tl = toPage.transformPoint(leftX, topY)
+        val tr = toPage.transformPoint(rightX, topY)
+        val bl = toPage.transformPoint(leftX, bottomY)
+        val br = toPage.transformPoint(rightX, bottomY)
+        val minX = minOf(tl.x, tr.x, bl.x, br.x)
+        val minY = minOf(tl.y, tr.y, bl.y, br.y)
+        val maxX = maxOf(tl.x, tr.x, bl.x, br.x)
+        val maxY = maxOf(tl.y, tr.y, bl.y, br.y)
+        return PDAnnotationTextMarkup(PDAnnotationTextMarkup.SUB_TYPE_HIGHLIGHT).apply {
+            rectangle = PDRectangle(minX, minY, (maxX - minX).coerceAtLeast(1f), (maxY - minY).coerceAtLeast(1f))
+            quadPoints = floatArrayOf(tl.x, tl.y, tr.x, tr.y, bl.x, bl.y, br.x, br.y)
+            color = PDColor(
+                floatArrayOf(
+                    Color.red(ann.argb) / COLOR_CHANNEL_MAX,
+                    Color.green(ann.argb) / COLOR_CHANNEL_MAX,
+                    Color.blue(ann.argb) / COLOR_CHANNEL_MAX,
+                ),
+                PDDeviceRGB.INSTANCE,
+            )
+            constantOpacity = HIGHLIGHT_ALPHA
         }
     }
 

@@ -3,24 +3,21 @@ package app.mbrowser.ui.screens
 import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
+import android.util.LruCache
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -30,7 +27,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -40,24 +36,26 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.book.ComicCbzExporter
+import app.mbrowser.engine.book.ComicExportFormat
+import app.mbrowser.engine.book.ComicReadingMode
+import app.mbrowser.engine.book.ComicReadingState
+import app.mbrowser.engine.book.ComicStateStore
+import app.mbrowser.engine.book.ComicTranslatedPageCache
+import app.mbrowser.engine.book.computeComicId
 import app.mbrowser.engine.translation.decodeOcrBitmap
 import app.mbrowser.rust.ComicPageDto
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.comicImage
 import app.mbrowser.rust.comicPages
-import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserCompactTopBar
 import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
-import app.mbrowser.ui.theme.MBrowserRuleList
 import app.mbrowser.ui.theme.MBrowserTextButton
-import app.mbrowser.ui.theme.RuleListRow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,9 +64,15 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
-import java.nio.file.Files
-import java.util.zip.ZipEntry
-import java.util.zip.ZipOutputStream
+
+private const val COMIC_COPY_BUFFER_BYTES = 64 * 1024
+private const val MAX_COMIC_ARCHIVE_BYTES = 1024L * 1024 * 1024
+private const val COMIC_MAX_DECODE_PX = 2000
+private const val PREFETCH_LRU_CAPACITY = 4
+private const val PREFETCH_AHEAD_COUNT = 2
+private const val NATURAL_KEY_PAD_WIDTH = 20
+private const val DARK_COMIC_BG_COLOR = 0xFF101114
+private const val FULLSCREEN_PILL_BG_COLOR = 0xCC181A20
 
 @Composable
 internal fun LocalComicViewer(
@@ -77,59 +81,117 @@ internal fun LocalComicViewer(
     onExit: () -> Unit,
     isInLibrary: Boolean = false,
     onAddToLibrary: (() -> Unit)? = null,
+    onPageProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val stateStore = remember { ComicStateStore(File(context.filesDir, "comic_state")) }
+    val translatedCache = remember { ComicTranslatedPageCache(File(context.cacheDir, "comic_translated")) }
+    val pageCache = remember(source) { LruCache<Int, Bitmap>(PREFETCH_LRU_CAPACITY) }
+
     var archive by remember(source) { mutableStateOf<File?>(null) }
     var pages by remember(source) { mutableStateOf<List<ComicPageDto>>(emptyList()) }
+    var comicId by remember(source) { mutableStateOf<String?>(null) }
     var current by remember(source) { mutableIntStateOf(0) }
+    var readingMode by remember(source) { mutableStateOf(ComicReadingMode.SINGLE_LTR) }
     var original by remember(source) { mutableStateOf<Bitmap?>(null) }
     var translated by remember(source) { mutableStateOf<Bitmap?>(null) }
     var showTranslation by remember(source) { mutableStateOf(false) }
     var job by remember(source) { mutableStateOf<Job?>(null) }
     var message by remember(source) { mutableStateOf<String?>(null) }
+    var exportStatus by remember(source) { mutableStateOf<String?>(null) }
     var fullscreen by remember { mutableStateOf(false) }
     var colorFilter by remember { mutableStateOf(loadSavedReaderColorFilter(context)) }
     var showFilterSheet by remember { mutableStateOf(false) }
     var showComicMenuSheet by remember { mutableStateOf(false) }
+    var showExportFormatSheet by remember { mutableStateOf(false) }
+    var pendingExportFormat by remember { mutableStateOf(ComicExportFormat.JPEG) }
+
     DialogImmersiveFullscreen(fullscreen)
     val cbr = source.extension == "cbr"
-    val page = pages.getOrNull(current)
 
     DisposableEffect(archive) {
         val file = archive
         onDispose { if (source.path == null) file?.delete() }
     }
-    DisposableEffect(original) {
-        val image = original
-        onDispose { image?.recycle() }
+    DisposableEffect(source) {
+        onDispose { pageCache.evictAll() }
     }
-    DisposableEffect(translated) {
-        val image = translated
-        onDispose { image?.recycle() }
-    }
+
     LaunchedEffect(source) {
         runCatching {
             val file = withContext(Dispatchers.IO) { prepareComicArchiveFile(context, source) }
+            val loadedPages = withContext(Dispatchers.IO) { loadSortedComicPages(file, cbr) }
+            val cid = computeComicId(source.name, source.path ?: source.uri?.toString(), loadedPages.size)
+            val saved = withContext(Dispatchers.IO) { stateStore.load(cid, source.name) }
             archive = file
-            pages = withContext(Dispatchers.IO) { loadSortedComicPages(file, cbr) }
+            pages = loadedPages
+            comicId = cid
+            readingMode = ComicReadingMode.fromWire(saved.readingModeWire)
+            current = saved.lastPageIndex.coerceIn(0, (loadedPages.size - 1).coerceAtLeast(0))
         }.onFailure { failure ->
             if (failure is CancellationException) throw failure
             message = failure.message ?: "Не удалось открыть комикс"
         }
     }
 
-    LaunchedEffect(page) {
-        val file = archive ?: return@LaunchedEffect
-        val item = page ?: return@LaunchedEffect
-        original = null
-        translated = null
-        showTranslation = false
-        runCatching {
-            original = withContext(Dispatchers.IO) { readComicPageBitmap(file, cbr, item) }
-        }.onFailure { failure ->
-            if (failure is CancellationException) throw failure
-            message = failure.message
+    fun persistState(pageIdx: Int, mode: ComicReadingMode) {
+        val cid = comicId ?: return
+        val total = pages.size
+        onPageProgressChanged?.invoke(pageIdx, total)
+        scope.launch(Dispatchers.IO) {
+            stateStore.save(
+                ComicReadingState(
+                    comicId = cid,
+                    title = source.name,
+                    lastPageIndex = pageIdx,
+                    totalPages = total,
+                    readingModeWire = mode.wire,
+                ),
+            )
+        }
+    }
+
+    suspend fun loadOrFetchPageBitmap(idx: Int): Bitmap? {
+        val file = archive ?: return null
+        val item = pages.getOrNull(idx) ?: return null
+        pageCache.get(idx)?.let { return it }
+        val loaded = withContext(Dispatchers.IO) { readComicPageBitmap(file, cbr, item) }
+        pageCache.put(idx, loaded)
+        return loaded
+    }
+
+    LaunchedEffect(archive, pages, current, readingMode, comicId) {
+        if (archive == null || pages.isEmpty()) return@LaunchedEffect
+        persistState(current, readingMode)
+        if (readingMode != ComicReadingMode.WEBTOON) {
+            original = null
+            translated = null
+            runCatching {
+                val bmp = loadOrFetchPageBitmap(current)
+                original = bmp
+                val cid = comicId
+                if (cid != null) {
+                    val cachedTr = withContext(Dispatchers.IO) { translatedCache.get(cid, current) }
+                    if (cachedTr != null) translated = cachedTr else showTranslation = false
+                }
+            }.onFailure { failure ->
+                if (failure is CancellationException) throw failure
+                message = failure.message
+            }
+        }
+        val file = archive
+        if (file != null) {
+            for (delta in 1..PREFETCH_AHEAD_COUNT) {
+                val nextIdx = current + delta
+                val nextItem = pages.getOrNull(nextIdx) ?: continue
+                if (pageCache.get(nextIdx) == null) {
+                    runCatching {
+                        val prefetched = withContext(Dispatchers.IO) { readComicPageBitmap(file, cbr, nextItem) }
+                        pageCache.put(nextIdx, prefetched)
+                    }
+                }
+            }
         }
     }
 
@@ -137,14 +199,28 @@ internal fun LocalComicViewer(
         ActivityResultContracts.CreateDocument("application/vnd.comicbook+zip"),
     ) { uri ->
         val file = archive
+        val cid = comicId
         if (uri != null && file != null && job == null) {
             job = scope.launch {
                 runCatching {
                     withContext(Dispatchers.IO) {
-                        exportTranslatedComicCbz(context, file, cbr, pages, uri, onTranslate)
+                        exportTranslatedComicCbz(
+                            context = context,
+                            file = file,
+                            cbr = cbr,
+                            comicId = cid,
+                            cache = translatedCache,
+                            pages = pages,
+                            format = pendingExportFormat,
+                            uri = uri,
+                            onTranslate = onTranslate,
+                            onProgress = { done, total -> exportStatus = "Экспорт CBZ: $done / $total" },
+                        )
                     }
-                    message = "Переведённый CBZ сохранён"
+                    exportStatus = null
+                    message = "Переведённый CBZ сохранён (${pendingExportFormat.name})"
                 }.onFailure { failure ->
+                    exportStatus = null
                     if (failure is CancellationException) throw failure
                     message = failure.message ?: "Не удалось сохранить CBZ"
                 }
@@ -174,140 +250,126 @@ internal fun LocalComicViewer(
                     source.name,
                     onBack = onExit,
                     trailing = {
-                        MBrowserIconButton(
-                            icon = MBrowserIcons.Filter,
-                            contentDescription = "Фильтр чтения",
-                            onClick = { showFilterSheet = true },
-                        )
-                        MBrowserIconButton(
-                            icon = MBrowserIcons.Fullscreen,
-                            contentDescription = "На весь экран",
-                            onClick = { fullscreen = true },
-                        )
-                        MBrowserIconButton(
-                            icon = MBrowserIcons.More,
-                            contentDescription = "Меню файла",
-                            onClick = { showComicMenuSheet = true },
-                        )
+                        MBrowserIconButton(MBrowserIcons.Filter, "Фильтр чтения", onClick = { showFilterSheet = true })
+                        MBrowserIconButton(MBrowserIcons.Fullscreen, "На весь экран", onClick = { fullscreen = true })
+                        MBrowserIconButton(MBrowserIcons.More, "Меню файла", onClick = { showComicMenuSheet = true })
                     },
                 )
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    MBrowserTextButton("Назад", onClick = { current-- }, enabled = current > 0 && job == null)
-                    Text(if (pages.isEmpty()) "" else "${current + 1} / ${pages.size}", Modifier.weight(1f), color = c.ink)
-                    MBrowserTextButton("Дальше", onClick = { current++ }, enabled = current < pages.lastIndex && job == null)
+                    val isRtl = readingMode == ComicReadingMode.MANGA_RTL
+                    val leftLabel = if (isRtl) "След." else "Назад"
+                    val rightLabel = if (isRtl) "Пред." else "Дальше"
+                    val leftEnabled = if (isRtl) current < pages.lastIndex else current > 0
+                    val rightEnabled = if (isRtl) current > 0 else current < pages.lastIndex
+                    MBrowserTextButton(leftLabel, enabled = leftEnabled && job == null, onClick = {
+                        if (isRtl) current++ else current--
+                    })
+                    Text(
+                        text = if (pages.isEmpty()) "" else "${current + 1} / ${pages.size}",
+                        modifier = Modifier.weight(1f),
+                        color = c.ink,
+                    )
+                    MBrowserTextButton(rightLabel, enabled = rightEnabled && job == null, onClick = {
+                        if (isRtl) current-- else current++
+                    })
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                     val title = when {
                         job != null -> "Остановить"
                         showTranslation -> "Оригинал"
-                        translated != null -> "Перевод"
+                        translated != null -> "Перевод ✓"
                         else -> "Перевести страницу"
                     }
-                    MBrowserTextButton(title, onClick = {
-                        if (job != null) {
-                            job?.cancel()
-                        } else if (translated != null) {
-                            showTranslation = !showTranslation
-                        } else {
-                            val image = original ?: return@MBrowserTextButton
-                            job = scope.launch {
-                                try {
-                                    onTranslate(image).onSuccess {
-                                        translated = it
-                                        showTranslation = true
-                                    }.onFailure { message = it.message ?: "Ошибка перевода" }
-                                } finally {
-                                    job = null
+                    MBrowserTextButton(
+                        label = title,
+                        enabled = original != null || job != null,
+                        onClick = {
+                            if (job != null) {
+                                job?.cancel()
+                            } else if (translated != null) {
+                                showTranslation = !showTranslation
+                            } else {
+                                val image = original ?: return@MBrowserTextButton
+                                val targetIdx = current
+                                val cid = comicId
+                                job = scope.launch {
+                                    try {
+                                        onTranslate(image).onSuccess { resultBmp ->
+                                            if (cid != null) {
+                                                withContext(Dispatchers.IO) { translatedCache.put(cid, targetIdx, resultBmp) }
+                                            }
+                                            if (current == targetIdx) {
+                                                translated = resultBmp
+                                                showTranslation = true
+                                            }
+                                        }.onFailure { message = it.message ?: "Ошибка перевода" }
+                                    } finally {
+                                        job = null
+                                    }
                                 }
                             }
-                        }
-                    }, enabled = original != null || job != null)
-                    MBrowserTextButton("Сохранить CBZ", onClick = {
-                        export.launch(source.name.substringBeforeLast('.') + "-translated.cbz")
-                    }, enabled = job == null && pages.isNotEmpty())
+                        },
+                    )
+                    MBrowserTextButton(
+                        label = "Сохранить CBZ",
+                        enabled = job == null && pages.isNotEmpty(),
+                        onClick = { showExportFormatSheet = true },
+                    )
                 }
-                if (job != null || (message == null && original == null)) LinearProgressIndicator(Modifier.fillMaxWidth())
-                message?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 8.dp), color = c.ink) }
+                val waitingForSinglePage = readingMode != ComicReadingMode.WEBTOON &&
+                    message == null &&
+                    original == null
+                if (job != null || waitingForSinglePage) {
+                    LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent)
+                }
+                (exportStatus ?: message)?.let { Text(it, Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = c.ink) }
             }
-            val image = if (showTranslation) translated else original
-            if (image != null) {
-                val scroll = key(current) { rememberScrollState() }
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(scroll)) {
-                    Image(
-                        image.asImageBitmap(),
-                        "Страница ${current + 1}",
-                        Modifier.fillMaxWidth().aspectRatio(image.width.toFloat() / image.height),
-                        contentScale = ContentScale.FillBounds,
-                        colorFilter = composeFilter,
+
+            if (readingMode == ComicReadingMode.WEBTOON && pages.isNotEmpty()) {
+                ComicWebtoonStrip(
+                    pageCount = pages.size,
+                    initialPage = current,
+                    showTranslated = showTranslation,
+                    composeFilter = composeFilter,
+                    loadPage = { idx -> loadOrFetchPageBitmap(idx) },
+                    loadTranslatedPage = { idx ->
+                        val cid = comicId ?: return@ComicWebtoonStrip null
+                        withContext(Dispatchers.IO) { translatedCache.get(cid, idx) }
+                    },
+                    onVisiblePageChanged = { idx ->
+                        if (idx != current && idx in pages.indices) current = idx
+                    },
+                    onToggleChrome = { fullscreen = !fullscreen },
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                val displayImg = if (showTranslation) (translated ?: original) else original
+                if (displayImg != null) {
+                    ComicZoomablePageViewport(
+                        image = displayImg,
+                        pageIndex = current,
+                        readingMode = readingMode,
+                        composeFilter = composeFilter,
+                        modifier = Modifier.weight(1f),
+                        onStepPrev = { if (current > 0 && job == null) current-- },
+                        onStepNext = { if (current < pages.lastIndex && job == null) current++ },
+                        onToggleChrome = { fullscreen = !fullscreen },
                     )
                 }
             }
         }
 
         if (fullscreen) {
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 18.dp),
-                shape = CircleShape,
-                color = Color(FULLSCREEN_PILL_BG_COLOR),
-                shadowElevation = 6.dp,
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    if (current > 0) {
-                        Text(
-                            text = "‹ Пред.",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { current-- }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { showFilterSheet = true }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(MBrowserIcons.Filter, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Text(
-                            text = if (colorFilter == ReaderColorFilter.ORIGINAL) "Фильтр" else colorFilter.label,
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                        )
-                    }
-                    if (current < pages.lastIndex) {
-                        Text(
-                            text = "След. ›",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = Color.White,
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .clickable { current++ }
-                                .padding(horizontal = 6.dp, vertical = 4.dp),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .clickable { fullscreen = false }
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        Icon(MBrowserIcons.FullscreenExit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                        Text("Выйти", style = MaterialTheme.typography.labelMedium, color = Color.White)
-                    }
-                }
-            }
+            ComicFullscreenPill(
+                current = current,
+                lastIndex = pages.lastIndex,
+                colorFilter = colorFilter,
+                modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 18.dp),
+                onPrev = { if (current > 0) current-- },
+                onNext = { if (current < pages.lastIndex) current++ },
+                onOpenFilter = { showFilterSheet = true },
+                onExitFullscreen = { fullscreen = false },
+            )
         }
     }
 
@@ -322,50 +384,101 @@ internal fun LocalComicViewer(
         )
     }
 
+    if (showExportFormatSheet) {
+        ComicExportFormatSheet(
+            onSelectFormat = { fmt ->
+                pendingExportFormat = fmt
+                export.launch(source.name.substringBeforeLast('.') + "-translated.cbz")
+            },
+            onDismiss = { showExportFormatSheet = false },
+        )
+    }
+
     if (showComicMenuSheet) {
-        MBrowserBottomSheet(title = "Меню файла", onDismiss = { showComicMenuSheet = false }) {
-            MBrowserRuleList {
-                if (onAddToLibrary != null) {
-                    RuleListRow(
-                        title = if (isInLibrary) "В библиотеке" else "Добавить в библиотеку",
-                        leadingIcon = MBrowserIcons.Book,
-                        active = isInLibrary,
-                        onClick = {
-                            showComicMenuSheet = false
-                            if (!isInLibrary) onAddToLibrary()
-                        },
-                    )
-                }
-                RuleListRow(
-                    title = "Фильтр чтения",
-                    detail = colorFilter.label,
-                    leadingIcon = MBrowserIcons.Filter,
-                    onClick = {
-                        showComicMenuSheet = false
-                        showFilterSheet = true
-                    },
+        ComicFileMenuSheet(
+            readingMode = readingMode,
+            colorFilter = colorFilter,
+            isInLibrary = isInLibrary,
+            hasAddToLibrary = onAddToLibrary != null,
+            onChangeMode = { nextMode ->
+                readingMode = nextMode
+                persistState(current, nextMode)
+            },
+            onAddToLibrary = { onAddToLibrary?.invoke() },
+            onOpenFilterSheet = { showFilterSheet = true },
+            onClearTranslationCache = {
+                comicId?.let { cid -> scope.launch(Dispatchers.IO) { translatedCache.clearForComic(cid) } }
+                translated = null
+                showTranslation = false
+                message = "Кэш перевода страниц очищен"
+            },
+            onEnterFullscreen = { fullscreen = true },
+            onDismiss = { showComicMenuSheet = false },
+        )
+    }
+}
+
+@Composable
+private fun ComicFullscreenPill(
+    current: Int,
+    lastIndex: Int,
+    colorFilter: ReaderColorFilter,
+    modifier: Modifier,
+    onPrev: () -> Unit,
+    onNext: () -> Unit,
+    onOpenFilter: () -> Unit,
+    onExitFullscreen: () -> Unit,
+) {
+    Surface(
+        modifier = modifier,
+        shape = CircleShape,
+        color = Color(FULLSCREEN_PILL_BG_COLOR),
+        shadowElevation = 6.dp,
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (current > 0) {
+                Text(
+                    text = "‹ Пред.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onPrev).padding(horizontal = 6.dp, vertical = 4.dp),
                 )
-                RuleListRow(
-                    title = "На весь экран",
-                    leadingIcon = MBrowserIcons.Fullscreen,
-                    showBottomDivider = false,
-                    onClick = {
-                        showComicMenuSheet = false
-                        fullscreen = true
-                    },
+            }
+            Row(
+                modifier = Modifier.clip(CircleShape).clickable(onClick = onOpenFilter).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(MBrowserIcons.Filter, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Text(
+                    text = if (colorFilter == ReaderColorFilter.ORIGINAL) "Фильтр" else colorFilter.label,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
                 )
+            }
+            if (current < lastIndex) {
+                Text(
+                    text = "След. ›",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Color.White,
+                    modifier = Modifier.clip(CircleShape).clickable(onClick = onNext).padding(horizontal = 6.dp, vertical = 4.dp),
+                )
+            }
+            Row(
+                modifier = Modifier.clip(CircleShape).clickable(onClick = onExitFullscreen).padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(MBrowserIcons.FullscreenExit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
+                Text("Выйти", style = MaterialTheme.typography.labelMedium, color = Color.White)
             }
         }
     }
 }
-
-private const val COMIC_COPY_BUFFER_BYTES = 64 * 1024
-private const val MAX_COMIC_ARCHIVE_BYTES = 1024L * 1024 * 1024
-private const val COMIC_MAX_DECODE_PX = 2000
-private const val PNG_FULL_QUALITY = 100
-private const val NATURAL_KEY_PAD_WIDTH = 20
-private const val DARK_COMIC_BG_COLOR = 0xFF101114
-private const val FULLSCREEN_PILL_BG_COLOR = 0xCC181A20
 
 private suspend fun prepareComicArchiveFile(context: Context, source: LocalDocumentSource): File {
     source.path?.let { return File(it) }
@@ -409,40 +522,39 @@ private suspend fun exportTranslatedComicCbz(
     context: Context,
     file: File,
     cbr: Boolean,
+    comicId: String?,
+    cache: ComicTranslatedPageCache,
     pages: List<ComicPageDto>,
+    format: ComicExportFormat,
     uri: Uri,
     onTranslate: suspend (Bitmap) -> Result<Bitmap>,
+    onProgress: (done: Int, total: Int) -> Unit,
 ) {
-    val temp = Files.createTempFile(context.cacheDir.toPath(), "translated-comic-", ".cbz").toFile()
-    try {
-        ZipOutputStream(temp.outputStream().buffered()).use { output ->
-            for ((i, item) in pages.withIndex()) {
-                currentCoroutineContext().ensureActive()
-                val image = readComicPageBitmap(file, cbr, item)
-                val rendering = try {
-                    onTranslate(image).getOrThrow()
-                } finally {
-                    image.recycle()
-                }
-                try {
-                    output.putNextEntry(ZipEntry("%04d.png".format(i + 1)))
-                    check(rendering.compress(Bitmap.CompressFormat.PNG, PNG_FULL_QUALITY, output)) {
-                        "Не удалось сохранить страницу"
+    checkNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
+        ComicCbzExporter.export(
+            outputStream = out,
+            pageCount = pages.size,
+            format = format,
+            loadPage = { idx ->
+                val cached = comicId?.let { cache.get(it, idx) }
+                if (cached != null) {
+                    cached
+                } else {
+                    val original = readComicPageBitmap(file, cbr, pages[idx])
+                    val translated = try {
+                        onTranslate(original).getOrThrow()
+                    } finally {
+                        original.recycle()
                     }
-                    output.closeEntry()
-                } finally {
-                    rendering.recycle()
+                    if (comicId != null) cache.put(comicId, idx, translated)
+                    translated
                 }
-            }
-        }
-        checkNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
-            temp.inputStream().use { it.copyTo(out) }
-        }
-    } finally {
-        temp.delete()
+            },
+            onProgress = onProgress,
+        )
     }
 }
 
-private val numericRun = Regex("\\d+")
+private val numericRun = Regex("""\d+""")
 private fun naturalKey(path: String): String =
     numericRun.replace(path.lowercase(java.util.Locale.ROOT)) { it.value.padStart(NATURAL_KEY_PAD_WIDTH, '0') }

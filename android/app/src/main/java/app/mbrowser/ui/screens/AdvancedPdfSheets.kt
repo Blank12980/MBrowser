@@ -53,12 +53,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.PdfBookmark
 import app.mbrowser.engine.PdfOutlineEntry
 import app.mbrowser.engine.PdfViewerSession
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserPrimaryButton
 import app.mbrowser.ui.theme.MBrowserRuleList
@@ -184,12 +186,16 @@ internal fun PdfNavigationSheet(
     colorFilter: ReaderColorFilter,
     onJumpToPage: (Int) -> Unit,
     onDismiss: () -> Unit,
+    bookmarks: List<PdfBookmark> = emptyList(),
+    annotationsCount: Int = 0,
+    onToggleBookmark: (() -> Unit)? = null,
+    onDeleteBookmark: ((String) -> Unit)? = null,
 ) {
     val c = MBrowserColors
     var navTab by remember { mutableIntStateOf(if (outlineEntries.isNotEmpty()) 0 else 1) }
     MBrowserBottomSheet(title = "Навигация по PDF", onDismiss = onDismiss) {
         ActionTabRow(
-            tabs = listOf("Оглавление", "Страницы (${activeSession.pageCount})"),
+            tabs = listOf("Оглавление", "Страницы (${activeSession.pageCount})", "Закладки (${bookmarks.size})"),
             selectedIndex = navTab,
             onSelect = { navTab = it },
         )
@@ -231,7 +237,7 @@ internal fun PdfNavigationSheet(
                     }
                 }
             }
-        } else {
+        } else if (navTab == 1) {
             LazyVerticalGrid(
                 columns = GridCells.Adaptive(96.dp),
                 modifier = Modifier.fillMaxWidth().heightIn(min = 240.dp, max = 400.dp),
@@ -283,6 +289,65 @@ internal fun PdfNavigationSheet(
                             color = c.ink,
                             modifier = Modifier.padding(top = 4.dp),
                         )
+                    }
+                }
+            }
+        } else {
+            val isBookmarkedHere = bookmarks.any { it.pageIndex == currentPageIndex }
+            Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (annotationsCount > 0) {
+                    Text(
+                        "Сохранено аннотаций в документе: $annotationsCount",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = c.accent,
+                    )
+                }
+                if (onToggleBookmark != null) {
+                    MBrowserPrimaryButton(
+                        label = if (isBookmarkedHere) {
+                            "Убрать закладку со стр. ${currentPageIndex + 1}"
+                        } else {
+                            "Поставить закладку на стр. ${currentPageIndex + 1}"
+                        },
+                        onClick = onToggleBookmark,
+                    )
+                }
+                if (bookmarks.isEmpty()) {
+                    Text(
+                        "Закладок пока нет. Нажмите на иконку закладки на верхней панели.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = c.inkSecondary,
+                    )
+                } else {
+                    LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
+                        items(bookmarks.size, key = { bookmarks[it].id }) { idx ->
+                            val bm = bookmarks[idx]
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        onDismiss()
+                                        onJumpToPage(bm.pageIndex)
+                                    }
+                                    .padding(vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = bm.label.ifBlank { "Страница ${bm.pageIndex + 1}" },
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = c.ink,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text("стр. ${bm.pageIndex + 1}", style = MaterialTheme.typography.labelSmall, color = c.inkSecondary)
+                                if (onDeleteBookmark != null) {
+                                    MBrowserIconButton(MBrowserIcons.Trash, "Удалить закладку", onClick = { onDeleteBookmark(bm.id) })
+                                }
+                            }
+                            HorizontalDivider(thickness = 0.5.dp, color = c.divider)
+                        }
                     }
                 }
             }

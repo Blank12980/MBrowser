@@ -1,0 +1,271 @@
+package app.mbrowser.ui.screens
+
+import android.content.Context
+import android.os.Environment
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.padding
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import app.mbrowser.data.OcrSettings
+import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.PdfAnnotation
+import app.mbrowser.engine.PdfAnnotator
+import app.mbrowser.engine.PdfBookmark
+import app.mbrowser.engine.PdfOutlineEntry
+import app.mbrowser.engine.PdfPageTextLayer
+import app.mbrowser.engine.PdfViewerSession
+import app.mbrowser.engine.ocr.OcrEngineKind
+import app.mbrowser.engine.ocr.OcrEngineManager
+import app.mbrowser.engine.ocr.XiaomiOcrEngine
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import java.io.File
+import java.net.Proxy
+
+private const val PDF_EDIT_TIME_SUFFIX_MOD = 10_000L
+private const val OCR_PAGE_WIDTH_PX = 1920
+
+internal fun launchPdfPageTranslation(
+    context: Context,
+    scope: CoroutineScope,
+    activeSession: PdfViewerSession,
+    source: LocalDocumentSource,
+    pageIndex: Int,
+    textLayers: Map<Int, PdfPageTextLayer>,
+    onTranslatePage: suspend (android.graphics.Bitmap, PdfPageTextLayer) -> Result<android.graphics.Bitmap>,
+    onSuccess: (android.graphics.Bitmap) -> Unit,
+    onNotify: (String) -> Unit,
+    onDone: () -> Unit,
+): kotlinx.coroutines.Job = scope.launch {
+    try {
+        runCatching {
+            val layer = textLayers[pageIndex] ?: activeSession.getOrOpenTextSession(context, source).extractPage(pageIndex)
+            val image = activeSession.renderPage(pageIndex, targetWidthPx = OCR_PAGE_WIDTH_PX, cache = false)
+            onTranslatePage(image, layer).onSuccess(onSuccess)
+                .onFailure { onNotify(it.message ?: "Не удалось перевести страницу") }
+        }.onFailure { failure ->
+            if (failure is kotlinx.coroutines.CancellationException) throw failure
+            onNotify(failure.message ?: "Не удалось перевести страницу")
+        }
+    } finally {
+        onDone()
+    }
+}
+
+internal fun launchPdfOcrOnPage(
+    scope: CoroutineScope,
+    activeSession: PdfViewerSession,
+    source: LocalDocumentSource,
+    pageIdx: Int,
+    markdownMode: Boolean,
+    ocrManager: OcrEngineManager,
+    ocrSettings: OcrSettings,
+    visionFallback: XiaomiOcrEngine.EndpointConfig?,
+    ocrProxy: (String) -> Proxy?,
+    ocrBusyPages: MutableMap<Int, Boolean>,
+    textLayers: MutableMap<Int, PdfPageTextLayer>,
+    onMarkdownResult: (title: String, body: String) -> Unit,
+    onNotify: (String) -> Unit,
+) {
+    if (ocrBusyPages[pageIdx] == true) return
+    scope.launch {
+        ocrBusyPages[pageIdx] = true
+        try {
+            val bmp = activeSession.renderPage(pageIdx, targetWidthPx = OCR_PAGE_WIDTH_PX, cache = false)
+            val cacheKey = "pdf:${source.name}:${source.path ?: source.uri}:${pageIdx}"
+            ocrManager.recognize(
+                cacheKey = cacheKey,
+                bitmap = bmp,
+                settings = ocrSettings,
+                forceEngine = if (markdownMode) OcrEngineKind.XIAOMI_OCR_0 else null,
+                markdownMode = markdownMode,
+                visionFallbackEndpoint = visionFallback,
+                proxyForUrl = ocrProxy,
+            ).onSuccess { res ->
+                val md = res.markdown
+                if (markdownMode && !md.isNullOrBlank()) {
+                    onMarkdownResult("Страница ${pageIdx + 1} · ${res.engine.label}", md)
+                } else if (res.lines.isNotEmpty()) {
+                    textLayers[pageIdx] = PdfPageTextLayer(pageIdx, res.lines, res.fullText)
+                    onNotify("Распознано строк: ${res.lines.size} (${res.engine.label})")
+                } else {
+                    onNotify("Текст на странице ${pageIdx + 1} не найден")
+                }
+            }.onFailure { err -> onNotify(err.message ?: "Ошибка распознавания текста") }
+        } finally {
+            ocrBusyPages[pageIdx] = false
+        }
+    }
+}
+
+@Composable
+internal fun BoxScope.PdfOcrSelectionBarHost(
+    context: Context,
+    selLayer: PdfPageTextLayer?,
+    selStartWord: Int?,
+    selEndWord: Int?,
+    onSelectRange: (Int, Int) -> Unit,
+    onTranslate: (String) -> Unit,
+    onAskAi: (String) -> Unit,
+    onSearch: (String) -> Unit,
+    onClear: () -> Unit,
+    onNotify: (String) -> Unit,
+) {
+    val selWords = remember(selLayer) { selLayer?.lines?.flatMap { it.words }.orEmpty() }
+    val hasWordBounds = selStartWord != null && selEndWord != null
+    if (selLayer == null || !hasWordBounds || selWords.isEmpty()) return
+    val lo = minOf(requireNotNull(selStartWord), requireNotNull(selEndWord)).coerceIn(0, selWords.lastIndex)
+    val hi = maxOf(requireNotNull(selStartWord), requireNotNull(selEndWord)).coerceIn(0, selWords.lastIndex)
+    val selText = remember(selLayer, lo, hi) { extractTextForWordRange(selLayer.lines, lo..hi) }
+    if (selText.isBlank()) return
+    OcrSelectionActionBar(
+        selectedText = selText,
+        canSelectAll = lo > 0 || hi < selWords.lastIndex,
+        onCopy = { copyPdfTextToClipboard(context, selText, onNotify) },
+        onSelectAll = { onSelectRange(0, selWords.lastIndex) },
+        onTranslate = { onTranslate(selText) },
+        onAskAi = { onAskAi(selText) },
+        onSearch = { onSearch(selText) },
+        onClear = onClear,
+        modifier = Modifier.align(Alignment.TopCenter).padding(top = 12.dp),
+    )
+}
+
+internal fun saveAnnotatedPdfToDownloads(
+    context: Context,
+    scope: CoroutineScope,
+    source: LocalDocumentSource,
+    annotations: List<PdfAnnotation>,
+    enteredPassword: String?,
+    onNotify: (String) -> Unit,
+) {
+    val base = source.name.removeSuffix(".pdf").ifBlank { "annotated" }
+    val pdfDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
+    val outFile = File(File(pdfDir, "pdf_edited"), "${base}_annotated_${System.currentTimeMillis() % PDF_EDIT_TIME_SUFFIX_MOD}.pdf")
+    scope.launch {
+        PdfAnnotator.saveAnnotatedPdf(context, source, annotations, outFile, enteredPassword)
+            .onSuccess { saved -> onNotify("Сохранено: ${saved.name}") }
+            .onFailure { err -> onNotify(err.message ?: "Не удалось сохранить PDF") }
+    }
+}
+
+@Composable
+internal fun PdfViewerModalsHost(
+    context: Context,
+    scope: CoroutineScope,
+    source: LocalDocumentSource,
+    activeSession: PdfViewerSession?,
+    outlineEntries: List<PdfOutlineEntry>,
+    bookmarks: List<PdfBookmark>,
+    annotationsCount: Int,
+    currentPageIndex: Int,
+    colorFilter: ReaderColorFilter,
+    isInLibrary: Boolean,
+    showFilterSheet: Boolean,
+    showNavSheet: Boolean,
+    showPdfMenuSheet: Boolean,
+    pendingNotePage: Triple<Int, Float, Float>?,
+    noteDraft: String,
+    markdownSheetTitle: String?,
+    markdownSheetBody: String,
+    translationSheetSource: String?,
+    translationBusy: Boolean,
+    translationSheetResult: String?,
+    onUpdateColorFilter: (ReaderColorFilter) -> Unit,
+    onJumpToPage: (Int) -> Unit,
+    onToggleBookmark: () -> Unit,
+    onDeleteBookmark: (String) -> Unit,
+    onNoteDraftChange: (String) -> Unit,
+    onConfirmAddNote: (Int, Float, Float, String) -> Unit,
+    onDismissFilterSheet: () -> Unit,
+    onDismissNavSheet: () -> Unit,
+    onDismissNoteSheet: () -> Unit,
+    onDismissMarkdownSheet: () -> Unit,
+    onDismissTranslationSheet: () -> Unit,
+    onDismissMenuSheet: () -> Unit,
+    onOpenFilterSheet: () -> Unit,
+    onAddToLibrary: (() -> Unit)?,
+    onEnterFullscreen: () -> Unit,
+    onOpenOcrSettings: () -> Unit,
+    onAskAi: (String) -> Unit,
+    onNotify: (String) -> Unit,
+) {
+    if (showFilterSheet) {
+        ReaderFilterSelectorSheet(
+            current = colorFilter,
+            onSelect = {
+                onUpdateColorFilter(it)
+                saveReaderColorFilter(context, it)
+            },
+            onDismiss = onDismissFilterSheet,
+        )
+    }
+    if (showNavSheet && activeSession != null) {
+        PdfNavigationSheet(
+            activeSession = activeSession,
+            outlineEntries = outlineEntries,
+            bookmarks = bookmarks,
+            annotationsCount = annotationsCount,
+            currentPageIndex = currentPageIndex,
+            colorFilter = colorFilter,
+            onJumpToPage = onJumpToPage,
+            onToggleBookmark = onToggleBookmark,
+            onDeleteBookmark = onDeleteBookmark,
+            onDismiss = onDismissNavSheet,
+        )
+    }
+    pendingNotePage?.let { (pIdx, nx, ny) ->
+        PdfNoteInputSheet(
+            pageIndex = pIdx,
+            noteDraft = noteDraft,
+            onNoteDraftChange = onNoteDraftChange,
+            onAddNote = { onConfirmAddNote(pIdx, nx, ny, noteDraft.trim()) },
+            onDismiss = onDismissNoteSheet,
+        )
+    }
+    markdownSheetTitle?.let { title ->
+        PdfMarkdownResultSheet(
+            title = title,
+            body = markdownSheetBody,
+            onCopy = { copyPdfTextToClipboard(context, markdownSheetBody, onNotify) },
+            onAskAi = {
+                onDismissMarkdownSheet()
+                onAskAi("Разбери содержимое страницы PDF:\n$markdownSheetBody")
+            },
+            onDismiss = onDismissMarkdownSheet,
+        )
+    }
+    translationSheetSource?.let { srcText ->
+        PdfTranslationSheet(
+            sourceText = srcText,
+            translationBusy = translationBusy,
+            translationResult = translationSheetResult,
+            onCopyTranslation = { copyPdfTextToClipboard(context, translationSheetResult.orEmpty(), onNotify) },
+            onAskAi = {
+                onDismissTranslationSheet()
+                onAskAi("Объясни этот фрагмент:\n$srcText")
+            },
+            onDismiss = onDismissTranslationSheet,
+        )
+    }
+    if (showPdfMenuSheet) {
+        PdfFileMenuSheet(
+            isInLibrary = isInLibrary,
+            colorFilter = colorFilter,
+            onAddToLibrary = onAddToLibrary,
+            onNotifyAlreadyInLibrary = { onNotify("Книга уже в библиотеке") },
+            onOpenFilterSheet = {
+                onDismissMenuSheet()
+                onOpenFilterSheet()
+            },
+            onEnterFullscreen = onEnterFullscreen,
+            onPrint = { printPdfDocument(context, activeSession, source, onNotify) },
+            onShare = { scope.launch { sharePdfDocument(context, activeSession, source, onNotify) } },
+            onOpenOcrSettings = onOpenOcrSettings,
+            onDismiss = onDismissMenuSheet,
+        )
+    }
+}
