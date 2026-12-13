@@ -1,0 +1,84 @@
+package app.mbrowser.engine
+
+import android.content.Context
+import android.content.Intent
+import android.net.Uri
+import java.io.IOException
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.util.Locale
+
+private const val SOCKS5_VERSION = 0x05
+private const val SOCKS5_AUTH_COUNT = 0x01
+private const val SOCKS5_AUTH_NONE = 0x00
+private const val SOCKS5_NO_ACCEPTABLE_METHOD = 0xFF
+private const val DEFAULT_TOR_PROBE_TIMEOUT_MS = 2_500
+private const val BYTE_MASK = 0xFF
+private const val MAX_TCP_PORT = 65_535
+private const val NANOS_PER_MS = 1_000_000L
+
+data class TorProbeResult(
+    val reachable: Boolean,
+    val latencyMs: Long = 0L,
+    val detail: String,
+)
+
+/**
+ * Orbot / local Tor SOCKS5 (`127.0.0.1:9050`) probing and package integration helpers.
+ * Uses local loopback handshake only so zero DNS queries leak before Orbot is confirmed.
+ */
+object TorTransportHelper {
+    const val ORBOT_PACKAGE = "org.torproject.android"
+    const val ORBOT_INSTALL_URL = "https://orbot.app/"
+    const val DEFAULT_TOR_SOCKS_HOST = "127.0.0.1"
+    const val DEFAULT_TOR_SOCKS_PORT = 9050
+
+    private val loopbackHosts = setOf("127.0.0.1", "localhost", "::1")
+
+    fun probeLocalSocks5(
+        host: String = DEFAULT_TOR_SOCKS_HOST,
+        port: Int = DEFAULT_TOR_SOCKS_PORT,
+        timeoutMs: Int = DEFAULT_TOR_PROBE_TIMEOUT_MS,
+    ): TorProbeResult {
+        val cleanHost = host.trim().lowercase(Locale.ROOT)
+        if (cleanHost !in loopbackHosts || port !in 1..MAX_TCP_PORT) {
+            return TorProbeResult(false, detail = "Некорректный адрес локального Tor SOCKS5 ($host:$port)")
+        }
+        val startedNs = System.nanoTime()
+        return try {
+            Socket().use { socket ->
+                socket.connect(InetSocketAddress(cleanHost, port), timeoutMs)
+                socket.soTimeout = timeoutMs
+                val out = socket.getOutputStream()
+                out.write(
+                    byteArrayOf(
+                        SOCKS5_VERSION.toByte(),
+                        SOCKS5_AUTH_COUNT.toByte(),
+                        SOCKS5_AUTH_NONE.toByte(),
+                    ),
+                )
+                out.flush()
+                val input = socket.getInputStream()
+                val ver = input.read()
+                val method = input.read()
+                val latencyMs = ((System.nanoTime() - startedNs) / NANOS_PER_MS).coerceAtLeast(1L)
+                if (ver == SOCKS5_VERSION && method != -1 && (method and BYTE_MASK) != SOCKS5_NO_ACCEPTABLE_METHOD) {
+                    TorProbeResult(true, latencyMs, "Tor SOCKS5 активен ($cleanHost:$port · $latencyMs мс)")
+                } else {
+                    TorProbeResult(false, latencyMs, "Порт $cleanHost:$port не ответил по SOCKS5")
+                }
+            }
+        } catch (e: IOException) {
+            val detail = e.message?.takeIf { it.isNotBlank() } ?: "Соединение отклонено"
+            TorProbeResult(false, detail = "Tor SOCKS5 не обнаружен на $cleanHost:$port ($detail)")
+        }
+    }
+
+    fun isOrbotInstalled(context: Context): Boolean = runCatching {
+        context.packageManager.getLaunchIntentForPackage(ORBOT_PACKAGE) != null
+    }.getOrDefault(false)
+
+    fun buildOrbotLaunchIntent(context: Context): Intent =
+        context.packageManager.getLaunchIntentForPackage(ORBOT_PACKAGE)
+            ?: Intent(Intent.ACTION_VIEW, Uri.parse(ORBOT_INSTALL_URL))
+}

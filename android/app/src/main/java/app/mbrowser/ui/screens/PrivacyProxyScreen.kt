@@ -144,6 +144,9 @@ fun PrivacyProxyScreen(
 
                 1 -> {
                     item {
+                        TorTransportCard(state = state, viewModel = viewModel)
+                    }
+                    item {
                         SubheadTitle("Профили")
                         HorizontalDivider(thickness = 1.dp, color = c.divider)
                     }

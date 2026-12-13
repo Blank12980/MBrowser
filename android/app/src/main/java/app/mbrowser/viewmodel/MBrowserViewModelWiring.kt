@@ -467,6 +467,7 @@ internal fun buildInitialUiState(
         agentSelectedModelId = profileState.agentConversations.firstOrNull { it.id == profileState.activeConversationId }?.selectedModelId,
         siteCachedImageHosts = profileState.siteCachedImageHosts,
         siteZoomLevels = profileState.siteZoomLevels,
+        cloudSyncConfig = profileState.cloudSyncConfig,
     )
 }
 

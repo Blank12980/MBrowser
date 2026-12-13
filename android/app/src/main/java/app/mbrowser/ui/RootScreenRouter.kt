@@ -12,6 +12,7 @@ import app.mbrowser.ui.screens.DeveloperDiagnosticsScreen
 import app.mbrowser.ui.screens.DeveloperHubScreen
 import app.mbrowser.ui.screens.DeveloperLogsScreen
 import app.mbrowser.ui.screens.DeveloperStressScreen
+import app.mbrowser.ui.screens.ExtensionsScreen
 import app.mbrowser.ui.screens.HelpScreen
 import app.mbrowser.ui.screens.HomeSettingsSubScreen
 import app.mbrowser.ui.screens.LibraryScreen
@@ -100,6 +101,10 @@ internal fun RootScreenRouter(
         )
         MBrowserScreen.MODELS -> ModelsScreen(
             state = state,
+            viewModel = viewModel,
+            onBack = onBack,
+        )
+        MBrowserScreen.EXTENSIONS -> ExtensionsScreen(
             viewModel = viewModel,
             onBack = onBack,
         )

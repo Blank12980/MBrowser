@@ -386,6 +386,20 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     val mediaFind: BrowserMediaFindCoordinator = createMediaFindCoordinator(stateHolder, geckoEngine)
     internal val dubbing = DubbingCoordinator(appContext, stateHolder, translationModelStore, aiModels, geckoEngine, viewModelScope)
     val opds: OpdsCatalogCoordinator = createOpdsCatalogCoordinator(appContext, stateHolder, persistencePort, privacy, docs, viewModelScope)
+    private val level3Deps = Level3CoordinatorsWiring(
+        appContext = appContext,
+        repo = repo,
+        stateHolder = stateHolder,
+        persistencePort = persistencePort,
+        privacy = privacy,
+        geckoEngine = geckoEngine,
+        engineBinder = { engineBinder },
+        tabs = { tabs },
+        scope = viewModelScope,
+    )
+    val cloudSync: CloudSyncCoordinator = createCloudSyncCoordinator(level3Deps)
+    val extensions: ExtensionsCoordinator = createExtensionsCoordinator(level3Deps)
+    val tor: TorTransportCoordinator = createTorTransportCoordinator(level3Deps)
 
     val integrations: BrowserIntegrationCoordinator = createIntegrationCoordinator(
         stateHolder = stateHolder,

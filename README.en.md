@@ -21,9 +21,9 @@
 <p>
   <img src="https://img.shields.io/badge/Kotlin-Jetpack%20Compose-7F52FF?style=flat-square&logo=kotlin&logoColor=white" alt="Kotlin Jetpack Compose" />
   <img src="https://img.shields.io/badge/Rust-JNI%20Core-DEA584?style=flat-square&logo=rust&logoColor=black" alt="Rust JNI Core" />
-  <img src="https://img.shields.io/badge/Engine-GeckoView%20161-FF7139?style=flat-square&logo=firefox&logoColor=white" alt="GeckoView" />
+  <img src="https://img.shields.io/badge/Engine-GeckoView%20162-FF7139?style=flat-square&logo=firefox&logoColor=white" alt="GeckoView" />
   <img src="https://img.shields.io/badge/Offline%20LLM-llama.cpp%20%2B%20Qwen3.5-155B5D?style=flat-square" alt="llama.cpp" />
-  <img src="https://img.shields.io/badge/OCR%20%26%20Translate-ONNX%20%2B%20Tesseract%20%2B%20OpenCV-20231F?style=flat-square" alt="OCR & Translation" />
+  <img src="https://img.shields.io/badge/OCR%20%26%20Translate-ONNX%20%2B%20Tesseract%20%2B%20Rust%20FMM-20231F?style=flat-square" alt="OCR & Translation" />
 </p>
 
 <p>
@@ -108,27 +108,26 @@
 ### Web Engine & Editorial UI
 - **Zero-telemetry Mozilla GeckoView** paired with the built-in `mbrowser_ext` WebExtension for network routing, header/cookie filtering, DOM manipulation, and resilient long-strip image loading while reading manga.
 - **Design System ([DESIGN.md](DESIGN.md))**: 5 themes (System, Light, Light High Contrast WCAG AAA, Dark, Dark OLED High Contrast), 6 accent presets plus custom HEX input with automatic contrast verification.
-- **Profiles & Tab Management**: isolated profiles, separate standard and Incognito tab collections, pinning, sleeping, freezing, tab groups, undo close, Reader mode, and a smooth collapsible bottom toolbar (with double/triple-tap or Back reveal modes).
-- **Update Center (GitHub Releases)**: checks official and optional pre-release builds directly via GitHub Releases with zero telemetry, selects the matching ABI APK, supports resumable proxy-aware downloads, verifies `SHA256SUMS.txt`, renders Markdown release notes, and launches the Android package installer.
-- **Backup & Migration**: full export and import via the Android SAF folder picker supporting multi-gigabyte ML models, GeckoView sessions/cookies, automatic package path rewriting between `debug` and release builds, and passphrase-encrypted `SecureVault` secrets (PBKDF2-HMAC-SHA256 + AES-256-GCM).
+- **Profiles, Navigation & Android Integrations**: isolated profiles with dynamic launcher shortcuts, separate standard and Incognito tab collections, pinning, sleeping, freezing, tab groups, undo close, find-in-page, per-site zoom, pull-to-refresh, Reader mode, Picture-in-Picture, system print, Android Autofill, live search suggestions, `MediaSession` lock-screen controls, `SEND`/`PROCESS_TEXT` share intents, and a smooth collapsible bottom toolbar.
+- **Update Center (GitHub Releases)**: checks official and optional pre-release builds directly via GitHub Releases with zero telemetry, selects the matching ABI APK, supports resumable foreground-service downloads through proxies, verifies `SHA256SUMS.txt` and APK signing certificates, renders release notes, and launches the Android package installer.
+- **Backup & Zero-Knowledge Cloud E2EE Sync**: full SAF folder backup/restore (`MBE2` / `MBVK`, `PBKDF2-HMAC-SHA256` + `AES-256-GCM`) across debug and release builds, plus optional cross-device E2EE sync for bookmarks, reading list, OPDS catalogs, book progress, proxy/AdBlock rules, and (optionally) passwords via a self-hostable Cloudflare Workers template ([workers/sync-gateway](workers/sync-gateway/)).
+- **Mozilla Add-ons (AMO) Extensions**: search and install Android-compatible Firefox WebExtensions directly from AMO or via HTTPS `.xpi` URLs, toggle enabled state, allow/deny Incognito access, open extension options pages, and uninstall add-ons.
 - **Customizable Start Page**: theme-matched, solid color, or built-in/local background image with dimming and independent text scrim settings.
 
 ### Privacy, AdBlock & Per-Site Proxy
-- **Dual Rust Ad-Blocker** (`adblock` crate): **AdGuard** and **uBlock Origin** rule engines (including EasyList RU), custom filter rules, DOM collapsing of blocked ad containers, and URL tracking parameter stripping.
-- **Per-site proxy.** Long-press an HTTP or HTTPS link and choose “Прокси для сайта”. Check the destination domain, select a SOCKS5 or HTTP profile, and tap “Применить”. The current page stays open. Enable “Для всех ресурсов сайта” to include third-party images, scripts, and WebSockets. Site Info also lets you change the current page’s route.
-- **Kill Switch** is on by default under Privacy → Proxy. If the assigned proxy is missing or unreachable, protected requests fail without switching to a direct connection. Check the settings and tap Retry. Explicit direct routes, sites without an assigned proxy, and offline copies remain available. The setting applies to the browser profile and does not control other apps.
-- **Anti-Fingerprinting & Camera Metadata Privacy**: Rust-generated anti-fingerprint JS, JPEG EXIF and MP4 ISO-BMFF (`©xyz`) device/GPS metadata stripping or city-preset spoofing, plus a built-in half-screen camera sheet.
-- **Encrypted local vault** for passwords and API keys, backed by an AES-256 key in Android Keystore.
+- **Dual Rust Ad-Blocker 2.0** (`adblock` crate): **AdGuard** and **uBlock Origin** subscription engines (AdGuard Base/Tracking/Annoyances, uBlock Filters/Privacy, EasyList RU with ETag auto-updates), custom filter rules, DOM collapsing of blocked ad containers, and URL tracking parameter stripping.
+- **Per-site proxy & Tor (Orbot) Profile.** Long-press an HTTP/HTTPS link to assign a per-site SOCKS5/HTTP proxy. Under Privacy → Proxy, a built-in `Tor (Orbot SOCKS5)` (`127.0.0.1:9050`) preset performs loopback SOCKS5 checks with zero DNS leaks, launches Orbot, and activates Kill Switch + hardened WebRTC/Client Hints protection in one tap. Android 17 `ACCESS_LOCAL_NETWORK` permission handling is pre-integrated.
+- **Kill Switch, Anti-Fingerprinting, Biometrics & Camera Privacy**: Kill Switch blocks route leaks; optional `BiometricPrompt` lock secures app launch; Rust-generated anti-fingerprint JS and JPEG EXIF / MP4 `©xyz` metadata stripping/spoofing protect captures; secrets live in `SecureVault` (Android Keystore AES-256).
 
 ### Built-In AI Assistant & On-Device Offline Agent
-- **On-Device Offline Agent (`llama.cpp` + `Qwen3.5-0.8B` GGUF)**: runs locally without internet access and controls tabs, history, offline copies, page search, scrolling, links, and themes through typed browser tool calls.
+- **On-Device Offline Agent 2.0 (`llama.cpp` + `Qwen3.5-0.8B` GGUF)**: native JNI token streaming, attached document/book support, and expanded browser tool calls (tabs, history, bookmarks, book search, offline copies, page translation, Reader mode, proxy toggle, and themes).
 - **Cloud OpenAI-Compatible Providers**: built-in presets for **OpenRouter**, **OpenAI**, **Google Gemini**, **Anthropic (OpenAI-compat)**, **DeepSeek**, **Fish Audio**, and custom endpoints.
 - **Per-Feature Model Routing**: independent primary and fallback routing for text translation, image translation, image generation, assistant, Decision Gate, ASR, and TTS.
 - **Full AI Telemetry**: token usage (including cached tokens), TTFT, throughput, stage timings, cost estimates, and a request inspector showing prompts, attachments, tool calls, and reasoning.
 
 ### Webpage, Image & Comic Translation + Multi-Engine OCR
 - **Offline Text Translation & Local SLM**: **MarianMT ONNX INT8** packs (`en`, `ja`, `ko`, `zh` → `ru` from [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1)), TFLite (`LiteRT`), ML Kit, a local SLM translator, and cloud LLMs with Rust chunking and output validation.
-- **Image, Manga & Comic Pipelines**: **FastVision** and **Hybrid Atlas VLM** pipelines with per-series glossaries (`SeriesGlossaryCache`), **OpenCV**-powered retouching and text replacement, and gutter-aware slicing for tall manga strips.
+- **Image, Manga & Comic Pipelines**: **FastVision** and **Hybrid Atlas VLM** pipelines with CJK/Cyrillic per-series glossaries (`SeriesGlossaryCache`), native **Rust Telea FMM** text retouching (`inpaint.rs`), and gutter-aware slicing for tall manga strips.
 - **Multi-Engine OCR**: **PaddleOCR (ONNX Runtime)**, **Tesseract 5**, **Google ML Kit** (Latin / CJK), and **Xiaomi-OCR-0 / Vision AI** fallback.
 
 ### Speech-to-Speech Translation for Audio and Video
@@ -137,17 +136,17 @@ Open **Menu → Speech translation**. Use the active player or long-press the sp
 
 - **Cloud** sends speech clips to an audio-capable LLM and translated text to TTS. **Hybrid** uses SenseVoice on the device and sends only text to both models. Configure providers under AI Models. Both services may incur charges.
 - **Offline** translates English, Japanese, Korean or Chinese into Russian. Install SenseVoice, the MarianMT language pair and a Piper voice (Dmitri or Irina) from the model catalog. Silero VAD is optional. Loading a video from a website still requires connectivity.
-- **On a page**, collapse the sheet and press play. Return to Speech translation to stop dubbing. Large files require HTTP byte ranges. Protected media and MediaSource streams without a readable source file are unsupported.
+- **On a page & transcription**, a binary loopback server streams dubbed audio to Web Audio, supports live MSE/HLS subtitle capture, and includes `TRANSCRIBE_ONLY` mode with auto language detection and `SRT`/`Markdown` export. Large static files require HTTP byte ranges; DRM-protected streams are unsupported.
 - **For a file**, save the MP4 and SRT subtitles before closing the result sheet. Compatible video tracks are copied without re-encoding. You can include the original audio as a second track.
 
 ### Library, Documents, Books, Comics & TTS Narration
 - **Bookmarks & Offline Archives**: Netscape HTML bookmark import/export (folders, tags, notes), offline reading snapshots, full-page ZIP archiving, and a local HTTP server for offline playback.
 - **Built-in File Viewers**:
-  - **PDF** (`pdfbox-android`) with text extraction, annotations, and OCR;
-  - **E-Books**: `EPUB`, `FB2`, `FB2.ZIP` / `FBZ`, `MOBI`, `PRC`, `AZW`, `AZW3`;
-  - **Comics**: `CBZ` & `CBR` (Rust `rar-reader`) with color filters and on-page translation;
+  - **PDF** (`pdfbox-android`) with text extraction, OCR, persistent bookmarks (`PdfStateStore`), and standard `PDAnnotationTextMarkup` highlights;
+  - **E-Books**: streaming `EPUB` 2/3 parser (`EpubZipReader` bypassing the 32 MiB cap), `FB2`, `FB2.ZIP` / `FBZ`, `MOBI`, `PRC`, `AZW`, `AZW3`, a proxy-aware **OPDS 1.2/2.0** catalog client, and an offline tap-word dictionary;
+  - **Comics**: Comic Reader 2.0 (`CBZ` & `CBR` via Rust `rar-reader`) with LTR / Manga RTL / Webtoon modes, pinch-zoom, translated-page disk cache, and translated `CBZ` export;
   - **Office & Text**: `DOCX`, `XLSX`, `PPTX`, `ODT`, `ODS`, `ODP`, `RTF`, `Markdown`, `JSON`, `HTML`, `CSV/TSV`, and syntax-highlighted code.
-- **Book TTS Narration**: background playback service, multi-minute lookahead buffering, chapter pre-generation, sleep timer, and optional LLM emotional markup.
+- **Book TTS Narration**: background playback service, multi-minute lookahead buffering, offline Piper narration using Rust Russian G2P (`russian_g2p.rs`), sleep timer, and optional LLM emotional markup.
 
 ### Storage, Memory Control & 16 KiB Page Size
 - **Data & Memory Screen**: storage breakdown by category, per-process **RAM PSS** (main process vs. GeckoView engine processes), Java/native heap meters, and one-tap background tab unloading (preserving active, pinned, frozen, and Incognito tabs).
@@ -159,16 +158,9 @@ Open **Menu → Speech translation**. Use the active player or long-press the sp
 
 ## Roadmap
 
-- Installing extensions from the **Firefox Add-ons (AMO)** directory.
-- Transcription of all audio and video files on the currently open page.
-- Live stream translation and preservation of the original speaker’s voice.
-- Integration with **Cloudflare Workers** or **Google Cloud Run** to reduce AI request latency and selectively proxy traffic through those services.
-- Support for custom MBrowser plugins.
-- Integration with the **Tor** network.
-- Integration with the **GNUnet** network.
-- Integration with the **ZeroNet** network.
-- Integration with the **Freenet** network.
-- Integration with the **I2P** network.
+- Interactive speaker voice preservation / cloning for speech translation.
+- Expanded native plugin APIs built on top of WebExtensions.
+- Native routing over **GNUnet**, **ZeroNet**, **Freenet**, and **I2P** overlay networks.
 
 ---
 

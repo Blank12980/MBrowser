@@ -1,0 +1,159 @@
+package app.mbrowser.viewmodel
+
+import android.content.Context
+import android.content.Intent
+import app.mbrowser.data.DefaultData
+import app.mbrowser.data.ProxyProfile
+import app.mbrowser.data.ProxyProtocol
+import app.mbrowser.engine.TorProbeResult
+import app.mbrowser.engine.TorTransportHelper
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+private const val TOR_TEST_STATUS_ONLINE = "Tor подключён"
+
+data class TorUiState(
+    val orbotInstalled: Boolean = false,
+    val isChecking: Boolean = false,
+    val lastProbe: TorProbeResult? = null,
+    val previousGlobalProxyId: String? = null,
+)
+
+/**
+ * Coordinates the built-in Orbot / local Tor SOCKS5 (`127.0.0.1:9050`) transport preset,
+ * one-tap privacy hardening, and Orbot app status detection.
+ */
+class TorTransportCoordinator internal constructor(
+    private val appContext: Context,
+    private val state: UiStateHolder,
+    private val persistence: ProfilePersistencePort,
+    private val enginePort: PrivacyEnginePort,
+    private val scope: CoroutineScope,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+) {
+    private val _torState = MutableStateFlow(TorUiState())
+    val torState: StateFlow<TorUiState> = _torState.asStateFlow()
+
+    fun refreshStatus() {
+        val installed = TorTransportHelper.isOrbotInstalled(appContext)
+        _torState.update { it.copy(orbotInstalled = installed, isChecking = true) }
+        scope.launch(ioDispatcher) {
+            val probe = TorTransportHelper.probeLocalSocks5()
+            _torState.update { it.copy(isChecking = false, lastProbe = probe) }
+            if (probe.reachable) {
+                markTorProfileReachable(probe.latencyMs)
+            }
+        }
+    }
+
+    fun enableTorMode(incognitoOnly: Boolean = false) {
+        val currentGlobal = state.value.globalProxyId
+        if (!incognitoOnly && currentGlobal != DefaultData.TOR_ORBOT_PROXY_ID) {
+            _torState.update { it.copy(previousGlobalProxyId = currentGlobal) }
+        }
+        state.update { st ->
+            val profilesWithTor = ensureTorProfile(st.proxyProfiles)
+            val nextGlobal = if (incognitoOnly) st.globalProxyId else DefaultData.TOR_ORBOT_PROXY_ID
+            val hardenedFingerprint = st.fingerprintConfig.copy(
+                webrtcPolicy = "disable_non_proxied",
+                sendClientHints = false,
+                blockThirdPartyCookies = true,
+                canvasNoise = true,
+                audioContextNoise = true,
+                webglSpoof = true,
+                spoofWebgl2 = true,
+            )
+            st.copy(
+                proxyProfiles = profilesWithTor,
+                globalProxyId = nextGlobal,
+                incognitoDefaultProxyId = DefaultData.TOR_ORBOT_PROXY_ID,
+                proxyKillSwitch = true,
+                fingerprintConfig = hardenedFingerprint,
+                statusBanner = if (incognitoOnly) {
+                    "Tor (Orbot) включён для вкладок инкогнито"
+                } else {
+                    "Tor (Orbot) активирован для всего браузера с Kill Switch"
+                },
+            )
+        }
+        enginePort.syncBrowserTransport(state.value)
+        enginePort.syncEngineConfig()
+        enginePort.bumpNetworkEpoch("tor-mode")
+        persistence.persistActiveProfile()
+        refreshStatus()
+    }
+
+    fun disableTorMode() {
+        val fallbackGlobal = _torState.value.previousGlobalProxyId
+            ?.takeIf { id -> state.value.proxyProfiles.any { it.id == id } }
+            ?: "direct"
+        state.update { st ->
+            val nextIncognito = if (st.incognitoDefaultProxyId == DefaultData.TOR_ORBOT_PROXY_ID) {
+                st.proxyProfiles.firstOrNull { it.id == "socks-nl" }?.id ?: "direct"
+            } else {
+                st.incognitoDefaultProxyId
+            }
+            val nextGlobal = if (st.globalProxyId == DefaultData.TOR_ORBOT_PROXY_ID) {
+                fallbackGlobal
+            } else {
+                st.globalProxyId
+            }
+            st.copy(
+                globalProxyId = nextGlobal,
+                incognitoDefaultProxyId = nextIncognito,
+                statusBanner = "Маршрут Tor отключён",
+            )
+        }
+        enginePort.syncBrowserTransport(state.value)
+        enginePort.syncEngineConfig()
+        enginePort.bumpNetworkEpoch("tor-disable")
+        persistence.persistActiveProfile()
+    }
+
+    fun openOrbot(context: Context) {
+        val intent = TorTransportHelper.buildOrbotLaunchIntent(context)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(intent) }
+            .onFailure { state.setStatus("Не удалось открыть Orbot") }
+    }
+
+    private fun ensureTorProfile(profiles: List<ProxyProfile>): List<ProxyProfile> {
+        if (profiles.any { it.id == DefaultData.TOR_ORBOT_PROXY_ID }) return profiles
+        val builtinTor = DefaultData.defaultProxyProfiles.firstOrNull { it.id == DefaultData.TOR_ORBOT_PROXY_ID }
+            ?: ProxyProfile(
+                id = DefaultData.TOR_ORBOT_PROXY_ID,
+                name = "Tor (Orbot SOCKS5)",
+                protocol = ProxyProtocol.SOCKS5,
+                host = TorTransportHelper.DEFAULT_TOR_SOCKS_HOST,
+                port = TorTransportHelper.DEFAULT_TOR_SOCKS_PORT,
+                countryCode = "TOR",
+                reachable = false,
+                testStatus = "Orbot 127.0.0.1:9050",
+            )
+        return profiles + builtinTor
+    }
+
+    private fun markTorProfileReachable(latencyMs: Long) {
+        state.update { st ->
+            st.copy(
+                proxyProfiles = st.proxyProfiles.map { profile ->
+                    if (profile.id == DefaultData.TOR_ORBOT_PROXY_ID) {
+                        profile.copy(
+                            reachable = true,
+                            latencyMs = latencyMs,
+                            testStatus = "$TOR_TEST_STATUS_ONLINE · ${latencyMs} мс",
+                        )
+                    } else {
+                        profile
+                    }
+                },
+            )
+        }
+    }
+}

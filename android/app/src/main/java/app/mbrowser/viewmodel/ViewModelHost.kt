@@ -50,6 +50,9 @@ internal interface ProfilePersistencePort {
     fun saveOpdsCredentials(profileId: String, catalogId: String, username: String, password: String) = Unit
     fun loadOpdsCredentials(profileId: String, catalogId: String): Pair<String, String>? = null
     fun removeOpdsCredentials(profileId: String, catalogId: String) = Unit
+    fun saveCloudSyncSecrets(profileId: String, bearerToken: String, passphrase: String) = Unit
+    fun loadCloudSyncSecrets(profileId: String): Pair<String, String> = "" to ""
+    fun clearCloudSyncSecrets(profileId: String) = Unit
 }
 
 internal interface AppEventLogger {

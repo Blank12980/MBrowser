@@ -5,8 +5,11 @@ import app.mbrowser.data.MBrowserRepository
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
 import app.mbrowser.data.ProfileStateWriter
+import app.mbrowser.data.clearCloudSyncSecrets
+import app.mbrowser.data.loadCloudSyncSecrets
 import app.mbrowser.data.loadOpdsCredentials
 import app.mbrowser.data.removeOpdsCredentials
+import app.mbrowser.data.saveCloudSyncSecrets
 import app.mbrowser.data.saveOpdsCredentials
 import app.mbrowser.rust.withinImageBudget
 import kotlinx.coroutines.CoroutineScope
@@ -71,6 +74,7 @@ internal class ProfilePersistenceAdapter(
             siteCachedImageHosts = st.siteCachedImageHosts,
             siteZoomLevels = st.siteZoomLevels,
             opdsCatalogs = st.opdsCatalogs,
+            cloudSyncConfig = st.cloudSyncConfig,
         )
         if (immediate) {
             lastQueuedKey = st.activeProfileId to snapshot
@@ -118,6 +122,15 @@ internal class ProfilePersistenceAdapter(
 
     override fun removeOpdsCredentials(profileId: String, catalogId: String) =
         repo.removeOpdsCredentials(profileId, catalogId)
+
+    override fun saveCloudSyncSecrets(profileId: String, bearerToken: String, passphrase: String) =
+        repo.saveCloudSyncSecrets(profileId, bearerToken, passphrase)
+
+    override fun loadCloudSyncSecrets(profileId: String): Pair<String, String> =
+        repo.loadCloudSyncSecrets(profileId)
+
+    override fun clearCloudSyncSecrets(profileId: String) =
+        repo.clearCloudSyncSecrets(profileId)
 
     fun close() = writer.close()
 

@@ -11,6 +11,8 @@ android/app/src/main/jniLibs/
 android/.kotlin/
 android/**/.cxx/
 webextension/node_modules/
+workers/sync-gateway/node_modules/
+workers/sync-gateway/.wrangler/
 *.keystore
 *.jks
 .DS_Store

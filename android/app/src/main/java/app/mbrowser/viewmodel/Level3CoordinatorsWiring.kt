@@ -1,0 +1,45 @@
+package app.mbrowser.viewmodel
+
+import android.content.Context
+import app.mbrowser.data.MBrowserRepository
+import app.mbrowser.engine.MBrowserGeckoEngine
+import kotlinx.coroutines.CoroutineScope
+
+internal data class Level3CoordinatorsWiring(
+    val appContext: Context,
+    val repo: MBrowserRepository,
+    val stateHolder: UiStateHolder,
+    val persistencePort: ProfilePersistencePort,
+    val privacy: PrivacyProxyCoordinator,
+    val geckoEngine: MBrowserGeckoEngine,
+    val engineBinder: () -> GeckoEngineBinder,
+    val tabs: () -> NavigationTabsCoordinator,
+    val scope: CoroutineScope,
+)
+
+internal fun createCloudSyncCoordinator(deps: Level3CoordinatorsWiring): CloudSyncCoordinator = CloudSyncCoordinator(
+    state = deps.stateHolder,
+    persistence = deps.persistencePort,
+    proxyPort = deps.privacy,
+    syncEngineConfig = { deps.engineBinder().syncEngineConfig() },
+    saveMergedPasswords = { profileId, merged ->
+        deps.repo.updatePasswords(profileId) { merged }
+    },
+    scope = deps.scope,
+)
+
+internal fun createExtensionsCoordinator(deps: Level3CoordinatorsWiring): ExtensionsCoordinator = ExtensionsCoordinator(
+    state = deps.stateHolder,
+    addonsController = deps.geckoEngine.addons,
+    proxyPort = deps.privacy,
+    openUrlInTab = { url -> deps.tabs().createTab(incognito = false, url = url) },
+    scope = deps.scope,
+)
+
+internal fun createTorTransportCoordinator(deps: Level3CoordinatorsWiring): TorTransportCoordinator = TorTransportCoordinator(
+    appContext = deps.appContext,
+    state = deps.stateHolder,
+    persistence = deps.persistencePort,
+    enginePort = createPrivacyEnginePort(deps.geckoEngine, deps.engineBinder, deps.tabs),
+    scope = deps.scope,
+)

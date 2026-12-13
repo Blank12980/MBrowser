@@ -15,7 +15,8 @@
 | **Android SDK / NDK / CMake** | `compileSdk 37` (`minorApiLevel = 2`, `platforms;android-37.2`), `targetSdk 36`, `minSdk 26`, `build-tools 37.0.0`, NDK `27.2.12479018`, CMake `3.22.1` | [android/app/build.gradle.kts](android/app/build.gradle.kts), [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) |
 | **Jetpack Compose BOM** | `2026.11.01` (Material 3, Activity Compose `1.9.3`, Lifecycle `2.8.6`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [android/app/build.gradle.kts](android/app/build.gradle.kts) |
 | **Mozilla GeckoView** | `162.0.20261204170453` + встроенный WebExtension `mbrowser-core@mbrowser.app` (`1.4.0`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [manifest.json](android/app/src/main/assets/extensions/mbrowser_ext/manifest.json) |
-| **Речевой перевод** | Android MediaCodec/MediaMuxer, Web Audio, ONNX Runtime и Apache Commons Compress `1.27.1` для TAR.BZ2 | [engine/sts](android/engine/ml/src/main/java/app/mbrowser/engine/sts/), [каталог](android/app/src/main/assets/translation-models.json) |
+| **Речевой перевод и TTS** | Android MediaCodec/MediaMuxer, Web Audio, ONNX Runtime, Apache Commons Compress `1.27.1` и нативный русский G2P в Rust (`russian_g2p.rs` / `RustSpeechBridge`) | [engine/sts](android/engine/ml/src/main/java/app/mbrowser/engine/sts/), [russian_g2p.rs](rust/mbrowser-core/src/russian_g2p.rs), [каталог](android/app/src/main/assets/translation-models.json) |
+| **Облачный E2EE Sync Gateway** | Опциональный шаблон Cloudflare Workers + KV (`TypeScript`, Node `24` `node:test`, `compatibility_date: 2026-12-13`, шифротекст `MBVK`) | [workers/sync-gateway](workers/sync-gateway/src/index.ts), [wrangler.jsonc](workers/sync-gateway/wrangler.jsonc) |
 | **Rust Core (`mbrowser-core`)** | Rust `edition = "2021"`, `libmbrowser_core.so` (`cdylib` + `rlib`), `cargo-ndk 4.1.2` (Linux/macOS/CI); ключевые крейты: `jni 0.21`, `tokio 1.42`, `reqwest 0.12`, `adblock 0.13`, `image 0.25`, `zip 2.2`, `sentencepiece-rs 0.2.2`, `rar-reader 0.1.0` | [Cargo.toml](rust/mbrowser-core/Cargo.toml), [Cargo.lock](rust/mbrowser-core/Cargo.lock) |
 | **Native C++ LLM (`mbrowser_offline_llm`)** | C++17 (`libmbrowser_offline_llm.so`), `llama.cpp` из архива `llama-cpp-sys-2 0.1.155` с проверкой SHA-256 | [CMakeLists.txt](android/app/src/main/cpp/CMakeLists.txt) |
 | **On-device ML / OCR / Документы** | `onnxruntime-android 1.21.1` (с поддержкой XNNPACK), `litert 2.4.0`, `tesseract4android 4.9.0`, ML Kit (`translate 17.0.3`, `language-id 17.0.6`, `text-recognition* 16.0.1`), `pdfbox-android 2.0.27.0`, `zxing:core 3.5.3` (инпейнтинг текста выполнен в Rust `inpaint.rs`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [inpaint.rs](rust/mbrowser-core/src/inpaint.rs), [android/engine/ml/build.gradle.kts](android/engine/ml/build.gradle.kts), [android/engine/documents/build.gradle.kts](android/engine/documents/build.gradle.kts) |
@@ -24,7 +25,7 @@
 | **WebExtension-тесты и линт** | Node.js `22`, ESLint `9` (`eslint ^9.18.0`), `node:test` + `jsdom ^25.0.1`, V8-покрытие (`node:inspector`: `background.js >= 75%`, `content.js >= 65%`) | [webextension/package.json](webextension/package.json), [test-coverage.mjs](webextension/test-coverage.mjs) |
 | **Утилиты подготовки моделей** | Python 3 (`tools/translation/`: `export_marian.py`, `verify_marian.py`, `generate_catalog.py`) + `pytest` (`tools/translation/tests/`) | [tools/translation/export_marian.py](tools/translation/export_marian.py), [test_translation_tools.py](tools/translation/tests/test_translation_tools.py) |
 
-Текущая версия приложения в коде: `versionCode = 12`, `versionName = "1.2.2"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
+Текущая версия приложения в коде: `versionCode = 13`, `versionName = "1.3.0"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
 
 ---
 
@@ -40,36 +41,37 @@ MBrowser/
 │   ├── core/
 │   │   ├── rust/                            # RustBridge (JNI-объявления к libmbrowser_core.so)
 │   │   ├── model/                           # Общие модели (Models.kt)
-│   │   ├── data/                            # SecureVault, DataBackupEngine, DownloadManagerEngine, AppUpdateEngine, OfflinePageHttpServer
+│   │   ├── data/                            # SecureVault, DataBackupEngine, E2eeSyncEngine, AmoCatalogClient, TorTransportHelper, LocalNetworkAccessHelper, OpdsParser, DownloadManagerEngine, AppUpdateEngine
 │   │   └── designsystem/                    # Тема и дизайн-система Compose (MBrowserTheme)
 │   ├── engine/
-│   │   ├── documents/                       # BookNarrationService и читалки документов
-│   │   └── ml/                              # OfflineAgent, OcrEngineManager, перевод/ретушь (FastVisionPipeline, HybridAtlasVlmClient)
+│   │   ├── documents/                       # BookNarrationService, EpubZipReader, OfflineWordDictionary, ComicReaderEngine, PdfStateStore и читалки документов
+│   │   └── ml/                              # OfflineAgent 2.0, OcrEngineManager, перевод/ретушь (FastVisionPipeline, HybridAtlasVlmClient), LocalDubbingStreamServer
 │   └── app/
 │       ├── build.gradle.kts & proguard-rules.pro
 │       └── src/
 │           ├── main/
 │           │   ├── AndroidManifest.xml
 │           │   ├── assets/                  # translation-models.json, словари, лицензии, mbrowser_ext/
-│           │   ├── cpp/                     # CMakeLists.txt + offline_llm.cpp (JNI к llama.cpp)
+│           │   ├── cpp/                     # CMakeLists.txt + offline_llm.cpp (JNI к llama.cpp, streaming)
 │           │   ├── java/app/mbrowser/
 │           │   │   ├── MBrowserApplication.kt # Однократное применение restore + фоновый warmup RustBridge
-│           │   │   ├── MainActivity.kt      # Точка входа Android, VIEW intents, Edge-to-Edge, trim-memory hooks
+│           │   │   ├── MainActivity.kt      # Точка входа Android, VIEW/SEND/PROCESS_TEXT intents, Autofill, Edge-to-Edge, trim-memory hooks
 │           │   │   ├── data/                # MBrowserRepository, DataMemory
-│           │   │   ├── engine/              # MBrowserGeckoEngine (+ коллабораторы), Proxy, Update Center, PDF/Docs
-│           │   │   ├── ui/                  # MBrowserRootScreen, screens/
-│           │   │   └── viewmodel/           # MBrowserViewModel (< 500 строк composition root), доменные координаторы, UiProjections, ChromeVisibilityPolicy
+│           │   │   ├── engine/              # MBrowserGeckoEngine, GeckoAddonsController (AMO), AdBlockSubscriptionStore, Proxy, Update Center, PDF/Docs
+│           │   │   ├── ui/                  # MBrowserRootScreen, screens/ (ExtensionsScreen, CloudSyncSection, TorTransportCard и др.)
+│           │   │   └── viewmodel/           # MBrowserViewModel, координаторы (вкл. CloudSync/Extensions/Tor/Opds), UiProjections
 │           │   ├── baseline-prof.txt & startup-prof.txt
 │           │   └── res/
 │           ├── test/java/app/mbrowser/      # JVM unit-тесты и Robolectric Compose UI-тесты
-│           └── androidTest/java/app/mbrowser/ # Инструментальные тесты (SmallTest smoke и e2e/ LargeTest с LocalLoopbackTestServer)
+│           └── androidTest/java/app/mbrowser/ # Инструментальные тесты (SmallTest smoke/startup и e2e/ LargeTest)
 ├── webextension/                            # ESLint 9 + Node 22 node:test/jsdom harness для mbrowser_ext/
+├── workers/sync-gateway/                    # Опциональный Cloudflare Workers E2EE Sync Gateway + KV и node:test
 ├── rust/mbrowser-core/
 │   ├── .cargo/config.toml                   # 16 KiB ELF alignment для 64-bit Android
 │   ├── Cargo.toml & Cargo.lock
 │   └── src/                                 # lib.rs, jni_bridge.rs, proxy_and_adblock.rs, cache_and_archive.rs,
 │                                            # bookmarks_and_privacy.rs, ai_orchestrator.rs, agent_turn.rs,
-│                                            # translation_core.rs, translation_document.rs, comic_archive.rs, inpaint.rs
+│                                            # translation_core.rs, translation_document.rs, comic_archive.rs, inpaint.rs, russian_g2p.rs
 ├── tools/translation/                       # Скрипты экспорта/проверки MarianMT ONNX и каталога моделей
 ├── docs/                                    # Логотип, баннер и скриншоты интерфейса
 ├── build-apk.ps1 / build-apk.sh             # Сборка Rust + Android APK
@@ -171,13 +173,17 @@ cargo ndk --platform 26 -t arm64-v8a -t x86_64 -o ../../android/app/src/main/jni
 python -m pytest tools/translation/tests -v
 ```
 
-### Линтинг и тесты WebExtension (`webextension/`)
+### Линтинг и тесты WebExtension (`webextension/`) и Sync Worker (`workers/sync-gateway/`)
 
 ```bash
 cd webextension
 npm ci
 npm run lint
 npm run test:coverage
+
+# Тесты шаблона Cloudflare Workers E2EE Sync Gateway (Node 24+)
+cd ../workers/sync-gateway
+node --test test/worker.test.mjs
 ```
 * **Сборка Debug, AndroidTest и Release APK:**
   ```bash

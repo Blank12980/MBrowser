@@ -9,3 +9,5 @@ Lapp/mbrowser/engine/MBrowserGeckoEngine;
 Lapp/mbrowser/engine/GeckoRuntimeSupport;
 Lapp/mbrowser/ui/screens/BrowserStartup;
 Lapp/mbrowser/ui/screens/NewTabHomeSurface;
+Lapp/mbrowser/engine/AppShortcutsManager;
+Lapp/mbrowser/engine/LocalNetworkAccessHelper;

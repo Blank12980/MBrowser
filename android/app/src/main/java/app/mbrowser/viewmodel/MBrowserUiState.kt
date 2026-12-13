@@ -82,6 +82,7 @@ enum class MBrowserScreen(val title: String) {
     BACKUP("Резервная копия и перенос"),
     STORAGE("Лимиты и потоки"),
     MODELS("Модели ИИ"),
+    EXTENSIONS("Расширения AMO"),
     AI_STATS("Статистика ИИ"),
     AI_REQUEST_DETAIL("Детали запроса ИИ"),
     HELP_FAQ("Справка"),
@@ -171,6 +172,7 @@ data class DataBackupUiState(
 data class MBrowserUiState(
     val activeScreen: MBrowserScreen = MBrowserScreen.BROWSER,
     val backStack: List<MBrowserScreen> = emptyList(),
+    val cloudSyncConfig: app.mbrowser.data.CloudSyncConfig = app.mbrowser.data.CloudSyncConfig(),
     val activeLibraryTab: LibrarySubTab = LibrarySubTab.BOOKMARKS,
     val refreshingLibraryTab: LibrarySubTab? = null,
     val libraryRefreshVersion: Int = 0,

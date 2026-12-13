@@ -76,11 +76,11 @@ rm -rf "$unpacked"
 "$ANDROID_HOME/build-tools/37.0.0/apksigner" sign \
   --ks /path/to/mbrowser-release.jks \
   --ks-key-alias <key-alias> \
-  --out MBrowser-v1.2.0-arm64-v8a.apk \
+  --out MBrowser-v1.3.0-arm64-v8a.apk \
   android/app/build/outputs/apk/release/app-release-unsigned.apk
 
-"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose MBrowser-v1.2.0-arm64-v8a.apk
-sha256sum MBrowser-v1.2.0-arm64-v8a.apk > SHA256SUMS.txt
+"$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose MBrowser-v1.3.0-arm64-v8a.apk
+sha256sum MBrowser-v1.3.0-arm64-v8a.apk > SHA256SUMS.txt
 ```
 
 На Windows для подсчёта хэша можно использовать `Get-FileHash -Algorithm SHA256`, записав результат в `SHA256SUMS.txt` в формате `<lowercase-hex>  MBrowser-v<version>-arm64-v8a.apk` (кодировка UTF-8 без BOM).
@@ -124,3 +124,13 @@ sha256sum MBrowser-v1.2.0-arm64-v8a.apk > SHA256SUMS.txt
 * **Процедура отката релиза:**
   * *На стороне распространения:* при обнаружении регрессии немедленно переведите проблемный GitHub Release в статус Draft/Pre-release (или удалите повреждённый ассет) и выпустите исправленный патч с более высоким `versionCode` и тегом `vX.Y.(Z+1)`.
   * *На устройстве пользователя:* Android запрещает установку APK с меньшим `versionCode` поверх установленного; для возврата к более ранней версии необходимо предварительно сделать резервную копию через SAF, удалить текущую сборку, установить предыдущий подписанный APK и восстановить копию при запуске.
+
+---
+
+## 8. Опциональный self-hosted E2EE Sync Gateway (`workers/sync-gateway`)
+
+Для межустройственной E2EE-синхронизации без хранения расшифрованных данных на сервере используйте шаблон [`workers/sync-gateway/`](workers/sync-gateway/):
+
+1. Установите зависимости в `workers/sync-gateway` (`npm install wrangler`) и создайте KV-пространство (`npx wrangler kv namespace create SYNC_VAULT`), прописав полученный `id` в [`wrangler.jsonc`](workers/sync-gateway/wrangler.jsonc).
+2. Задайте секретный токен доступа через Wrangler secret (никогда не записывайте токен в `wrangler.jsonc` или код): `npx wrangler secret put SYNC_BEARER_TOKEN`.
+3. Опубликуйте Worker командой `npx wrangler deploy` и укажите выданную конечную точку, идентификатор слота, `SYNC_BEARER_TOKEN` и локальный пароль шифрования в **Настройки → Резервная копия и перенос**.

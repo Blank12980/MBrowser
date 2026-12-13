@@ -19,5 +19,12 @@ HSPLapp/mbrowser/ui/screens/NewTabHomeSurface**;->**(**)**
 HSPLapp/mbrowser/ui/screens/AddressEditorScreen**;->**(**)**
 HSPLapp/mbrowser/ui/screens/TabsScreen**;->**(**)**
 HSPLapp/mbrowser/ui/screens/SettingsHubScreen**;->**(**)**
+HSPLapp/mbrowser/ui/screens/BiometricLockGate**;->**(**)**
+HSPLapp/mbrowser/engine/AppShortcutsManager**;->**(**)**
+HSPLapp/mbrowser/engine/AdBlockSubscriptionStore**;->**(**)**
+HSPLapp/mbrowser/engine/GeckoAddonsController**;->**(**)**
+HSPLapp/mbrowser/engine/E2eeSyncEngine**;->**(**)**
+HSPLapp/mbrowser/engine/TorTransportHelper**;->**(**)**
+HSPLapp/mbrowser/engine/LocalNetworkAccessHelper**;->**(**)**
 HSPLorg/mozilla/gecko/**;->**(**)**
 HSPLorg/mozilla/geckoview/**;->**(**)**

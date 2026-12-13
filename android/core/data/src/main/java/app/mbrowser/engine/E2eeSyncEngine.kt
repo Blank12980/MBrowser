@@ -1,0 +1,351 @@
+package app.mbrowser.engine
+
+import app.mbrowser.data.BookmarkEntry
+import app.mbrowser.data.CloudSyncPayload
+import app.mbrowser.data.OpdsCatalogEntry
+import app.mbrowser.data.PasswordVaultEntry
+import app.mbrowser.data.ReadingListEntry
+import app.mbrowser.data.SiteProxyRule
+import app.mbrowser.data.SyncedBookProgress
+import app.mbrowser.data.TabGroup
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.IOException
+import java.net.Proxy
+import java.net.URL
+import java.util.Locale
+
+private const val HTTP_OK = 200
+private const val HTTP_NOT_MODIFIED = 304
+private const val HTTP_UNAUTHORIZED = 401
+private const val HTTP_NOT_FOUND = 404
+private const val HTTP_PRECONDITION_FAILED = 412
+private const val HTTP_PAYLOAD_TOO_LARGE = 413
+private const val HASH_MULTIPLIER = 31
+private val SLOT_ID_REGEX = Regex("^[a-zA-Z0-9_-]{3,64}$")
+
+data class CloudSyncRequest(
+    val endpointUrl: String,
+    val slotId: String,
+    val bearerToken: String,
+    val passphrase: String,
+    val expectedRevision: String = "",
+)
+
+data class CloudSyncPullResult(
+    val status: PullStatus,
+    val revision: String = "",
+    val payload: CloudSyncPayload? = null,
+    val errorMessage: String? = null,
+) {
+    enum class PullStatus { FOUND, NOT_FOUND, NOT_MODIFIED, ERROR }
+}
+
+data class CloudSyncPushResult(
+    val status: PushStatus,
+    val revision: String = "",
+    val sizeBytes: Int = 0,
+    val errorMessage: String? = null,
+) {
+    enum class PushStatus { UPLOADED, CONFLICT, ERROR }
+}
+
+data class CloudSyncOutcome(
+    val success: Boolean,
+    val revision: String = "",
+    val mergedPayload: CloudSyncPayload? = null,
+    val message: String,
+)
+
+/**
+ * Zero-knowledge E2EE cloud sync client compatible with `workers/sync-gateway`.
+ * All snapshots are encrypted locally with [BackupVaultCrypto] (AES-256-GCM) before leaving the device.
+ */
+object E2eeSyncEngine {
+    private val loopbackHosts = setOf("127.0.0.1", "localhost", "::1")
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    fun normalizeEndpointUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim().trimEnd('/')
+        require(trimmed.isNotEmpty()) { "Укажите URL Sync Worker." }
+        val parsed = URL(trimmed)
+        val proto = parsed.protocol.lowercase(Locale.ROOT)
+        val host = parsed.host.orEmpty().lowercase(Locale.ROOT)
+        val isLocalDebug = proto == "http" && host in loopbackHosts
+        require(proto == "https" || isLocalDebug) {
+            "Для облачной синхронизации требуется HTTPS (HTTP разрешён только для localhost)."
+        }
+        require(host.isNotBlank()) { "Некорректный хост Sync Worker." }
+        return trimmed
+    }
+
+    fun validateSlotId(slotId: String): String {
+        val clean = slotId.trim()
+        require(SLOT_ID_REGEX.matches(clean)) {
+            "Идентификатор слота должен содержать 3..64 символа: a-z, A-Z, 0-9, _, -."
+        }
+        return clean
+    }
+
+    fun encryptPayload(payload: CloudSyncPayload, passphrase: String): ByteArray {
+        val rawJson = json.encodeToString(payload).encodeToByteArray()
+        return BackupVaultCrypto.encryptBytes(rawJson, passphrase)
+    }
+
+    fun decryptPayload(ciphertext: ByteArray, passphrase: String): CloudSyncPayload {
+        val plainBytes = BackupVaultCrypto.decryptBytes(ciphertext, passphrase)
+        return json.decodeFromString(plainBytes.decodeToString())
+    }
+
+    fun checkHealth(
+        endpointUrl: String,
+        resolveProxy: (String) -> Pair<Proxy, HttpProxyCredentials?> = { Proxy.NO_PROXY to null },
+    ): Result<String> = runCatching {
+        val base = normalizeEndpointUrl(endpointUrl)
+        val response = ProxyHttpSyncTransport.execute(
+            request = SyncHttpRequest(method = "GET", url = "$base/v1/health"),
+            resolveProxy = resolveProxy,
+        )
+        if (response.statusCode != HTTP_OK) {
+            throw IOException("Sync Gateway вернул код ${response.statusCode}")
+        }
+        "Sync Gateway доступен (HTTP 200)"
+    }
+
+    fun pull(
+        request: CloudSyncRequest,
+        resolveProxy: (String) -> Pair<Proxy, HttpProxyCredentials?> = { Proxy.NO_PROXY to null },
+    ): CloudSyncPullResult = runCatching {
+        val slotUrl = buildSlotUrl(request.endpointUrl, request.slotId)
+        val headers = buildAuthHeaders(request.bearerToken).toMutableMap()
+        if (request.expectedRevision.isNotBlank()) {
+            headers["If-None-Match"] = request.expectedRevision
+        }
+        val response = ProxyHttpSyncTransport.execute(
+            request = SyncHttpRequest(method = "GET", url = slotUrl, headers = headers),
+            resolveProxy = resolveProxy,
+        )
+        interpretPullResponse(response, request.passphrase)
+    }.getOrElse { err ->
+        CloudSyncPullResult(
+            status = CloudSyncPullResult.PullStatus.ERROR,
+            errorMessage = err.message ?: "Ошибка загрузки снимка синхронизации",
+        )
+    }
+
+    fun push(
+        request: CloudSyncRequest,
+        payload: CloudSyncPayload,
+        resolveProxy: (String) -> Pair<Proxy, HttpProxyCredentials?> = { Proxy.NO_PROXY to null },
+    ): CloudSyncPushResult = runCatching {
+        val slotUrl = buildSlotUrl(request.endpointUrl, request.slotId)
+        require(request.bearerToken.isNotBlank()) { "Укажите Bearer-токен доступа к Sync Worker." }
+        val ciphertext = encryptPayload(payload, request.passphrase)
+        val headers = buildAuthHeaders(request.bearerToken).toMutableMap()
+        headers["Content-Type"] = "application/octet-stream"
+        if (request.expectedRevision.isNotBlank()) {
+            headers["If-Match"] = request.expectedRevision
+        }
+        val response = ProxyHttpSyncTransport.execute(
+            request = SyncHttpRequest(
+                method = "PUT",
+                url = slotUrl,
+                headers = headers,
+                bodyBytes = ciphertext,
+            ),
+            resolveProxy = resolveProxy,
+        )
+        interpretPushResponse(response, ciphertext.size)
+    }.getOrElse { err ->
+        CloudSyncPushResult(
+            status = CloudSyncPushResult.PushStatus.ERROR,
+            errorMessage = err.message ?: "Ошибка отправки снимка синхронизации",
+        )
+    }
+
+    fun syncBidirectional(
+        request: CloudSyncRequest,
+        localPayload: CloudSyncPayload,
+        resolveProxy: (String) -> Pair<Proxy, HttpProxyCredentials?> = { Proxy.NO_PROXY to null },
+    ): CloudSyncOutcome {
+        val pullFirst = pull(request.copy(expectedRevision = ""), resolveProxy)
+        if (pullFirst.status == CloudSyncPullResult.PullStatus.ERROR) {
+            return CloudSyncOutcome(false, message = pullFirst.errorMessage ?: "Ошибка чтения слота")
+        }
+        val mergedInitial = pullFirst.payload?.let { mergePayloads(localPayload, it) } ?: localPayload
+        val pushFirst = push(request.copy(expectedRevision = pullFirst.revision), mergedInitial, resolveProxy)
+        if (pushFirst.status == CloudSyncPushResult.PushStatus.UPLOADED) {
+            return CloudSyncOutcome(
+                success = true,
+                revision = pushFirst.revision,
+                mergedPayload = mergedInitial,
+                message = "E2EE-синхронизация завершена (${pushFirst.sizeBytes} Б)",
+            )
+        }
+        if (pushFirst.status != CloudSyncPushResult.PushStatus.CONFLICT) {
+            return CloudSyncOutcome(false, message = pushFirst.errorMessage ?: "Ошибка отправки снимка")
+        }
+        return retrySyncAfterConflict(request, localPayload, resolveProxy)
+    }
+
+    private fun retrySyncAfterConflict(
+        request: CloudSyncRequest,
+        localPayload: CloudSyncPayload,
+        resolveProxy: (String) -> Pair<Proxy, HttpProxyCredentials?>,
+    ): CloudSyncOutcome {
+        val pullLatest = pull(request.copy(expectedRevision = ""), resolveProxy)
+        if (pullLatest.status == CloudSyncPullResult.PullStatus.ERROR) {
+            return CloudSyncOutcome(false, message = pullLatest.errorMessage ?: "Конфликт ревизий")
+        }
+        val mergedLatest = pullLatest.payload?.let { mergePayloads(localPayload, it) } ?: localPayload
+        val pushRetry = push(request.copy(expectedRevision = pullLatest.revision), mergedLatest, resolveProxy)
+        return if (pushRetry.status == CloudSyncPushResult.PushStatus.UPLOADED) {
+            CloudSyncOutcome(
+                success = true,
+                revision = pushRetry.revision,
+                mergedPayload = mergedLatest,
+                message = "E2EE-синхронизация завершена после слияния (${pushRetry.sizeBytes} Б)",
+            )
+        } else {
+            CloudSyncOutcome(false, message = pushRetry.errorMessage ?: "Не удалось разрешить конфликт ревизий")
+        }
+    }
+
+    fun mergePayloads(local: CloudSyncPayload, remote: CloudSyncPayload): CloudSyncPayload = CloudSyncPayload(
+        formatVersion = maxOf(local.formatVersion, remote.formatVersion),
+        exportedAtMs = maxOf(local.exportedAtMs, remote.exportedAtMs),
+        deviceLabel = local.deviceLabel.ifBlank { remote.deviceLabel },
+        bookmarks = mergeBookmarks(local.bookmarks, remote.bookmarks),
+        readingList = mergeReadingList(local.readingList, remote.readingList),
+        opdsCatalogs = mergeOpdsCatalogs(local.opdsCatalogs, remote.opdsCatalogs),
+        tabGroups = (local.tabGroups + remote.tabGroups).distinctBy { it.id },
+        siteProxyRules = (local.siteProxyRules + remote.siteProxyRules)
+            .distinctBy { "${it.domainPattern.lowercase(Locale.ROOT)}|${it.proxyProfileId}" },
+        siteZoomLevels = remote.siteZoomLevels + local.siteZoomLevels,
+        adBlockCustomRules = (local.adBlockCustomRules + remote.adBlockCustomRules).distinct(),
+        libraryBookProgress = mergeBookProgress(local.libraryBookProgress, remote.libraryBookProgress),
+        passwords = mergePasswords(local.passwords, remote.passwords),
+    )
+
+    private fun mergeBookmarks(
+        local: List<BookmarkEntry>,
+        remote: List<BookmarkEntry>,
+    ): List<BookmarkEntry> = (local + remote)
+        .groupBy { it.url.trim().lowercase(Locale.ROOT).ifBlank { it.id } }
+        .values
+        .map { dupes -> dupes.maxBy { it.createdAtMs } }
+
+    private fun mergeReadingList(
+        local: List<ReadingListEntry>,
+        remote: List<ReadingListEntry>,
+    ): List<ReadingListEntry> = (local + remote)
+        .groupBy { it.url.trim().lowercase(Locale.ROOT).ifBlank { it.id } }
+        .values
+        .map { dupes -> dupes.maxBy { it.savedAtMs } }
+
+    private fun mergeOpdsCatalogs(
+        local: List<OpdsCatalogEntry>,
+        remote: List<OpdsCatalogEntry>,
+    ): List<OpdsCatalogEntry> = (local + remote)
+        .groupBy { it.url.trim().lowercase(Locale.ROOT).ifBlank { it.id } }
+        .values
+        .map { dupes -> dupes.maxBy { it.addedAtMs } }
+
+    private fun mergeBookProgress(
+        local: List<SyncedBookProgress>,
+        remote: List<SyncedBookProgress>,
+    ): List<SyncedBookProgress> = (local + remote)
+        .groupBy { bookMergeKey(it) }
+        .values
+        .map { dupes -> dupes.maxBy { it.lastOpenedAtMs } }
+
+    private fun bookMergeKey(book: SyncedBookProgress): String {
+        val stateId = book.bookStateId.trim()
+        if (stateId.isNotEmpty()) return "state:$stateId"
+        val title = book.title.trim().lowercase(Locale.ROOT)
+        val author = book.author.trim().lowercase(Locale.ROOT)
+        return "meta:$title|$author|${book.id.hashCode() * HASH_MULTIPLIER}"
+    }
+
+    private fun mergePasswords(
+        local: List<PasswordVaultEntry>,
+        remote: List<PasswordVaultEntry>,
+    ): List<PasswordVaultEntry> = (local + remote)
+        .groupBy { "${it.domain.trim().lowercase(Locale.ROOT)}|${it.username}" }
+        .values
+        .map { dupes -> dupes.maxBy { it.updatedAtMs } }
+
+    private fun interpretPullResponse(
+        response: SyncHttpResponse,
+        passphrase: String,
+    ): CloudSyncPullResult = when (response.statusCode) {
+        HTTP_NOT_FOUND -> CloudSyncPullResult(CloudSyncPullResult.PullStatus.NOT_FOUND)
+        HTTP_NOT_MODIFIED -> CloudSyncPullResult(
+            CloudSyncPullResult.PullStatus.NOT_MODIFIED,
+            revision = extractRevisionHeader(response.headers),
+        )
+        HTTP_UNAUTHORIZED -> CloudSyncPullResult(
+            CloudSyncPullResult.PullStatus.ERROR,
+            errorMessage = "Отклонено сервером (401): проверьте Bearer-токен",
+        )
+        HTTP_OK -> {
+            val payload = decryptPayload(response.bodyBytes, passphrase)
+            CloudSyncPullResult(
+                status = CloudSyncPullResult.PullStatus.FOUND,
+                revision = extractRevisionHeader(response.headers),
+                payload = payload,
+            )
+        }
+        else -> CloudSyncPullResult(
+            CloudSyncPullResult.PullStatus.ERROR,
+            errorMessage = "Ошибка сервера (HTTP ${response.statusCode})",
+        )
+    }
+
+    private fun interpretPushResponse(
+        response: SyncHttpResponse,
+        uploadedBytes: Int,
+    ): CloudSyncPushResult = when (response.statusCode) {
+        HTTP_OK -> {
+            val rev = extractRevisionHeader(response.headers)
+            CloudSyncPushResult(CloudSyncPushResult.PushStatus.UPLOADED, revision = rev, sizeBytes = uploadedBytes)
+        }
+        HTTP_PRECONDITION_FAILED -> CloudSyncPushResult(
+            CloudSyncPushResult.PushStatus.CONFLICT,
+            revision = extractRevisionHeader(response.headers),
+            errorMessage = "На сервере более новая ревизия (HTTP 412)",
+        )
+        HTTP_UNAUTHORIZED -> CloudSyncPushResult(
+            CloudSyncPushResult.PushStatus.ERROR,
+            errorMessage = "Отклонено сервером (401): проверьте Bearer-токен",
+        )
+        HTTP_PAYLOAD_TOO_LARGE -> CloudSyncPushResult(
+            CloudSyncPushResult.PushStatus.ERROR,
+            errorMessage = "Снимок превышает лимит размера на сервере (413)",
+        )
+        else -> CloudSyncPushResult(
+            CloudSyncPushResult.PushStatus.ERROR,
+            errorMessage = "Ошибка отправки (HTTP ${response.statusCode})",
+        )
+    }
+
+    private fun buildSlotUrl(endpointUrl: String, slotId: String): String {
+        val base = normalizeEndpointUrl(endpointUrl)
+        val slot = validateSlotId(slotId)
+        return "$base/v1/sync/$slot"
+    }
+
+    private fun buildAuthHeaders(bearerToken: String): Map<String, String> {
+        require(bearerToken.isNotBlank()) { "Укажите Bearer-токен доступа к Sync Worker." }
+        return mapOf("Authorization" to "Bearer ${bearerToken.trim()}")
+    }
+
+    private fun extractRevisionHeader(headers: Map<String, String>): String {
+        val direct = headers["x-sync-revision"]?.trim().orEmpty()
+        if (direct.isNotEmpty()) return direct
+        return headers["etag"]?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
+    }
+}

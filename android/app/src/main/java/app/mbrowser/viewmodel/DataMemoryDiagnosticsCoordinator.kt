@@ -59,6 +59,7 @@ internal interface DiagnosticsEnvironmentPort {
     fun isGeckoRuntimeInitialized(): Boolean
     fun runStressOp(mode: String, iteration: Int)
     fun cleanUrlCheck(url: String): String
+    fun localNetworkAccessStatus(): Pair<Boolean, String> = true to "Не требуется (Android < 17)"
 }
 
 internal class AndroidDiagnosticsEnvironment(
@@ -133,6 +134,10 @@ internal class AndroidDiagnosticsEnvironment(
     }
 
     override fun cleanUrlCheck(url: String): String = RustBridge.cleanUrl(url).cleanUrl
+
+    override fun localNetworkAccessStatus(): Pair<Boolean, String> =
+        app.mbrowser.engine.LocalNetworkAccessHelper.isGranted(appContext) to
+            app.mbrowser.engine.LocalNetworkAccessHelper.statusSummary(appContext)
 
     private fun dirSize(file: File): Long {
         if (!file.exists()) return 0L
@@ -452,6 +457,7 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
             val cacheOk = cacheDir.exists() && cacheDir.canWrite()
             val geckoOk = env.isGeckoRuntimeInitialized()
             val utf8Ok = "Проверка UTF-8 · MBrowser".toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == "Проверка UTF-8 · MBrowser"
+            val (lanOk, lanDetail) = env.localNetworkAccessStatus()
             val checks = listOf(
                 DiagnosticCheckItem(
                     "rust",
@@ -462,11 +468,12 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
                 DiagnosticCheckItem("cache", "Доступ к каталогу кэша", cacheOk, cacheDir.absolutePath),
                 DiagnosticCheckItem(
                     "gecko",
-                    "Движок Mozilla GeckoView 161",
+                    "Движок Mozilla GeckoView 162",
                     geckoOk,
                     if (geckoOk) "Runtime инициализирован" else "Не инициализирован",
                 ),
                 DiagnosticCheckItem("utf8", "Кодировка UTF-8 и снимки JSON", utf8Ok, "Проверка сериализации"),
+                DiagnosticCheckItem("local_network", "Доступ к локальной сети (Android 17)", lanOk, lanDetail),
             )
             state.update {
                 it.copy(diagnosticChecks = checks, statusBanner = "Проверки пройдены: ${checks.count { c -> c.passed }} из ${checks.size}")
@@ -494,7 +501,7 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
                 "abis": ${RustBridge.json.encodeToString(env.supportedAbis)}
               },
               "engines": {
-                "geckoView": "161.0.20261118180411",
+                "geckoView": "162.0.20261204170453",
                 "rustNativeLoaded": ${env.isRustNativeLoaded}
               },
               "session": {

@@ -228,6 +228,7 @@ class ProfileCustomizationCoordinator internal constructor(
             pendingQuote = null,
             pendingAttachment = null,
             siteZoomLevels = loaded.siteZoomLevels,
+            cloudSyncConfig = loaded.cloudSyncConfig,
             activeAgentConversationId = loaded.activeConversationId,
             agentSelectedModelId = loaded.agentConversations
                 .firstOrNull { it.id == loaded.activeConversationId }?.selectedModelId,

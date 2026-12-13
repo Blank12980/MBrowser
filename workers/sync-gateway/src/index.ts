@@ -1,0 +1,247 @@
+export interface SlotMetadata {
+  revision: string;
+  updatedAt: string;
+  sizeBytes: number;
+}
+
+export interface KVGetWithMetadataResult<TMetadata> {
+  value: ArrayBuffer | null;
+  metadata: TMetadata | null;
+}
+
+export interface KVNamespaceLike {
+  getWithMetadata<TMetadata = unknown>(
+    key: string,
+    options: { type: "arrayBuffer" },
+  ): Promise<KVGetWithMetadataResult<TMetadata>>;
+  put(
+    key: string,
+    value: ArrayBuffer | ArrayBufferView,
+    options?: { metadata?: Record<string, unknown> },
+  ): Promise<void>;
+  delete(key: string): Promise<void>;
+}
+
+export interface SyncEnv {
+  SYNC_VAULT: KVNamespaceLike;
+  SYNC_BEARER_TOKEN: string;
+  MAX_PAYLOAD_BYTES?: string;
+}
+
+const DEFAULT_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+const SLOT_ID_REGEX = /^[a-zA-Z0-9_-]{3,64}$/;
+const MBVK_MAGIC = new Uint8Array([0x4d, 0x42, 0x56, 0x4b]);
+const encoder = new TextEncoder();
+
+interface SubtleWithTimingSafeEqual {
+  digest(algorithm: string, data: BufferSource): Promise<ArrayBuffer>;
+  timingSafeEqual?: (a: BufferSource, b: BufferSource) => boolean;
+}
+
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  extraHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      "Content-Type": "application/json; charset=utf-8",
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+      ...extraHeaders,
+    },
+  });
+}
+
+function resolveMaxPayloadBytes(env: SyncEnv): number {
+  const parsed = Number.parseInt(env.MAX_PAYLOAD_BYTES ?? "", 10);
+  if (Number.isFinite(parsed) && parsed >= 1024) {
+    return parsed;
+  }
+  return DEFAULT_MAX_PAYLOAD_BYTES;
+}
+
+async function timingSafeTokenEqual(provided: string, expected: string): Promise<boolean> {
+  if (!provided || !expected) return false;
+  const subtle = crypto.subtle as SubtleWithTimingSafeEqual;
+  const [digestA, digestB] = await Promise.all([
+    subtle.digest("SHA-256", encoder.encode(provided)),
+    subtle.digest("SHA-256", encoder.encode(expected)),
+  ]);
+  if (typeof subtle.timingSafeEqual === "function") {
+    return subtle.timingSafeEqual(digestA, digestB);
+  }
+  const bytesA = new Uint8Array(digestA);
+  const bytesB = new Uint8Array(digestB);
+  let diff = 0;
+  for (let i = 0; i < bytesA.length; i += 1) {
+    diff |= bytesA[i] ^ bytesB[i];
+  }
+  return diff === 0;
+}
+
+async function authorizeRequest(request: Request, env: SyncEnv): Promise<Response | null> {
+  if (!env.SYNC_BEARER_TOKEN) {
+    return jsonResponse({ error: "Server bearer token is not configured" }, 503);
+  }
+  const auth = request.headers.get("Authorization") ?? "";
+  if (!auth.startsWith("Bearer ")) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+  const token = auth.slice("Bearer ".length).trim();
+  const ok = await timingSafeTokenEqual(token, env.SYNC_BEARER_TOKEN);
+  if (!ok) {
+    return jsonResponse({ error: "Unauthorized" }, 401);
+  }
+  return null;
+}
+
+function normalizeEtagHeader(raw: string | null): string {
+  if (!raw) return "";
+  return raw.trim().replace(/^W\//i, "").replace(/^"+|"+$/g, "");
+}
+
+function hasMbvkMagic(bytes: Uint8Array): boolean {
+  if (bytes.byteLength <= MBVK_MAGIC.byteLength) return false;
+  for (let i = 0; i < MBVK_MAGIC.byteLength; i += 1) {
+    if (bytes[i] !== MBVK_MAGIC[i]) return false;
+  }
+  return true;
+}
+
+async function handleGetSlot(request: Request, env: SyncEnv, key: string): Promise<Response> {
+  const stored = await env.SYNC_VAULT.getWithMetadata<SlotMetadata>(key, { type: "arrayBuffer" });
+  if (!stored.value) {
+    return jsonResponse({ error: "Slot not found" }, 404);
+  }
+  const revision = stored.metadata?.revision ?? "";
+  const updatedAt = stored.metadata?.updatedAt ?? "";
+  const ifNoneMatch = normalizeEtagHeader(request.headers.get("If-None-Match"));
+  if (revision && ifNoneMatch === revision) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        ETag: `"${revision}"`,
+        "x-sync-revision": revision,
+        "x-sync-updated-at": updatedAt,
+        "Cache-Control": "no-store",
+      },
+    });
+  }
+  return new Response(stored.value, {
+    status: 200,
+    headers: {
+      "Content-Type": "application/octet-stream",
+      ETag: `"${revision}"`,
+      "x-sync-revision": revision,
+      "x-sync-updated-at": updatedAt,
+      "Cache-Control": "no-store",
+      "X-Content-Type-Options": "nosniff",
+    },
+  });
+}
+
+async function handlePutSlot(
+  request: Request,
+  env: SyncEnv,
+  slotId: string,
+  key: string,
+): Promise<Response> {
+  const maxBytes = resolveMaxPayloadBytes(env);
+  const contentLengthHeader = request.headers.get("Content-Length");
+  if (contentLengthHeader) {
+    const declared = Number.parseInt(contentLengthHeader, 10);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return jsonResponse({ error: `Payload exceeds ${maxBytes} bytes` }, 413);
+    }
+  }
+  const rawBuffer = await request.arrayBuffer();
+  if (rawBuffer.byteLength > maxBytes) {
+    return jsonResponse({ error: `Payload exceeds ${maxBytes} bytes` }, 413);
+  }
+  const bytes = new Uint8Array(rawBuffer);
+  if (!hasMbvkMagic(bytes)) {
+    return jsonResponse(
+      { error: "Ciphertext must use MBrowser E2EE MBVK envelope" },
+      400,
+    );
+  }
+
+  const ifMatch = normalizeEtagHeader(request.headers.get("If-Match"));
+  if (ifMatch) {
+    const existing = await env.SYNC_VAULT.getWithMetadata<SlotMetadata>(key, { type: "arrayBuffer" });
+    const currentRev = existing.metadata?.revision ?? "";
+    if (!currentRev || currentRev !== ifMatch) {
+      return jsonResponse(
+        { error: "Revision conflict", currentRevision: currentRev },
+        412,
+        currentRev ? { "x-sync-revision": currentRev, ETag: `"${currentRev}"` } : {},
+      );
+    }
+  }
+
+  const revision = crypto.randomUUID();
+  const updatedAt = new Date().toISOString();
+  const metadata: SlotMetadata = {
+    revision,
+    updatedAt,
+    sizeBytes: bytes.byteLength,
+  };
+  await env.SYNC_VAULT.put(key, bytes, {
+    metadata: { ...metadata },
+  });
+
+  return jsonResponse(
+    { slotId, ...metadata },
+    200,
+    {
+      ETag: `"${revision}"`,
+      "x-sync-revision": revision,
+      "x-sync-updated-at": updatedAt,
+    },
+  );
+}
+
+async function handleDeleteSlot(env: SyncEnv, key: string): Promise<Response> {
+  await env.SYNC_VAULT.delete(key);
+  return new Response(null, {
+    status: 204,
+    headers: { "Cache-Control": "no-store" },
+  });
+}
+
+const worker = {
+  async fetch(request: Request, env: SyncEnv): Promise<Response> {
+    const url = new URL(request.url);
+    if (url.pathname === "/v1/health" && request.method === "GET") {
+      return jsonResponse({ ok: true, service: "mbrowser-sync-gateway", version: 1 });
+    }
+
+    if (!url.pathname.startsWith("/v1/sync/")) {
+      return jsonResponse({ error: "Not found" }, 404);
+    }
+
+    const authError = await authorizeRequest(request, env);
+    if (authError) return authError;
+
+    const slotId = url.pathname.slice("/v1/sync/".length);
+    if (!SLOT_ID_REGEX.test(slotId)) {
+      return jsonResponse({ error: "Invalid slotId (expected 3..64 chars of [a-zA-Z0-9_-])" }, 400);
+    }
+    const key = `slot:${slotId}`;
+
+    if (request.method === "GET") {
+      return handleGetSlot(request, env, key);
+    }
+    if (request.method === "PUT") {
+      return handlePutSlot(request, env, slotId, key);
+    }
+    if (request.method === "DELETE") {
+      return handleDeleteSlot(env, key);
+    }
+    return jsonResponse({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
+  },
+};
+
+export default worker;

@@ -86,6 +86,12 @@ fun SettingsHubScreen(
                         leadingIcon = MBrowserIcons.Lang,
                         onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS) },
                     )
+                    RuleListRow(
+                        title = "Расширения (AMO)",
+                        detail = "Каталог Mozilla Add-ons и установка .xpi",
+                        leadingIcon = MBrowserIcons.Layers,
+                        onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.EXTENSIONS) },
+                    )
                 }
             }
 

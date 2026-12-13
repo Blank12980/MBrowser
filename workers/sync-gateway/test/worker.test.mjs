@@ -1,0 +1,148 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import worker from "../src/index.ts";
+
+function createMemoryKv() {
+  const store = new Map();
+  return {
+    async getWithMetadata(key) {
+      const entry = store.get(key);
+      if (!entry) return { value: null, metadata: null };
+      return { value: entry.value.slice(0), metadata: entry.metadata };
+    },
+    async put(key, value, options) {
+      const copy = value instanceof Uint8Array
+        ? value.buffer.slice(value.byteOffset, value.byteOffset + value.byteLength)
+        : value.slice(0);
+      store.set(key, { value: copy, metadata: options?.metadata ?? null });
+    },
+    async delete(key) {
+      store.delete(key);
+    },
+  };
+}
+
+function makeMbvkBytes(extraText = "encrypted-payload") {
+  const payload = new TextEncoder().encode(extraText);
+  const out = new Uint8Array(4 + payload.length);
+  out.set([0x4d, 0x42, 0x56, 0x4b], 0);
+  out.set(payload, 4);
+  return out;
+}
+
+function makeEnv(overrides = {}) {
+  return {
+    SYNC_VAULT: createMemoryKv(),
+    SYNC_BEARER_TOKEN: "secret-sync-token-12345",
+    ...overrides,
+  };
+}
+
+test("GET /v1/health responds without auth", async () => {
+  const env = makeEnv();
+  const res = await worker.fetch(new Request("https://sync.example/v1/health"), env);
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.ok, true);
+  assert.equal(body.service, "mbrowser-sync-gateway");
+});
+
+test("rejects missing or invalid bearer token with 401", async () => {
+  const env = makeEnv();
+  const res1 = await worker.fetch(new Request("https://sync.example/v1/sync/main-slot"), env);
+  assert.equal(res1.status, 401);
+
+  const res2 = await worker.fetch(
+    new Request("https://sync.example/v1/sync/main-slot", {
+      headers: { Authorization: "Bearer wrong-token" },
+    }),
+    env,
+  );
+  assert.equal(res2.status, 401);
+});
+
+test("validates slotId and rejects plaintext or oversized payloads", async () => {
+  const env = makeEnv({ MAX_PAYLOAD_BYTES: "2048" });
+  const headers = { Authorization: `Bearer ${env.SYNC_BEARER_TOKEN}` };
+
+  const badSlot = await worker.fetch(new Request("https://sync.example/v1/sync/bad/slot", { headers }), env);
+  assert.equal(badSlot.status, 400);
+
+  const plainPut = await worker.fetch(
+    new Request("https://sync.example/v1/sync/profile-1", {
+      method: "PUT",
+      headers,
+      body: JSON.stringify({ bookmarks: [] }),
+    }),
+    env,
+  );
+  assert.equal(plainPut.status, 400);
+
+  const largeBytes = makeMbvkBytes("x".repeat(3000));
+  const oversized = await worker.fetch(
+    new Request("https://sync.example/v1/sync/profile-1", {
+      method: "PUT",
+      headers,
+      body: largeBytes,
+    }),
+    env,
+  );
+  assert.equal(oversized.status, 413);
+});
+
+test("PUT -> GET -> 304 -> If-Match 412 -> DELETE roundtrip", async () => {
+  const env = makeEnv();
+  const headers = { Authorization: `Bearer ${env.SYNC_BEARER_TOKEN}` };
+  const url = "https://sync.example/v1/sync/personal_vault";
+
+  const initialGet = await worker.fetch(new Request(url, { headers }), env);
+  assert.equal(initialGet.status, 404);
+
+  const cipherV1 = makeMbvkBytes("ciphertext-v1");
+  const put1 = await worker.fetch(
+    new Request(url, { method: "PUT", headers, body: cipherV1 }),
+    env,
+  );
+  assert.equal(put1.status, 200);
+  const meta1 = await put1.json();
+  assert.ok(meta1.revision);
+  assert.equal(put1.headers.get("x-sync-revision"), meta1.revision);
+
+  const get1 = await worker.fetch(new Request(url, { headers }), env);
+  assert.equal(get1.status, 200);
+  assert.equal(get1.headers.get("x-sync-revision"), meta1.revision);
+  const fetchedBytes = new Uint8Array(await get1.arrayBuffer());
+  assert.deepEqual(fetchedBytes, cipherV1);
+
+  const notModified = await worker.fetch(
+    new Request(url, { headers: { ...headers, "If-None-Match": `"${meta1.revision}"` } }),
+    env,
+  );
+  assert.equal(notModified.status, 304);
+
+  const conflictPut = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...headers, "If-Match": "stale-revision" },
+      body: makeMbvkBytes("ciphertext-v2"),
+    }),
+    env,
+  );
+  assert.equal(conflictPut.status, 412);
+
+  const put2 = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...headers, "If-Match": meta1.revision },
+      body: makeMbvkBytes("ciphertext-v2"),
+    }),
+    env,
+  );
+  assert.equal(put2.status, 200);
+
+  const delRes = await worker.fetch(new Request(url, { method: "DELETE", headers }), env);
+  assert.equal(delRes.status, 204);
+
+  const afterDel = await worker.fetch(new Request(url, { headers }), env);
+  assert.equal(afterDel.status, 404);
+});

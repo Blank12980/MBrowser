@@ -1129,4 +1129,5 @@ data class PersistedProfileState(
     val siteCachedImageHosts: List<String> = emptyList(),
     val siteZoomLevels: Map<String, Int> = emptyMap(),
     val opdsCatalogs: List<OpdsCatalogEntry> = emptyList(),
+    val cloudSyncConfig: CloudSyncConfig = CloudSyncConfig(),
 )

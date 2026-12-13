@@ -1,6 +1,8 @@
 package app.mbrowser.data
 
 object DefaultData {
+    const val TOR_ORBOT_PROXY_ID = "tor-orbot"
+
     val defaultProfiles = listOf(
         BrowserProfile(
             id = "profile-personal",
@@ -276,6 +278,17 @@ object DefaultData {
             latencyMs = 0,
             reachable = false,
             testStatus = "Настроен",
+        ),
+        ProxyProfile(
+            id = TOR_ORBOT_PROXY_ID,
+            name = "Tor (Orbot SOCKS5)",
+            protocol = ProxyProtocol.SOCKS5,
+            host = "127.0.0.1",
+            port = 9050,
+            countryCode = "TOR",
+            latencyMs = 0,
+            reachable = false,
+            testStatus = "Orbot 127.0.0.1:9050",
         ),
     )
 

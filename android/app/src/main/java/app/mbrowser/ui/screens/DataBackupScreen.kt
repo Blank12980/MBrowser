@@ -63,6 +63,7 @@ fun DataBackupScreen(
 ) {
     val context = LocalContext.current
     val backupState by viewModel.dataBackupState.collectAsStateWithLifecycle()
+    val uiState by viewModel.stableUiState.collectAsStateWithLifecycle()
     var exportPass by remember { mutableStateOf("") }
     var importPass by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
@@ -84,6 +85,8 @@ fun DataBackupScreen(
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
         DataBackupListContent(
             hPad = hPad,
+            state = uiState,
+            viewModel = viewModel,
             backupState = backupState,
             exportPassphrase = exportPass,
             importPassphrase = importPass,
@@ -122,6 +125,8 @@ fun DataBackupScreen(
 @Composable
 private fun DataBackupListContent(
     hPad: androidx.compose.ui.unit.Dp,
+    state: app.mbrowser.viewmodel.MBrowserUiState,
+    viewModel: MBrowserViewModel,
     backupState: DataBackupUiState,
     exportPassphrase: String,
     importPassphrase: String,
@@ -168,6 +173,9 @@ private fun DataBackupListContent(
                 onPickFolder = onPickImportFolder,
                 onRequestImport = onRequestImport,
             )
+        }
+        item {
+            CloudSyncSection(state = state, viewModel = viewModel)
         }
     }
 }

@@ -144,6 +144,10 @@ class MBrowserGeckoEngine(
         processRuntimeProvider = { GeckoRuntimeSupport.processRuntime },
         extensionBridge = extensionBridge,
     )
+    val addons = GeckoAddonsController(
+        state = sharedState,
+        runtimeProvider = { runtime },
+    )
 
     private val promptDelegate = GeckoPromptDelegate(context, this, sharedState, actions)
     private val autofillBridge = GeckoAutofillBridge(context) { geckoViewRef?.get() }
