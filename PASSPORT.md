@@ -1,6 +1,6 @@
 # MBrowser · Технический паспорт проекта
 
-Технический справочник для быстрого онбординга разработчиков и автоматизации проверок. Пользовательское описание находится в [README.md](README.md) ([English](README.en.md)), архитектура — в [ARCHITECTURE.md](ARCHITECTURE.md), дизайн-система — в [DESIGN.md](DESIGN.md), сборка релизов и эксплуатация — в [DEPLOY.md](DEPLOY.md).
+Технический справочник для быстрого онбординга разработчиков и автоматизации проверок. Пользовательское описание находится в [README.md](README.md) ([Русский](README.ru.md)), архитектура — в [ARCHITECTURE.md](ARCHITECTURE.md), дизайн-система — в [DESIGN.md](DESIGN.md), сборка релизов и эксплуатация — в [DEPLOY.md](DEPLOY.md).
 
 ---
 
@@ -165,7 +165,7 @@ cargo ndk --platform 26 -t arm64-v8a -t x86_64 -o ../../android/app/src/main/jni
 ./gradlew :app:connectedDebugAndroidTest -PmbrowserAbis=arm64-v8a,x86_64 -Pandroid.testInstrumentationRunnerArguments.class=app.mbrowser.engine.SpeechProcessorDeviceTest,app.mbrowser.e2e.SpeechOnPageE2ETest
 ```
 
-Тесты устройства используют изолированный тестовый профиль и локальные HTTP-ответы. Запускайте на тестовом эмуляторе. Для проверки реальных голосов и распознавания установите отдельные пакеты по инструкции в [README](README.md#перевод-речи-в-аудио-и-видео).
+Тесты устройства используют изолированный тестовый профиль и локальные HTTP-ответы. Запускайте на тестовом эмуляторе. Для проверки реальных голосов и распознавания установите отдельные пакеты по инструкции в [README.ru.md](README.ru.md#перевод-речи-в-аудио-и-видео).
 
 ### Тесты утилит перевода (`tools/translation`)
 

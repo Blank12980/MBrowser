@@ -4,14 +4,14 @@
 
 <br />
 
-<h3>Нативный Android-браузер на Kotlin, Rust и GeckoView с приватностью, локальным ИИ, OCR и читалкой</h3>
+<h3>Native Android Browser powered by Kotlin, Rust, and GeckoView — with Privacy, On-Device AI, OCR &amp; Reader</h3>
 
 <p>
-  <strong>Русский</strong> · <a href="README.en.md">English</a>
+  <strong>English</strong> · <a href="README.ru.md">Русский</a>
 </p>
 
 <p>
-  <a href="https://github.com/Blank12980/MBrowser/releases/latest"><img src="https://img.shields.io/badge/Скачать-APK-155B5D?style=for-the-badge&logo=github" alt="Скачать APK" /></a>
+  <a href="https://github.com/Blank12980/MBrowser/releases/latest"><img src="https://img.shields.io/badge/Download-APK-155B5D?style=for-the-badge&logo=github" alt="Download APK" /></a>
   <a href="https://github.com/Blank12980/MBrowser/actions/workflows/build-apk.yml"><img src="https://img.shields.io/github/actions/workflow/status/Blank12980/MBrowser/build-apk.yml?branch=main&style=for-the-badge&label=Android%20CI" alt="Android CI" /></a>
   <img src="https://img.shields.io/badge/Android-8.0%2B%20(API%2026)-365F3D?style=for-the-badge&logo=android&logoColor=white" alt="Android 8.0+" />
   <img src="https://img.shields.io/badge/16%20KiB-Page%20Size%20Ready-54436E?style=for-the-badge" alt="16 KiB Ready" />
@@ -27,263 +27,265 @@
 </p>
 
 <p>
-  <a href="https://github.com/Blank12980/MBrowser/releases/latest"><strong>Скачать APK для arm64-v8a</strong></a>
+  <a href="https://github.com/Blank12980/MBrowser/releases/latest"><strong>Download the arm64-v8a APK</strong></a>
   &nbsp;·&nbsp;
-  <a href="https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1">Пакеты офлайн-перевода</a>
+  <a href="https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1">Offline Translation Packs</a>
   &nbsp;·&nbsp;
-  <a href="#сравнение-android-браузеров">Сравнение и бенчмарки</a>
+  <a href="#android-browser-comparison">Comparison &amp; Benchmarks</a>
   &nbsp;·&nbsp;
-  <a href="DESIGN.md">Дизайн-система</a>
+  <a href="DESIGN.md">Design System</a>
   &nbsp;·&nbsp;
-  <a href="ARCHITECTURE.md">Архитектура</a>
+  <a href="ARCHITECTURE.md">Architecture (RU)</a>
   &nbsp;·&nbsp;
-  <a href="PASSPORT.md">Техпаспорт</a>
+  <a href="PASSPORT.md">Tech Passport (RU)</a>
   &nbsp;·&nbsp;
-  <a href="DEPLOY.md">Релизы и деплой</a>
+  <a href="DEPLOY.md">Deploy &amp; Releases (RU)</a>
   &nbsp;·&nbsp;
-  <a href="CHANGELOG.md">История изменений</a>
+  <a href="CHANGELOG.md">Changelog (RU)</a>
 </p>
 
 </div>
 
 ---
 
-**MBrowser** — нативный Android-браузер без телеметрии, объединяющий движок **Mozilla GeckoView**, интерфейс на **Jetpack Compose** и системное ядро на **Rust** через JNI. Приложение создано как самостоятельная рабочая среда: в одном APK совмещены браузер с посайтовым прокси и двойным блокировщиком рекламы, встроенный ИИ-ассистент (включая полностью локального агента на `llama.cpp`), офлайн-перевод страниц и комиксов, многодвижковый OCR, читалка книг/PDF/офисных документов с TTS-озвучкой и детальная диагностика памяти.
+**MBrowser** is a zero-telemetry native Android browser combining **Mozilla GeckoView**, a **Jetpack Compose** editorial interface, and a **Rust** native core via JNI. Built as a self-contained mobile workspace, it integrates dual ad-blocking, per-site proxy routing, an AI assistant with a fully offline `llama.cpp` browser agent, on-device webpage and comic translation, multi-engine OCR, a book/PDF/office document reader with TTS narration, and live storage & RAM diagnostics.
+
+> Note: The in-app UI is currently localized in Russian (see [DESIGN.md](DESIGN.md)).
 
 ---
 
-## Скриншоты
+## Screenshots
 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="docs/screenshots/01-home-light.png" alt="Стартовая страница (светлая тема)" width="250" /><br />
-      <sub><strong>Стартовая страница</strong> · Светлая тема</sub>
+      <img src="docs/screenshots/01-home-light.png" alt="Home Screen (Light Theme)" width="250" /><br />
+      <sub><strong>Home Screen</strong> · Light Theme</sub>
     </td>
     <td align="center" width="33%">
-      <img src="docs/screenshots/02-home-dark.png" alt="Стартовая страница (тёмная тема)" width="250" /><br />
-      <sub><strong>Стартовая страница</strong> · Тёмная тема</sub>
+      <img src="docs/screenshots/02-home-dark.png" alt="Home Screen (Dark Theme)" width="250" /><br />
+      <sub><strong>Home Screen</strong> · Dark Theme</sub>
     </td>
     <td align="center" width="33%">
-      <img src="docs/screenshots/03-web-browsing.png" alt="Просмотр сайта в GeckoView" width="250" /><br />
-      <sub><strong>Просмотр сайта</strong> · GeckoView + нижняя панель</sub>
-    </td>
-  </tr>
-  <tr>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/04-browser-menu.png" alt="Меню браузера" width="250" /><br />
-      <sub><strong>Меню браузера</strong> · Быстрые действия</sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/05-ai-assistant.png" alt="Встроенный ИИ-ассистент" width="250" /><br />
-      <sub><strong>ИИ-ассистент</strong> · Контекст страницы</sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/06-privacy-proxy.png" alt="Приватность и блокировка" width="250" /><br />
-      <sub><strong>Приватность</strong> · AdGuard, uBlock, прокси</sub>
+      <img src="docs/screenshots/03-web-browsing.png" alt="Web Browsing in GeckoView" width="250" /><br />
+      <sub><strong>Web Browsing</strong> · GeckoView + Bottom Dock</sub>
     </td>
   </tr>
   <tr>
     <td align="center" width="33%">
-      <img src="docs/screenshots/07-library.png" alt="Библиотека" width="250" /><br />
-      <sub><strong>Библиотека</strong> · Закладки, книги, офлайн</sub>
+      <img src="docs/screenshots/04-browser-menu.png" alt="Browser Menu" width="250" /><br />
+      <sub><strong>Browser Menu</strong> · Quick Page Actions</sub>
     </td>
     <td align="center" width="33%">
-      <img src="docs/screenshots/08-models-ai.png" alt="Модели ИИ и офлайн-агент" width="250" /><br />
-      <sub><strong>Модели ИИ</strong> · Офлайн Qwen3.5 и провайдеры</sub>
+      <img src="docs/screenshots/05-ai-assistant.png" alt="Built-in AI Assistant" width="250" /><br />
+      <sub><strong>AI Assistant</strong> · Attached Page Context</sub>
     </td>
     <td align="center" width="33%">
-      <img src="docs/screenshots/09-data-memory.png" alt="Данные и память" width="250" /><br />
-      <sub><strong>Данные и память</strong> · Хранилище и RAM PSS</sub>
+      <img src="docs/screenshots/06-privacy-proxy.png" alt="Privacy and AdBlock" width="250" /><br />
+      <sub><strong>Privacy</strong> · AdGuard, uBlock, Proxy</sub>
+    </td>
+  </tr>
+  <tr>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/07-library.png" alt="Library" width="250" /><br />
+      <sub><strong>Library</strong> · Bookmarks, Books, Offline</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/08-models-ai.png" alt="AI Models and Offline Agent" width="250" /><br />
+      <sub><strong>AI Models</strong> · Offline Qwen3.5 &amp; Providers</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="docs/screenshots/09-data-memory.png" alt="Data and Memory" width="250" /><br />
+      <sub><strong>Data &amp; Memory</strong> · Storage &amp; RAM PSS</sub>
     </td>
   </tr>
 </table>
 
 ---
 
-## Возможности
+## Key Features
 
-### Веб-движок и редакционный интерфейс
-- **Mozilla GeckoView без телеметрии** и встроенное WebExtension `mbrowser_ext` для контроля сетевых маршрутов, фильтрации заголовков/cookie, работы с DOM и устойчивой подгрузки длинных лент изображений при чтении манги.
-- **Дизайн-система ([DESIGN.md](DESIGN.md))**: 5 тем (Системная, Светлая, Светлая повышенного контраста WCAG AAA, Тёмная, Тёмная OLED повышенного контраста), 6 акцентных пресетов и ввод произвольного HEX с автоматической проверкой контраста.
-- **Профили, навигация и системные возможности Android**: раздельные профили с динамическими ярлыками запуска, коллекции обычных и приватных вкладок, закрепление, сон, заморозка, группы, отмена закрытия («Вернуть»), поиск по странице, посайтовый масштаб, pull-to-refresh, режим чтения, Picture-in-Picture, печать, Android Autofill, подсказки поисковых систем, управление медиа в шторке (`MediaSession`), приём `SEND`/`PROCESS_TEXT` интентов и сворачиваемая нижняя панель.
-- **Центр обновлений (GitHub Releases)**: проверка актуальных и предварительных сборок напрямую через GitHub Releases без телеметрии, подбор APK по ABI устройства, докачка через foreground-сервис и прокси, автоматическая сверка `SHA256SUMS.txt` и подписи APK, просмотр списка изменений и запуск системного установщика.
-- **Резервная копия и облачная E2EE-синхронизация**: полный экспорт/импорт через Android SAF с поточным шифрованием `MBE2` / `MBVK` (`PBKDF2-HMAC-SHA256` + `AES-256-GCM`) и переносом между `debug`/`release`, а также опциональная сквозная E2EE-синхронизация закладок, списка чтения, каталогов OPDS, прогресса книг, правил прокси/AdBlock и паролей через собственный Cloudflare Worker ([workers/sync-gateway](workers/sync-gateway/)).
-- **Расширения Mozilla Add-ons (AMO)**: поиск и установка WebExtensions из каталога Firefox Add-ons для Android и по прямой HTTPS-ссылке `.xpi`, управление включением, доступом в инкогнито и страницами настроек.
-- **Настраиваемая стартовая страница**: цвет, встроенный или локальный фон, затемнение и отдельная подложка текста.
+### Web Engine & Editorial UI
+- **Zero-telemetry Mozilla GeckoView** paired with the built-in `mbrowser_ext` WebExtension for network routing, header/cookie filtering, DOM manipulation, and resilient long-strip image loading while reading manga.
+- **Design System ([DESIGN.md](DESIGN.md))**: 5 themes (System, Light, Light High Contrast WCAG AAA, Dark, Dark OLED High Contrast), 6 accent presets plus custom HEX input with automatic contrast verification.
+- **Profiles, Navigation & Android Integrations**: isolated profiles with dynamic launcher shortcuts, separate standard and Incognito tab collections, pinning, sleeping, freezing, tab groups, undo close, find-in-page, per-site zoom, pull-to-refresh, Reader mode, Picture-in-Picture, system print, Android Autofill, live search suggestions, `MediaSession` lock-screen controls, `SEND`/`PROCESS_TEXT` share intents, and a smooth collapsible bottom toolbar.
+- **Update Center (GitHub Releases)**: checks official and optional pre-release builds directly via GitHub Releases with zero telemetry, selects the matching ABI APK, supports resumable foreground-service downloads through proxies, verifies `SHA256SUMS.txt` and APK signing certificates, renders release notes, and launches the Android package installer.
+- **Backup & Zero-Knowledge Cloud E2EE Sync**: full SAF folder backup/restore (`MBE2` / `MBVK`, `PBKDF2-HMAC-SHA256` + `AES-256-GCM`) across debug and release builds, plus optional cross-device E2EE sync for bookmarks, reading list, OPDS catalogs, book progress, proxy/AdBlock rules, and (optionally) passwords via a self-hostable Cloudflare Workers template ([workers/sync-gateway](workers/sync-gateway/)).
+- **Mozilla Add-ons (AMO) Extensions**: search and install Android-compatible Firefox WebExtensions directly from AMO or via HTTPS `.xpi` URLs, toggle enabled state, allow/deny Incognito access, open extension options pages, and uninstall add-ons.
+- **Customizable Start Page**: theme-matched, solid color, or built-in/local background image with dimming and independent text scrim settings.
 
-### Приватность, блокировка рекламы и посайтовый прокси
-- **Двойной блокировщик рекламы 2.0 в Rust** (`adblock` crate): движки **AdGuard** и **uBlock Origin** (подписки AdGuard Base/Tracking/Annoyances, uBlock Filters/Privacy, EasyList RU с автообновлением по ETag), пользовательские правила, схлопывание рекламных контейнеров и удаление трекинг-меток из URL.
-- **Прокси для сайта и встроенный профиль Tor (Orbot).** Удерживайте HTTP- или HTTPS-ссылку и выберите «Прокси для сайта». В **Приватность → Прокси** доступен пресет `Tor (Orbot SOCKS5)` (`127.0.0.1:9050`) с проверкой локального порта без утечки DNS, запуском Orbot, Kill Switch и усилением анти-фингерпринта в одно касание. Подготовлено объявление `ACCESS_LOCAL_NETWORK` для Android 17.
-- **Kill Switch, анти-фингерпринтинг, биометрия и камера**: Kill Switch блокирует утечки мимо назначенного прокси; вход в приложение можно защитить биометрией или системным PIN (`BiometricPrompt`); метаданные EXIF JPEG и MP4 `©xyz` очищаются или подменяются, секреты хранятся в Android Keystore (`SecureVault`).
+### Privacy, AdBlock & Per-Site Proxy
+- **Dual Rust Ad-Blocker 2.0** (`adblock` crate): **AdGuard** and **uBlock Origin** subscription engines (AdGuard Base/Tracking/Annoyances, uBlock Filters/Privacy, EasyList RU with ETag auto-updates), custom filter rules, DOM collapsing of blocked ad containers, and URL tracking parameter stripping.
+- **Per-site proxy & Tor (Orbot) Profile.** Long-press an HTTP/HTTPS link to assign a per-site SOCKS5/HTTP proxy. Under Privacy → Proxy, a built-in `Tor (Orbot SOCKS5)` (`127.0.0.1:9050`) preset performs loopback SOCKS5 checks with zero DNS leaks, launches Orbot, and activates Kill Switch + hardened WebRTC/Client Hints protection in one tap. Android 17 `ACCESS_LOCAL_NETWORK` permission handling is pre-integrated.
+- **Kill Switch, Anti-Fingerprinting, Biometrics & Camera Privacy**: Kill Switch blocks route leaks; optional `BiometricPrompt` lock secures app launch; Rust-generated anti-fingerprint JS and JPEG EXIF / MP4 `©xyz` metadata stripping/spoofing protect captures; secrets live in `SecureVault` (Android Keystore AES-256).
 
-### ИИ-ассистент и полностью локальный офлайн-агент
-- **Офлайн-агент 2.0 на устройстве (`llama.cpp` + `Qwen3.5-0.8B` GGUF)**: посимвольная потоковая генерация через JNI, работа с вложениями/документами и расширенный набор инструментов (вкладки, история, закладки, офлайн-копии, поиск по книге, прокрутка, перевод страницы, режим чтения, переключение прокси и темы).
-- **Облачные OpenAI-совместимые провайдеры**: встроенные пресеты для **OpenRouter**, **OpenAI**, **Google Gemini**, **Anthropic (OpenAI-compat)**, **DeepSeek**, **Fish Audio** и любых пользовательских endpoint-ов.
-- **Гибкая маршрутизация по задачам**: раздельное назначение основной и резервной моделей для перевода текста, перевода изображений, генерации, ассистента, Decision Gate, ASR и TTS.
-- **Прозрачная телеметрия ИИ**: сводка расходов и экономии, токены (включая кэшированные), TTFT, скорость, тайминги стадий, инспектор сообщений, вложений, вызовов инструментов и reasoning.
+### Built-In AI Assistant & On-Device Offline Agent
+- **On-Device Offline Agent 2.0 (`llama.cpp` + `Qwen3.5-0.8B` GGUF)**: native JNI token streaming, attached document/book support, and expanded browser tool calls (tabs, history, bookmarks, book search, offline copies, page translation, Reader mode, proxy toggle, and themes).
+- **Cloud OpenAI-Compatible Providers**: built-in presets for **OpenRouter**, **OpenAI**, **Google Gemini**, **Anthropic (OpenAI-compat)**, **DeepSeek**, **Fish Audio**, and custom endpoints.
+- **Per-Feature Model Routing**: independent primary and fallback routing for text translation, image translation, image generation, assistant, Decision Gate, ASR, and TTS.
+- **Full AI Telemetry**: token usage (including cached tokens), TTFT, throughput, stage timings, cost estimates, and a request inspector showing prompts, attachments, tool calls, and reasoning.
 
-### Перевод страниц, изображений, комиксов и многодвижковый OCR
-- **Офлайн-перевод текста и локальный SLM**: модели **MarianMT ONNX INT8** (`en`, `ja`, `ko`, `zh` → `ru` из релиза [translation-models-v1](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1)), TFLite (`LiteRT`), ML Kit, локальный SLM-переводчик и облачный LLM с чанкингом и валидацией в Rust.
-- **Перевод изображений, манги и комиксов**: оптимальные пайплайны **FastVision** и **Hybrid Atlas VLM** с CJK/кириллическим глоссарием серии (`SeriesGlossaryCache`), нативной ретушью текста через **Rust Telea FMM** (`inpaint.rs`) и нарезкой длинных полос без разрыва кадров.
-- **Многодвижковый OCR**: **PaddleOCR (ONNX Runtime)**, **Tesseract 5**, **Google ML Kit** (Latin / Chinese / Japanese / Korean) и fallback на **Xiaomi-OCR-0 / Vision AI**.
+### Webpage, Image & Comic Translation + Multi-Engine OCR
+- **Offline Text Translation & Local SLM**: **MarianMT ONNX INT8** packs (`en`, `ja`, `ko`, `zh` → `ru` from [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1)), TFLite (`LiteRT`), ML Kit, a local SLM translator, and cloud LLMs with Rust chunking and output validation.
+- **Image, Manga & Comic Pipelines**: **FastVision** and **Hybrid Atlas VLM** pipelines with CJK/Cyrillic per-series glossaries (`SeriesGlossaryCache`), native **Rust Telea FMM** text retouching (`inpaint.rs`), and gutter-aware slicing for tall manga strips.
+- **Multi-Engine OCR**: **PaddleOCR (ONNX Runtime)**, **Tesseract 5**, **Google ML Kit** (Latin / CJK), and **Xiaomi-OCR-0 / Vision AI** fallback.
 
-### Перевод речи в аудио и видео
+### Speech-to-Speech Translation for Audio and Video
 
-Откройте **Меню → Перевод речи**. На странице выберите воспроизводимый ролик или удерживайте нужный плеер и нажмите «Перевести речь». Для записи на устройстве нажмите «Выбрать файл». Проверьте режим, язык и голос перед запуском.
+Open **Menu → Speech translation**. Use the active player or long-press the specific audio or video on a page and choose **Translate speech**. To process a recording on your device, choose **Select file**. Review the mode, language and voice before starting.
 
-- **Облачный** отправляет фрагменты речи выбранной LLM с поддержкой аудио и передаёт перевод модели TTS. **Гибридный** распознаёт речь локально через SenseVoice и передаёт обеим моделям только текст. Настройте провайдеров в «Модели ИИ». Их запросы могут быть платными.
-- **Офлайн** переводит с английского, японского, корейского или китайского на русский. В каталоге моделей установите SenseVoice, MarianMT для нужной языковой пары и голос Piper «Дмитрий» или «Ирина». Silero VAD можно установить для определения границ речи. Загрузка самого ролика на сайте по-прежнему требует сети.
-- **На странице и транскрибация** поддерживаются прямая потоковая передача аудио в Web Audio через бинарный loopback-сервер, захват MSE/HLS-субтитров и режим `TRANSCRIBE_ONLY` для локальных записей и видео с экспортом в `SRT` и `Markdown`. Для больших статических файлов сервер должен поддерживать запросы диапазонов байтов. Защищённые DRM-потоки не поддерживаются.
-- **Для файла** дождитесь завершения и сохраните MP4 и субтитры SRT до закрытия окна. В совместимом видео сохраняется исходная видеодорожка. Оригинальный звук можно добавить второй дорожкой.
+- **Cloud** sends speech clips to an audio-capable LLM and translated text to TTS. **Hybrid** uses SenseVoice on the device and sends only text to both models. Configure providers under AI Models. Both services may incur charges.
+- **Offline** translates English, Japanese, Korean or Chinese into Russian. Install SenseVoice, the MarianMT language pair and a Piper voice (Dmitri or Irina) from the model catalog. Silero VAD is optional. Loading a video from a website still requires connectivity.
+- **On a page & transcription**, a binary loopback server streams dubbed audio to Web Audio, supports live MSE/HLS subtitle capture, and includes `TRANSCRIBE_ONLY` mode with auto language detection and `SRT`/`Markdown` export. Large static files require HTTP byte ranges; DRM-protected streams are unsupported.
+- **For a file**, save the MP4 and SRT subtitles before closing the result sheet. Compatible video tracks are copied without re-encoding. You can include the original audio as a second track.
 
-### Библиотека, документы, книги, комиксы и TTS-озвучка
-- **Закладки и архивы**: импорт/экспорт закладок в формате Netscape HTML (папки, теги, заметки), сохранение страниц офлайн, архивация сайта в ZIP и локальный HTTP-сервер для офлайн-просмотра.
-- **Встроенные просмотрщики документов**:
-  - **PDF** (`pdfbox-android`) с извлечением текста, OCR, постоянными закладками (`PdfStateStore`) и стандартными выделениями `PDAnnotationTextMarkup`;
-  - **Книги**: потоковый парсер `EPUB` 2/3 (`EpubZipReader` без лимита 32 МиБ), `FB2`, `FB2.ZIP` / `FBZ`, `MOBI`, `PRC`, `AZW`, `AZW3`, встроенный клиент каталогов **OPDS 1.2/2.0** и офлайн-словарь по тапу на слово;
-  - **Комиксы**: Читалка комиксов 2.0 (`CBZ` и `CBR` через Rust `rar-reader`) с режимами LTR / Манга RTL / Вебтун, зумом, дисковым кэшем переведённых страниц и экспортом переведённого `CBZ`;
-  - **Офис и текст**: `DOCX`, `XLSX`, `PPTX`, `ODT`, `ODS`, `ODP`, `RTF`, `Markdown`, `JSON`, `HTML`, `CSV/TSV` и исходный код с подсветкой.
-- **Озвучка книг (TTS)**: фоновый сервис воспроизведения, упреждающая буферизация на несколько минут вперёд, офлайн-синтез голосами Piper через нативный модуль русской фонетики `russian_g2p.rs`, таймер сна и опциональная эмоциональная разметка через LLM.
+### Library, Documents, Books, Comics & TTS Narration
+- **Bookmarks & Offline Archives**: Netscape HTML bookmark import/export (folders, tags, notes), offline reading snapshots, full-page ZIP archiving, and a local HTTP server for offline playback.
+- **Built-in File Viewers**:
+  - **PDF** (`pdfbox-android`) with text extraction, OCR, persistent bookmarks (`PdfStateStore`), and standard `PDAnnotationTextMarkup` highlights;
+  - **E-Books**: streaming `EPUB` 2/3 parser (`EpubZipReader` bypassing the 32 MiB cap), `FB2`, `FB2.ZIP` / `FBZ`, `MOBI`, `PRC`, `AZW`, `AZW3`, a proxy-aware **OPDS 1.2/2.0** catalog client, and an offline tap-word dictionary;
+  - **Comics**: Comic Reader 2.0 (`CBZ` & `CBR` via Rust `rar-reader`) with LTR / Manga RTL / Webtoon modes, pinch-zoom, translated-page disk cache, and translated `CBZ` export;
+  - **Office & Text**: `DOCX`, `XLSX`, `PPTX`, `ODT`, `ODS`, `ODP`, `RTF`, `Markdown`, `JSON`, `HTML`, `CSV/TSV`, and syntax-highlighted code.
+- **Book TTS Narration**: background playback service, multi-minute lookahead buffering, offline Piper narration using Rust Russian G2P (`russian_g2p.rs`), sleep timer, and optional LLM emotional markup.
 
-### Контроль памяти, хранилища и 16 KiB Page Size
-- **Раздел «Данные и память»**: разбивка хранилища по категориям, точный замер **RAM PSS** отдельно для основного процесса и процессов GeckoView, состояние Java/нативной кучи и выгрузка фоновых вкладок в одно касание (без затрагивания активной, закреплённых, замороженных и приватных вкладок).
-- **Оптимизация трафика и кэша в Rust**: промежуточное сжатие изображений WebP/JPEG и посайтовый LRU-кэш с настраиваемыми квотами.
-- **Полная поддержка 16 KiB Page Size (Android 15/16)**: выравнивание ELF-сегментов (`-Wl,-z,max-page-size=16384`) для Rust, C++ (`llama.cpp`) и всех нативных библиотек, а также 16 KiB `zipalign` APK.
-- **Для разработчиков**: просмотр и экспорт журнала приложения (`TXT`/`JSON`), локальный стресс-тест и самодиагностика среды.
-
----
-
-## В планах
-
-- Интерактивное клонирование и сохранение тембра голоса автора в речевом переводе.
-- Расширение API собственных плагинов MBrowser поверх WebExtensions.
-- Нативная маршрутизация через оверлейные сети **GNUnet**, **ZeroNet**, **Freenet** и **I2P**.
+### Storage, Memory Control & 16 KiB Page Size
+- **Data & Memory Screen**: storage breakdown by category, per-process **RAM PSS** (main process vs. GeckoView engine processes), Java/native heap meters, and one-tap background tab unloading (preserving active, pinned, frozen, and Incognito tabs).
+- **Rust Cache & Compression**: intermediate WebP/JPEG image compression and per-site LRU cache quotas.
+- **16 KiB Page Size Ready (Android 15/16)**: `-Wl,-z,max-page-size=16384` ELF alignment across Rust, C++ (`llama.cpp`), and bundled native libraries, verified alongside 16 KiB `zipalign`.
+- **Developer Tools**: filterable app log viewer with `TXT`/`JSON` export, local stress tests, and self-diagnostics.
 
 ---
 
-## Сравнение Android-браузеров
+## Roadmap
 
-Срез от 8 декабря 2026 года. MBrowser 1.1.5 сравнивается с Chrome, Firefox, Brave и Яндекс Браузером. Таблица возможностей опирается на исходный код MBrowser и справки производителей. Производительность и устойчивость оценивались одинаковыми сценариями на Android-эмуляторах.
+- Interactive speaker voice preservation / cloning for speech translation.
+- Expanded native plugin APIs built on top of WebExtensions.
+- Native routing over **GNUnet**, **ZeroNet**, **Freenet**, and **I2P** overlay networks.
 
-| Браузер | Движок | Отличительные возможности | Что важно при выборе |
+---
+
+## Android Browser Comparison
+
+Competitor baseline as of December 8, 2026; **MBrowser 1.3.0** metrics updated on December 13, 2026 ([commit `6e9ac13`](https://github.com/Blank12980/MBrowser/commit/6e9ac13)). MBrowser 1.3.0 is compared against Chrome, Firefox, Brave, and Yandex Browser under identical Android emulator scenarios. The feature table is based on MBrowser's source code and official vendor documentation.
+
+| Browser | Engine | Distinguishing Features | Considerations When Choosing |
 | --- | --- | --- | --- |
-| [**MBrowser**](https://github.com/Blank12980/MBrowser) | GeckoView | Посайтовый SOCKS5/HTTP-прокси, локальный агент с инструментами браузера, офлайн-архивы, OCR и читалка книг, документов и комиксов | Модели нужно загрузить заранее. Для переноса данных предусмотрена резервная копия через системный выбор папки. Сквозной межустройственной синхронизации и каталога пользовательских расширений в 1.1.5 нет. [Архитектура](ARCHITECTURE.md) |
-| [**Google Chrome**](https://www.google.com/chrome/) | Chromium / Blink | Сохранение страниц для чтения офлайн, перевод Google, Lens и интеграция с аккаунтом Google | Перевод страницы отправляет текст в Google Translate. Доступность Gemini в Chrome на Android зависит от региона, версии приложения, аккаунта и устройства. [Сохранение страниц](https://support.google.com/chrome/answer/7343019?co=GENIE.Platform%3DAndroid) · [Перевод](https://support.google.com/chrome/answer/173424?co=GENIE.Platform%3DAndroid) · [Условия доступа к Gemini](https://support.google.com/gemini/answer/17140089?co=GENIE.Platform%3DAndroid) |
-| [**Firefox**](https://www.mozilla.org/firefox/mobile/) | GeckoView | Расширения, Enhanced Tracking Protection, Mozilla Sync и локальный перевод веб-страниц | Перевод без сети доступен для скачанных языков. Экспериментальные сводки англоязычных страниц генерируются в облаке. [Расширения](https://support.mozilla.org/en-US/kb/find-and-install-add-ons-firefox-android) · [Перевод](https://support.mozilla.org/en-US/kb/android-translation) · [Синхронизация](https://support.mozilla.org/en-US/kb/sync) · [Сводки страниц](https://support.mozilla.org/en-US/kb/summarize-pages-android) |
-| [**Brave**](https://brave.com/) | Chromium / Blink | Shields с блокировкой рекламы и трекеров из коробки, Brave Sync и ассистент Leo | Встроенный перевод и ответы Leo используют серверную обработку. [Shields](https://brave.com/shields/) · [Приватность и обработка данных](https://brave.com/privacy/browser/) · [Sync](https://support.brave.app/hc/en-us/articles/360021218111-How-do-I-set-up-Sync) |
-| [**Яндекс Браузер**](https://browser.yandex.ru/) | Chromium / Blink | Алиса AI, перевод страниц, картинок и видео, встроенная фильтрация рекламы, расширения и синхронизация с Яндекс ID | Есть читалка EPUB, FB2 и MOBI с озвучкой. Страницы можно сохранять в PDF. [Перевод](https://yandex.ru/support/browser-mobile-android-phone/ru/navigation/translation) · [Читалка](https://yandex.ru/support/browser-mobile-android-phone/ru/navigation/reader) · [Фильтрация рекламы](https://yandex.ru/support/browser-mobile-android-phone/ru/security/adv-protection) · [Расширения](https://yandex.ru/support/browser-mobile-android-phone/ru/personal-settings/extensions) · [Синхронизация](https://yandex.ru/support/browser-mobile-android-phone/ru/devices/sync) |
+| [**MBrowser**](https://github.com/Blank12980/MBrowser) | GeckoView | Per-site SOCKS5/HTTP proxy & Tor (Orbot), AMO WebExtensions, self-hosted E2EE cloud sync, offline agent with browser tools, OCR & book/comic/office reader | Offline models and the optional Cloudflare Workers sync gateway must be configured by the user. Data portability works via SAF folder backups and zero-knowledge E2EE sync. [Architecture](ARCHITECTURE.md) · [Sync Gateway](workers/sync-gateway/) |
+| [**Google Chrome**](https://www.google.com/chrome/) | Chromium / Blink | Saving pages for offline reading, Google Translate, Lens, and Google account integration | Page translation sends text to Google Translate. Gemini availability in Chrome on Android depends on region, app version, account, and device. [Saving pages](https://support.google.com/chrome/answer/7343019?co=GENIE.Platform%3DAndroid) · [Translation](https://support.google.com/chrome/answer/173424?co=GENIE.Platform%3DAndroid) · [Gemini eligibility](https://support.google.com/gemini/answer/17140089?co=GENIE.Platform%3DAndroid) |
+| [**Firefox**](https://www.mozilla.org/firefox/mobile/) | GeckoView | Extensions, Enhanced Tracking Protection, Mozilla Sync, and local web page translation | Offline translation is available for downloaded languages. Experimental summaries of English-language pages are generated in the cloud. [Extensions](https://support.mozilla.org/en-US/kb/find-and-install-add-ons-firefox-android) · [Translation](https://support.mozilla.org/en-US/kb/android-translation) · [Sync](https://support.mozilla.org/en-US/kb/sync) · [Page summaries](https://support.mozilla.org/en-US/kb/summarize-pages-android) |
+| [**Brave**](https://brave.com/) | Chromium / Blink | Out-of-the-box Shields ad and tracker blocking, Brave Sync, and the Leo assistant | Built-in translation and Leo responses use server-side processing. [Shields](https://brave.com/shields/) · [Privacy and data handling](https://brave.com/privacy/browser/) · [Sync](https://support.brave.app/hc/en-us/articles/360021218111-How-do-I-set-up-Sync) |
+| [**Yandex Browser**](https://browser.yandex.com/) | Chromium / Blink | Alice AI, page, image, and video translation, built-in ad filtering, extensions, and Yandex ID sync | Includes an EPUB, FB2, and MOBI reader with narration. Pages can be saved as PDF. [Translation](https://yandex.ru/support/browser-mobile-android-phone/ru/navigation/translation) · [Reader](https://yandex.ru/support/browser-mobile-android-phone/ru/navigation/reader) · [Ad filtering](https://yandex.ru/support/browser-mobile-android-phone/ru/security/adv-protection) · [Extensions](https://yandex.ru/support/browser-mobile-android-phone/ru/personal-settings/extensions) · [Sync](https://yandex.ru/support/browser-mobile-android-phone/ru/devices/sync) |
 
-Сильная сторона MBrowser — сочетание посайтового прокси, архива веб-страниц, читалки комиксов и офисных документов и локального агента, который умеет управлять вкладками и обращаться к сохранённым страницам. Firefox тоже переводит страницы локально, Яндекс Браузер переводит изображения и видео и озвучивает книги, а Brave предлагает блокировку с готовыми настройками. У MBrowser цена интеграции — крупный APK, дополнительные файлы моделей и более сложная настройка. Для сценария «начать на телефоне, продолжить на компьютере» у конкурентов с синхронизацией меньше ручной работы.
+MBrowser's strength lies in combining a per-site proxy (with a one-tap Tor/Orbot profile), AMO WebExtensions, self-hosted E2EE cloud sync, offline web archives, a comic/e-book/office reader, and a local agent capable of managing tabs and searching books or saved pages. Firefox also translates pages locally, Yandex Browser translates images and video and narrates books, and Brave provides ready-to-use blocking defaults. After replacing OpenCV with native Rust inpainting and trimming native assets in `1.3.0`, MBrowser's x86_64 APK shrank from 351.7 MiB to 135.7 MiB (127.9 MiB on ARM64)—matching Firefox and staying substantially smaller than Chrome, Yandex Browser, and Brave. Optional offline model weights still live outside the APK, and cross-device E2EE sync requires deploying the included Cloudflare Worker template rather than relying on vendor-hosted account sync.
 
-### Стенд и методика
+### Testbed and Methodology
 
-| Профиль | Android | Виртуальные ресурсы | Размер страницы памяти |
+| Profile | Android | Virtual Resources | Memory Page Size |
 | --- | --- | --- | --- |
-| Ограниченный | Android 14, API 34, Google Play r14 | 2 vCPU, 2 ГиБ RAM | 4 КиБ |
-| Расширенный | Android 17, API 37.0, Google Play r4 | 4 vCPU, 4 ГиБ RAM | 16 КиБ |
+| Constrained | Android 14, API 34, Google Play r14 | 2 vCPU, 2 GiB RAM | 4 KiB |
+| Extended | Android 17, API 37.0, Google Play r4 | 4 vCPU, 4 GiB RAM | 16 KiB |
 
-Стенд — Windows 11 26H1, Intel Core i5-14400F, 32 ГиБ RAM, Android Emulator 36.5.11, WHPX и программная графика SwiftShader. Оба профиля x86_64, 1080 × 2400, 60 Гц. Сценарии выполнялись последовательно, по одному активному эмулятору. Браузеры прошли первичную настройку без входа в аккаунты и без дополнительно установленных расширений. Различия между профилями включают сразу версию Android, объём RAM, число vCPU и размер страницы памяти.
+Host testbed: Windows 11 26H1, Intel Core i5-14400F, 32 GiB RAM, Android Emulator 36.5.11, WHPX, and SwiftShader software graphics. Both profiles are x86_64, 1080 × 2400, 60 Hz. Scenarios ran sequentially with a single active emulator at a time. Browsers completed initial setup without signing into accounts and without extra installed extensions. Differences between profiles simultaneously include the Android version, RAM size, vCPU count, and memory page size.
 
-| Браузер | Версия на обоих профилях | Установочные файлы x86_64, МиБ | Источник сборки |
+| Browser | Version on Both Profiles | x86_64 Install Files, MiB | Build Source |
 | --- | --- | ---: | --- |
-| **MBrowser** | 1.1.5 | 351,7 | Release с R8 и локальной подписью, исходники [`c222074`](https://github.com/Blank12980/MBrowser/commit/c222074) ([релиз v1.1.5](https://github.com/Blank12980/MBrowser/releases/tag/v1.1.5)) |
-| Chrome | 145.0.7632.218 | 267,9 | APK и Trichrome из образа Android 17, установленные на обоих профилях ([Google Chrome](https://www.google.com/chrome/) · [Google Play](https://play.google.com/store/apps/details?id=com.android.chrome)) |
-| Firefox | 161.0.1 | 136,2 | [Архив Mozilla](https://archive.mozilla.org/pub/fenix/releases/161.0.1/android/fenix-161.0.1-android-x86_64/) |
-| Brave | 1.100.62 | 388,0 | [Релиз Brave для Android](https://github.com/brave/brave-browser/releases/tag/v1.100.62), `BraveMonox64.apk` |
-| Яндекс Браузер | 26.11.2.62 | 273,4 | [Google Play](https://play.google.com/store/apps/details?id=com.yandex.browser) через Aurora Store, базовый APK и два установленных split APK с подписью Яндекса |
+| **MBrowser** | 1.3.0 | 135.7 | Release with R8 and local signing, source [`6e9ac13`](https://github.com/Blank12980/MBrowser/commit/6e9ac13) ([v1.3.0 release](https://github.com/Blank12980/MBrowser/releases/tag/v1.3.0)) |
+| Chrome | 145.0.7632.218 | 267.9 | APK and Trichrome from the Android 17 image, installed on both profiles ([Google Chrome](https://www.google.com/chrome/) · [Google Play](https://play.google.com/store/apps/details?id=com.android.chrome)) |
+| Firefox | 161.0.1 | 136.2 | [Mozilla Archive](https://archive.mozilla.org/pub/fenix/releases/161.0.1/android/fenix-161.0.1-android-x86_64/) |
+| Brave | 1.100.62 | 388.0 | [Brave Android Release](https://github.com/brave/brave-browser/releases/tag/v1.100.62), `BraveMonox64.apk` |
+| Yandex Browser | 26.11.2.62 | 273.4 | [Google Play](https://play.google.com/store/apps/details?id=com.yandex.browser) via Aurora Store, base APK and two installed split APKs with Yandex signature |
 
-ARM64-релиз MBrowser 1.1.5 занимает 293,4 МиБ. Размеры в таблице относятся к файлам, использованным на стенде, включая Trichrome для Chrome. Объём установленного приложения, кэша и загруженных моделей зависит от устройства и сценария. Chrome 145 соответствует версии образа, а актуальная на дату замера стабильная ветка Chrome для Android уже достигла 158. [Chrome Releases](https://chromereleases.googleblog.com/2026/12/chrome-for-android-update.html)
+The ARM64 release of MBrowser 1.3.0 is 127.9 MiB (down from 293.4 MiB in 1.1.5). Competitor builds retain their December 8, 2026 baseline. Sizes in the table refer to the files used on the testbed, including Trichrome for Chrome. Installed app size, cache, and downloaded models depend on the device and scenario. Chrome 145 matches the image version, while the stable Chrome for Android branch had already reached 158 as of the December 8 baseline date. [Chrome Releases](https://chromereleases.googleblog.com/2026/12/chrome-for-android-update.html)
 
-- **Холодный запуск.** `adb shell am start -W -S` открывает одинаковую локальную страницу через Android Intent. `TotalTime` показывает время до первого отображения Activity. Отдельно замерен интервал от запуска команды на хосте до запроса, который отправляет JavaScript страницы. В него входит задержка ADB. [Метрики запуска Android](https://developer.android.com/topic/performance/issues/launch-time)
-- **DOM и Canvas.** 30 измеряемых изменений разметки на 2 400 элементах после 5 разогревочных проходов. Каждый проход изменяет отступы, переписывает часть текста и читает геометрию. Canvas 2D рисует 1 800 прямоугольников на кадр в буфере 720 × 480. После 20 разогревочных кадров оцениваются p95 интервала между `requestAnimationFrame` и доля интервалов строго дольше 25 мс.
-- **Память.** PSS — сумма, которую Android сообщает для процессов пакета в `dumpsys meminfo --package` после завершения нагрузки. Это снимок в конкретный момент. Отдельно замеряется состояние при нагрузке вкладками.
-- **Данные и сеть.** Cache Storage записывает, читает и проверяет 20 файлов по 1 МиБ. Локальный HTTP-сервер сначала прерывает ответ на 32 КиБ из объявленных 256 КиБ, затем выдаёт полный файл порциями по 32 КиБ с паузой 40 мс. Повтор отправляет тестовая страница. Все страницы нагрузки отдаются с хоста через `adb reverse`.
-- **Вкладки и перезапуск.** Страница открывает следующую вкладку по нажатию на ссылку с `target="_blank"`. Каждая тестовая вкладка создаёт 200 элементов и заполняет буфер на 8 МиБ. Счётчик подтверждает, сколько страниц исполнили JavaScript. После записи ключа в `localStorage` тест ждёт пять секунд, останавливает процесс и проверяет чтение ключа при новом запуске. Затем проверяются три возврата из фона через Home.
-- **Speedometer 3.1.** Локальная копия BrowserBench из ревизии `1386415`, полный набор подзадач, три итерации в одном запуске. В альбомной ориентации с плотностью 180 dpi всем браузерам задано `width=device-width, initial-scale=1`. Внутреннее окно нагрузки 800 × 600 CSS px. В таблицу включены измерения с видимой страницей и внешней областью просмотра от 850 × 650 CSS px. [Speedometer 3.1](https://www.browserbench.org/Speedometer3.1/)
-- **JetStream 3.0.** Локальная копия BrowserBench из ревизии `06785cf`. Во всех браузерах запускались четыре задачи `8bitbench-wasm`, `web-ssr`, `typescript-lib` и `regexp-octane`. Балл рассчитывается по этой выборке. [JetStream 3.0](https://www.browserbench.org/JetStream3.0/)
+- **Cold launch.** `adb shell am start -W -S` opens the same local page via an Android Intent. `TotalTime` reports time until the first Activity display. Separately, the interval from issuing the command on the host until the request sent by the page's JavaScript is measured; this includes ADB overhead. [Android Launch Time Metrics](https://developer.android.com/topic/performance/issues/launch-time)
+- **DOM and Canvas.** 30 measured layout mutations across 2,400 elements after 5 warmup passes. Each pass updates padding, rewrites part of the text, and reads geometry. Canvas 2D draws 1,800 rectangles per frame in a 720 × 480 buffer. After 20 warmup frames, the p95 interval between `requestAnimationFrame` callbacks and the share of intervals strictly over 25 ms are recorded.
+- **Memory.** PSS is the sum Android reports for the package's processes in `dumpsys meminfo --package` after the workload completes. This is a point-in-time snapshot. Memory under tab load is measured separately.
+- **Data and network.** Cache Storage writes, reads, and verifies 20 files of 1 MiB each. A local HTTP server first aborts the response at 32 KiB out of 256 KiB declared, then delivers the full file in 32 KiB chunks with a 40 ms pause. The retry is sent by the test page. All workload pages are served from the host over `adb reverse`.
+- **Tabs and restart.** The page opens the next tab by clicking a `target="_blank"` link. Each test tab creates 200 elements and fills an 8 MiB buffer. A counter confirms how many pages executed JavaScript. After writing a key to `localStorage`, the test waits five seconds, force-stops the process, and verifies reading the key on a fresh launch. Three returns from background via Home are then checked.
+- **Speedometer 3.1.** Local BrowserBench copy from revision `1386415`, full set of subtests, three iterations in a single run. In landscape orientation at 180 dpi, all browsers are given `width=device-width, initial-scale=1`. The inner workload viewport is 800 × 600 CSS px. The table includes measurements with a visible page and an outer viewport of at least 850 × 650 CSS px. [Speedometer 3.1](https://www.browserbench.org/Speedometer3.1/)
+- **JetStream 3.0.** Local BrowserBench copy from revision `06785cf`. All browsers ran four tasks: `8bitbench-wasm`, `web-ssr`, `typescript-lib`, and `regexp-octane`. The score is calculated over this subset. [JetStream 3.0](https://www.browserbench.org/JetStream3.0/)
 
-### Запуск, DOM, отрисовка и память
+### Launch, DOM, Rendering, and Memory
 
-Все пять браузеров завершили по пять повторов на каждом профиле, всего 50 прогонов. Числа в ячейках — медиана и диапазон `[минимум–максимум]`. Для DOM и Canvas сначала рассчитан p95 внутри каждого прогона. Меньшее значение лучше. Яндекс Браузер на Android 17 прошёл основной сценарий отдельной серией после получения той же сборки x86_64, что использовалась на Android 14.
+All five browsers completed five repetitions on each profile (MBrowser 1.3.0 measured on December 13, 2026; Chrome, Firefox, Brave, and Yandex Browser from the December 8, 2026 baseline). Values in cells show median and range `[min–max]`. For DOM and Canvas, p95 is first computed within each run. Lower is better.
 
-| Android | Браузер | Прогоны | До первого экрана, мс | До сигнала JS, мс | DOM p95, мс | Canvas p95, мс | Интервалы Canvas >25 мс из 180 | PSS, МиБ |
+| Android | Browser | Runs | To First Screen, ms | To JS Signal, ms | DOM p95, ms | Canvas p95, ms | Canvas Intervals >25 ms of 180 | PSS, MiB |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 14 | **MBrowser** | 5/5 | 1371 [1369–1442] | 3750 [3578–4063] | 34,0 [32,0–39,0] | 66,7 [66,7–66,7] | 180 [180–180] | 453 [435–455] |
-| 14 | Chrome | 5/5 | 1566 [1337–1823] | 3046 [3031–3641] | 31,5 [26,8–50,4] | 33,3 [16,8–33,3] | 10 [4–11] | 391 [382–503] |
-| 14 | Firefox | 5/5 | 2673 [2563–3213] | 4079 [3907–4703] | 35,0 [32,0–58,0] | 66,7 [66,7–66,7] | 180 [179–180] | 461 [446–467] |
-| 14 | Brave | 5/5 | 1695 [1626–1860] | 3625 [3360–3875] | 52,8 [34,1–76,7] | 16,8 [16,8–33,2] | 9 [3–11] | 444 [439–454] |
-| 14 | Яндекс Браузер | 5/5 | 1897 [1610–2002] | 4157 [3797–4250] | 53,8 [49,7–102,3] | 33,4 [33,3–33,4] | 29 [22–36] | 437 [424–440] |
-| 17 | **MBrowser** | 5/5 | 1109 [1015–1413] | 2578 [2157–2938] | 26,0 [24,0–30,0] | 66,7 [66,7–83,3] | 180 [180–180] | 428 [424–434] |
-| 17 | Chrome | 5/5 | 1168 [1064–1265] | 2219 [2078–2906] | 32,0 [25,0–55,0] | 66,7 [66,6–66,8] | 180 [180–180] | 470 [371–480] |
-| 17 | Firefox | 5/5 | 1821 [1684–2088] | 1985 [1734–2296] | 28,0 [27,0–33,0] | 66,7 [66,7–66,7] | 180 [180–180] | 415 [408–486] |
-| 17 | Brave | 5/5 | 1125 [1103–1255] | 2453 [2265–2484] | 38,9 [34,0–45,9] | 66,7 [66,6–66,7] | 180 [180–180] | 228 [223–233] |
-| 17 | Яндекс Браузер | 5/5 | 1020 [992–1430] | 1907 [1781–2984] | 42,7 [36,3–122,6] | 66,7 [66,7–83,3] | 179 [178–179] | 492 [468–510] |
+| 14 | **MBrowser** | 5/5 | 1077 [944–1898] | 3922 [3625–8250] | 38.0 [34.0–176.0] | 66.7 [66.7–166.7] | 180 [179–180] | 435 [325–455] |
+| 14 | Chrome | 5/5 | 1566 [1337–1823] | 3046 [3031–3641] | 31.5 [26.8–50.4] | 33.3 [16.8–33.3] | 10 [4–11] | 391 [382–503] |
+| 14 | Firefox | 5/5 | 2673 [2563–3213] | 4079 [3907–4703] | 35.0 [32.0–58.0] | 66.7 [66.7–66.7] | 180 [179–180] | 461 [446–467] |
+| 14 | Brave | 5/5 | 1695 [1626–1860] | 3625 [3360–3875] | 52.8 [34.1–76.7] | 16.8 [16.8–33.2] | 9 [3–11] | 444 [439–454] |
+| 14 | Yandex Browser | 5/5 | 1897 [1610–2002] | 4157 [3797–4250] | 53.8 [49.7–102.3] | 33.4 [33.3–33.4] | 29 [22–36] | 437 [424–440] |
+| 17 | **MBrowser** | 5/5 | 800 [642–1063] | 2000 [1875–4719] | 29.0 [26.0–73.0] | 66.7 [66.7–216.7] | 180 [177–180] | 408 [407–439] |
+| 17 | Chrome | 5/5 | 1168 [1064–1265] | 2219 [2078–2906] | 32.0 [25.0–55.0] | 66.7 [66.6–66.8] | 180 [180–180] | 470 [371–480] |
+| 17 | Firefox | 5/5 | 1821 [1684–2088] | 1985 [1734–2296] | 28.0 [27.0–33.0] | 66.7 [66.7–66.7] | 180 [180–180] | 415 [408–486] |
+| 17 | Brave | 5/5 | 1125 [1103–1255] | 2453 [2265–2484] | 38.9 [34.0–45.9] | 66.7 [66.6–66.7] | 180 [180–180] | 228 [223–233] |
+| 17 | Yandex Browser | 5/5 | 1020 [992–1430] | 1907 [1781–2984] | 42.7 [36.3–122.6] | 66.7 [66.7–83.3] | 179 [178–179] | 492 [468–510] |
 
-На Android 14 MBrowser показал самую низкую медиану до первого экрана. Разница с Chrome составила 195 мс в пользу MBrowser до первого экрана и 704 мс в пользу Chrome до сигнала JS. На Android 17 Яндекс Браузер показал самые низкие медианы по обеим метрикам запуска. Задержка до сигнала JS у MBrowser на этом профиле оказалась самой высокой. Brave использовал 228 МиБ PSS после основной нагрузки, MBrowser — 428 МиБ. Диапазоны запуска нескольких браузеров пересекаются.
+MBrowser 1.3.0 posted the lowest median time to first screen on **both** profiles: **1077 ms** on Android 14 (489 ms faster than Chrome) and **800 ms** on Android 17 (220 ms faster than Yandex Browser and 309 ms faster than MBrowser 1.1.5). Time to JS signal on Android 17 also dropped from 2578 ms to **2000 ms**, ahead of Chrome (2219 ms) and Brave (2453 ms) and within 15–93 ms of Firefox and Yandex Browser. After the main workload, MBrowser used **435 MiB** PSS on Android 14 (lower than Firefox, Brave, and Yandex Browser) and **408 MiB** on Android 17 (lower than Firefox, Chrome, and Yandex Browser; second only to Brave at 228 MiB). Launch ranges across several browsers overlap.
 
-### Бенчмарки BrowserBench
+### BrowserBench Benchmarks
 
-Чем выше балл, тем лучше. Знак ± обозначает полуширину 95% доверительного интервала, рассчитанного самим Speedometer по трём итерациям. Интервалы этих прогонов пересекаются внутри каждого профиля. Для выборки JetStream выполнен один запуск на браузер и профиль.
+Higher scores are better. The `±` sign denotes the half-width of the 95% confidence interval computed by Speedometer itself over three iterations. The intervals of these runs overlap within each profile. For the JetStream subset, one run was executed per browser and profile.
 
-| Браузер | Speedometer 3.1 · Android 14 | Speedometer 3.1 · Android 17 | Выборка JetStream 3.0 · Android 14 | Выборка JetStream 3.0 · Android 17 |
+| Browser | Speedometer 3.1 · Android 14 | Speedometer 3.1 · Android 17 | JetStream 3.0 Subset · Android 14 | JetStream 3.0 Subset · Android 17 |
 | --- | ---: | ---: | ---: | ---: |
-| **MBrowser** | 9,09 ± 3,2 | 11,60 ± 2,4 | 17,33 | 48,15 |
-| Chrome | 8,73 ± 0,33 | 10,70 ± 2,5 | 38,34 | 46,36 |
-| Firefox | 8,98 ± 3,4 | 12,10 ± 3,5 | 40,07 | 49,17 |
-| Brave | 8,93 ± 2,2 | 12,00 ± 1,5 | 34,65 | 61,58 |
-| Яндекс Браузер | 6,48 ± 2,3 | 9,04 ± 1,8 | 25,65 | 51,28 |
+| **MBrowser** | 7.55 ± 1.0 | 10.80 ± 3.7 | 35.22 | 48.91 |
+| Chrome | 8.73 ± 0.33 | 10.70 ± 2.5 | 38.34 | 46.36 |
+| Firefox | 8.98 ± 3.4 | 12.10 ± 3.5 | 40.07 | 49.17 |
+| Brave | 8.93 ± 2.2 | 12.00 ± 1.5 | 34.65 | 61.58 |
+| Yandex Browser | 6.48 ± 2.3 | 9.04 ± 1.8 | 25.65 | 51.28 |
 
-В выборке задач JavaScript и WebAssembly MBrowser получил самый низкий балл на ограниченном профиле. На Android 17 результат оказался рядом с Firefox и Chrome.
+In the JavaScript and WebAssembly subset, MBrowser 1.3.0 more than doubled its Android 14 JetStream score from 17.33 to **35.22** (ahead of Brave at 34.65 and Yandex Browser at 25.65). On Android 17, MBrowser reached **48.91**, ahead of Chrome (46.36) and close to Firefox (49.17), with overlapping Speedometer 3.1 confidence intervals across the leading browsers.
 
-### Стресс-тесты и восстановление
+### Stress Tests and Recovery
 
-Проверка кэша выполнялась в каждом основном прогоне. Сценарии вкладок и обрыва HTTP выполнены по одному разу на комбинацию браузера и профиля. Число вкладок показывает прохождение цепочки. Android и браузер могли выгружать фоновые страницы по ходу теста.
+Cache verification ran in every main-series run. The tab-chain and HTTP-abort scenarios were each executed once per browser and profile. The tab count shows completion of the chain; Android and the browser could unload background pages during the test.
 
-| Android | Браузер | Целостность 20 МиБ кэша | Обрыв HTTP, первый ответ | Данные с повтора | Вкладки | PSS после вкладок, МиБ | Ключ пережил остановку | Возвраты из фона |
-| --- | --- | ---: | --- | ---: | ---: | ---: | --- | ---: |
-| 14 | **MBrowser** | 5/5 | 32 КиБ без ошибки | 256 КиБ | 20/20 | 645 | Да | 3/3 |
-| 14 | Chrome | 5/5 | Ошибка `fetch` | 256 КиБ | 20/20 | 684 | Да | 3/3 |
-| 14 | Firefox | 5/5 | 32 КиБ без ошибки | 256 КиБ | 20/20 | 667 | Да | 3/3 |
-| 14 | Brave | 5/5 | Ошибка `fetch` | 256 КиБ | 20/20 | 744 | Да | 3/3 |
-| 14 | Яндекс Браузер | 5/5 | Ошибка `fetch` | 256 КиБ | 20/20 | 944 | Да | 3/3 |
-| 17 | **MBrowser** | 5/5 | 32 КиБ без ошибки | 256 КиБ | 20/20 | 661 | Да | 3/3 |
-| 17 | Chrome | 5/5 | Ошибка `fetch` | 256 КиБ | 20/20 | 791 | Да | 3/3 |
-| 17 | Firefox | 5/5 | 32 КиБ без ошибки | 256 КиБ | 20/20 | 578 | Да | 3/3 |
-| 17 | Brave | 5/5 | Ошибка `fetch` | 256 КиБ | 20/20 | 232 | Да | 3/3 |
-| 17 | Яндекс Браузер | 5/5 | Ошибка `fetch` | 256 КиБ | 20/20 | 999 | Да | 3/3 |
+| Android | Browser | 20 MiB Cache Integrity | HTTP Abort, First Response | Retry Data | Tabs | PSS After Tabs, MiB | Key Survived Stop | Background Returns |
+| --- | --- | ---: | --- | ---: | ---: | ---: | --- | --- |
+| 14 | **MBrowser** | 5/5 | 32 KiB without error | 256 KiB | 20/20 | 576 | Yes | 3/3 |
+| 14 | Chrome | 5/5 | `fetch` error | 256 KiB | 20/20 | 684 | Yes | 3/3 |
+| 14 | Firefox | 5/5 | 32 KiB without error | 256 KiB | 20/20 | 667 | Yes | 3/3 |
+| 14 | Brave | 5/5 | `fetch` error | 256 KiB | 20/20 | 744 | Yes | 3/3 |
+| 14 | Yandex Browser | 5/5 | `fetch` error | 256 KiB | 20/20 | 944 | Yes | 3/3 |
+| 17 | **MBrowser** | 5/5 | 32 KiB without error | 256 KiB | 20/20 | 499 | Yes | 3/3 |
+| 17 | Chrome | 5/5 | `fetch` error | 256 KiB | 20/20 | 791 | Yes | 3/3 |
+| 17 | Firefox | 5/5 | 32 KiB without error | 256 KiB | 20/20 | 578 | Yes | 3/3 |
+| 17 | Brave | 5/5 | `fetch` error | 256 KiB | 20/20 | 232 | Yes | 3/3 |
+| 17 | Yandex Browser | 5/5 | `fetch` error | 256 KiB | 20/20 | 999 | Yes | 3/3 |
 
-В этом сценарии HTTP/1.0 MBrowser и Firefox вернули неполное тело ответа без исключения при чтении через `fetch`. Chrome, Brave и Яндекс Браузер сообщили об ошибке. После повторного запроса все пять браузеров получили и побайтно проверили 256 КиБ. На Android 14 у MBrowser был самый низкий PSS после цепочки вкладок. На Android 17 самый низкий PSS в этом сценарии показал Brave.
+In this HTTP/1.0 scenario, MBrowser and Firefox returned the truncated response body without throwing an exception when reading via `fetch`, whereas Chrome, Brave, and Yandex Browser reported an error. After the retry request, all five browsers received and byte-verified 256 KiB. MBrowser 1.3.0 further reduced tab-chain memory usage to **576 MiB** on Android 14 (**lowest** among all five browsers) and **499 MiB** on Android 17 (second-lowest behind Brave, beating Firefox, Chrome, and Yandex Browser).
 
-В лёгкой контрольной сцене с одним перемещаемым прямоугольником p95 был 16,7–16,8 мс у всех пяти браузеров на обоих профилях. В тяжёлой сцене Canvas на Android 14 у обоих браузеров на GeckoView заметно больше интервалов дольше 25 мс, чем у трёх браузеров на Chromium. На Android 17 показатели p95 тяжёлой сцены почти сравнялись у всех браузеров на уровне 66,7 мс.
+In the light control scene with a single moving rectangle, MBrowser 1.3.0 recorded p95 of 33.3 ms on Android 14 and 16.7 ms on Android 17 (versus 16.7–16.8 ms for the December 8 baseline). In the heavy Canvas scene on Android 14, both GeckoView-based browsers had noticeably more intervals exceeding 25 ms than the three Chromium-based browsers. On Android 17, heavy-scene p95 values converged across all browsers around 66.7 ms.
 
-### Встроенные проверки MBrowser
+### Built-in MBrowser Checks
 
-Локальный смешанный стресс-тест Rust/JNI проверяет правила блокировки рекламы, очищает метки URL, ищет запись в каталоге бенчмарков моделей и читает статистику кэша. Высокая нагрузка — 240 раундов по 200 операций. Задержки в таблице относятся к целому раунду. На каждом профиле выполнено по одному запуску в release-сборке.
+The local mixed Rust/JNI stress test checks ad-block rules, strips URL tracking parameters, looks up an entry in the model benchmark catalog, and reads cache statistics. The high-load run executes 240 rounds of 200 operations. Latencies in the table apply to an entire round. One run was executed on each profile in a release build.
 
-| Android | Операции | Ошибки | Полное время, мс | Среднее, мс | p95, мс | Максимум, мс |
+| Android | Operations | Errors | Total Time, ms | Mean, ms | p95, ms | Max, ms |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 14 | 48 000 | 0 | 1002 | 3,94 | 12,21 | 27,62 |
-| 17 | 48 000 | 0 | 572 | 2,35 | 5,65 | 10,58 |
+| 14 | 48,000 | 0 | 1544 | 6.28 | 17.98 | 43.47 |
+| 17 | 48,000 | 0 | 723 | 2.96 | 6.71 | 17.33 |
 
-Тестовый APK прошёл по 6 smoke-тестов и 6 Compose E2E на каждом профиле. Покрыты старт, миграция хранилища, докачка, запуск локального рантайма, каталог перевода, навигация и вкладки, офлайн-сохранение, чтение локального документа, настройки и экраны ИИ. На хосте прошли 47 тестов Rust командой `cargo test --locked --jobs 2`. [Команды и состав тестов](PASSPORT.md#3-команды-разработки-проверки-и-сборки)
+The test APK passed **7** `@SmallTest` smoke tests and **13** `@LargeTest` Compose/device E2E tests on each profile, covering startup, storage migration, resumable download, local runtime launch, translation catalog, navigation and tabs, offline saving, local document reading, settings, speech processing, and AI screens. On the host, **60** Rust unit tests passed with `cargo test --locked --jobs 2`. [Test commands and suite composition (RU)](PASSPORT.md#3-команды-разработки-проверки-и-сборки)
 
-Физические ARM64-устройства, расход батареи, DRM, качество перевода и ответы моделей находятся вне этого замера. Сетевые цифры относятся к локальному HTTP-сценарию. Функции аккаунтов, облачных провайдеров и расширений описаны по источникам из таблицы возможностей. На этапе подготовки ARM64-пакет Яндекс Браузера 26.12.0.205 из RuStore падал на Android 17 в `libndk_translation`. Для сравнения использовалась нативная x86_64-сборка 26.11.2.62 на обоих профилях.
+Physical ARM64 devices, battery drain, DRM, translation quality, and model outputs are outside the scope of this measurement. Network figures apply to the local HTTP scenario. Account features, cloud providers, and extensions are described based on the sources in the feature comparison table. During setup, the ARM64 package of Yandex Browser 26.12.0.205 from RuStore crashed on Android 17 inside `libndk_translation`, so the native x86_64 build 26.11.2.62 was used on both profiles for comparison.
 
-### Источники
+### Sources
 
-- **MBrowser**: [GitHub](https://github.com/Blank12980/MBrowser) · [Релиз v1.1.5](https://github.com/Blank12980/MBrowser/releases/tag/v1.1.5) · [Коммит `c222074`](https://github.com/Blank12980/MBrowser/commit/c222074)
-- **Google Chrome**: [Официальный сайт](https://www.google.com/chrome/) · [Google Play](https://play.google.com/store/apps/details?id=com.android.chrome) · [Chrome Releases](https://chromereleases.googleblog.com/2026/12/chrome-for-android-update.html)
-- **Mozilla Firefox**: [Официальный сайт](https://www.mozilla.org/firefox/mobile/) · [Google Play](https://play.google.com/store/apps/details?id=org.mozilla.firefox) · [Архив Mozilla (161.0.1 x86_64)](https://archive.mozilla.org/pub/fenix/releases/161.0.1/android/fenix-161.0.1-android-x86_64/)
-- **Brave**: [Официальный сайт](https://brave.com/) · [Google Play](https://play.google.com/store/apps/details?id=com.brave.browser) · [Релиз GitHub v1.100.62](https://github.com/brave/brave-browser/releases/tag/v1.100.62)
-- **Яндекс Браузер**: [Официальный сайт](https://browser.yandex.ru/) · [Google Play](https://play.google.com/store/apps/details?id=com.yandex.browser)
-- **Бенчмарки и методика**: [Speedometer 3.1](https://www.browserbench.org/Speedometer3.1/) · [JetStream 3.0](https://www.browserbench.org/JetStream3.0/) · [Метрики запуска Android](https://developer.android.com/topic/performance/issues/launch-time)
+- **MBrowser**: [GitHub](https://github.com/Blank12980/MBrowser) · [Release v1.3.0](https://github.com/Blank12980/MBrowser/releases/tag/v1.3.0) · [Commit `6e9ac13`](https://github.com/Blank12980/MBrowser/commit/6e9ac13)
+- **Google Chrome**: [Official website](https://www.google.com/chrome/) · [Google Play](https://play.google.com/store/apps/details?id=com.android.chrome) · [Chrome Releases](https://chromereleases.googleblog.com/2026/12/chrome-for-android-update.html)
+- **Mozilla Firefox**: [Official website](https://www.mozilla.org/firefox/mobile/) · [Google Play](https://play.google.com/store/apps/details?id=org.mozilla.firefox) · [Mozilla Archive (161.0.1 x86_64)](https://archive.mozilla.org/pub/fenix/releases/161.0.1/android/fenix-161.0.1-android-x86_64/)
+- **Brave**: [Official website](https://brave.com/) · [Google Play](https://play.google.com/store/apps/details?id=com.brave.browser) · [GitHub Release v1.100.62](https://github.com/brave/brave-browser/releases/tag/v1.100.62)
+- **Yandex Browser**: [Official website](https://browser.yandex.com/) · [Google Play](https://play.google.com/store/apps/details?id=com.yandex.browser)
+- **Benchmarks & Methodology**: [Speedometer 3.1](https://www.browserbench.org/Speedometer3.1/) · [JetStream 3.0](https://www.browserbench.org/JetStream3.0/) · [Android Launch Time Metrics](https://developer.android.com/topic/performance/issues/launch-time)
 
 ---
 
-## Архитектура
+## Architecture
 
-Подробное описание модулей, границ, потоков данных и схем хранения см. в [ARCHITECTURE.md](ARCHITECTURE.md).
+See [ARCHITECTURE.md](ARCHITECTURE.md) (in Russian) for module boundaries, contracts, data flows, and storage schemas.
 
 ```mermaid
 flowchart TB
@@ -292,7 +294,7 @@ flowchart TB
     Engine["Mozilla GeckoView + mbrowser_ext WebExtension"]
     Rust["Rust Core · libmbrowser_core.so (JNI + Tokio)"]
     LLM["Native C++ · libmbrowser_offline_llm.so (llama.cpp + Qwen3.5)"]
-    Docs["Local Docs & Media · PDFBox · Fb2Parser · OpenCV · TTS"]
+    Docs["Local Docs & Media · PDFBox · Fb2Parser · Rust FMM · TTS"]
     ML["On-Device ML · ONNX Runtime · LiteRT · Tesseract 5 · ML Kit"]
 
     UI --> VM
@@ -306,49 +308,50 @@ flowchart TB
 
 ---
 
-## Стек технологий
+## Tech Stack
 
-| Слой | Технологии |
+| Layer | Technologies |
 | --- | --- |
 | **Android UI & State** | Kotlin, Jetpack Compose (`BOM 2026.11.01`), Material 3, StateFlow, WorkManager |
-| **Web Engine** | Mozilla GeckoView (`161.0`), встроенное WebExtension (`mbrowser_ext`) |
-| **Native Rust Core** | Rust 2021, `jni`, `tokio`, `reqwest` (`rustls` + `socks`), `adblock`, `image`, `zip`, `rar-reader`, `sentencepiece-rs` |
-| **On-Device LLM** | C++17 JNI-обвязка + `llama.cpp` (`llama-cpp-sys-2 0.1.155`) + `Qwen3.5-0.8B` GGUF (`Q4_K_M`) |
-| **OCR, Vision & Translation** | ONNX Runtime (`1.21.1`), LiteRT (`2.4.0`), Tesseract 5 (`4.9.0`), OpenCV (`4.12.0`), Google ML Kit |
-| **Documents** | `pdfbox-android` (`2.0.27.0`), встроенные парсеры EPUB/FB2/OOXML/ODF/RTF/Markdown |
+| **Web Engine** | Mozilla GeckoView (`162.0`), built-in WebExtension (`mbrowser_ext`) |
+| **Native Rust Core** | Rust 2021, `jni`, `tokio`, `reqwest` (`rustls` + `socks`), `adblock`, `image`, `zip`, `rar-reader`, `sentencepiece-rs`, Telea FMM (`inpaint.rs`), Russian G2P (`russian_g2p.rs`) |
+| **On-Device LLM** | C++17 JNI bridge + `llama.cpp` (`llama-cpp-sys-2 0.1.155`) + `Qwen3.5-0.8B` GGUF (`Q4_K_M`) |
+| **OCR, Vision & Translation** | ONNX Runtime (`1.21.1`), LiteRT (`2.4.0`), Tesseract 5 (`4.9.0`), Google ML Kit |
+| **Documents** | `pdfbox-android` (`2.0.27.0`), native streaming EPUB/FB2/MOBI/OPDS/OOXML/ODF/RTF/Markdown parsers |
+| **Cloud E2EE Sync (Optional)** | Cloudflare Workers + Workers KV ([workers/sync-gateway](workers/sync-gateway/)), `AES-256-GCM` zero-knowledge sync |
 
 ---
 
-## Установка
+## Installation
 
-1. Откройте [последний релиз MBrowser](https://github.com/Blank12980/MBrowser/releases/latest).
-2. Скачайте подписанный APK `MBrowser-*-arm64-v8a.apk` для устройств Android 8.0+ с архитектурой `arm64-v8a`. Поддерживаются страницы памяти 4 KiB и 16 KiB.
-3. *(Рекомендуется)* Проверьте контрольную сумму файла по `SHA256SUMS.txt`:
+1. Open the [latest MBrowser release](https://github.com/Blank12980/MBrowser/releases/latest).
+2. Download the signed `MBrowser-*-arm64-v8a.apk` for Android 8.0+ on `arm64-v8a`. The APK supports 4 KiB and 16 KiB memory pages.
+3. *(Recommended)* Verify the checksum against `SHA256SUMS.txt`:
    ```bash
    sha256sum -c SHA256SUMS.txt
    ```
-4. Установите APK на устройство.
-5. После первой установки обновления можно проверять, скачивать и устанавливать прямо из **Настройки → Центр обновлений** (с автоматической проверкой подписи SHA-256 по `SHA256SUMS.txt`).
-6. *(Опционально)* Модели для полностью офлайн-перевода (`MarianMT ONNX INT8`) и веса офлайн-ассистента (`Qwen3.5-0.8B GGUF`) загружаются по требованию прямо из настроек приложения (**Настройки → Модели ИИ** и **Настройки → Перевод страниц**) или вручную из релиза [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1).
+4. Install the APK on your device.
+5. Once installed, you can check for, download, verify (`SHA256SUMS.txt`), and install subsequent updates right inside **Settings → Update Center**.
+6. *(Optional)* Offline translation packs (`MarianMT ONNX INT8`) and offline assistant weights (`Qwen3.5-0.8B GGUF`) can be downloaded on demand from **Settings → AI Models** and **Settings → Page Translation**, or from the [`translation-models-v1`](https://github.com/Blank12980/MBrowser/releases/tag/translation-models-v1) release.
 
 ---
 
-## Сборка из исходников
+## Building from Source
 
-Подробные команды разработки и проверки перечислены в [PASSPORT.md](PASSPORT.md), а процедуры релизной сборки, подписи, проверки 16 KiB и отката — в [DEPLOY.md](DEPLOY.md). История релизов ведётся в [CHANGELOG.md](CHANGELOG.md).
+See [PASSPORT.md](PASSPORT.md) for the full developer command reference, [DEPLOY.md](DEPLOY.md) for release signing, 16 KiB verification, and rollback procedures, and [CHANGELOG.md](CHANGELOG.md) for release history (documents in Russian).
 
-### Предварительные требования
-- **JDK 21** и **Gradle Wrapper 9.8.1** из репозитория
+### Prerequisites
+- **JDK 21** and the repository's **Gradle Wrapper 9.8.1**
 - **Android SDK** (`compileSdk 37.2`, `targetSdk 36`, `minSdk 26`, `build-tools 37.0.0`, `CMake 3.22.1`, **NDK `27.2.12479018`**)
-- **Rust** (`rustup` + цели `aarch64-linux-android`, при необходимости `x86_64-linux-android` / `armv7-linux-androideabi`)
-- На Linux/macOS — [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk)
+- **Rust** (`rustup` with `aarch64-linux-android`, and optionally `x86_64-linux-android` / `armv7-linux-androideabi`)
+- On Linux/macOS: [`cargo-ndk`](https://github.com/bbqsrc/cargo-ndk)
 
 ### Windows (PowerShell)
 ```powershell
-# Debug APK (по умолчанию arm64-v8a)
+# Debug APK (defaults to arm64-v8a)
 powershell -ExecutionPolicy Bypass -File .\build-apk.ps1
 
-# Release APK (с R8-оптимизацией и тестами)
+# Release APK (with R8 minification & unit tests)
 powershell -ExecutionPolicy Bypass -File .\build-apk.ps1 -Abis arm64-v8a -Release
 ```
 
@@ -357,48 +360,51 @@ powershell -ExecutionPolicy Bypass -File .\build-apk.ps1 -Abis arm64-v8a -Releas
 bash build-apk.sh
 ```
 
-Запуск юнит-тестов Rust вручную:
+Run Rust unit tests directly:
 ```bash
 cd rust/mbrowser-core && cargo test --locked
 ```
 
-### Проверки CI
+### CI checks
 
-GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт, тесты и V8-покрытие WebExtension (`webextension-check`, Node 22 + ESLint 9 + `node:test`), тесты Python-утилит (`python-tools-check`, `pytest`), изолированную задачу `detekt` (`verifyUiModularity` + нулевой baseline Detekt по всем 7 Gradle-модулям), а в основном контуре `build` — Rust-тесты, multi-module Android Lint, JVM и Robolectric Compose UI-тесты, контроль покрытия Kover (`minBound(28)`) и инструментальные `@SmallTest` + `@LargeTest` E2E-тесты на эмуляторе API 36.
+GitHub Actions runs repository hygiene checks (`repo-hygiene`), WebExtension lint, unit tests, and V8 coverage (`webextension-check` on Node 22 with ESLint 9 and `node:test`), Python model tool tests (`python-tools-check`, `pytest`), an isolated `detekt` job (`verifyUiModularity` + zero-baseline Detekt across all 7 Gradle modules), and the main `build` job running Rust unit tests, multi-module Android Lint, JVM & Robolectric Compose UI tests, Kover merged coverage (`minBound(28)`), and API 36 emulator `@SmallTest` + `@LargeTest` E2E suites.
 
-Из каталога `android` запустите `./gradlew verifyUiModularity detekt lintDebug test testDebugUnitTest :koverVerify` (в Windows используйте `.\gradlew.bat`), а для WebExtension в `webextension/` — `npm ci && npm run lint && npm run test:coverage`. Подробный справочник команд находится в [PASSPORT.md](PASSPORT.md).
+From `android`, run `./gradlew verifyUiModularity detekt lintDebug test testDebugUnitTest :koverVerify` (use `.\gradlew.bat` on Windows), and from `webextension/`, run `npm ci && npm run lint && npm run test:coverage`. See [PASSPORT.md](PASSPORT.md) for the full command reference.
 
-`security-crypto:1.1.0` служит для чтения формата старых версий. При обновлении приложение переносит данные в хранилище Android Keystore и удаляет старое после записи нового. Переход на `targetSdk 37` требует поддержки разрешения `ACCESS_LOCAL_NETWORK` и проверки LAN-адресов, прокси и локальных сервисов на Android 17.
+`security-crypto:1.1.0` reads vaults written by older versions. On upgrade, MBrowser migrates the vault to Android Keystore and removes the old copy after saving the new one. Preparing for `targetSdk 37` includes `ACCESS_LOCAL_NETWORK` permission handling for LAN URLs, proxies, and local services on Android 17.
 
 ---
 
-## Структура проекта
+## Project Structure
 
 ```text
 MBrowser/
-├── .github/workflows/build-apk.yml   # Сборка, Detekt, WebExtension check, Kover, эмулятор и 16 KiB
+├── .github/workflows/build-apk.yml   # Build, isolated Detekt, WebExtension check, Kover, emulator & 16 KiB
 ├── android/
 │   ├── core/                         # :core:rust, :core:model, :core:data, :core:designsystem
-│   ├── engine/                       # :engine:documents и :engine:ml
-│   └── app/src/                      # :app (MainActivity, Compose UI, ViewModel-координаторы, GeckoView, C++, тесты)
-├── webextension/                     # ESLint 9 и node:test + jsdom тесты для mbrowser_ext
-├── rust/mbrowser-core/               # Нативное ядро на Rust (libmbrowser_core.so)
-│   └── src/                          # AdGuard/uBlock, прокси, кэш/ZIP, OCR/перевод, AI-оркестратор, JNI
-├── tools/translation/                # Утилиты экспорта и валидации MarianMT ONNX и каталога моделей
-├── docs/                             # Ассеты бренда и скриншоты интерфейса
-├── ARCHITECTURE.md                   # Архитектура 7 модулей, контракты и схемы хранения
-├── CHANGELOG.md                      # История релизов и изменений
-├── DEPLOY.md                         # Релизная сборка, подпись, 16 KiB и откат
-├── DESIGN.md                         # Спецификация дизайн-системы MBrowser v1.3
-├── PASSPORT.md                       # Технический паспорт и команды разработчика
-├── build-apk.ps1 / build-apk.sh      # Скрипты кросс-компиляции и сборки APK
-└── LICENSE                           # Лицензия Apache-2.0
+│   ├── engine/                       # :engine:documents and :engine:ml
+│   └── app/src/                      # :app (MainActivity, Compose UI, ViewModel coordinators, GeckoView, C++, tests)
+├── webextension/                     # ESLint 9 and node:test + jsdom harness for mbrowser_ext
+├── workers/sync-gateway/             # Optional self-hosted Cloudflare Worker + KV template for E2EE cloud sync
+├── rust/mbrowser-core/               # Native Rust core (libmbrowser_core.so)
+│   └── src/                          # AdGuard/uBlock, proxy, cache/ZIP, FMM inpaint, G2P, OCR/translate, AI, JNI
+├── tools/translation/                # MarianMT ONNX export, verification, and catalog scripts
+├── docs/                             # Brand SVG assets and live app screenshots
+├── README.md                         # English documentation (default)
+├── README.ru.md                      # Russian documentation
+├── ARCHITECTURE.md                   # 7-module architecture, boundaries, and storage schemas (RU)
+├── CHANGELOG.md                      # Release history and notable changes (RU)
+├── DEPLOY.md                         # Release build, signing, 16 KiB verification, and rollback (RU)
+├── DESIGN.md                         # MBrowser v1.3 design system specification
+├── PASSPORT.md                       # Technical passport and developer commands (RU)
+├── build-apk.ps1 / build-apk.sh      # Cross-compilation and APK build scripts
+└── LICENSE                           # Apache-2.0 License
 ```
 
 ---
 
-## Дизайн-система и атрибуция
+## Design System & Attribution
 
-- Визуальные токены, контрастность, сетка, навигация и контракты компонентов описаны в [DESIGN.md](DESIGN.md).
-- Исходный код распространяется по лицензии [Apache License 2.0](LICENSE).
-- В приложении используются сторонние открытые проекты и модели, включая **Mozilla GeckoView**, **llama.cpp**, **adblock-rust**, **ONNX Runtime**, **Tesseract**, **PaddleOCR**, **OpenCV**, **PDFBox-Android** и чекпоинты **Helsinki-NLP / MarianMT**.
+- Visual tokens, contrast rules, spacing, navigation, and component contracts are documented in [DESIGN.md](DESIGN.md).
+- Licensed under the [Apache License 2.0](LICENSE).
+- Built on open-source projects and models including **Mozilla GeckoView**, **llama.cpp**, **adblock-rust**, **ONNX Runtime**, **Tesseract**, **PaddleOCR**, **PDFBox-Android**, and **Helsinki-NLP / MarianMT**.

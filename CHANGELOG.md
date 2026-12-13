@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Изменено (Документация)
+
+- Основным `README.md` стала англоязычная версия, а русскоязычная документация перенесена в `README.ru.md` (с удалением `README.en.md` и обновлением перекрёстных ссылок).
+- Оба README актуализированы до версии **1.3.0** (`6e9ac13`): обновлены таблицы возможностей, размеров APK (`127,9 МиБ` arm64 / `135,7 МиБ` x86_64) и стека (`GeckoView 162.0`, `Rust Telea FMM`, `workers/sync-gateway/`), а также добавлены актуальные замеры MBrowser `1.3.0` на Android 14 и Android 17 при сохранении базового среза конкурентов от 8 декабря 2026 года.
+
 ## [1.3.0] - 2026-12-13
 
 ### Added
@@ -72,7 +77,7 @@
 ### Добавлено
 - Настройка маршрута целевого сайта при долгом нажатии на ссылку без перехода и перезагрузки открытой страницы.
 - Переключатель Kill Switch для назначенных прокси в «Приватность → Прокси». Защита включена по умолчанию, в том числе при обновлении профиля.
-- Разделы «В планах» и «Сравнение Android-браузеров» (сравнение возможностей, стенд, методика и результаты бенчмарков MBrowser 1.1.5 против Chrome, Firefox, Brave и Яндекс Браузера на Android 14 и 17) в [README.md](README.md) и [README.en.md](README.en.md).
+- Разделы «В планах» и «Сравнение Android-браузеров» (сравнение возможностей, стенд, методика и результаты бенчмарков MBrowser 1.1.5 против Chrome, Firefox, Brave и Яндекс Браузера на Android 14 и 17) в [README.md](README.md) и `README.en.md`.
 
 ### Изменено
 - Убрана минимальная длительность заставки. Стартовая страница может отрисоваться до прогрева GeckoView.
@@ -104,7 +109,7 @@
 ## [1.1.4] - 2026-12-07
 
 ### Добавлено
-- Инженерная документация репозитория: [PASSPORT.md](PASSPORT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DEPLOY.md](DEPLOY.md) и `CHANGELOG.md`, а также перекрёстные ссылки в [README.md](README.md) и [README.en.md](README.en.md).
+- Инженерная документация репозитория: [PASSPORT.md](PASSPORT.md), [ARCHITECTURE.md](ARCHITECTURE.md), [DEPLOY.md](DEPLOY.md) и `CHANGELOG.md`, а также перекрёстные ссылки в [README.md](README.md) и `README.en.md`.
 - Полный перечень исключений для локальной рабочей директории разработки, многомодульных артефактов сборки (`android/**/build/`, `android/**/.cxx/`) и служебных файлов AI-инструментов в [.gitignore](.gitignore).
 - Задача `repo-hygiene` в [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) для проверки `git ls-files` на отсутствие локальных рабочих директорий и конфигураций/инструкций AI-агентов (расширена также на запрет `webextension/node_modules/` и `android/config/detekt-baseline.xml`).
 - Контур проверки покрытия кода Kover `0.9.11` в [android/build.gradle.kts](android/build.gradle.kts) с порогом `minBound(17)` и расширенным набором JVM unit-тестов координаторов ViewModel и компонентов UI.
