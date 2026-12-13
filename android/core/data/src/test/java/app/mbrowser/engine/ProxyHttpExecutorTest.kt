@@ -383,4 +383,32 @@ class ProxyHttpExecutorTest {
         override fun setEnableSessionCreation(flag: Boolean) {}
         override fun getEnableSessionCreation(): Boolean = true
     }
+
+    @Test
+    fun postRejectsCrLfInjectedOutboundHeadersBeforeSending() {
+        val serverSocket = ServerSocket(0, 5, InetAddress.getByName("127.0.0.1"))
+        val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress.createUnresolved("127.0.0.1", serverSocket.localPort))
+        try {
+            val badKey = runCatching {
+                ProxyHttpExecutor.post(
+                    url = "https://example.com/v1/chat",
+                    headers = mapOf("X-Test\r\nEvil: 1" to "ok"),
+                    bodyBytes = "{}".toByteArray(),
+                    proxy = proxy,
+                )
+            }
+            assertTrue(badKey.exceptionOrNull() is IOException)
+            val badVal = runCatching {
+                ProxyHttpExecutor.post(
+                    url = "https://example.com/v1/chat",
+                    headers = mapOf("Authorization" to "Bearer abc\r\nX-Injected: yes"),
+                    bodyBytes = "{}".toByteArray(),
+                    proxy = proxy,
+                )
+            }
+            assertTrue(badVal.exceptionOrNull() is IOException)
+        } finally {
+            serverSocket.close()
+        }
+    }
 }

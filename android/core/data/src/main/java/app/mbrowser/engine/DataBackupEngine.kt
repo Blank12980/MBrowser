@@ -120,6 +120,7 @@ object DataBackupEngine {
         val vaultEntries = if (options.includeVault) repository.exportVaultEntries() else emptyMap()
         val hasVault = vaultEntries.isNotEmpty()
         val encryptedVault = if (hasVault) BackupVaultCrypto.encryptEntries(vaultEntries, passphrase) else null
+        val encryptPayload = passphrase.isNotBlank()
         val entries = BackupRestoreStaging.collectExportEntries(context.filesDir, context.noBackupFilesDir, options)
         val totalBytes = entries.sumOf { it.file.length() }
         val stamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date())
@@ -127,35 +128,15 @@ object DataBackupEngine {
         if (encryptedVault != null) {
             BackupRestoreStaging.writeTreeBytes(folderTree, "vault.enc", "application/octet-stream", encryptedVault)
         }
-        val prefs = BackupPrefsCodec.exportPrefsPayload(context, includeModels = options.includeModels)
-        if (prefs.files.isNotEmpty()) {
-            val prefsBytes = backupJson.encodeToString(prefs).encodeToByteArray()
-            BackupRestoreStaging.writeTreeBytes(folderTree, "prefs.json", "application/json", prefsBytes)
-        }
-        val chunks = writeArchiveEntries(folderTree, entries, totalBytes, onProgress)
+        writeBackupPrefs(context, folderTree, options.includeModels, passphrase, encryptPayload)
+        val chunks = writeArchiveEntries(folderTree, entries, totalBytes, passphrase.takeIf { encryptPayload }, onProgress)
         val sections = buildList {
             add("Профили, вкладки, книги и медиа")
             if (hasVault) add("Пароли и API-ключи (${vaultEntries.size})")
             if (options.includeGeckoSession) add("Сессия и cookies GeckoView")
             if (options.includeModels) add("Модели OCR, перевода и ИИ-агента")
         }
-        val pkgInfo = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                context.packageManager.getPackageInfo(
-                    context.packageName,
-                    PackageManager.PackageInfoFlags.of(0L),
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                context.packageManager.getPackageInfo(context.packageName, 0)
-            }
-        }.getOrNull()
-        val resolvedVersionName = appVersionName.ifBlank { pkgInfo?.versionName.orEmpty().ifBlank { "1.0.0" } }
-        val resolvedVersionCode = if (appVersionCode > 0) {
-            appVersionCode
-        } else {
-            pkgInfo?.let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it).toInt() } ?: 0
-        }
+        val (resolvedVersionName, resolvedVersionCode) = resolveAppVersion(context, appVersionName, appVersionCode)
         val manifest = BackupManifest(
             formatVersion = FORMAT_VERSION,
             appVersionName = resolvedVersionName,
@@ -170,19 +151,60 @@ object DataBackupEngine {
             totalFiles = entries.size,
             totalBytes = totalBytes,
             payloadChunks = chunks,
+            payloadEncrypted = encryptPayload,
         )
         val manifestBytes = backupJson.encodeToString(manifest).encodeToByteArray()
         BackupRestoreStaging.writeTreeBytes(folderTree, "manifest.json", "application/json", manifestBytes)
         return BackupSummary(folderTree.displayName, manifest)
     }
 
+    private fun writeBackupPrefs(
+        context: Context,
+        folderTree: BackupTree,
+        includeModels: Boolean,
+        passphrase: String,
+        encryptPayload: Boolean,
+    ) {
+        val prefs = BackupPrefsCodec.exportPrefsPayload(context, includeModels = includeModels)
+        if (prefs.files.isEmpty()) return
+        val prefsBytes = backupJson.encodeToString(prefs).encodeToByteArray()
+        if (encryptPayload) {
+            val encryptedPrefs = BackupVaultCrypto.encryptBytes(prefsBytes, passphrase)
+            BackupRestoreStaging.writeTreeBytes(folderTree, "prefs.enc", "application/octet-stream", encryptedPrefs)
+        } else {
+            BackupRestoreStaging.writeTreeBytes(folderTree, "prefs.json", "application/json", prefsBytes)
+        }
+    }
+
+    private fun resolveAppVersion(context: Context, appVersionName: String, appVersionCode: Int): Pair<String, Int> {
+        val pkgInfo = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                context.packageManager.getPackageInfo(
+                    context.packageName,
+                    PackageManager.PackageInfoFlags.of(0L),
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                context.packageManager.getPackageInfo(context.packageName, 0)
+            }
+        }.getOrNull()
+        val resolvedName = appVersionName.ifBlank { pkgInfo?.versionName.orEmpty().ifBlank { "1.0.0" } }
+        val resolvedCode = if (appVersionCode > 0) {
+            appVersionCode
+        } else {
+            pkgInfo?.let { androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(it).toInt() } ?: 0
+        }
+        return resolvedName to resolvedCode
+    }
+
     private suspend fun writeArchiveEntries(
         folderTree: BackupTree,
         entries: List<BackupSourceEntry>,
         totalBytes: Long,
+        passphrase: String?,
         onProgress: (BackupProgress) -> Unit,
     ): List<BackupChunkInfo> {
-        val writer = BackupChunkWriter(folderTree)
+        val writer = BackupChunkWriter(folderTree, passphrase = passphrase)
         var processedFiles = 0
         var processedBytes = 0L
         var lastReportedBytes = -PROGRESS_EMIT_INTERVAL_BYTES
@@ -220,21 +242,21 @@ object DataBackupEngine {
         require(manifest.formatVersion == FORMAT_VERSION) {
             "Неподдерживаемая версия формата резервной копии: ${manifest.formatVersion}."
         }
+        if (manifest.payloadEncrypted) {
+            require(passphrase.isNotEmpty()) { "Введите пароль для расшифровки резервной копии." }
+        }
         val decryptedVault = if (manifest.hasEncryptedVault) {
             val vaultBytes = BackupRestoreStaging.readTreeBytes(backupTree, "vault.enc")
             runCatching { BackupVaultCrypto.decryptEntries(vaultBytes, passphrase) }.getOrElse {
                 throw IllegalArgumentException("Неверный пароль или повреждён файл vault.enc.", it)
             }
         } else null
-        val prefsPayload = backupTree.findFileByExactOrPrefix("prefs.json")?.let {
-            val rawPrefs = BackupRestoreStaging.readTreeBytes(backupTree, "prefs.json").decodeToString()
-            backupJson.decodeFromString<BackupPrefsPayload>(rawPrefs)
-        }
+        val prefsPayload = readBackupPrefs(backupTree, manifest, passphrase)
         val pendingDir = File(context.filesDir, PENDING_RESTORE_DIR)
         BackupRestoreStaging.cleanStagedTempDirs(context.filesDir, context.noBackupFilesDir)
         pendingDir.mkdirs()
         runCatching {
-            extractBackupPayload(context, backupTree, manifest, pendingDir, onProgress)
+            extractBackupPayload(context, backupTree, manifest, pendingDir, passphrase, onProgress)
             BackupRestoreStaging.commitStaticStaging(context.filesDir, context.noBackupFilesDir)
             if (prefsPayload != null) BackupPrefsCodec.applyPrefsPayload(context, prefsPayload, manifest)
             if (decryptedVault != null) repository.replaceVaultEntries(decryptedVault)
@@ -246,11 +268,31 @@ object DataBackupEngine {
         return manifest
     }
 
+    private fun readBackupPrefs(
+        backupTree: BackupTree,
+        manifest: BackupManifest,
+        passphrase: String,
+    ): BackupPrefsPayload? {
+        if (backupTree.findFileByExactOrPrefix("prefs.enc") != null) {
+            val enc = BackupRestoreStaging.readTreeBytes(backupTree, "prefs.enc")
+            val raw = runCatching { BackupVaultCrypto.decryptBytes(enc, passphrase) }.getOrElse {
+                throw IllegalArgumentException("Неверный пароль или повреждён файл prefs.enc.", it)
+            }
+            return backupJson.decodeFromString<BackupPrefsPayload>(raw.decodeToString())
+        }
+        if (manifest.payloadEncrypted) return null
+        return backupTree.findFileByExactOrPrefix("prefs.json")?.let {
+            val rawPrefs = BackupRestoreStaging.readTreeBytes(backupTree, "prefs.json").decodeToString()
+            backupJson.decodeFromString<BackupPrefsPayload>(rawPrefs)
+        }
+    }
+
     private suspend fun extractBackupPayload(
         context: Context,
         backupTree: BackupTree,
         manifest: BackupManifest,
         pendingDir: File,
+        passphrase: String,
         onProgress: (BackupProgress) -> Unit,
     ) {
         val copyBuf = ByteArray(RESTORE_IO_BUF_BYTES)
@@ -258,7 +300,8 @@ object DataBackupEngine {
         var processedBytes = 0L
         var lastReportedBytes = -PROGRESS_EMIT_INTERVAL_BYTES
         val corCtx = currentCoroutineContext()
-        BackupChunkReader(backupTree, manifest.payloadChunks).readAll { rootKind, relPath, sizeBytes, data ->
+        val readerPass = passphrase.takeIf { manifest.payloadEncrypted }
+        BackupChunkReader(backupTree, manifest.payloadChunks, readerPass).readAll { rootKind, relPath, sizeBytes, data ->
             corCtx.ensureActive()
             BackupRestoreStaging.writeEntryToStaging(
                 context = context,

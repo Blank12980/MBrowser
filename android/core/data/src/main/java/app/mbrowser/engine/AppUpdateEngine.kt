@@ -28,6 +28,8 @@ private const val SEMVER_PATCH_GROUP = 3
 private const val SEMVER_PRE_GROUP = 4
 private const val BYTE_MASK = 0xff
 
+private const val MAX_ASSET_NAME_LEN = 128
+private val SAFE_ASSET_NAME_REGEX = Regex("[^a-zA-Z0-9._-]")
 private val SEMVER_REGEX = Regex(
     """^(\d+)\.(\d+)(?:\.(\d+))?(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$""",
 )
@@ -62,7 +64,16 @@ object AppUpdateEngine {
         val byPreferredAbi = supportedAbis.firstNotNullOfOrNull { abi ->
             assets.firstOrNull { it.abi.equals(abi, ignoreCase = true) }
         }
-        return byPreferredAbi ?: assets.firstOrNull { it.abi == null } ?: assets.firstOrNull()
+        return byPreferredAbi ?: assets.firstOrNull { it.abi == null }
+    }
+
+    fun sanitizeAssetFileName(raw: String): String {
+        val leaf = raw.trim().substringAfterLast('/').substringAfterLast('\\')
+        val clean = leaf.replace(SAFE_ASSET_NAME_REGEX, "_").takeLast(MAX_ASSET_NAME_LEN).trim('.')
+        require(clean.isNotBlank() && clean != "." && clean != ".." && clean.endsWith(".apk", ignoreCase = true)) {
+            "Некорректное имя файла обновления: $raw"
+        }
+        return clean
     }
 
     fun parseGitHubReleases(
@@ -159,8 +170,9 @@ object AppUpdateEngine {
         options: HttpFileTransfer.Options,
         supportedAbis: List<String>,
         includePrereleases: Boolean,
+        appVersionName: String = "1.2.1",
     ): Result<List<AppReleaseInfo>> =
-        fetchGitHubUtf8(GITHUB_RELEASES_API_URL, options, MAX_RELEASES_JSON_BYTES, isApi = true)
+        fetchGitHubUtf8(GITHUB_RELEASES_API_URL, options, MAX_RELEASES_JSON_BYTES, isApi = true, appVersionName = appVersionName)
             .mapCatching { text -> parseGitHubReleases(text, supportedAbis, includePrereleases) }
             .recoverCatching { err ->
                 when (err) {
@@ -170,6 +182,10 @@ object AppUpdateEngine {
                 }
             }
 
-    suspend fun fetchTextBounded(url: String, options: HttpFileTransfer.Options): Result<String> =
-        fetchGitHubUtf8(url, options, MAX_CHECKSUM_TEXT_BYTES, isApi = false)
+    suspend fun fetchTextBounded(
+        url: String,
+        options: HttpFileTransfer.Options,
+        appVersionName: String = "1.2.1",
+    ): Result<String> =
+        fetchGitHubUtf8(url, options, MAX_CHECKSUM_TEXT_BYTES, isApi = false, appVersionName = appVersionName)
 }

@@ -2,14 +2,27 @@ package app.mbrowser.engine
 
 import android.app.Application
 import androidx.test.core.app.ApplicationProvider
+import app.mbrowser.engine.ocr.NormalizedRect
+import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.pdmodel.PDPage
+import com.tom_roush.pdfbox.pdmodel.common.PDRectangle
+import com.tom_roush.pdfbox.pdmodel.interactive.annotation.PDAnnotationText
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
+import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.TemporaryFolder
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import java.io.ByteArrayOutputStream
 
 @RunWith(RobolectricTestRunner::class)
 class LocalDocumentReaderTest {
+
+    @get:Rule
+    val tempFolder = TemporaryFolder()
 
     @Test
     fun readLocalDocumentParsesTextMarkdownCsvHtmlAndPackagedOfficeFormats() {
@@ -53,5 +66,39 @@ class LocalDocumentReaderTest {
             readLocalDocument(app, LocalDocumentSource(name = "payload.exe", bytes = byteArrayOf(1, 2, 3)))
         }
         assertTrue(unsupported.isFailure)
+    }
+
+    @Test
+    fun pdfAnnotatorWritesStickyNoteContentsAndHandles90DegreeRotation() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        PDFBoxResourceLoader.init(app.applicationContext)
+        val rawPdf = ByteArrayOutputStream().use { baos ->
+            PDDocument().use { doc ->
+                val page = PDPage(PDRectangle.A4).apply { rotation = 90 }
+                doc.addPage(page)
+                doc.save(baos)
+            }
+            baos.toByteArray()
+        }
+        val outFile = tempFolder.newFile("annotated-rotated.pdf")
+        val saved = PdfAnnotator.saveAnnotatedPdf(
+            context = app,
+            source = LocalDocumentSource(name = "rotated.pdf", bytes = rawPdf),
+            annotations = listOf(
+                PdfAnnotation.Highlight(0, NormalizedRect(0.1f, 0.2f, 0.5f, 0.3f)),
+                PdfAnnotation.TextNote(0, 0.25f, 0.30f, "Важная заметка"),
+            ),
+            outFile = outFile,
+        )
+        assertTrue(saved.isSuccess)
+        PDDocument.load(outFile).use { doc ->
+            val page = doc.getPage(0)
+            val notes = page.annotations.filterIsInstance<PDAnnotationText>()
+            assertEquals(1, notes.size)
+            assertEquals("Важная заметка", notes.single().contents)
+            val rect = notes.single().rectangle
+            assertTrue(rect.lowerLeftX >= 0f && rect.upperRightX <= page.mediaBox.width + 1f)
+            assertTrue(rect.lowerLeftY >= 0f && rect.upperRightY <= page.mediaBox.height + 1f)
+        }
     }
 }

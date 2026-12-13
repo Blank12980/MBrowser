@@ -10,12 +10,9 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebRequestError
 
-private const val HTTPS_SCHEME_PREFIX_LEN = 8
-private const val HTTPS_FALLBACK_COOLDOWN_MS = 15_000L
-
 /**
  * Builds and implements [GeckoSession.NavigationDelegate] including offline loopback routing,
- * dual adblock filtering, auto-retry scheduling, and HTTPS-to-HTTP fallback.
+ * dual adblock filtering, and auto-retry scheduling.
  */
 internal class GeckoNavigationDelegate(
     private val engine: MBrowserGeckoEngine,
@@ -196,9 +193,6 @@ internal class GeckoNavigationDelegate(
             applyLoadRetryDecision(tab, session, uri, retryDecision)
             return GeckoResult.fromValue(null)
         }
-        if (attemptHttpFallbackIfEligible(tab, session, uri, error)) {
-            return GeckoResult.fromValue(null)
-        }
         if (isHttp) {
             val isProxy = error.category == WebRequestError.ERROR_CATEGORY_PROXY
             engine.onLoadError?.invoke(tab.id, uri, formatLoadErrorMessage(error, isProxy), isProxy)
@@ -255,48 +249,19 @@ internal class GeckoNavigationDelegate(
         }
     }
 
-    private fun attemptHttpFallbackIfEligible(
-        tab: BrowserTabState,
-        session: GeckoSession,
-        uri: String?,
-        error: WebRequestError,
-    ): Boolean {
-        val eligible = uri != null && uri.startsWith("https://", ignoreCase = true) &&
-            error.code != WebRequestError.ERROR_BAD_HSTS_CERT
-        if (!eligible || !isSecurityLoadError(error) || uri == null) return false
-        val now = SystemClock.elapsedRealtime()
-        val key = tab.id to uri
-        val prevAttempt = state.httpsFallbackAttempted[key]
-        if (prevAttempt != null && now - prevAttempt <= HTTPS_FALLBACK_COOLDOWN_MS) return false
-        state.httpsFallbackAttempted[key] = now
-        val httpUrl = "http://" + uri.substring(HTTPS_SCHEME_PREFIX_LEN)
-        val reason = when (error.code) {
-            WebRequestError.ERROR_SECURITY_BAD_CERT -> "неверный сертификат"
-            WebRequestError.ERROR_HTTPS_ONLY -> "HTTPS недоступен"
-            else -> "ошибка TLS"
-        }
-        state.mainHandler.post {
-            engine.onInsecureFallback?.invoke(tab.id, uri, httpUrl, reason)
-            if (state.sessions[tab.id] == session && session.isOpen) {
-                session.load(GeckoSession.Loader().uri(httpUrl).flags(GeckoSession.LOAD_FLAGS_REPLACE_HISTORY))
-            }
-        }
-        return true
-    }
-
     private fun isHttpOrHttpsUrl(url: String): Boolean =
         url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
 
-    private fun isSecurityLoadError(error: WebRequestError): Boolean =
-        error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
-            error.code == WebRequestError.ERROR_SECURITY_SSL ||
-            error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
-            error.code == WebRequestError.ERROR_HTTPS_ONLY
-
     private fun formatLoadErrorMessage(error: WebRequestError, isProxy: Boolean): String = when {
         isProxy -> "Прокси недоступен или отклонил соединение (${error.code})"
+        error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
+            error.code == WebRequestError.ERROR_BAD_HSTS_CERT ->
+            "Сертификат сайта недействителен или не вызывает доверия (${error.code}). Небезопасное переключение на HTTP заблокировано."
+        error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
+            error.code == WebRequestError.ERROR_SECURITY_SSL ||
+            error.code == WebRequestError.ERROR_HTTPS_ONLY ->
+            "Не удалось установить защищённое соединение TLS (${error.code})"
         error.category == WebRequestError.ERROR_CATEGORY_NETWORK -> "Ошибка сети при загрузке страницы (${error.code})"
-        error.category == WebRequestError.ERROR_CATEGORY_SECURITY -> "Ошибка защищённого соединения TLS (${error.code})"
         else -> "Не удалось открыть страницу (${error.code})"
     }
 }

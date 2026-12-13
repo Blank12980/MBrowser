@@ -141,10 +141,28 @@ internal class GeckoSessionDelegates(
         override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
             engine.onPageLoadCancelled?.invoke(tab.id)
             val uri = response.uri
-            if (uri.isNullOrBlank()) return
+            if (uri.isNullOrBlank()) {
+                runCatching { response.body?.close() }
+                return
+            }
             val disp = response.headers["Content-Disposition"] ?: response.headers["content-disposition"]
             val filename = disp?.let { CONTENT_DISP_FILENAME_REGEX.find(it)?.groupValues?.getOrNull(1)?.trim()?.trim('"') }
-            engine.onExternalDownload?.invoke(tab.id, uri, filename)
+            val len = (response.headers["Content-Length"] ?: response.headers["content-length"])
+                ?.trim()?.toLongOrNull() ?: -1L
+            val handler = engine.onExternalDownload
+            if (handler != null) {
+                handler.invoke(
+                    MBrowserGeckoEngine.ExternalDownloadRequest(
+                        tabId = tab.id,
+                        url = uri,
+                        filenameHint = filename,
+                        body = response.body,
+                        contentLength = len,
+                    ),
+                )
+            } else {
+                runCatching { response.body?.close() }
+            }
         }
     }
 

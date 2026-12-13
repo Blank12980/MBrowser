@@ -137,11 +137,6 @@ internal class GeckoEngineBinder(
         geckoEngine.onPageLoaded = ::handlePageLoaded
         geckoEngine.onProgressChanged = pageLoadTracker::updateProgress
         geckoEngine.onSecurityChanged = pageLoadTracker::updateSecurity
-        geckoEngine.onInsecureFallback = { tabId, fromUrl, toUrl, reason ->
-            val warnMsg = "Не удалось установить защищённое HTTPS-соединение ($reason). Открыто незащищённое HTTP-соединение."
-            logger.log("Сеть", "WARN", warnMsg, mapOf("from" to fromUrl, "to" to toUrl))
-            pageLoadTracker.recordInsecureFallback(tabId, toUrl, warnMsg)
-        }
         geckoEngine.onPageLoadCancelled = { tabId -> pageLoadTracker.finishPageLoad(tabId) }
         geckoEngine.onLoadError = { tabId, uri, message, isProxyError ->
             val tab = state.value.tabs.firstOrNull { it.id == tabId }
@@ -153,8 +148,19 @@ internal class GeckoEngineBinder(
         geckoEngine.onOfflineLink = { tabId, url ->
             if (state.value.activeTabId == tabId) tabs.navigateToUrl(url, replaceHistory = true)
         }
-        geckoEngine.onExternalDownload = { tabId, url, filenameHint ->
-            state.value.tabs.firstOrNull { it.id == tabId }?.let { downloads.startDownload(url, filenameHint, it) }
+        geckoEngine.onExternalDownload = { req ->
+            val tab = state.value.tabs.firstOrNull { it.id == req.tabId }
+            if (tab != null) {
+                downloads.startDownload(
+                    url = req.url,
+                    filenameHint = req.filenameHint,
+                    sourceTab = tab,
+                    responseBody = req.body,
+                    expectedBytes = req.contentLength,
+                )
+            } else {
+                runCatching { req.body?.close() }
+            }
         }
         geckoEngine.onArchiveProgress = { tabId, operationId, completed, total ->
             val fraction = if (total > 0) completed.toFloat().div(total).coerceIn(0f, 1f) else 1f

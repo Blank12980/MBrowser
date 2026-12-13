@@ -180,11 +180,29 @@ object BackupRestoreStaging {
         return true
     }
 
+    @Suppress("TooGenericExceptionCaught") // Roll back target directory from backup on copy/rename failure.
     private fun swapDirectory(staged: File, target: File) {
-        if (target.exists()) target.deleteRecursively()
-        if (!staged.renameTo(target)) {
-            staged.copyRecursively(target, overwrite = true)
-            staged.deleteRecursively()
+        val backup = File(target.parentFile, "${target.name}.old_bak")
+        if (backup.exists()) backup.deleteRecursively()
+        val movedToBackup = if (target.exists()) {
+            target.renameTo(backup) || run {
+                target.copyRecursively(backup, overwrite = true)
+                target.deleteRecursively()
+                true
+            }
+        } else {
+            false
+        }
+        try {
+            if (!staged.renameTo(target)) {
+                staged.copyRecursively(target, overwrite = true)
+                staged.deleteRecursively()
+            }
+            if (movedToBackup) backup.deleteRecursively()
+        } catch (err: Exception) {
+            if (target.exists()) target.deleteRecursively()
+            if (movedToBackup && backup.exists()) backup.renameTo(target)
+            throw err
         }
     }
 

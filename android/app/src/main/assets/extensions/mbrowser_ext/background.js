@@ -133,6 +133,37 @@ function applyConfigObject(cfg) {
       .filter(Boolean);
   }
   prepareRequestFilters();
+  syncEarlyFingerprintScript();
+}
+
+let registeredFpScript = null;
+let fpScriptRegistrationSeq = 0;
+
+function syncEarlyFingerprintScript() {
+  if (typeof browser.contentScripts?.register !== "function") return;
+  const normalJs = String(state.fingerprint?.antiFingerprintJs || "");
+  const incogJs = String(state.fingerprint?.incognitoAntiFingerprintJs || "");
+  const prev = registeredFpScript;
+  registeredFpScript = null;
+  if (prev && typeof prev.unregister === "function") {
+    prev.unregister().catch(() => {});
+  }
+  if (!normalJs && !incogJs) return;
+  const seq = ++fpScriptRegistrationSeq;
+  const runner = `(function(){try{if(window.__mbFpApplied)return;var isIncog=false;try{isIncog=Boolean(typeof browser!=="undefined"&&browser.extension&&browser.extension.inIncognitoContext);}catch(_){}var js=isIncog?${JSON.stringify(incogJs)}:${JSON.stringify(normalJs)};if(!js)return;window.__mbFpApplied=true;if(window.wrappedJSObject&&typeof window.wrappedJSObject.eval==="function"){window.wrappedJSObject.eval(js);}}catch(_){}})();`;
+  browser.contentScripts.register({
+    matches: ["http://*/*", "https://*/*"],
+    js: [{ code: runner }],
+    runAt: "document_start",
+    allFrames: true,
+    matchAboutBlank: true
+  }).then((handle) => {
+    if (seq === fpScriptRegistrationSeq) {
+      registeredFpScript = handle;
+    } else if (handle && typeof handle.unregister === "function") {
+      handle.unregister().catch(() => {});
+    }
+  }).catch(() => {});
 }
 
 function handleNativeMessage(msg) {
@@ -814,6 +845,24 @@ function syncListeners() {
   }
 }
 
+const PRIVILEGED_RELAY_TYPES = new Set([
+  "configApplied",
+  "adBlockedBatch",
+  "tabCommandResult",
+  "credentialsSubmitted",
+  "offlineScroll",
+  "archiveProgress",
+  "pageScroll",
+  "pageContentVisible",
+  "contextImage",
+  "contextLink",
+  "contextAudio",
+  "pageImagesObserved",
+  "lookupCachedImages",
+  "pageImagesDiscovered",
+  "pageTextDiscovered"
+]);
+
 // Relay content script events back to Kotlin
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === "bindPrivateTab") {
@@ -876,7 +925,9 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     syncListeners();
     return Promise.resolve({ ok: true });
   }
-  if (msg?.type === "configApplied") return Promise.resolve({ ok: false });
+  if (!msg || typeof msg.type !== "string" || PRIVILEGED_RELAY_TYPES.has(msg.type)) {
+    return Promise.resolve({ ok: false });
+  }
   postToNative({
     ...msg,
     tabUrl: sender?.tab?.url || ""

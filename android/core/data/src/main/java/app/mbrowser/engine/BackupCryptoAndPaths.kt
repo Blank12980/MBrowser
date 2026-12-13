@@ -16,6 +16,7 @@ import javax.crypto.spec.SecretKeySpec
 data class BackupChunkInfo(
     val name: String,
     val sizeBytes: Long,
+    val sha256: String = "",
 )
 
 @Serializable
@@ -33,6 +34,7 @@ data class BackupManifest(
     val totalFiles: Int,
     val totalBytes: Long,
     val payloadChunks: List<BackupChunkInfo> = emptyList(),
+    val payloadEncrypted: Boolean = false,
 )
 
 @Serializable
@@ -52,27 +54,33 @@ object BackupVaultCrypto {
     private val magic = byteArrayOf('M'.code.toByte(), 'B'.code.toByte(), 'V'.code.toByte(), 'K'.code.toByte())
     private const val FORMAT_VERSION: Byte = 1
     private const val HEADER_BYTES = 37
-    private const val SALT_BYTES = 16
-    private const val IV_BYTES = 12
-    private const val TAG_BITS = 128
+    internal const val SALT_BYTES = 16
+    internal const val IV_BYTES = 12
+    internal const val TAG_BITS = 128
     private const val KEY_BITS = 256
-    private const val PBKDF2_ITERATIONS = 210_000
-    private const val MIN_ITERATIONS = 10_000
-    private const val PASSPHRASE_MIN_CHARS = 4
+    internal const val PBKDF2_ITERATIONS = 210_000
+    internal const val MIN_ITERATIONS = 10_000
+    internal const val MAX_ITERATIONS = 1_000_000
+    internal const val PASSPHRASE_MIN_CHARS = 4
     private const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
-    private const val CIPHER_ALGORITHM = "AES/GCM/NoPadding"
+    internal const val CIPHER_ALGORITHM = "AES/GCM/NoPadding"
 
-    fun encryptEntries(entries: Map<String, String>, passphrase: String): ByteArray {
+    fun encryptEntries(entries: Map<String, String>, passphrase: String): ByteArray =
+        encryptBytes(Json.encodeToString(entries).encodeToByteArray(), passphrase)
+
+    fun decryptEntries(payload: ByteArray, passphrase: String): Map<String, String> =
+        Json.decodeFromString<Map<String, String>>(decryptBytes(payload, passphrase).decodeToString())
+
+    fun encryptBytes(plaintext: ByteArray, passphrase: String): ByteArray {
         require(passphrase.length >= PASSPHRASE_MIN_CHARS) {
             "Пароль резервной копии должен содержать не менее $PASSPHRASE_MIN_CHARS символов."
         }
         val rng = SecureRandom()
         val salt = ByteArray(SALT_BYTES).also(rng::nextBytes)
         val iv = ByteArray(IV_BYTES).also(rng::nextBytes)
-        val key = deriveKey(passphrase, salt, PBKDF2_ITERATIONS)
+        val key = deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS)
         val cipher = Cipher.getInstance(CIPHER_ALGORITHM)
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
-        val plaintext = Json.encodeToString(entries).encodeToByteArray()
         val ciphertext = cipher.doFinal(plaintext)
         return ByteBuffer.allocate(HEADER_BYTES + ciphertext.size).apply {
             put(magic)
@@ -84,29 +92,28 @@ object BackupVaultCrypto {
         }.array()
     }
 
-    fun decryptEntries(payload: ByteArray, passphrase: String): Map<String, String> {
-        require(passphrase.isNotEmpty()) { "Введите пароль для расшифровки паролей и API-ключей." }
+    fun decryptBytes(payload: ByteArray, passphrase: String): ByteArray {
+        require(passphrase.isNotEmpty()) { "Введите пароль для расшифровки резервной копии." }
         require(payload.size > HEADER_BYTES + TAG_BITS / Byte.SIZE_BITS) {
-            "Повреждённый файл хранилища vault.enc."
+            "Повреждённый зашифрованный файл резервной копии."
         }
         val buf = ByteBuffer.wrap(payload)
         val fileMagic = ByteArray(magic.size).also(buf::get)
         require(fileMagic.contentEquals(magic)) { "Неизвестный формат зашифрованного хранилища." }
         val version = buf.get()
-        require(version == FORMAT_VERSION) { "Неподдерживаемая версия формата vault.enc: $version." }
+        require(version == FORMAT_VERSION) { "Неподдерживаемая версия формата шифрования: $version." }
         val iterations = buf.getInt()
-        require(iterations >= MIN_ITERATIONS) { "Некорректные параметры KDF в vault.enc." }
+        require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) { "Некорректные параметры KDF в резервной копии." }
         val salt = ByteArray(SALT_BYTES).also(buf::get)
         val iv = ByteArray(IV_BYTES).also(buf::get)
         val ciphertext = ByteArray(buf.remaining()).also(buf::get)
-        val key = deriveKey(passphrase, salt, iterations)
+        val key = deriveAesKey(passphrase, salt, iterations)
         val cipher = Cipher.getInstance(CIPHER_ALGORITHM)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
-        val clear = cipher.doFinal(ciphertext)
-        return Json.decodeFromString<Map<String, String>>(clear.decodeToString())
+        return cipher.doFinal(ciphertext)
     }
 
-    private fun deriveKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
+    internal fun deriveAesKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
         val spec = PBEKeySpec(passphrase.toCharArray(), salt, iterations, KEY_BITS)
         return try {
             val encoded = SecretKeyFactory.getInstance(KDF_ALGORITHM).generateSecret(spec).encoded
@@ -196,6 +203,7 @@ object BackupPathRewriter {
 object BackupPrefsCodec {
     private val corePrefs = listOf("mbrowser_book_prefs", "mbrowser_reader_prefs")
     private const val MLKIT_DOWNLOAD_PREFS = "com.google.mlkit.translate.download_manager"
+    private val allowedPrefNames = (corePrefs + MLKIT_DOWNLOAD_PREFS).toSet()
 
     fun exportPrefsPayload(context: Context, includeModels: Boolean): BackupPrefsPayload {
         val prefNames = if (includeModels) corePrefs + MLKIT_DOWNLOAD_PREFS else corePrefs
@@ -223,6 +231,7 @@ object BackupPrefsCodec {
     fun applyPrefsPayload(context: Context, payload: BackupPrefsPayload, manifest: BackupManifest) {
         val targetFilesDir = context.filesDir.absolutePath
         for ((prefName, entries) in payload.files) {
+            if (prefName !in allowedPrefNames) continue
             val editor = context.getSharedPreferences(prefName, Context.MODE_PRIVATE).edit().clear()
             for ((k, item) in entries) {
                 when (item.type) {

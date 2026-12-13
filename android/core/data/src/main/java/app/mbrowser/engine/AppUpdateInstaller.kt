@@ -2,7 +2,11 @@ package app.mbrowser.engine
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageInfo
+import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
@@ -13,11 +17,21 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
+import java.security.MessageDigest
 
 private const val HTTP_CONNECT_TIMEOUT_MS = 12_000
 private const val HTTP_READ_TIMEOUT_MS = 20_000
 private const val IO_BUFFER_BYTES = 8_192
 private const val HTTP_FORBIDDEN = 403
+private const val MAX_GITHUB_REDIRECTS = 5
+private const val BYTE_MASK = 0xFF
+private val REDIRECT_STATUS_CODES = setOf(
+    HttpURLConnection.HTTP_MOVED_PERM,
+    HttpURLConnection.HTTP_MOVED_TEMP,
+    HttpURLConnection.HTTP_SEE_OTHER,
+    307,
+    308,
+)
 
 data class AppSemVer(
     val major: Int,
@@ -103,6 +117,64 @@ object AppUpdateInstaller {
         }
         context.startActivity(intent)
     }
+
+    fun verifyApkSignatureMatchesInstalled(context: Context, apkFile: File): Boolean {
+        if (!apkFile.isFile) return false
+        val installed = installedSigningCertDigests(context)
+        val archive = archiveSigningCertDigests(context, apkFile)
+        return installed.isNotEmpty() && archive.isNotEmpty() && installed.any { it in archive }
+    }
+
+    private fun installedSigningCertDigests(context: Context): Set<String> = runCatching {
+        val pm = context.packageManager
+        val info = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> pm.getPackageInfo(
+                context.packageName,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            }
+            else -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            }
+        }
+        extractCertDigests(info)
+    }.getOrDefault(emptySet())
+
+    private fun archiveSigningCertDigests(context: Context, apkFile: File): Set<String> = runCatching {
+        val pm = context.packageManager
+        val info = when {
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> pm.getPackageArchiveInfo(
+                apkFile.absolutePath,
+                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
+            )
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+            }
+            else -> {
+                @Suppress("DEPRECATION")
+                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
+            }
+        }
+        info?.let(::extractCertDigests).orEmpty()
+    }.getOrDefault(emptySet())
+
+    private fun extractCertDigests(info: PackageInfo): Set<String> {
+        val signatures: List<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            info.signingInfo?.apkContentsSigners?.toList().orEmpty()
+        } else {
+            @Suppress("DEPRECATION")
+            info.signatures?.toList().orEmpty()
+        }
+        val digest = MessageDigest.getInstance("SHA-256")
+        return signatures.mapTo(mutableSetOf()) { sig ->
+            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it.toInt() and BYTE_MASK) }
+        }
+    }
 }
 
 suspend fun fetchGitHubUtf8(
@@ -110,22 +182,11 @@ suspend fun fetchGitHubUtf8(
     options: HttpFileTransfer.Options,
     maxBytes: Int,
     isApi: Boolean,
-    appVersionName: String = "1.1.3",
+    appVersionName: String = "1.2.1",
 ): Result<String> = withContext(Dispatchers.IO) {
     try {
         HttpProxyAuthentication.use(options.proxy, options.proxyCredentials).use {
-            val conn = openGitHubConnection(url, options, isApi, appVersionName)
-            try {
-                when (val code = conn.responseCode) {
-                    HttpURLConnection.HTTP_OK -> Result.success(readStreamUtf8(conn, maxBytes))
-                    HTTP_FORBIDDEN -> Result.failure(
-                        IllegalStateException("GitHub API ограничил число запросов (HTTP 403). Попробуйте позже.")
-                    )
-                    else -> Result.failure(IllegalStateException("GitHub вернул HTTP $code"))
-                }
-            } finally {
-                conn.disconnect()
-            }
+            executeGitHubGetWithRedirects(url, options, maxBytes, isApi, appVersionName)
         }
     } catch (e: IOException) {
         val detail = e.message ?: "ошибка сети"
@@ -133,24 +194,74 @@ suspend fun fetchGitHubUtf8(
     }
 }
 
+private fun executeGitHubGetWithRedirects(
+    initialUrl: String,
+    options: HttpFileTransfer.Options,
+    maxBytes: Int,
+    isApi: Boolean,
+    appVersionName: String,
+): Result<String> {
+    var currentUrl = initialUrl
+    var result: Result<String>? = null
+    var hop = 0
+    while (result == null && hop <= MAX_GITHUB_REDIRECTS) {
+        if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+            result = Result.failure(IllegalStateException("Небезопасный адрес при обращении к GitHub"))
+            break
+        }
+        options.checkDestination?.invoke(currentUrl)
+        val conn = openGitHubConnection(currentUrl, options, isApi, appVersionName)
+        try {
+            val code = conn.responseCode
+            if (code in REDIRECT_STATUS_CODES) {
+                val loc = conn.getHeaderField("Location")?.takeIf(String::isNotBlank)
+                if (loc == null) {
+                    result = Result.failure(IllegalStateException("Пустой адрес перенаправления от GitHub"))
+                } else {
+                    currentUrl = URL(URL(currentUrl), loc).toString()
+                    hop++
+                }
+            } else {
+                result = readGitHubResponse(conn, code, maxBytes)
+            }
+        } finally {
+            conn.disconnect()
+        }
+    }
+    return result ?: Result.failure(IllegalStateException("Слишком много перенаправлений при обращении к GitHub"))
+}
+
+private fun readGitHubResponse(conn: HttpURLConnection, code: Int, maxBytes: Int): Result<String> = when (code) {
+    HttpURLConnection.HTTP_OK -> Result.success(readStreamUtf8(conn, maxBytes))
+    HTTP_FORBIDDEN -> Result.failure(
+        IllegalStateException("GitHub API ограничил число запросов (HTTP 403). Попробуйте позже.")
+    )
+    else -> Result.failure(IllegalStateException("GitHub вернул HTTP $code"))
+}
+
 private fun openGitHubConnection(
     url: String,
     options: HttpFileTransfer.Options,
     isApi: Boolean,
     appVersionName: String,
-): HttpURLConnection = (URL(url).openConnection(options.proxy) as HttpURLConnection).apply {
-    instanceFollowRedirects = true
-    connectTimeout = HTTP_CONNECT_TIMEOUT_MS
-    readTimeout = HTTP_READ_TIMEOUT_MS
-    requestMethod = "GET"
-    setRequestProperty("User-Agent", "MBrowser/$appVersionName")
-    if (isApi) {
-        setRequestProperty("Accept", "application/vnd.github+json")
-        setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
-    }
-    val creds = options.proxyCredentials?.takeIf { options.proxy.type() == Proxy.Type.HTTP }
-    if (creds != null) {
-        setRequestProperty("Proxy-Authorization", creds.basicHeader())
+): HttpURLConnection {
+    val parsed = URL(url)
+    return (parsed.openConnection(options.proxy) as HttpURLConnection).apply {
+        instanceFollowRedirects = false
+        connectTimeout = HTTP_CONNECT_TIMEOUT_MS
+        readTimeout = HTTP_READ_TIMEOUT_MS
+        requestMethod = "GET"
+        setRequestProperty("User-Agent", "MBrowser/$appVersionName")
+        if (isApi) {
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
+        val creds = options.proxyCredentials?.takeIf {
+            parsed.protocol.equals("http", ignoreCase = true) && options.proxy.type() == Proxy.Type.HTTP
+        }
+        if (creds != null) {
+            setRequestProperty("Proxy-Authorization", creds.basicHeader())
+        }
     }
 }
 

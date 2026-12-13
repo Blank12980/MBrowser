@@ -435,7 +435,7 @@ internal fun PasswordsSection(
                 )
                 MBrowserTextButton(
                     label = "Копировать",
-                    onClick = { viewModel.geckoEngine.actions.copyToClipboard("Пароль", pwd.password) },
+                    onClick = { viewModel.geckoEngine.actions.copyToClipboard("Пароль", pwd.password, sensitive = true) },
                 )
                 MBrowserTextButton(
                     label = "Редактировать",

@@ -347,9 +347,9 @@
   }
 
   // Inject anti-fingerprinting script in all frames & global cosmetic adblock rules at document_start
-  if (!isOfflineSnapshotLocation()) {
+  if (!isOfflineSnapshotLocation() && !window.__mbFpApplied) {
     browser.runtime.sendMessage({ type: "getFingerprintScript" }).then((resp) => {
-      if (resp && resp.js) {
+      if (resp && resp.js && !window.__mbFpApplied) {
         let injected = false;
         try {
           if (window.wrappedJSObject && typeof window.wrappedJSObject.eval === "function") {
@@ -365,6 +365,7 @@
           (document.documentElement || document.head || document.body)?.prepend(script);
           script.remove();
         }
+        window.__mbFpApplied = true;
       }
     }).catch(() => {});
   }
@@ -2860,20 +2861,12 @@
     }
   }, true);
 
-  let pwdCaptureDebounce = null;
-  document.addEventListener("change", (ev) => {
-    const target = ev.target;
-    if (target?.matches?.('input[type="password"]') && target.value) {
-      clearTimeout(pwdCaptureDebounce);
-      pwdCaptureDebounce = setTimeout(() => tryEmitCapturedCredentials(target), 350);
-    }
-  }, true);
-
   document.addEventListener("click", (ev) => {
-    const btn = ev.target?.closest?.('button, input[type="submit"], [role="button"]');
+    const btn = ev.target?.closest?.('button[type="submit"], input[type="submit"], button:not([type])');
     if (!btn) return;
-    const scope = btn.closest("form") || document;
-    const pwd = scope.querySelector('input[type="password"]');
+    const form = btn.closest("form");
+    if (!form) return;
+    const pwd = form.querySelector('input[type="password"]');
     if (pwd && pwd.value) {
       setTimeout(() => tryEmitCapturedCredentials(pwd), 120);
     }

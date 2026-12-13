@@ -168,10 +168,10 @@ object ProxyHttpExecutor {
                 tunnel.statusCode == HTTP_NO_CONTENT || tunnel.statusCode == HTTP_NOT_MODIFIED -> ByteArray(0)
                 isChunked -> readChunkedBody(tunnel.input)
                 contentLength != null -> readExactBytes(tunnel.input, contentLength)
-                else -> tunnel.input.readBytes()
+                else -> readStreamBounded(tunnel.input, MAX_HTTP_RESPONSE_BYTES)
             }
             val finalBody = if (isGzipEncoded(tunnel.headers["content-encoding"], rawBody.isNotEmpty())) {
-                GZIPInputStream(ByteArrayInputStream(rawBody)).use { it.readBytes() }
+                GZIPInputStream(ByteArrayInputStream(rawBody)).use { readStreamBounded(it, MAX_HTTP_RESPONSE_BYTES) }
             } else {
                 rawBody
             }
@@ -195,10 +195,10 @@ object ProxyHttpExecutor {
             try {
                 writeRequestBody(conn, bodyBytes)
                 val code = conn.responseCode
-                val rawBody = (if (code in HTTP_OK_MIN..HTTP_OK_MAX) conn.inputStream else conn.errorStream)
-                    ?.use { it.readBytes() } ?: ByteArray(0)
+                val rawStream = if (code in HTTP_OK_MIN..HTTP_OK_MAX) conn.inputStream else conn.errorStream
+                val rawBody = rawStream?.use { readStreamBounded(it, MAX_HTTP_RESPONSE_BYTES) } ?: ByteArray(0)
                 val finalBody = if (isGzipEncoded(conn.contentEncoding, rawBody.isNotEmpty())) {
-                    GZIPInputStream(ByteArrayInputStream(rawBody)).use { it.readBytes() }
+                    GZIPInputStream(ByteArrayInputStream(rawBody)).use { readStreamBounded(it, MAX_HTTP_RESPONSE_BYTES) }
                 } else {
                     rawBody
                 }
@@ -321,8 +321,10 @@ object ProxyHttpExecutor {
             append("Content-Length: ").append(bodyBytes.size).append("\r\n")
             headers.forEach { (k, v) ->
                 val cleanKey = k.trim()
+                val cleanVal = v.trim()
+                validateHeaderPair(cleanKey, cleanVal)
                 if (cleanKey.isNotEmpty() && cleanKey.lowercase(Locale.ROOT) !in SKIP_REQUEST_HEADERS) {
-                    append(cleanKey).append(": ").append(v.trim()).append("\r\n")
+                    append(cleanKey).append(": ").append(cleanVal).append("\r\n")
                 }
             }
             append("\r\n")
@@ -331,6 +333,14 @@ object ProxyHttpExecutor {
         tlsOut.write(reqHead.toByteArray(Charsets.US_ASCII))
         if (bodyBytes.isNotEmpty()) tlsOut.write(bodyBytes)
         tlsOut.flush()
+    }
+
+    private fun containsCrLf(text: String): Boolean = '\r' in text || '\n' in text
+
+    private fun validateHeaderPair(key: String, value: String) {
+        if (containsCrLf(key) || containsCrLf(value)) {
+            throw IOException("Некорректный HTTP-заголовок")
+        }
     }
 
     private fun readFinalStatusCode(input: InputStream): Int {
@@ -346,7 +356,10 @@ object ProxyHttpExecutor {
 
     private fun drainHeadersUntilEmpty(input: InputStream) {
         var line = readAsciiLine(input)
+        var count = 0
         while (!line.isNullOrEmpty()) {
+            count++
+            if (count > MAX_RESPONSE_HEADERS) throw IOException("Слишком много HTTP-заголовков в ответе")
             line = readAsciiLine(input)
         }
     }
@@ -355,6 +368,7 @@ object ProxyHttpExecutor {
         val respHeaders = linkedMapOf<String, String>()
         var line = readAsciiLine(input)
         while (!line.isNullOrEmpty()) {
+            if (respHeaders.size >= MAX_RESPONSE_HEADERS) throw IOException("Слишком много HTTP-заголовков в ответе")
             val colonIdx = line.indexOf(':')
             if (colonIdx > 0) {
                 val key = line.substring(0, colonIdx).trim().lowercase(Locale.ROOT)
@@ -373,19 +387,22 @@ object ProxyHttpExecutor {
         proxyCredentials: HttpProxyCredentials?,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
-    ): HttpURLConnection = (parsedUrl.openConnection(proxy) as HttpURLConnection).apply {
-        requestMethod = "POST"
-        connectTimeout = connectTimeoutMs
-        readTimeout = readTimeoutMs
-        doOutput = true
-        instanceFollowRedirects = false
-        useCaches = false
-        headers.forEach { (k, v) -> setRequestProperty(k, v) }
-        if (parsedUrl.protocol.equals("http", ignoreCase = true) &&
-            proxy.type() == Proxy.Type.HTTP &&
-            proxyCredentials != null
-        ) {
-            setRequestProperty("Proxy-Authorization", proxyCredentials.basicHeader())
+    ): HttpURLConnection {
+        headers.forEach { (k, v) -> validateHeaderPair(k, v) }
+        return (parsedUrl.openConnection(proxy) as HttpURLConnection).apply {
+            requestMethod = "POST"
+            connectTimeout = connectTimeoutMs
+            readTimeout = readTimeoutMs
+            doOutput = true
+            instanceFollowRedirects = false
+            useCaches = false
+            headers.forEach { (k, v) -> setRequestProperty(k, v) }
+            if (parsedUrl.protocol.equals("http", ignoreCase = true) &&
+                proxy.type() == Proxy.Type.HTTP &&
+                proxyCredentials != null
+            ) {
+                setRequestProperty("Proxy-Authorization", proxyCredentials.basicHeader())
+            }
         }
     }
 
@@ -414,7 +431,10 @@ object ProxyHttpExecutor {
         var b = input.read()
         if (b == -1) return null
         while (b != -1 && b != '\n'.code) {
-            if (b != '\r'.code) out.write(b)
+            if (b != '\r'.code) {
+                if (out.size() >= MAX_ASCII_LINE_CHARS) throw IOException("Строка HTTP-заголовка превышает лимит")
+                out.write(b)
+            }
             b = input.read()
         }
         return out.toString(Charsets.ISO_8859_1.name())
@@ -431,7 +451,7 @@ object ProxyHttpExecutor {
 
     private fun readExactBytes(input: InputStream, totalBytes: Long): ByteArray {
         if (totalBytes <= 0L) return ByteArray(0)
-        if (totalBytes > Int.MAX_VALUE) throw IOException("Ответ превышает допустимый размер")
+        if (totalBytes > MAX_HTTP_RESPONSE_BYTES) throw IOException("Ответ превышает допустимый размер")
         val target = totalBytes.toInt()
         val buf = ByteArray(target)
         var offset = 0
@@ -443,6 +463,18 @@ object ProxyHttpExecutor {
         return buf
     }
 
+    private fun readStreamBounded(input: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(STREAM_COPY_BUF_SIZE)
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) break
+            if (read > maxBytes - out.size()) throw IOException("Ответ превышает допустимый размер")
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private fun readChunkedBody(input: InputStream): ByteArray {
         val result = ByteArrayOutputStream()
         while (true) {
@@ -452,6 +484,9 @@ object ProxyHttpExecutor {
             if (chunkSize == 0) {
                 drainHeadersUntilEmpty(input)
                 break
+            }
+            if (chunkSize > MAX_HTTP_RESPONSE_BYTES - result.size()) {
+                throw IOException("Ответ превышает допустимый размер")
             }
             result.write(readExactBytes(input, chunkSize.toLong()))
             // Consume trailing CRLF after chunk payload
@@ -617,6 +652,10 @@ object ProxyHttpExecutor {
     private const val STATUS_PREVIEW_LEN = 120
     private const val STATUS_PARTS_LIMIT = 3
     private const val ASCII_LINE_BUF_SIZE = 64
+    private const val MAX_ASCII_LINE_CHARS = 8_192
+    private const val MAX_RESPONSE_HEADERS = 128
+    private const val MAX_HTTP_RESPONSE_BYTES = 32 * 1024 * 1024
+    private const val STREAM_COPY_BUF_SIZE = 8_192
     private const val HEX_RADIX = 16
     private const val BYTE_MASK = 0xFF
     private val SKIP_REQUEST_HEADERS = setOf("host", "content-length", "connection", "proxy-authorization")

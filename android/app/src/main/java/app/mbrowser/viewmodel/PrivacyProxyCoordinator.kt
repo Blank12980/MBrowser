@@ -484,20 +484,20 @@ class PrivacyProxyCoordinator internal constructor(
     ): Pair<ByteArray, String>? {
         var current = url
         val st = state.value
+        val originPrivateProxyEnabled = st.tabs.firstOrNull {
+            it.incognito == incognito && it.url == (imageDocumentUrl ?: url)
+        }?.incognitoProxyEnabled ?: st.activeTab.incognitoProxyEnabled
         var pinnedProxy: ProxyProfile? = null
         for (hop in 0..MAX_REDIRECT_HOPS) {
             val profile = pinnedProxy ?: resolveEffectiveProxyForUrl(
                 url = current,
                 incognito = incognito,
                 documentUrl = imageDocumentUrl,
-                privateProxyEnabled = st.activeTab.incognitoProxyEnabled,
+                privateProxyEnabled = originPrivateProxyEnabled,
                 state = st,
             )
             if (st.proxyKillSwitch) pinnedProxy = profile
-            val proxy = if (profile == null) Proxy.NO_PROXY else Proxy(
-                if (profile.protocol == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
-                InetSocketAddress.createUnresolved(proxyEndpointHost(profile.host), profile.port),
-            )
+            val proxy = buildJavaProxy(profile)
             val conn = URL(current).openConnection(proxy) as HttpURLConnection
             val credentials = profile?.takeIf { it.username.isNotBlank() }?.let { HttpProxyCredentials(it.username, it.password) }
             val auth = HttpProxyAuthentication.use(proxy, credentials)
@@ -505,10 +505,7 @@ class PrivacyProxyCoordinator internal constructor(
                 configureProxyConnection(conn, st, proxy, credentials, imageDocumentUrl, current, imageReferrerPolicy, bypassCache)
                 val code = conn.responseCode
                 if (code in REDIRECT_CODES) {
-                    val loc = conn.getHeaderField("Location")?.takeIf(String::isNotBlank) ?: return null
-                    val redirect = URL(URL(current), loc)
-                    if (redirect.protocol !in setOf("http", "https")) return null
-                    current = redirect.toString()
+                    current = resolveSafeRedirectUrl(current, conn.getHeaderField("Location")) ?: return null
                     continue
                 }
                 if (code !in HTTP_OK_RANGE || conn.contentLengthLong > maxBytes) return null
@@ -521,6 +518,24 @@ class PrivacyProxyCoordinator internal constructor(
             }
         }
         return null
+    }
+
+    private fun buildJavaProxy(profile: ProxyProfile?): Proxy = if (profile == null) {
+        Proxy.NO_PROXY
+    } else {
+        Proxy(
+            if (profile.protocol == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
+            InetSocketAddress.createUnresolved(proxyEndpointHost(profile.host), profile.port),
+        )
+    }
+
+    private fun resolveSafeRedirectUrl(current: String, location: String?): String? {
+        val loc = location?.takeIf(String::isNotBlank) ?: return null
+        val redirect = URL(URL(current), loc)
+        val targetProto = redirect.protocol.lowercase(Locale.ROOT)
+        val isHttpScheme = targetProto == "http" || targetProto == "https"
+        val isDowngrade = current.startsWith("https://", ignoreCase = true) && targetProto == "http"
+        return if (isHttpScheme && !isDowngrade) redirect.toString() else null
     }
 
     private fun configureProxyConnection(

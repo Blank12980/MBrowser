@@ -39,6 +39,8 @@ import app.mbrowser.ui.theme.LocalKeyboardOverlaysContent
 import app.mbrowser.ui.theme.LocalReducedMotion
 import app.mbrowser.ui.theme.MBrowserTheme
 import app.mbrowser.ui.theme.resolveThemePalette
+import app.mbrowser.viewmodel.LibrarySubTab
+import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserViewModel
 import app.mbrowser.viewmodel.StartupPhase
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -77,6 +79,22 @@ class MainActivity : ComponentActivity() {
             ).value
             val ready = viewModel.ready.collectAsState().value
             val startupPhase = viewModel.startupPhase.collectAsState().value
+            val isSensitiveScreen = remember(viewModel) {
+                viewModel.uiState.map {
+                    it.activeTab.incognito ||
+                        (it.activeScreen == MBrowserScreen.LIBRARY && it.activeLibraryTab == LibrarySubTab.PASSWORDS)
+                }.distinctUntilChanged()
+            }.collectAsState(initial = false).value
+            LaunchedEffect(isSensitiveScreen) {
+                if (isSensitiveScreen) {
+                    window.setFlags(
+                        WindowManager.LayoutParams.FLAG_SECURE,
+                        WindowManager.LayoutParams.FLAG_SECURE,
+                    )
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             ReportDrawnWhen { ready }
             val palette = resolveThemePalette(theme, isSystemInDarkTheme())
             ConfigureWindowAppearance(theme, palette.isDark, palette.canvas, overlayKeyboard)

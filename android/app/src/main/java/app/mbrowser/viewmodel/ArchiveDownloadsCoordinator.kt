@@ -516,9 +516,16 @@ class ArchiveDownloadsCoordinator internal constructor(
             .forEach(downloadNotifications::show)
     }
 
-    fun startDownload(url: String, filenameHint: String? = null, sourceTab: BrowserTabState? = null) {
+    fun startDownload(
+        url: String,
+        filenameHint: String? = null,
+        sourceTab: BrowserTabState? = null,
+        responseBody: java.io.InputStream? = null,
+        expectedBytes: Long = -1L,
+    ) {
         val uri = Uri.parse(url)
         if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || uri.host.isNullOrBlank()) {
+            runCatching { responseBody?.close() }
             state.setStatus("Укажите HTTP- или HTTPS-адрес файла")
             return
         }
@@ -531,16 +538,25 @@ class ArchiveDownloadsCoordinator internal constructor(
         val origin = sourceTab ?: st.activeTab
         val route = if (sourceTab != null) st.proxyRouting().downloadRoute(url, sourceTab)
         else st.proxyRouting().resolve(url, origin.incognito, origin.incognitoProxyEnabled)
-        if (route.blocked) return state.setStatus(app.mbrowser.engine.PROXY_BLOCKED_MESSAGE)
+        if (route.blocked) {
+            runCatching { responseBody?.close() }
+            return state.setStatus(app.mbrowser.engine.PROXY_BLOCKED_MESSAGE)
+        }
         val entry = DownloadTaskEntry(
             id = id,
             filename = name,
             sourceUrl = url,
             localPath = File(File(repo.downloadsDirectory(), id), name).absolutePath,
+            totalBytes = expectedBytes.coerceAtLeast(0L),
             notificationPrivate = origin.incognito,
             requiredProxyId = route.profile?.id?.takeIf { st.proxyKillSwitch },
         )
-        resumeFileDownload(entry, origin.incognitoProxyEnabled)
+        if (responseBody != null) {
+            upsertDownload(entry)
+            downloadManager.saveDirectStream(entry, responseBody, expectedBytes)
+        } else {
+            resumeFileDownload(entry, origin.incognitoProxyEnabled)
+        }
     }
 
     fun retryDownload(item: DownloadTaskEntry) {
@@ -593,11 +609,33 @@ class ArchiveDownloadsCoordinator internal constructor(
 
     @Synchronized
     fun removeDownload(id: String) {
+        val removedPath = state.value.downloads.firstOrNull { it.id == id }?.localPath
         downloadNotifications.remove(id)
         downloadCheckpointAt.remove(id)
         downloadManager.cancel(id)
         state.update { st -> st.copy(downloads = st.downloads.filterNot { it.id == id }) }
         persistence.persistActiveProfile()
+        if (!removedPath.isNullOrBlank()) {
+            scope.launch(ioDispatcher) { deleteDownloadFilesOnDisk(id, removedPath) }
+        }
+    }
+
+    private fun deleteDownloadFilesOnDisk(id: String, localPath: String) {
+        runCatching {
+            val downloadsRoot = repo.downloadsDirectory().canonicalFile
+            val target = File(localPath).canonicalFile
+            if (!target.path.startsWith(downloadsRoot.path + File.separator)) return
+            if (target.isFile) target.delete()
+            val part = File("${target.path}.mbrowser-part")
+            if (part.isFile) part.delete()
+            val ranges = File("${target.path}.ranges")
+            if (ranges.isFile) ranges.delete()
+            val parent = target.parentFile
+            val isOwnedDownloadDir = parent != null && parent != downloadsRoot && parent.name == id
+            if (isOwnedDownloadDir && parent.listFiles()?.isEmpty() == true) {
+                parent.delete()
+            }
+        }
     }
 
     fun toggleDownloadPause(item: DownloadTaskEntry) {

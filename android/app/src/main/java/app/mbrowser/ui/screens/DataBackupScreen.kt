@@ -94,14 +94,17 @@ fun DataBackupScreen(
             onCancel = viewModel.updates::cancelBackupOperation,
             onRestart = { viewModel.updates.restartForRestoredData(context) },
             onStartExport = {
-                val needPass = backupState.options.includeVault && (backupState.estimate?.vaultEntryCount ?: 1) > 0
+                val needPass = backupState.options.includeGeckoSession ||
+                    (backupState.options.includeVault && (backupState.estimate?.vaultEntryCount ?: 1) > 0)
                 if (needPass && exportPass.length < PASSPHRASE_MIN_CHARS) {
                     localError = "Задайте пароль шифрования не короче $PASSPHRASE_MIN_CHARS символов."
                 } else { localError = null; exportLauncher.launch(null) }
             },
             onPickImportFolder = { importLauncher.launch(null) },
             onRequestImport = {
-                val needPass = backupState.inspectedManifest?.hasEncryptedVault == true
+                val needPass = backupState.inspectedManifest?.let {
+                    it.hasEncryptedVault || it.payloadEncrypted
+                } == true
                 if (needPass && importPass.isEmpty()) localError = "Введите пароль шифрования, указанный при экспорте."
                 else { localError = null; showConfirmImport = true }
             },
@@ -257,9 +260,9 @@ private fun BackupExportSection(
                 onCheckedChange = onToggleModels,
             )
         }
-        if (state.options.includeVault) {
+        if (state.options.includeVault || state.options.includeGeckoSession) {
             BackupPassphraseField(
-                label = "Пароль шифрования для vault.enc",
+                label = "Пароль шифрования резервной копии (AES-256-GCM)",
                 value = passphrase,
                 enabled = !state.isBusy,
                 onValueChange = onPassphraseChange,
@@ -308,9 +311,9 @@ private fun BackupImportSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
-            if (manifest.hasEncryptedVault) {
+            if (manifest.hasEncryptedVault || manifest.payloadEncrypted) {
                 BackupPassphraseField(
-                    label = "Пароль резервной копии (для vault.enc)",
+                    label = "Пароль резервной копии (AES-256-GCM)",
                     value = passphrase,
                     enabled = !state.isBusy,
                     onValueChange = onPassphraseChange,

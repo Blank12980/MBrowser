@@ -55,6 +55,7 @@ internal interface UpdateBackupGateway {
     )
 
     fun computeSha256(file: File): String
+    fun verifyApkSignature(context: Context, file: File): Boolean
     fun canInstallPackages(context: Context): Boolean
     fun openUnknownSourcesSettings(context: Context)
     fun launchApkInstall(context: Context, file: File): Result<Unit>
@@ -91,10 +92,10 @@ internal class AndroidUpdateBackupGateway(
         options: HttpFileTransfer.Options,
         abis: List<String>,
         includePrereleases: Boolean,
-    ): Result<List<AppReleaseInfo>> = AppUpdateEngine.fetchReleases(options, abis, includePrereleases)
+    ): Result<List<AppReleaseInfo>> = AppUpdateEngine.fetchReleases(options, abis, includePrereleases, currentVersionName)
 
     override suspend fun fetchTextBounded(url: String, options: HttpFileTransfer.Options): Result<String> =
-        AppUpdateEngine.fetchTextBounded(url, options)
+        AppUpdateEngine.fetchTextBounded(url, options, currentVersionName)
 
     override suspend fun downloadFile(
         url: String,
@@ -107,6 +108,8 @@ internal class AndroidUpdateBackupGateway(
     }
 
     override fun computeSha256(file: File): String = AppUpdateEngine.computeFileSha256(file)
+    override fun verifyApkSignature(context: Context, file: File): Boolean =
+        AppUpdateInstaller.verifyApkSignatureMatchesInstalled(context, file)
     override fun canInstallPackages(context: Context): Boolean = AppUpdateInstaller.canInstallPackages(context)
     override fun openUnknownSourcesSettings(context: Context) = AppUpdateInstaller.openUnknownSourcesSettings(context)
     override fun launchApkInstall(context: Context, file: File): Result<Unit> = AppUpdateInstaller.launchApkInstall(context, file)
@@ -240,7 +243,8 @@ class UpdateBackupCoordinator internal constructor(
 
     private fun findCachedReleaseApk(release: AppReleaseInfo?): Pair<String, Boolean>? {
         val asset = release?.apkAsset ?: return null
-        val file = File(gateway.updatesDir, asset.name)
+        val safeName = runCatching { AppUpdateEngine.sanitizeAssetFileName(asset.name) }.getOrNull() ?: return null
+        val file = File(gateway.updatesDir, safeName)
         val matches = file.isFile && file.length() > 0L && (asset.sizeBytes <= 0L || file.length() == asset.sizeBytes)
         if (!matches) return null
         val cur = _appUpdateState.value
@@ -250,7 +254,11 @@ class UpdateBackupCoordinator internal constructor(
 
     fun downloadReleaseUpdate(release: AppReleaseInfo) {
         updateDownloadJob?.cancel()
-        val dest = File(gateway.updatesDir, release.apkAsset.name)
+        val safeName = runCatching { AppUpdateEngine.sanitizeAssetFileName(release.apkAsset.name) }.getOrElse { err ->
+            failUpdateDownload(err.message ?: "Некорректное имя файла обновления")
+            return
+        }
+        val dest = File(gateway.updatesDir, safeName)
         val profile = state.value
         _appUpdateState.update {
             it.copy(
@@ -307,10 +315,21 @@ class UpdateBackupCoordinator internal constructor(
                 AppUpdateEngine.parseExpectedSha256(text, release.apkAsset.name)
             }
         } else null
-        if (expectedHash != null && !expectedHash.equals(actualHash, ignoreCase = true)) {
+        if (expectedHash == null || !expectedHash.equals(actualHash, ignoreCase = true)) {
             withContext(ioDispatcher) { dest.delete() }
-            logger.log("Обновления", "ERROR", "Несовпадение SHA-256 для ${release.apkAsset.name}")
-            failUpdateDownload("Контрольная сумма SHA-256 не совпала. Повторите загрузку.")
+            val reason = if (expectedHash == null) {
+                "Файл контрольных сумм SHA256SUMS.txt недоступен"
+            } else {
+                "Несовпадение SHA-256 для ${release.apkAsset.name}"
+            }
+            logger.log("Обновления", "ERROR", reason)
+            failUpdateDownload(
+                if (expectedHash == null) {
+                    "Не удалось подтвердить контрольную сумму SHA-256. Установка отклонена."
+                } else {
+                    "Контрольная сумма SHA-256 не совпала. Повторите загрузку."
+                },
+            )
             return
         }
         withContext(ioDispatcher) {
@@ -320,15 +339,14 @@ class UpdateBackupCoordinator internal constructor(
                 }
             }
         }
-        val verified = expectedHash != null && expectedHash.equals(actualHash, ignoreCase = true)
-        logger.log("Обновления", "INFO", "Загружен APK ${release.tagName}", mapOf("sha256Verified" to verified.toString()))
+        logger.log("Обновления", "INFO", "Загружен APK ${release.tagName}", mapOf("sha256Verified" to "true"))
         _appUpdateState.update {
             it.copy(
                 downloadingTag = null,
                 verifyingSha256 = false,
                 downloadedApkPath = dest.absolutePath,
                 downloadedApkTag = release.tagName,
-                sha256Verified = verified,
+                sha256Verified = true,
                 sha256Hash = actualHash,
             )
         }
@@ -356,18 +374,7 @@ class UpdateBackupCoordinator internal constructor(
     }
 
     fun installDownloadedUpdate(context: Context) {
-        val file = _appUpdateState.value.downloadedApkPath?.let(::File)
-        if (file == null || !file.isFile) {
-            _appUpdateState.update {
-                it.copy(
-                    downloadedApkPath = null,
-                    downloadedApkTag = null,
-                    sha256Verified = false,
-                    errorMessage = "Файл APK не найден. Скачайте обновление заново.",
-                )
-            }
-            return
-        }
+        val file = validateApkBeforeInstall(context) ?: return
         if (!gateway.canInstallPackages(context)) {
             _appUpdateState.update { it.copy(needsInstallPermission = true) }
             gateway.openUnknownSourcesSettings(context)
@@ -380,6 +387,40 @@ class UpdateBackupCoordinator internal constructor(
                 it.copy(errorMessage = err.message ?: "Не удалось открыть системный установщик APK")
             }
         }
+    }
+
+    private fun validateApkBeforeInstall(context: Context): File? {
+        val cur = _appUpdateState.value
+        val file = cur.downloadedApkPath?.let(::File)
+        var validFile: File? = null
+        if (file == null || !file.isFile) {
+            _appUpdateState.update {
+                it.copy(
+                    downloadedApkPath = null,
+                    downloadedApkTag = null,
+                    sha256Verified = false,
+                    errorMessage = "Файл APK не найден. Скачайте обновление заново.",
+                )
+            }
+        } else if (!cur.sha256Verified) {
+            _appUpdateState.update {
+                it.copy(errorMessage = "Контрольная сумма SHA-256 не подтверждена. Повторите загрузку.")
+            }
+        } else if (!gateway.verifyApkSignature(context, file)) {
+            file.delete()
+            logger.log("Обновления", "ERROR", "Подпись скачанного APK не совпадает с установленной")
+            _appUpdateState.update {
+                it.copy(
+                    downloadedApkPath = null,
+                    downloadedApkTag = null,
+                    sha256Verified = false,
+                    errorMessage = "Подпись APK не совпадает с установленной версией MBrowser.",
+                )
+            }
+        } else {
+            validFile = file
+        }
+        return validFile
     }
 
     fun deleteDownloadedUpdateApk() {

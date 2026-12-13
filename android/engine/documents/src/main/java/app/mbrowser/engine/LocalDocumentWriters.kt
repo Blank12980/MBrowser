@@ -295,30 +295,33 @@ $presRels
         }
 
         val wrapped = wrapLinesForPaint(contentText, bodyPaint, maxWidth)
-        var pageNum = 1
-        var lineIdx = 0
-        while (lineIdx < wrapped.size || pageNum == 1) {
-            val info = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create()
-            val page = doc.startPage(info)
-            val canvas = page.canvas
-            canvas.drawColor(android.graphics.Color.WHITE)
-            var y = margin + PDF_LINE_TOP_OFFSET_PT
-            if (pageNum == 1 && title.isNotBlank()) {
-                canvas.drawText(title.take(PDF_TITLE_MAX_CHARS), margin, y, titlePaint)
-                y += PDF_TITLE_ADVANCE_PT
+        try {
+            var pageNum = 1
+            var lineIdx = 0
+            while (lineIdx < wrapped.size || pageNum == 1) {
+                val info = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create()
+                val page = doc.startPage(info)
+                val canvas = page.canvas
+                canvas.drawColor(android.graphics.Color.WHITE)
+                var y = margin + PDF_LINE_TOP_OFFSET_PT
+                if (pageNum == 1 && title.isNotBlank()) {
+                    canvas.drawText(title.take(PDF_TITLE_MAX_CHARS), margin, y, titlePaint)
+                    y += PDF_TITLE_ADVANCE_PT
+                }
+                while (lineIdx < wrapped.size && y <= pageHeight - margin) {
+                    canvas.drawText(wrapped[lineIdx], margin, y, bodyPaint)
+                    y += PDF_LINE_ADVANCE_PT
+                    lineIdx++
+                }
+                doc.finishPage(page)
+                pageNum++
+                if (lineIdx >= wrapped.size) break
             }
-            while (lineIdx < wrapped.size && y <= pageHeight - margin) {
-                canvas.drawText(wrapped[lineIdx], margin, y, bodyPaint)
-                y += PDF_LINE_ADVANCE_PT
-                lineIdx++
-            }
-            doc.finishPage(page)
-            pageNum++
-            if (lineIdx >= wrapped.size) break
+            outFile.parentFile?.mkdirs()
+            outFile.outputStream().use { doc.writeTo(it) }
+        } finally {
+            doc.close()
         }
-        outFile.parentFile?.mkdirs()
-        outFile.outputStream().use { doc.writeTo(it) }
-        doc.close()
         return outFile
     }
 

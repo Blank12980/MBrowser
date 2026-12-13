@@ -6,6 +6,7 @@ import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.PromptImageRefDto
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.StageTimingDto
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -14,8 +15,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.selects.select
-import kotlinx.coroutines.sync.Semaphore
-import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerializationException
@@ -33,8 +34,10 @@ import java.io.IOException
 import java.io.InputStreamReader
 import java.net.Proxy
 import java.util.Locale
+import java.util.PriorityQueue
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 enum class StreamPriority { P0_EXPRESS, P1_CHAPTER, P2_SFX }
 
@@ -54,12 +57,83 @@ private const val MAX_RESPONSE_PREVIEW_LEN = 800
 private const val BASE64_TO_KB_FACTOR = 0.75 / 1024.0
 private const val VLM_TEMPERATURE = 0.25
 
-/** Bounded async connection slot multiplexer (up to 16 parallel requests). */
+/** Bounded async connection slot multiplexer (up to 16 parallel requests) with strict stream priority ordering. */
 class PrioritySlotMultiplexer(maxSlots: Int = MAX_MUX_SLOTS) {
-    private val semaphore = Semaphore(maxSlots.coerceIn(1, MAX_MUX_SLOTS))
+    private val capacity = maxSlots.coerceIn(1, MAX_MUX_SLOTS)
+    private val mutex = Mutex()
+    private val seq = AtomicLong(0L)
+    private val waiters = PriorityQueue<Waiter>(
+        compareBy<Waiter> { it.priority.ordinal }.thenBy { it.order },
+    )
+    private var inFlight = 0
 
-    suspend fun <T> withSlot(@Suppress("UNUSED_PARAMETER") priority: StreamPriority, block: suspend () -> T): T =
-        semaphore.withPermit { block() }
+    private class Waiter(
+        val priority: StreamPriority,
+        val order: Long,
+        val ready: CompletableDeferred<Unit>,
+    )
+
+    suspend fun <T> withSlot(priority: StreamPriority, block: suspend () -> T): T {
+        val ticket = acquire(priority)
+        return try {
+            block()
+        } finally {
+            release()
+            ticket?.cancel()
+        }
+    }
+
+    private suspend fun acquire(priority: StreamPriority): WaiterToken? {
+        var waiter: Waiter? = null
+        mutex.withLock {
+            if (inFlight < capacity && waiters.isEmpty()) {
+                inFlight++
+            } else {
+                val created = Waiter(priority, seq.getAndIncrement(), CompletableDeferred())
+                waiters.add(created)
+                waiter = created
+            }
+        }
+        val pending = waiter ?: return null
+        try {
+            pending.ready.await()
+        } catch (err: CancellationException) {
+            handleCancelledWaiter(pending)
+            throw err
+        }
+        return WaiterToken(pending)
+    }
+
+    private suspend fun handleCancelledWaiter(pending: Waiter) {
+        var shouldRelease = false
+        mutex.withLock {
+            if (!waiters.remove(pending) && pending.ready.isCompleted) {
+                shouldRelease = true
+            }
+        }
+        if (shouldRelease) release()
+    }
+
+    private suspend fun release() {
+        var next: Waiter? = null
+        mutex.withLock {
+            while (next == null && waiters.isNotEmpty()) {
+                val head = waiters.poll()
+                if (head != null && !head.ready.isCancelled && head.ready.complete(Unit)) {
+                    next = head
+                }
+            }
+            if (next == null) {
+                inFlight = (inFlight - 1).coerceAtLeast(0)
+            }
+        }
+    }
+
+    private class WaiterToken(private val waiter: Waiter) {
+        fun cancel() {
+            waiter.ready.cancel()
+        }
+    }
 }
 
 private val BADGE_TRIM_REGEX = Regex("""^[#\[\s]+|[]\s]+$""")
@@ -118,7 +192,7 @@ suspend fun streamAtlasSomVlm(
     fallback: AtlasVlmEndpoint? = null,
     glossary: Map<String, String> = emptyMap(),
     ocrHints: Map<String, String> = emptyMap(),
-    hedgeMs: Long = 650L,
+    hedgeMs: Long = 4_500L,
     onLine: suspend (String, String) -> Unit = { _, _ -> },
 ): AtlasStreamResult {
     val prompts = AtlasVlmHelpers.buildSomPrompts(cropIds, targetLanguage, glossary, ocrHints)

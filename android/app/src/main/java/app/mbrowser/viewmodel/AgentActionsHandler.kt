@@ -186,6 +186,11 @@ internal class AgentActionsHandler(
             state.update { it.copy(statusBanner = "Правка запрашивает внешние ресурсы") }
             return
         }
+        val js = message.domPatchJs.orEmpty()
+        if (!remove && js.isNotBlank() && UNSAFE_JS_REGEX.containsMatchIn(js)) {
+            state.update { it.copy(statusBanner = "Правка JS содержит запрещённые сетевые или приватные операции") }
+            return
+        }
         if (remove) {
             geckoEngine.sendTabCommand("undoAgentPatch", tab.id)
         } else {
@@ -193,7 +198,7 @@ internal class AgentActionsHandler(
                 put("css", css)
                 put("banner", message.domPatchBanner.orEmpty())
                 put("domOpsJson", message.domOpsJson.orEmpty())
-                put("js", message.domPatchJs.orEmpty())
+                put("js", js)
             }
         }
         state.update { st ->
@@ -274,6 +279,11 @@ internal class AgentActionsHandler(
 
     private companion object {
         val UNSAFE_CSS_REGEX = Regex("""(?i)url\s*\(|@import|\\|image-set\s*\(""")
+        val UNSAFE_JS_REGEX = Regex(
+            """(?i)\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|cookie|""" +
+                """localStorage|sessionStorage|indexedDB|eval|Function|importScripts)\b|""" +
+                """\bimport\s*\(|\blocation\s*\.\s*(href|assign|replace)|window\s*\.\s*open\s*\(|<\s*script\b""",
+        )
         val PRIVACY_SETTINGS = setOf("adGuardEnabled", "uBlockEnabled", "blockThirdPartyCookies")
         val SETTING_LABELS = mapOf(
             "theme" to "Тема интерфейса",

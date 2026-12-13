@@ -16,19 +16,32 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+/** Abstraction over key-value credential storage for testability and migration. */
+interface VaultStore {
+    fun get(key: String): String?
+    fun put(key: String, value: String)
+    fun remove(key: String)
+    fun exportAllEntries(): Map<String, String>
+    fun replaceAllEntries(entries: Map<String, String>)
+}
+
 /** A device-bound, authenticated vault for the small set of saved credentials. */
-class SecureVault(private val context: Context) {
+class SecureVault(private val context: Context) : VaultStore {
     private val file = AtomicFile(File(context.noBackupFilesDir, "mbrowser_vault_v1"))
 
-    fun get(key: String): String? = synchronized(lock) { read()[key] }
+    @Volatile
+    private var cachedEntries: Map<String, String>? = null
+    private var legacyChecked = false
 
-    fun put(key: String, value: String) = update(key, value)
+    override fun get(key: String): String? = synchronized(lock) { read()[key] }
 
-    fun remove(key: String) = update(key, null)
+    override fun put(key: String, value: String) = update(key, value)
 
-    fun exportAllEntries(): Map<String, String> = synchronized(lock) { read().toMap() }
+    override fun remove(key: String) = update(key, null)
 
-    fun replaceAllEntries(entries: Map<String, String>) = synchronized(lock) { write(entries.toMap()) }
+    override fun exportAllEntries(): Map<String, String> = synchronized(lock) { read().toMap() }
+
+    override fun replaceAllEntries(entries: Map<String, String>) = synchronized(lock) { write(entries.toMap()) }
 
     private fun update(key: String, value: String?) = synchronized(lock) {
         val entries = read().toMutableMap()
@@ -38,21 +51,29 @@ class SecureVault(private val context: Context) {
     }
 
     private fun read(): Map<String, String> {
+        cachedEntries?.let { return it }
         val bytes = try {
             file.readFully()
         } catch (missing: FileNotFoundException) {
             if (file.baseFile.exists()) throw missing
-            return migrateLegacy()
+            return migrateLegacy().also {
+                cachedEntries = it
+                legacyChecked = true
+            }
         }
         check(bytes.size >= NONCE_BYTES + TAG_BITS / Byte.SIZE_BITS) { "Invalid MBrowser vault" }
         val cipher = Cipher.getInstance(TRANSFORMATION)
         cipher.init(Cipher.DECRYPT_MODE, keyStoreKey(), GCMParameterSpec(TAG_BITS, bytes, 0, NONCE_BYTES))
         val clear = cipher.doFinal(bytes, NONCE_BYTES, bytes.size - NONCE_BYTES)
-        return Json.decodeFromString<Map<String, String>>(clear.decodeToString()).also {
+        val parsed = Json.decodeFromString<Map<String, String>>(clear.decodeToString())
+        if (!legacyChecked) {
+            legacyChecked = true
             if (context.getSharedPreferences(LEGACY_NAME, Context.MODE_PRIVATE).all.isNotEmpty()) {
                 context.deleteSharedPreferences(LEGACY_NAME)
             }
         }
+        cachedEntries = parsed
+        return parsed
     }
 
     @Suppress("TooGenericExceptionCaught") // Abort the atomic write on any exception before the commit.
@@ -71,6 +92,8 @@ class SecureVault(private val context: Context) {
             throw e
         }
         check(file.readFully().contentEquals(bytes)) { "MBrowser vault write failed" }
+        cachedEntries = entries.toMap()
+        legacyChecked = true
     }
 
     private fun keyStoreKey(create: Boolean = false): SecretKey {

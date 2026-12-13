@@ -102,7 +102,9 @@ class UpdateBackupCoordinatorTest {
             onProgress(HttpFileTransfer.Progress(bytes = 9L, total = 9L, resumable = true, speedBytesPerSec = 9L))
         }
 
+        var verifySignatureResult: Boolean = true
         override fun computeSha256(file: File): String = shaHex
+        override fun verifyApkSignature(context: Context, file: File): Boolean = verifySignatureResult
         override fun canInstallPackages(context: Context): Boolean = true
         override fun openUnknownSourcesSettings(context: Context) = Unit
         override fun launchApkInstall(context: Context, file: File): Result<Unit> = Result.success(Unit)

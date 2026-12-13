@@ -745,7 +745,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateChunks(
                 );
                 serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
             }
-            Err(e) => format!("{{\"error\":\"{e}\"}}"),
+            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
         };
         to_jstring(&mut env, &json)
     })
@@ -803,7 +803,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateImageBlo
                 );
                 serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
             }
-            Err(e) => format!("{{\"error\":\"{e}\"}}"),
+            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
         };
         to_jstring(&mut env, &json)
     })
@@ -877,7 +877,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranscribeAudio(
                 let resp = transcribe_audio_asr(bytes, fname, model, fb, max_retries.max(0) as u32);
                 serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
             }
-            Err(e) => format!("{{\"error\":\"{e}\"}}"),
+            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
         };
         to_jstring(&mut env, &json)
     })
@@ -898,7 +898,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeSynthesizeSpeech(
                 let resp = synthesize_speech_tts(t, model);
                 serde_json::to_string(&resp).unwrap_or_else(|_| "{}".into())
             }
-            Err(e) => format!("{{\"error\":\"{e}\"}}"),
+            Err(e) => serde_json::json!({"error": e.to_string()}).to_string(),
         };
         to_jstring(&mut env, &json)
     })
@@ -969,5 +969,13 @@ mod tests {
         assert!(mutex.is_poisoned());
         *lock_or_recover(&mutex) += 1;
         assert_eq!(*lock_or_recover(&mutex), 2);
+    }
+
+    #[test]
+    fn error_json_serialization_escapes_quotes_and_backslashes() {
+        let raw_msg = r#"bad "input"\path"#;
+        let json_str = serde_json::json!({ "error": raw_msg }).to_string();
+        let parsed: serde_json::Value = serde_json::from_str(&json_str).expect("valid JSON");
+        assert_eq!(parsed["error"].as_str(), Some(raw_msg));
     }
 }

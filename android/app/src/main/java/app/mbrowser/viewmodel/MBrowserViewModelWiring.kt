@@ -332,7 +332,7 @@ internal fun loadStartupProfileBundle(
     onPhase(StartupPhase.SESSION)
     val tab = profileState.tabs.firstOrNull { it.id == profileState.activeTabId } ?: profileState.tabs.first()
     val sessionState = if (!tab.isOffline && tab.title != "Новая вкладка") repo.loadTabSessionState(activeProf.id, tab.id) else null
-    val initialPasswords = repo.loadPasswords(activeProf.id)
+    val initialPasswords = runCatching { repo.loadPasswords(activeProf.id) }.getOrDefault(emptyList())
     return StartupProfileBundle(
         profiles = loadedProfiles,
         profile = activeProf,

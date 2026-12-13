@@ -24,7 +24,7 @@
 | **WebExtension-тесты и линт** | Node.js `22`, ESLint `9` (`eslint ^9.18.0`), `node:test` + `jsdom ^25.0.1`, V8-покрытие (`node:inspector`: `background.js >= 75%`, `content.js >= 65%`) | [webextension/package.json](webextension/package.json), [test-coverage.mjs](webextension/test-coverage.mjs) |
 | **Утилиты подготовки моделей** | Python 3 (`tools/translation/`: `export_marian.py`, `verify_marian.py`, `generate_catalog.py`) + `pytest` (`tools/translation/tests/`) | [tools/translation/export_marian.py](tools/translation/export_marian.py), [test_translation_tools.py](tools/translation/tests/test_translation_tools.py) |
 
-Текущая версия приложения в коде: `versionCode = 10`, `versionName = "1.2.0"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
+Текущая версия приложения в коде: `versionCode = 11`, `versionName = "1.2.1"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
 
 ---
 

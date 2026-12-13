@@ -11,6 +11,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.ConcurrentHashMap
@@ -27,6 +28,8 @@ class DownloadManagerEngine(
 ) {
     private companion object {
         const val PROGRESS_NOTIFY_INTERVAL_MS = 500L
+        const val STREAM_COPY_BUF_BYTES = 16_384
+        const val MILLIS_PER_SEC = 1_000L
     }
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
@@ -175,6 +178,112 @@ class DownloadManagerEngine(
                 ),
             )
         }
+    }
+
+    fun saveDirectStream(
+        entry: DownloadTaskEntry,
+        body: InputStream,
+        expectedBytes: Long = -1L,
+    ) {
+        val job = scope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
+            val runningJob = coroutineContext[Job]
+            val targetFile = File(entry.localPath.ifBlank { File(downloadsDir, entry.filename).absolutePath })
+            try {
+                executeDirectStreamJob(entry, runningJob, targetFile, body, expectedBytes)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: java.io.IOException) {
+                publishFailure(entry, runningJob, targetFile, e)
+            } finally {
+                runCatching { body.close() }
+            }
+        }
+        activeJobs.put(entry.id, job)?.cancel()
+        job.invokeOnCompletion { activeJobs.remove(entry.id, job) }
+        job.start()
+    }
+
+    private suspend fun executeDirectStreamJob(
+        entry: DownloadTaskEntry,
+        runningJob: Job?,
+        targetFile: File,
+        body: InputStream,
+        expectedBytes: Long,
+    ) {
+        val lock = fileLocks[Math.floorMod(targetFile.absolutePath.hashCode(), fileLocks.size)]
+        lock.withLock {
+            val totalWritten = withContext(Dispatchers.IO) {
+                streamToPartAndCommit(entry, runningJob, targetFile, body, expectedBytes)
+            }
+            if (runningJob?.isActive == true && activeJobs[entry.id] === runningJob) {
+                val resolvedTotal = if (expectedBytes > 0L) expectedBytes else totalWritten
+                onUpdate(
+                    entry.copy(
+                        localPath = targetFile.absolutePath,
+                        downloadedBytes = totalWritten,
+                        totalBytes = resolvedTotal,
+                        speedBytesPerSec = 0L,
+                        resumable = false,
+                        paused = false,
+                        completed = true,
+                        failedMessage = null,
+                    ),
+                )
+            }
+        }
+    }
+
+    private fun streamToPartAndCommit(
+        entry: DownloadTaskEntry,
+        runningJob: Job?,
+        targetFile: File,
+        body: InputStream,
+        expectedBytes: Long,
+    ): Long {
+        targetFile.parentFile?.mkdirs()
+        val partFile = File(targetFile.parentFile, "${targetFile.name}.mbrowser-part")
+        var copied = 0L
+        var lastNotify = 0L
+        val startedAt = System.currentTimeMillis()
+        val buf = ByteArray(STREAM_COPY_BUF_BYTES)
+        partFile.outputStream().use { output ->
+            while (runningJob?.isActive != false) {
+                val n = body.read(buf)
+                if (n < 0) break
+                output.write(buf, 0, n)
+                copied += n
+                val now = System.currentTimeMillis()
+                if (now - lastNotify >= PROGRESS_NOTIFY_INTERVAL_MS) {
+                    lastNotify = now
+                    val elapsedMs = (now - startedAt).coerceAtLeast(1L)
+                    val speed = copied * MILLIS_PER_SEC / elapsedMs
+                    val snap = entry.copy(
+                        localPath = targetFile.absolutePath,
+                        downloadedBytes = copied,
+                        totalBytes = expectedBytes.coerceAtLeast(0L),
+                        speedBytesPerSec = speed,
+                        resumable = false,
+                        paused = false,
+                        completed = false,
+                        failedMessage = null,
+                    )
+                    scope.launch(Dispatchers.Main.immediate) {
+                        if (activeJobs[entry.id] === runningJob && runningJob?.isActive == true) onUpdate(snap)
+                    }
+                }
+            }
+            output.flush()
+        }
+        if (runningJob?.isActive == false) {
+            partFile.delete()
+            throw kotlinx.coroutines.CancellationException("Download cancelled")
+        }
+        if (targetFile.exists()) targetFile.delete()
+        if (!partFile.renameTo(targetFile)) {
+            partFile.copyTo(targetFile, overwrite = true)
+            partFile.delete()
+        }
+        return copied
     }
 
     fun cancel(id: String) {

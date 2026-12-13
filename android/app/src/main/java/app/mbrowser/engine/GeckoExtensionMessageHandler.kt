@@ -21,7 +21,7 @@ internal class GeckoExtensionMessageHandler(
     private val engine: MBrowserGeckoEngine,
     private val state: GeckoSharedRuntimeState,
     private val imageDocumentPorts: ConcurrentHashMap<Pair<String, String>, WebExtension.Port>,
-    private val completeTabCommand: (String, JSONObject) -> Unit,
+    private val completeTabCommand: (String, JSONObject, WebExtension.Port?) -> Unit,
     private val onConfigAppliedRevision: (Int) -> Unit,
     private val cancelLoadWatchdog: (String) -> Unit,
 ) {
@@ -43,16 +43,17 @@ internal class GeckoExtensionMessageHandler(
         contentPort: WebExtension.Port? = null,
     ) {
         val json = message as? JSONObject ?: return
+        val isBackground = tabId == null && contentPort == null
         when (val type = json.optString("type")) {
-            "configApplied" -> if (tabId == null) onConfigAppliedRevision(json.optInt("revision", -1))
-            "adBlockedBatch" -> handleAdBlockedBatch(json)
-            "tabCommandResult" -> handleTabCommandResult(json)
+            "configApplied" -> if (isBackground) onConfigAppliedRevision(json.optInt("revision", -1))
+            "adBlockedBatch" -> if (isBackground) handleAdBlockedBatch(json)
+            "tabCommandResult" -> handleTabCommandResult(json, contentPort)
             "contextImage", "contextLink", "contextAudio" ->
                 handleContextMessage(type, json, tabId, contentPort)
             "pageImagesObserved", "lookupCachedImages", "pageImagesDiscovered", "pageTextDiscovered" ->
-                handleDiscoveryMessage(type, json, tabId)
+                if (contentPort != null) handleDiscoveryMessage(type, json, tabId)
             "credentialsSubmitted", "offlineScroll", "archiveProgress", "pageScroll", "pageContentVisible" ->
-                handleTabStateMessage(type, json, tabId)
+                if (contentPort?.sender?.isTopLevel == true) handleTabStateMessage(type, json, tabId)
         }
     }
 
@@ -77,11 +78,12 @@ internal class GeckoExtensionMessageHandler(
         engine.onAdsBlocked?.invoke(blocked, json.optInt("count", blocked.size).coerceAtLeast(blocked.size))
     }
 
-    private fun handleTabCommandResult(json: JSONObject) {
+    private fun handleTabCommandResult(json: JSONObject, contentPort: WebExtension.Port?) {
+        if (contentPort == null) return
         val reqId = json.optString("requestId")
         if (reqId.isNotBlank()) {
             val data = json.optJSONObject("data") ?: JSONObject()
-            completeTabCommand(reqId, data)
+            completeTabCommand(reqId, data, contentPort)
         }
     }
 
@@ -91,10 +93,11 @@ internal class GeckoExtensionMessageHandler(
         tabId: String?,
         contentPort: WebExtension.Port?,
     ) {
-        if (tabId == null || tabId != state.visibleTabId) return
+        if (tabId == null || tabId != state.visibleTabId || contentPort == null) return
         when (type) {
             "contextImage" -> handleContextImage(json, tabId, contentPort)
             "contextLink" -> {
+                if (!contentPort.sender.isTopLevel) return
                 val url = json.optString("url")
                 if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return
                 lastContentContextLink = RecentImageContext(tabId, url, SystemClock.elapsedRealtime())
@@ -108,7 +111,7 @@ internal class GeckoExtensionMessageHandler(
                 if (audioUrl.isBlank()) return
                 lastContentContextAudio = RecentImageContext(tabId, audioUrl, SystemClock.elapsedRealtime())
                 val documentId = json.optString("documentId")
-                if (documentId.isNotBlank() && contentPort != null) imageDocumentPorts[tabId to documentId] = contentPort
+                if (documentId.isNotBlank()) imageDocumentPorts[tabId to documentId] = contentPort
                 engine.onLongPressAudio?.invoke(audioUrl, json.optString("title", "Audio"), documentId)
             }
         }

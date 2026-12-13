@@ -8,6 +8,7 @@ import app.mbrowser.data.AiModelRole
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ReadingListEntry
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.OfflinePageHttpServer
 import app.mbrowser.engine.agent.OFFLINE_AGENT_LABEL
 import app.mbrowser.engine.agent.OfflineAction
 import app.mbrowser.engine.agent.OfflineAgent
@@ -192,13 +193,6 @@ internal class OfflineAgentCoordinator(
             )
         }
         persistence.persistActiveProfile()
-        if (reply.isNotBlank()) {
-            state.update { st ->
-                if (st.agentLiveReply?.conversationId == conversationId) {
-                    st.copy(agentLiveReply = initialLive.copy(text = reply, ttftMs = SystemClock.elapsedRealtime() - started))
-                } else st
-            }
-        }
     }
 
     private fun offlineAgentTelemetry(inference: OfflineInference, mode: String): AiRequestTelemetryDto {
@@ -269,9 +263,18 @@ internal class OfflineAgentCoordinator(
 
     private suspend fun fetchOfflineDomSnapshot(includePage: Boolean, tab: BrowserTabState): JSONObject? {
         if (!includePage) return null
-        val documentUrl = if (tab.isOffline) tab.offlineFilePath?.let { Uri.fromFile(File(it)).toString() } else tab.url
+        val legacyFileUrl = tab.offlineFilePath?.let { Uri.fromFile(File(it)).toString() }
+        val loopbackUrl = geckoEngine.offline.urlForTab(tab.id)
         return geckoEngine.requestTabCommand("offlineAgentSnapshot", tab.id, timeoutMs = DOM_CMD_TIMEOUT_MS)
-            ?.takeIf { it.optString("documentUrl") == documentUrl && it.optString("documentId").isNotBlank() }
+            ?.takeIf { resp ->
+                if (resp.optString("documentId").isBlank()) return@takeIf false
+                val respUrl = resp.optString("documentUrl")
+                if (tab.isOffline) {
+                    respUrl == loopbackUrl || OfflinePageHttpServer.isOfflineUrl(respUrl) || respUrl == legacyFileUrl
+                } else {
+                    respUrl == tab.url
+                }
+            }
     }
 
     private fun formatOfflineBrowserContext(

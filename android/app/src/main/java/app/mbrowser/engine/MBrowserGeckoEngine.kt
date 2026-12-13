@@ -26,6 +26,13 @@ import java.util.concurrent.Executors
 class MBrowserGeckoEngine(
     context: Context,
 ) {
+    data class ExternalDownloadRequest(
+        val tabId: String,
+        val url: String,
+        val filenameHint: String? = null,
+        val body: java.io.InputStream? = null,
+        val contentLength: Long = -1L,
+    )
     data class WebFilePromptRequest(
         val id: String,
         val title: String,
@@ -64,7 +71,6 @@ class MBrowserGeckoEngine(
     var onFirstPaint: ((tabId: String) -> Unit)? = null
     var onProgressChanged: ((tabId: String, progress: Int) -> Unit)? = null
     var onSecurityChanged: ((tabId: String, isSecure: Boolean, isException: Boolean, host: String?) -> Unit)? = null
-    var onInsecureFallback: ((tabId: String, fromUrl: String, toUrl: String, reason: String) -> Unit)? = null
     var onLoadRetryAttempt: ((tabId: String, uri: String, attempt: Int, maxAttempts: Int, reason: String) -> Unit)? = null
     var onLongPressImage: ((tabId: String, image: PointImageContextState) -> Unit)? = null
     var onLongPressLink: ((tabId: String, link: PointLinkContextState) -> Unit)? = null
@@ -80,7 +86,7 @@ class MBrowserGeckoEngine(
     var onLoadError: ((tabId: String, uri: String?, errorMessage: String, isProxyError: Boolean) -> Unit)? = null
     var onHistoryStateChanged: ((tabId: String, canGoBack: Boolean?, canGoForward: Boolean?) -> Unit)? = null
     var onOfflineLink: ((tabId: String, uri: String) -> Unit)? = null
-    var onExternalDownload: ((tabId: String, url: String, filenameHint: String?) -> Unit)? = null
+    var onExternalDownload: ((ExternalDownloadRequest) -> Unit)? = null
     var onNewTabSession: ((parentTabId: String, uri: String, incognito: Boolean) -> GeckoSession?)? = null
     var onCloseTabRequested: ((tabId: String) -> Unit)? = null
     var onFilePromptRequest: ((WebFilePromptRequest) -> Unit)? = null
@@ -185,7 +191,6 @@ class MBrowserGeckoEngine(
         sharedState.sessionLoadSeq.clear()
         sharedState.sessionStartedSeq.clear()
         sharedState.savedSessionStates.clear()
-        sharedState.httpsFallbackAttempted.clear()
         sharedState.lastPageBaseUrls.clear()
         sharedState.sessions.values.forEach { it.close() }
         sharedState.sessions.clear()

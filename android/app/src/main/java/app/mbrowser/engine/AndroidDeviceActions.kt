@@ -1,11 +1,14 @@
 package app.mbrowser.engine
 
 import android.content.ClipData
+import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
+import android.os.PersistableBundle
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.content.FileProvider
@@ -21,6 +24,7 @@ private const val EXTRA_SHORTCUT_INCOGNITO = "app.mbrowser.EXTRA_SHORTCUT_INCOGN
 private const val STALE_UPLOAD_WINDOW_MS = 2 * 3_600_000L
 private const val MAX_STAGED_NAME_LEN = 64
 private const val MAX_SHORTCUT_LABEL_LEN = 24
+private const val EXTRA_IS_SENSITIVE_KEY = "android.content.extra.IS_SENSITIVE"
 private val SAFE_UPLOAD_NAME_REGEX = Regex("[^a-zA-Z0-9а-яА-Я._-]")
 
 /**
@@ -49,9 +53,18 @@ class AndroidDeviceActions internal constructor(
         }
     }
 
-    fun copyToClipboard(label: String, text: String) {
+    fun copyToClipboard(label: String, text: String, sensitive: Boolean = false) {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        val clip = ClipData.newPlainText(label, text)
+        if (sensitive) {
+            val extrasKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                ClipDescription.EXTRA_IS_SENSITIVE
+            } else {
+                EXTRA_IS_SENSITIVE_KEY
+            }
+            clip.description.extras = PersistableBundle().apply { putBoolean(extrasKey, true) }
+        }
+        cm.setPrimaryClip(clip)
     }
 
     fun readClipboardText(): String {

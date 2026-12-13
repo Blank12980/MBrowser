@@ -249,6 +249,29 @@ class CameraMetadataEngineTest {
         assertTrue(String(out, Charsets.UTF_8).contains("Google Pixel 9"))
     }
 
+    @Test
+    fun mp4SanitizerAlwaysStripsQuickTimeMetaKeysLocationWhenStripDisabled() {
+        val ftyp = box("ftyp", "isom\u0000\u0000\u0002\u0000isommp41".toByteArray(Charsets.ISO_8859_1))
+        val key1 = box("mdta", "com.apple.quicktime.make".toByteArray(Charsets.UTF_8))
+        val key2 = box("mdta", "com.apple.quicktime.location.ISO6709".toByteArray(Charsets.UTF_8))
+        val keysBox = box("keys", ByteArray(4) + int32Be(2) + key1 + key2)
+        val makeItem = box("\u0000\u0000\u0000\u0001", box("data", ByteArray(8) + "Pixel".toByteArray(Charsets.UTF_8)))
+        val locItem = box("\u0000\u0000\u0000\u0002", box("data", ByteArray(8) + "+55.7558+037.6173/".toByteArray(Charsets.UTF_8)))
+        val ilstBox = box("ilst", makeItem + locItem)
+        val metaBox = box("meta", ByteArray(4) + keysBox + ilstBox)
+        val moovBox = box("moov", box("mvhd", ByteArray(16)) + metaBox)
+        val mdat = box("mdat", byteArrayOf(1, 2, 3, 4))
+        val mp4 = ftyp + moovBox + mdat
+
+        val out = CameraMetadataEngine.sanitizeMp4Bytes(
+            mp4,
+            CameraPrivacyConfig(locationMode = CameraLocationMode.NONE, stripDeviceMetadata = false),
+        )
+        val outText = String(out, Charsets.UTF_8)
+        assertTrue(outText.contains("Pixel"))
+        assertEquals(false, outText.contains("+55.7558+037.6173/"))
+    }
+
     private fun buildSyntheticJpeg(littleEndianExif: Boolean, orientation: Int): Pair<ByteArray, ByteArray> {
         val app0 = byteArrayOf(
             0xFF.toByte(), 0xE0.toByte(), 0x00, 0x10,

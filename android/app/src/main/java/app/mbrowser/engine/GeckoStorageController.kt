@@ -5,7 +5,6 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.StorageController
 
 private const val IMAGE_CACHE_TRIM_INTERVAL_MS = 90_000L
-private const val FALLBACK_ENTRY_TTL_MS = 60_000L
 
 /**
  * Manages GeckoView per-profile, per-host, and memory cache clearing.
@@ -55,7 +54,6 @@ class GeckoStorageController internal constructor(
         if (state.disposed) return@runOnMain
         extensionBridge.broadcastTrimMemory(aggressive)
         val now = SystemClock.elapsedRealtime()
-        state.httpsFallbackAttempted.entries.removeAll { now - it.value > FALLBACK_ENTRY_TTL_MS }
         state.loadRetryCounts.keys.removeAll { it.first !in state.sessions.keys }
         extensionBridge.pruneStalePorts(state.sessions.keys)
         state.savedSessionStates.keys.removeAll { id ->

@@ -16,13 +16,16 @@ import java.io.InputStream
  * Encrypted local storage for passwords & AI API keys (Android Keystore AES-256-GCM)
  * and per-profile JSON session persistence (tabs, groups, bookmarks, reading list, OOP AI config, settings).
  */
-class MBrowserRepository(private val context: Context) {
+class MBrowserRepository(
+    private val context: Context,
+    vaultOverride: VaultStore? = null,
+) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
     }
 
-    private val vault by lazy { SecureVault(context) }
+    private val vault: VaultStore by lazy { vaultOverride ?: SecureVault(context) }
 
     private val profilesFile: File
         get() = File(context.filesDir, "profiles_registry.json")
@@ -106,7 +109,15 @@ class MBrowserRepository(private val context: Context) {
 
     fun saveProfiles(profiles: List<BrowserProfile>, activeProfileId: String) {
         runCatching {
-            profilesFile.writeText(json.encodeToString(profiles))
+            val atomic = AtomicFile(profilesFile)
+            val stream = atomic.startWrite()
+            try {
+                stream.write(json.encodeToString(profiles).encodeToByteArray())
+                atomic.finishWrite(stream)
+            } catch (e: java.io.IOException) {
+                atomic.failWrite(stream)
+                throw e
+            }
             vault.put("active_profile_id", activeProfileId)
         }
     }
@@ -123,7 +134,19 @@ class MBrowserRepository(private val context: Context) {
         return runCatching {
             val loaded = AtomicFile(file).openRead().use { json.decodeFromStream<PersistedProfileState>(it) }
             sanitizeLoadedProfileState(profile, loaded)
-        }.getOrElse { DefaultData.initialProfileState(profile) }
+        }.getOrElse {
+            backupCorruptProfileState(file)
+            DefaultData.initialProfileState(profile)
+        }
+    }
+
+    private fun backupCorruptProfileState(file: File) {
+        runCatching {
+            if (file.isFile && file.length() > 0L) {
+                val backup = File(file.parentFile, "state.json.corrupt.${System.currentTimeMillis()}")
+                file.copyTo(backup, overwrite = true)
+            }
+        }
     }
 
     private fun sanitizeLoadedProfileState(
@@ -131,8 +154,22 @@ class MBrowserRepository(private val context: Context) {
         loaded: PersistedProfileState,
     ): PersistedProfileState {
         val hydratedKeys = loaded.aiApiKeys.map { k ->
-            val storedSecret = getApiKeySecret(k.id)
+            val storedSecret = getVaultSecret("api_key_secret_${k.id}")
             if (storedSecret.isNotEmpty()) k.copy(secretKey = storedSecret) else k
+        }
+        val hydratedProxies = loaded.proxyProfiles.map { p ->
+            val storedUser = getVaultSecret("proxy_user_${p.id}")
+            val storedPass = getVaultSecret("proxy_pass_${p.id}")
+            p.copy(
+                username = storedUser.ifEmpty { p.username },
+                password = storedPass.ifEmpty { p.password },
+            )
+        }
+        val storedXiaomiKey = getVaultSecret("ocr_xiaomi_api_key_${profile.id}")
+        val hydratedOcr = if (storedXiaomiKey.isNotEmpty()) {
+            loaded.ocrSettings.copy(xiaomiApiKey = storedXiaomiKey)
+        } else {
+            loaded.ocrSettings
         }
         val validKeyIds = hydratedKeys.map { it.id }.toSet()
         val rawCleanModels = loaded.aiModels.filter { it.apiKeyId.isNotBlank() && it.apiKeyId in validKeyIds }
@@ -153,6 +190,8 @@ class MBrowserRepository(private val context: Context) {
         }
         return loaded.copy(
             tabs = cleanTabs.ifEmpty { DefaultData.initialProfileState(profile).tabs },
+            proxyProfiles = hydratedProxies,
+            ocrSettings = hydratedOcr,
             fingerprintConfig = migratedFingerprint,
             aiApiKeys = hydratedKeys,
             aiModels = cleanModels,
@@ -207,39 +246,57 @@ class MBrowserRepository(private val context: Context) {
     @Synchronized
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     fun saveProfileState(profileId: String, state: PersistedProfileState) {
-        runCatching {
-            // Never persist Incognito tabs, private chats, or plaintext API keys in unencrypted JSON
-            val sanitizedKeys = state.aiApiKeys.map { k ->
-                saveApiKeySecret(k.id, k.secretKey)
-                k.copy(secretKey = "")
-            }
-            val sanitized = state.copy(
-                tabs = state.tabs.filterNot { it.incognito }.map {
-                    if (it.savedSessionState != null) it.copy(savedSessionState = null) else it
-                },
-                closedTabs = state.closedTabs.filterNot { it.tab.incognito }.map {
-                    if (it.tab.savedSessionState != null) it.copy(tab = it.tab.copy(savedSessionState = null)) else it
-                },
-                aiApiKeys = sanitizedKeys,
-                agentConversations = state.agentConversations.filterNot { it.isPrivate },
-                agentMessages = emptyList(),
-            )
-            val file = AtomicFile(profileStateFile(profileId))
-            val stream = file.startWrite()
-            try {
-                json.encodeToStream(sanitized, stream)
-                file.finishWrite(stream)
-            } catch (e: java.io.IOException) {
-                file.failWrite(stream)
-                throw e
-            }
+        // Never persist Incognito tabs/downloads, private chats, or plaintext secrets in unencrypted JSON.
+        val sanitizedKeys = state.aiApiKeys.map { k ->
+            saveVaultSecret("api_key_secret_${k.id}", k.secretKey)
+            k.copy(secretKey = "")
+        }
+        val sanitizedProxies = state.proxyProfiles.map { p ->
+            saveVaultSecret("proxy_user_${p.id}", p.username)
+            saveVaultSecret("proxy_pass_${p.id}", p.password)
+            if (p.username.isNotEmpty() || p.password.isNotEmpty()) p.copy(username = "", password = "") else p
+        }
+        saveVaultSecret("ocr_xiaomi_api_key_$profileId", state.ocrSettings.xiaomiApiKey)
+        val sanitizedOcr = if (state.ocrSettings.xiaomiApiKey.isNotEmpty()) {
+            state.ocrSettings.copy(xiaomiApiKey = "")
+        } else {
+            state.ocrSettings
+        }
+        val sanitized = state.copy(
+            tabs = state.tabs.filterNot { it.incognito }.map {
+                if (it.savedSessionState != null) it.copy(savedSessionState = null) else it
+            },
+            closedTabs = state.closedTabs.filterNot { it.tab.incognito }.map {
+                if (it.tab.savedSessionState != null) it.copy(tab = it.tab.copy(savedSessionState = null)) else it
+            },
+            downloads = state.downloads.filterNot { it.notificationPrivate },
+            proxyProfiles = sanitizedProxies,
+            ocrSettings = sanitizedOcr,
+            aiApiKeys = sanitizedKeys,
+            agentConversations = state.agentConversations.filterNot { it.isPrivate },
+            agentMessages = emptyList(),
+        )
+        val file = AtomicFile(profileStateFile(profileId))
+        val stream = file.startWrite()
+        try {
+            json.encodeToStream(sanitized, stream)
+            file.finishWrite(stream)
+        } catch (e: java.io.IOException) {
+            file.failWrite(stream)
+            throw e
         }
     }
 
-    private fun saveApiKeySecret(keyId: String, secret: String) {
-        if (secret.isNotBlank() && secret != getApiKeySecret(keyId)) {
-            vault.put("api_key_secret_$keyId", secret)
-            apiKeySecretCache[keyId] = secret
+    private fun saveVaultSecret(vaultKey: String, secret: String) {
+        val current = getVaultSecret(vaultKey)
+        if (secret.isNotBlank()) {
+            if (secret != current) {
+                vault.put(vaultKey, secret)
+                vaultSecretCache[vaultKey] = secret
+            }
+        } else if (current.isNotEmpty()) {
+            vault.remove(vaultKey)
+            vaultSecretCache[vaultKey] = ""
         }
     }
 
@@ -247,11 +304,11 @@ class MBrowserRepository(private val context: Context) {
      * Сравнение с сохранённым значением идёт при каждой записи профиля. Расшифровка из Keystore
      * дорогая, поэтому секрет читается из хранилища один раз за процесс.
      */
-    private val apiKeySecretCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val vaultSecretCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    private fun getApiKeySecret(keyId: String): String =
-        apiKeySecretCache.getOrPut(keyId) {
-            vault.get("api_key_secret_$keyId").orEmpty()
+    private fun getVaultSecret(vaultKey: String): String =
+        vaultSecretCache.getOrPut(vaultKey) {
+            runCatching { vault.get(vaultKey) }.getOrNull().orEmpty()
         }
 
     fun loadPasswords(profileId: String = "profile-personal"): List<PasswordVaultEntry> {
@@ -279,7 +336,7 @@ class MBrowserRepository(private val context: Context) {
 
     fun replaceVaultEntries(entries: Map<String, String>) {
         vault.replaceAllEntries(entries)
-        apiKeySecretCache.clear()
+        vaultSecretCache.clear()
     }
 
     private fun openUriInputStream(uri: Uri): InputStream? {

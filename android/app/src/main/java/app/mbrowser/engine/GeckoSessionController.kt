@@ -155,7 +155,6 @@ internal class GeckoSessionController(
         state.sessionLoadSeq.remove(tabId)
         state.sessionStartedSeq.remove(tabId)
         state.savedSessionStates.remove(tabId)
-        state.httpsFallbackAttempted.keys.removeAll { it.first == tabId }
         state.sessions.remove(tabId)?.close()
         if (isIncognito) {
             offlineBridge.clearTab(tabId)

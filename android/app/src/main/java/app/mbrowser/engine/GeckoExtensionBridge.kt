@@ -66,7 +66,13 @@ internal class GeckoExtensionBridge(
         engine = engine,
         state = state,
         imageDocumentPorts = imageDocumentPorts,
-        completeTabCommand = { reqId, data -> pendingTabCommands.remove(reqId)?.deferred?.complete(data) },
+        completeTabCommand = { reqId, data, port ->
+            val pending = pendingTabCommands[reqId]
+            val matchesPort = port != null && pending != null && pending.port === port
+            if (matchesPort && pendingTabCommands.remove(reqId, pending)) {
+                pending.deferred.complete(data)
+            }
+        },
         onConfigAppliedRevision = ::onConfigAppliedRevision,
         cancelLoadWatchdog = cancelLoadWatchdog,
     )

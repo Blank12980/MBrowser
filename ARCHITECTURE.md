@@ -100,7 +100,7 @@ flowchart TB
 ### 2.7 Загрузки, центр обновлений и резервное копирование (`:core:data`)
 
 * [`DownloadManagerEngine`](android/core/data/src/main/java/app/mbrowser/engine/DownloadManagerEngine.kt) и [`ModelDownloadService`](android/engine/ml/src/main/java/app/mbrowser/engine/translation/ModelDownloads.kt) (`foregroundServiceType="dataSync"`) загружают файлы и ML-модели с поддержкой докачки, прокси-маршрутов и проверки SHA-256.
-* [`AppUpdateEngine`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) опрашивает GitHub Releases API, фильтрует стабильные/pre-release сборки, выбирает APK под ABI устройства и сверяет хэш по `SHA256SUMS.txt` перед передачей в системный установщик ([`AppUpdateInstaller`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateInstaller.kt)).
+* [`AppUpdateEngine`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateEngine.kt) опрашивает GitHub Releases API, фильтрует стабильные/pre-release сборки, строго подбирает APK под ABI устройства без отката на чужую архитектуру, требует и проверяет хэш по `SHA256SUMS.txt` (fail-closed) и сверяет сертификат подписи APK с установленным приложением перед передачей в системный установщик ([`AppUpdateInstaller`](android/core/data/src/main/java/app/mbrowser/engine/AppUpdateInstaller.kt)).
 * [`DataBackupEngine`](android/core/data/src/main/java/app/mbrowser/engine/DataBackupEngine.kt) выполняет потоковый экспорт/импорт данных через Android SAF (`BackupChunkStream`, `BackupRestoreStaging`, `BackupVaultCrypto`, `BackupPathRewriter`).
 
 ---
@@ -134,16 +134,16 @@ flowchart TB
 
 ### Контракт `SecureVault` и миграция
 
-* **Формат v1:** 12-байтный случайный IV + шифротекст `AES/GCM/NoPadding` (ключ 256 бит в `AndroidKeyStore` под alias `app.mbrowser.vault.v1`, тег 128 бит), внутри — JSON `Map<String, String>`. Запись идёт через `AtomicFile` с `stream.fd.sync()` и повторной проверкой чтения.
+* **Формат v1:** 12-байтный случайный IV + шифротекст `AES/GCM/NoPadding` (ключ 256 бит в `AndroidKeyStore` под alias `app.mbrowser.vault.v1`, тег 128 бит), внутри — JSON `Map<String, String>` с синхронизированным кэшем в памяти. Помимо паролей сайтов и API-ключей, в `SecureVault` хранятся учётные данные прокси-профилей и ключ Xiaomi OCR. Запись идёт через `AtomicFile` с `stream.fd.sync()` и повторной проверкой чтения.
 * **Миграция со старых версий:** при отсутствии `mbrowser_vault_v1` и наличии `SharedPreferences` `mbrowser_secure_vault` (`security-crypto:1.1.0`) записи однократно расшифровываются через `EncryptedSharedPreferences`, пересохраняются в `mbrowser_vault_v1`, после чего старый файл удаляется.
 
 ### Формат резервной копии (Backup Format v1)
 
 Каталог резервной копии в SAF содержит:
-* `manifest.json` ([`BackupManifest`](android/core/data/src/main/java/app/mbrowser/engine/BackupCryptoAndPaths.kt)): версия формата (`1`), `appVersionName`, `appVersionCode`, `sourcePackageName`, `sourceFilesDir`, `hasEncryptedVault`, `vaultEntryCount`, `profileCount`, `includedSections`, `totalFiles`, `totalBytes`, `payloadChunks`.
-* Набор чанков полезной нагрузки (`payloadChunks`) для устойчивой передачи многогигабайтных каталогов моделей и медиа.
-* Снимок настроек `BackupPrefsPayload`.
-* Опциональный файл зашифрованного хранилища секретов (`vault.enc`): заголовок `MBVK` (4 байта) + версия `1` (1 байт) + число итераций `PBKDF2WithHmacSHA256` (`210_000`, минимум при чтении `10_000`, 4 байта) + 16-байтная соль + 12-байтный IV + шифротекст `AES-256-GCM` с 128-битным тегом.
+* `manifest.json` ([`BackupManifest`](android/core/data/src/main/java/app/mbrowser/engine/BackupCryptoAndPaths.kt)): версия формата (`1`), `appVersionName`, `appVersionCode`, `sourcePackageName`, `sourceFilesDir`, `hasEncryptedVault`, `vaultEntryCount`, `profileCount`, `includedSections`, `totalFiles`, `totalBytes`, `payloadChunks` (с SHA-256 каждого чанка), `payloadEncrypted`.
+* Набор чанков полезной нагрузки (`payloadChunks`) для устойчивой передачи многогигабайтных каталогов моделей и медиа; при задании парольной фразы поток шифруется в кадровый формат `MBE2` (`AES-256-GCM`), а подмена каталогов при восстановлении выполняет откат через `.old_bak` при сбое.
+* Снимок настроек `BackupPrefsPayload` (`prefs.json` или зашифрованный `prefs.enc` при задании парольной фразы; при импорте применяется только белый список файлов `SharedPreferences`).
+* Опциональный файл зашифрованного хранилища секретов (`vault.enc`): заголовок `MBVK` (4 байта) + версия `1` (1 байт) + число итераций `PBKDF2WithHmacSHA256` (`210_000`, допустимый диапазон при чтении `10_000..1_000_000`, 4 байта) + 16-байтная соль + 12-байтный IV + шифротекст `AES-256-GCM` с 128-битным тегом.
 
 ---
 

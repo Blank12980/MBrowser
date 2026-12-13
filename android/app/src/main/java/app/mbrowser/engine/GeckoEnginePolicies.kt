@@ -147,7 +147,6 @@ internal class GeckoSharedRuntimeState(
     val pendingOnlineRetries = ConcurrentHashMap<String, String>()
     val pendingLoads = mutableMapOf<String, Runnable>()
     val savedSessionStates = ConcurrentHashMap<String, GeckoSession.SessionState>()
-    val httpsFallbackAttempted = ConcurrentHashMap<Pair<String, String>, Long>()
     val lastPageBaseUrls = ConcurrentHashMap<String, String>()
 
     @Volatile
