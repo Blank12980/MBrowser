@@ -97,6 +97,12 @@ class BookStateStore(private val baseDir: File) {
     }
 
     @Synchronized
+    fun resolveExistingBookId(primaryId: String, legacyIds: List<String>): String {
+        if (fileFor(primaryId).isFile) return primaryId
+        return legacyIds.firstOrNull { it.isNotBlank() && fileFor(it).isFile } ?: primaryId
+    }
+
+    @Synchronized
     fun load(bookId: String, defaultTitle: String = ""): BookReadingState {
         val file = fileFor(bookId)
         if (!file.isFile) return BookReadingState(bookId = bookId, bookTitle = defaultTitle)

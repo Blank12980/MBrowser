@@ -126,6 +126,7 @@ internal fun LocalDocumentScreen(
     }
     var bookFontSizeSp by remember { mutableIntStateOf(bookPrefs.getInt("font_sp", 18).coerceIn(13, 26)) }
     var bookSerifFont by remember { mutableStateOf(if (bookPrefs.contains("serif")) bookPrefs.getBoolean("serif", true) else true) }
+    var bookDictTapMode by remember { mutableStateOf(bookPrefs.getBoolean("dict_tap_mode", false)) }
 
     val translatable = source.extension in setOf("docx", "epub")
     DisposableEffect(translatedFile) {
@@ -161,12 +162,17 @@ internal fun LocalDocumentScreen(
             if (doc.format == DocumentFormat.BOOK) {
                 val resolvedTitle = doc.bookMeta?.title?.takeIf { it.isNotBlank() } ?: source.name
                 val totalChars = doc.bookMeta?.totalChars ?: doc.sections.sumOf { it.charCount }
-                val id = computeBookId(
+                val primaryId = computeBookId(
                     docName = source.name,
                     sourcePathOrUri = source.path ?: source.uri?.toString(),
                     bookTitle = doc.bookMeta?.title,
                     totalChars = totalChars,
                 )
+                val legacyIds = listOf(
+                    computeBookId(source.name, source.path ?: source.uri?.toString(), null, totalChars),
+                    computeBookId(source.name, source.path ?: source.uri?.toString(), null, 0),
+                )
+                val id = bookStore.resolveExistingBookId(primaryId, legacyIds)
                 val loaded = withContext(Dispatchers.IO) { bookStore.load(id, resolvedTitle) }
                 bookId = id
                 bookState = loaded
@@ -247,18 +253,8 @@ internal fun LocalDocumentScreen(
         val index = page.coerceIn(0, (count - 1).coerceAtLeast(0))
 
         val narrationController = rememberManagedBookNarrationController(
-            context = context,
-            scope = scope,
-            doc = doc,
-            sourceName = source.name,
-            bookId = bookId,
-            bookState = bookState,
-            audioChunkStore = audioChunkStore,
-            bookStore = bookStore,
-            page = page,
-            viewModel = viewModel,
-            onUpdatePage = { page = it },
-            onUpdateBookState = { bookState = it },
+            context, scope, doc, source.name, bookId, bookState, audioChunkStore, bookStore,
+            page, viewModel, onUpdatePage = { page = it }, onUpdateBookState = { bookState = it },
         )
         val narrationState by narrationController?.state?.collectAsStateWithLifecycle()
             ?: remember { mutableStateOf(BookNarrationState()) }
@@ -425,6 +421,7 @@ internal fun LocalDocumentScreen(
                     bookReaderTheme = bookReaderTheme,
                     bookFontSizeSp = bookFontSizeSp,
                     bookSerifFont = bookSerifFont,
+                    bookDictTapMode = bookDictTapMode,
                     bookState = bookState,
                     bookJumpRequest = bookJumpRequest,
                     narrationController = narrationController,
@@ -532,6 +529,7 @@ internal fun LocalDocumentScreen(
                 bookReaderTheme = bookReaderTheme,
                 bookFontSizeSp = bookFontSizeSp,
                 bookSerifFont = bookSerifFont,
+                bookDictTapMode = bookDictTapMode,
                 narrationController = narrationController,
                 narrationState = narrationState,
                 onPageChange = { page = it },
@@ -564,6 +562,7 @@ internal fun LocalDocumentScreen(
                 onChangeReaderTheme = { bookReaderTheme = it },
                 onChangeSerifFont = { bookSerifFont = it },
                 onChangeFontSizeSp = { bookFontSizeSp = it },
+                onChangeDictionaryTapMode = { bookDictTapMode = it },
                 onToggleSearch = {
                     showSearch = !showSearch
                     if (showSearch) chromeVisible = true

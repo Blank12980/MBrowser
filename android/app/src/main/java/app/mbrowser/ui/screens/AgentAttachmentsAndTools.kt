@@ -90,15 +90,7 @@ internal fun AgentRunDetails(
     if (tools.isNotEmpty()) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             tools.forEach { tool ->
-                val name = when (tool.name) {
-                    "generate_image" -> "Генерация изображения"
-                    "search_web" -> "Поиск в интернете"
-                    "read_current_page" -> "Чтение текущей страницы"
-                    "read_public_page" -> "Чтение внешней страницы"
-                    "get_browser_settings" -> "Чтение настроек"
-                    "set_browser_setting" -> "Изменение настройки"
-                    else -> tool.name
-                }
+                val name = offlineAndCloudToolLabel(tool.name)
                 val statusLabel = when (tool.state) {
                     "running" -> "Выполняется"
                     "declined" -> "Отменено"
@@ -152,6 +144,40 @@ internal fun AgentRunDetails(
             }
         }
     }
+}
+
+private fun offlineAndCloudToolLabel(wire: String): String = when (wire) {
+    "generate_image" -> "Генерация изображения"
+    "search_web" -> "Поиск в интернете"
+    "read_current_page" -> "Чтение текущей страницы"
+    "read_public_page" -> "Чтение внешней страницы"
+    "get_browser_settings" -> "Чтение настроек"
+    "set_browser_setting" -> "Изменение настройки"
+    "tabs" -> "Список вкладок"
+    "new_tab" -> "Новая вкладка"
+    "select_tab" -> "Переключение вкладки"
+    "close_tab" -> "Закрытие вкладки"
+    "back" -> "Назад"
+    "forward" -> "Вперёд"
+    "history" -> "Поиск в истории"
+    "show_history" -> "Открытие истории"
+    "saved" -> "Поиск в сохранённых"
+    "open_saved" -> "Открытие копии"
+    "find" -> "Поиск на странице"
+    "scroll_up" -> "Прокрутка вверх"
+    "scroll_down" -> "Прокрутка вниз"
+    "click_link" -> "Переход по ссылке"
+    "download_link" -> "Загрузка файла"
+    "navigate" -> "Переход по адресу"
+    "search" -> "Поиск в сети"
+    "theme" -> "Смена темы"
+    "summarize_document" -> "Чтение документа"
+    "search_book" -> "Поиск по книге"
+    "bookmarks" -> "Закладки"
+    "translate_page" -> "Перевод страницы"
+    "reader_mode" -> "Режим чтения"
+    "toggle_proxy" -> "Переключение прокси"
+    else -> wire
 }
 
 @Composable

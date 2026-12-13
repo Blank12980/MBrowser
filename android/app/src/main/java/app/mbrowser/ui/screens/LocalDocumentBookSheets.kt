@@ -320,6 +320,7 @@ internal fun LocalBookReaderSettingsSheet(
     bookReaderTheme: BookReaderTheme,
     bookFontSizeSp: Int,
     bookSerifFont: Boolean,
+    bookDictTapMode: Boolean = false,
     colorFilter: ReaderColorFilter,
     showSearch: Boolean,
     inLibrary: Boolean,
@@ -328,6 +329,7 @@ internal fun LocalBookReaderSettingsSheet(
     onChangeReaderTheme: (BookReaderTheme) -> Unit,
     onChangeSerifFont: (Boolean) -> Unit,
     onChangeFontSizeSp: (Int) -> Unit,
+    onChangeDictionaryTapMode: (Boolean) -> Unit = {},
     onAddToLibrary: () -> Unit,
     onToggleSearch: () -> Unit,
     onToggleBookmarkAt: (Int, String, Int, String) -> Unit,
@@ -436,6 +438,17 @@ internal fun LocalBookReaderSettingsSheet(
         }
 
         MBrowserRuleList {
+            RuleListRow(
+                title = "Словарь по тапу на слово",
+                detail = if (bookDictTapMode) "Вкл · тап по слову открывает перевод" else "Выкл · тап скрывает панель",
+                leadingIcon = MBrowserIcons.Lang,
+                active = bookDictTapMode,
+                onClick = {
+                    val next = !bookDictTapMode
+                    bookPrefs.edit().putBoolean("dict_tap_mode", next).apply()
+                    onChangeDictionaryTapMode(next)
+                },
+            )
             RuleListRow(
                 title = if (inLibrary) "В библиотеке" else "Добавить в библиотеку",
                 leadingIcon = MBrowserIcons.Book,

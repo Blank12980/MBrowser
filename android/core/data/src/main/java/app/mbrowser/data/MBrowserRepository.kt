@@ -25,7 +25,7 @@ class MBrowserRepository(
         encodeDefaults = true
     }
 
-    private val vault: VaultStore by lazy { vaultOverride ?: SecureVault(context) }
+    internal val vault: VaultStore by lazy { vaultOverride ?: SecureVault(context) }
 
     private val profilesFile: File
         get() = File(context.filesDir, "profiles_registry.json")

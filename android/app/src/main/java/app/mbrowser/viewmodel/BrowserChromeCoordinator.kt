@@ -282,6 +282,9 @@ class BrowserChromeCoordinator internal constructor(
         LibrarySubTab.BOOKS -> before.copy(
             libraryBooks = refreshLibraryBooks(persistence.loadLatestProfileState(profile).libraryBooks),
         )
+        LibrarySubTab.OPDS -> before.copy(
+            opdsCatalogs = persistence.loadLatestProfileState(profile).opdsCatalogs,
+        )
         LibrarySubTab.READING_LIST -> before.copy(readingList = persistence.loadLatestProfileState(profile).readingList)
         LibrarySubTab.HISTORY -> before.copy(history = persistence.loadLatestProfileState(profile).history)
         LibrarySubTab.DOWNLOADS -> before.copy(
@@ -326,23 +329,24 @@ class BrowserChromeCoordinator internal constructor(
         now
     } else {
         now.copy(
-            bookmarks = if (tab == LibrarySubTab.BOOKMARKS && now.bookmarks == before.bookmarks) after.bookmarks else now.bookmarks,
-            libraryBooks = if (tab == LibrarySubTab.BOOKS && now.libraryBooks == before.libraryBooks) {
-                after.libraryBooks
-            } else {
-                now.libraryBooks
-            },
-            readingList = if (tab == LibrarySubTab.READING_LIST && now.readingList == before.readingList) {
-                after.readingList
-            } else {
-                now.readingList
-            },
-            history = if (tab == LibrarySubTab.HISTORY && now.history == before.history) after.history else now.history,
-            downloads = if (tab == LibrarySubTab.DOWNLOADS && now.downloads == before.downloads) after.downloads else now.downloads,
-            passwords = if (tab == LibrarySubTab.PASSWORDS && now.passwords == before.passwords) after.passwords else now.passwords,
+            bookmarks = mergeTabList(tab, LibrarySubTab.BOOKMARKS, now.bookmarks, before.bookmarks, after.bookmarks),
+            libraryBooks = mergeTabList(tab, LibrarySubTab.BOOKS, now.libraryBooks, before.libraryBooks, after.libraryBooks),
+            opdsCatalogs = mergeTabList(tab, LibrarySubTab.OPDS, now.opdsCatalogs, before.opdsCatalogs, after.opdsCatalogs),
+            readingList = mergeTabList(tab, LibrarySubTab.READING_LIST, now.readingList, before.readingList, after.readingList),
+            history = mergeTabList(tab, LibrarySubTab.HISTORY, now.history, before.history, after.history),
+            downloads = mergeTabList(tab, LibrarySubTab.DOWNLOADS, now.downloads, before.downloads, after.downloads),
+            passwords = mergeTabList(tab, LibrarySubTab.PASSWORDS, now.passwords, before.passwords, after.passwords),
             libraryRefreshVersion = now.libraryRefreshVersion + 1,
         )
     }
+
+    private fun <T> mergeTabList(
+        tab: LibrarySubTab,
+        expected: LibrarySubTab,
+        nowValue: T,
+        beforeValue: T,
+        afterValue: T,
+    ): T = if (tab == expected && nowValue == beforeValue) afterValue else nowValue
 
     private fun MBrowserUiState.canAutoHideChromeForTab(tabId: String): Boolean {
         val tab = activeTab

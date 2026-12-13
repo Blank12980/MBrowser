@@ -44,6 +44,7 @@ fun LibraryScreen(
     var showBookmarksMenu by remember { mutableStateOf(false) }
     var showClearHistorySheet by remember { mutableStateOf(false) }
     var showAddPasswordSheet by remember { mutableStateOf(false) }
+    var showAddOpdsSheet by remember { mutableStateOf(false) }
 
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/html"),
@@ -90,6 +91,11 @@ fun LibraryScreen(
                     icon = MBrowserIcons.Plus,
                     contentDescription = "Добавить книгу",
                     onClick = { addBookLauncher.launch(arrayOf("*/*")) },
+                )
+                LibrarySubTab.OPDS -> MBrowserIconButton(
+                    icon = MBrowserIcons.Plus,
+                    contentDescription = "Добавить OPDS-каталог",
+                    onClick = { showAddOpdsSheet = true },
                 )
                 LibrarySubTab.HISTORY -> if (!historySelection) {
                     MBrowserIconButton(
@@ -138,6 +144,17 @@ fun LibraryScreen(
                         selectedTabIdx = selectedIdx,
                         onSelectTab = onSelectTab,
                         onPickFileToAdd = { addBookLauncher.launch(arrayOf("*/*")) },
+                    )
+                    LibrarySubTab.OPDS -> LibraryOpdsSection(
+                        state = state,
+                        viewModel = viewModel,
+                        hPad = hPad,
+                        tabs = tabLabels,
+                        selectedTabIdx = selectedIdx,
+                        onSelectTab = onSelectTab,
+                        showAddSheet = showAddOpdsSheet,
+                        onShowAddSheet = { showAddOpdsSheet = true },
+                        onDismissAddSheet = { showAddOpdsSheet = false },
                     )
                     LibrarySubTab.READING_LIST -> ReadingListSection(
                         state = state,

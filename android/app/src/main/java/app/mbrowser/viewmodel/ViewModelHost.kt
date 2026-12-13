@@ -12,6 +12,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.net.Proxy
 
+private const val DEFAULT_PROXY_GET_MAX_BYTES = 8 * 1024 * 1024
+private const val HTTP_NOT_IMPLEMENTED = 501
+
 /**
  * Shared reactive state container passed to domain coordinators so coordinators can update
  * [MBrowserUiState] cleanly without holding a back-reference to [MBrowserViewModel].
@@ -44,6 +47,9 @@ internal interface ProfilePersistencePort {
     fun deleteProfileFiles(profileId: String)
     fun pruneTabSessionStates(profileId: String, activeTabIds: Set<String>)
     fun cacheDirectoryPath(profileId: String): String
+    fun saveOpdsCredentials(profileId: String, catalogId: String, username: String, password: String) = Unit
+    fun loadOpdsCredentials(profileId: String, catalogId: String): Pair<String, String>? = null
+    fun removeOpdsCredentials(profileId: String, catalogId: String) = Unit
 }
 
 internal interface AppEventLogger {
@@ -70,6 +76,18 @@ internal interface ProxyResolutionPort {
         maxBytes: Int = Int.MAX_VALUE,
         bypassCache: Boolean = false,
     ): Pair<ByteArray, String>?
+
+    fun fetchHttpGetWithProxy(
+        url: String,
+        headers: Map<String, String> = emptyMap(),
+        incognito: Boolean = false,
+        maxBytes: Int = DEFAULT_PROXY_GET_MAX_BYTES,
+    ): app.mbrowser.engine.ProxyHttpGetResponse = app.mbrowser.engine.ProxyHttpGetResponse(
+        statusCode = HTTP_NOT_IMPLEMENTED,
+        finalUrl = url,
+        headers = emptyMap(),
+        bodyBytes = ByteArray(0),
+    )
 }
 
 internal interface AiRuntimeResolverPort {

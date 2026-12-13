@@ -139,6 +139,7 @@ internal fun LocalDocumentBodySwitch(
     bookReaderTheme: BookReaderTheme,
     bookFontSizeSp: Int,
     bookSerifFont: Boolean,
+    bookDictTapMode: Boolean = false,
     bookState: BookReadingState?,
     bookJumpRequest: BookJumpTarget?,
     narrationController: BookNarrationController?,
@@ -222,6 +223,7 @@ internal fun LocalDocumentBodySwitch(
                     readerTheme = bookReaderTheme,
                     fontSizeSp = bookFontSizeSp,
                     serifFont = bookSerifFont,
+                    dictionaryTapMode = bookDictTapMode,
                     bookState = if (isBookDoc) bookState else null,
                     onSaveBookProgress = if (isBookDoc) { secIdx, paraIdx, offsetPx, fraction ->
                         onUpdateBookState { cur ->

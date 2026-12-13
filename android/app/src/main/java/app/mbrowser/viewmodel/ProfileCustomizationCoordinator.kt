@@ -196,6 +196,7 @@ class ProfileCustomizationCoordinator internal constructor(
             showNewTabHome = isHomeTab,
             bookmarks = loaded.bookmarks,
             libraryBooks = loaded.libraryBooks,
+            opdsCatalogs = loaded.opdsCatalogs,
             readingList = loaded.readingList,
             history = loaded.history,
             downloads = loaded.downloads.map(hooks::restoreDownloadEntry),

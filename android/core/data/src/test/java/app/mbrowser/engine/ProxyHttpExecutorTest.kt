@@ -411,4 +411,82 @@ class ProxyHttpExecutorTest {
             serverSocket.close()
         }
     }
+
+    @Test
+    fun httpGetClientHandlesGzipHeadersRedirectsAndLimits() {
+        val server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
+        val receivedAuth = AtomicReference<String>("")
+        val worker = thread(isDaemon = true) {
+            repeat(3) {
+                runCatching {
+                    server.accept().use { client ->
+                        val head = readHttpHeaderBlock(client.getInputStream())
+                        val firstLine = head.lineSequence().firstOrNull().orEmpty()
+                        val authLine = head.lineSequence().firstOrNull { it.startsWith("Authorization:", true) }
+                        if (authLine != null) receivedAuth.set(authLine.substringAfter(':').trim())
+                        when {
+                            "/redir" in firstLine -> {
+                                val resp = listOf(
+                                    "HTTP/1.1 302 Found",
+                                    "Location: /feed.xml",
+                                    "Content-Length: 0",
+                                    "Connection: close",
+                                    "",
+                                    "",
+                                ).joinToString("\r\n")
+                                client.getOutputStream().write(resp.toByteArray(Charsets.ISO_8859_1))
+                            }
+                            "/feed.xml" in firstLine -> {
+                                val gzOut = ByteArrayOutputStream()
+                                GZIPOutputStream(gzOut).use { it.write("<feed><title>OPDS</title></feed>".toByteArray(Charsets.UTF_8)) }
+                                val payload = gzOut.toByteArray()
+                                val hdr = buildString {
+                                    append("HTTP/1.1 200 OK\r\n")
+                                    append("Content-Type: application/atom+xml\r\n")
+                                    append("Content-Encoding: gzip\r\n")
+                                    append("Content-Length: ").append(payload.size).append("\r\n")
+                                    append("Connection: close\r\n\r\n")
+                                }
+                                client.getOutputStream().write(hdr.toByteArray(Charsets.ISO_8859_1))
+                                client.getOutputStream().write(payload)
+                            }
+                            else -> {
+                                val body = ByteArray(1024) { 0x41 }
+                                val hdr = listOf(
+                                    "HTTP/1.1 200 OK",
+                                    "Content-Length: ${body.size}",
+                                    "Connection: close",
+                                    "",
+                                    "",
+                                ).joinToString("\r\n")
+                                client.getOutputStream().write(hdr.toByteArray(Charsets.ISO_8859_1))
+                                client.getOutputStream().write(body)
+                            }
+                        }
+                        client.getOutputStream().flush()
+                    }
+                }
+            }
+        }
+        try {
+            val base = "http://127.0.0.1:${server.localPort}"
+            val res = ProxyHttpGetClient.executeGet(
+                url = "$base/redir",
+                headers = mapOf("Authorization" to "Basic dGVzdDp0ZXN0"),
+            )
+            assertEquals(200, res.statusCode)
+            assertEquals("$base/feed.xml", res.finalUrl)
+            assertEquals("Basic dGVzdDp0ZXN0", receivedAuth.get())
+            assertTrue(res.bodyBytes.decodeToString().contains("<feed><title>OPDS</title></feed>"))
+
+            val overLimit = runCatching { ProxyHttpGetClient.executeGet("$base/big", maxBytes = 128) }
+            assertTrue(overLimit.exceptionOrNull() is IOException)
+
+            val crlf = runCatching { ProxyHttpGetClient.executeGet("$base/feed.xml", headers = mapOf("X-Bad\r\n" to "1")) }
+            assertTrue(crlf.exceptionOrNull() is IllegalArgumentException)
+        } finally {
+            server.close()
+            worker.join(2000)
+        }
+    }
 }

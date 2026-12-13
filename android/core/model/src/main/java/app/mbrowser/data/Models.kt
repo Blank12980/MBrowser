@@ -1082,6 +1082,16 @@ data class LibraryBookEntry(
 )
 
 @Serializable
+data class OpdsCatalogEntry(
+    val id: String,
+    val title: String,
+    val url: String,
+    val subtitle: String = "",
+    val hasCredentials: Boolean = false,
+    val addedAtMs: Long = System.currentTimeMillis(),
+)
+
+@Serializable
 data class PersistedProfileState(
     val tabs: List<BrowserTabState> = emptyList(),
     val closedTabs: List<ClosedTabRecord> = emptyList(),
@@ -1118,4 +1128,5 @@ data class PersistedProfileState(
     val activeConversationId: String? = null,
     val siteCachedImageHosts: List<String> = emptyList(),
     val siteZoomLevels: Map<String, Int> = emptyMap(),
+    val opdsCatalogs: List<OpdsCatalogEntry> = emptyList(),
 )

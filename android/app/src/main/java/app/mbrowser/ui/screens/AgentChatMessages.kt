@@ -269,9 +269,14 @@ private fun AgentSourcesBanner(
         }
         val hasPageSource = hostDomain.isNotBlank() && state.agentUsePageContext
         val hasSelectedSources = hasPageSource || state.pendingQuote != null || state.pendingAttachment != null
+        val offlineSelected = state.agentSelectedModelId == app.mbrowser.engine.agent.OFFLINE_AGENT_ID
         if (hasSelectedSources) {
             Text(
-                text = "Выбранные материалы будут отправлены провайдеру.",
+                text = if (offlineSelected) {
+                    "Обработка локально на устройстве без отправки данных в облако."
+                } else {
+                    "Выбранные материалы будут отправлены провайдеру."
+                },
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
                 modifier = Modifier.padding(top = 4.dp),

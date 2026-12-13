@@ -52,4 +52,49 @@ class OfflineAgentCommandTest {
         assertEquals(1, Regex("<\\|im_start\\|>system").findAll(text).count())
         assertEquals(1, Regex("</think>").findAll(text).count())
     }
+
+    @Test
+    fun level2OfflineActionsValidateAndDirectCommandsMatch() {
+        assertEquals(OfflineAction.SUMMARIZE_DOCUMENT, OfflineCommand("summarize_document").validated())
+        assertEquals(OfflineAction.SEARCH_BOOK, OfflineCommand("search_book", text = "капитан").validated())
+        assertEquals(OfflineAction.BOOKMARKS, OfflineCommand("bookmarks", text = "*").validated())
+        assertEquals(OfflineAction.TRANSLATE_PAGE, OfflineCommand("translate_page").validated())
+        assertEquals(OfflineAction.READER_MODE, OfflineCommand("reader_mode").validated())
+        assertEquals(OfflineAction.TOGGLE_PROXY, OfflineCommand("toggle_proxy").validated())
+
+        assertEquals(OfflineAction.READER_MODE, directOfflineCommand("Включи режим чтения!")?.validated())
+        assertEquals(OfflineAction.TRANSLATE_PAGE, directOfflineCommand("Переведи страницу")?.validated())
+        assertEquals(OfflineAction.TOGGLE_PROXY, directOfflineCommand("Переключи прокси")?.validated())
+        assertEquals("*", directOfflineCommand("Покажи закладки")?.text)
+        assertEquals("Kotlin", directOfflineCommand("Найди в закладках Kotlin")?.text)
+        assertEquals("море", directOfflineCommand("Найди в книге море")?.text)
+        assertEquals("дракон", directOfflineCommand("Поиск по книге дракон")?.text)
+    }
+
+    @Test
+    fun jsonStreamExtractorHandlesSplitUtf8EscapesAndNonProseActions() {
+        val extractor = OfflineJsonStreamExtractor()
+        val payload = """{"action":"done","text":"Привет,\nмир \"UTF\u0021\""}""".toByteArray(Charsets.UTF_8)
+        assertNull(extractor.feed(payload.copyOfRange(0, 15)))
+        // Feed through split Cyrillic byte sequences one byte at a time
+        var latest: String? = null
+        for (i in 15 until payload.size - 2) {
+            latest = extractor.feed(byteArrayOf(payload[i]))
+        }
+        val expected = buildString {
+            append("Привет,")
+            append('\n')
+            append("мир ")
+            append('"')
+            append("UTF!")
+            append('"')
+        }
+        assertEquals(expected, latest)
+
+        val nonProse = OfflineJsonStreamExtractor()
+        assertNull(nonProse.feed("""{"action":"click_link","id":3}""".toByteArray(Charsets.UTF_8)))
+
+        val askUser = OfflineJsonStreamExtractor()
+        assertEquals("Уточните запрос", askUser.feed("""{"action":"ask_user","text":"Уточните запрос"}""".toByteArray()))
+    }
 }

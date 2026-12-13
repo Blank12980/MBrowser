@@ -49,6 +49,11 @@ internal interface OfflineAgentNavHooks {
     fun openOfflineReadingItem(item: ReadingListEntry)
     fun startDownload(url: String)
     fun navigateToUrl(url: String, replaceHistory: Boolean)
+    fun toggleReaderMode() = Unit
+    fun translateActivePage() = Unit
+    fun toggleQuickProxy(): Boolean = false
+    suspend fun readActiveDocumentExcerpt(maxChars: Int): String? = null
+    suspend fun searchBookContent(query: String, maxHits: Int): String? = null
 }
 
 /**
@@ -88,10 +93,34 @@ internal class OfflineAgentCoordinator(
             state.update { if (it.agentLiveReply?.conversationId == conversationId) it.copy(agentLiveReply = live) else it }
         }
         val logs = Collections.synchronizedList(mutableListOf<AiRequestTelemetryDto>())
-        val reply = executeOfflineAgentSession(model, prompt, mode, history, tab, conversationId, logs, { live }, { next ->
-            live = next
-            publish()
-        })
+        var lastStreamMs = 0L
+        val reply = executeOfflineAgentSession(
+            model = model,
+            prompt = prompt,
+            mode = mode,
+            history = history,
+            tab = tab,
+            conversationId = conversationId,
+            logs = logs,
+            currentLive = { live },
+            updateLive = { next ->
+                live = next
+                publish()
+            },
+            onStream = { text, outTokens, ttftMs ->
+                val now = SystemClock.elapsedRealtime()
+                if (now - lastStreamMs >= STREAM_THROTTLE_MS || outTokens <= 1) {
+                    lastStreamMs = now
+                    live = live.copy(
+                        text = text,
+                        phase = "Отвечает на устройстве",
+                        outputTokens = outTokens,
+                        ttftMs = if (ttftMs > 0L) ttftMs else live.ttftMs,
+                    )
+                    publish()
+                }
+            },
+        )
         ensureActive()
         finalizeOfflineTurn(tab, conversationId, mode, reply, live, logs, started)
     }
@@ -106,6 +135,7 @@ internal class OfflineAgentCoordinator(
         logs: MutableList<AiRequestTelemetryDto>,
         currentLive: () -> AgentLiveReply,
         updateLive: (AgentLiveReply) -> Unit,
+        onStream: (String, Int, Long) -> Unit,
     ): String = runCatching {
         OfflineAgent().run(
             model,
@@ -133,6 +163,7 @@ internal class OfflineAgentCoordinator(
             },
             onPhase = { phase -> updateLive(currentLive().copy(phase = phase)) },
             onInference = { logs += offlineAgentTelemetry(it, mode) },
+            onStream = onStream,
         )
     }.getOrElse { failure ->
         when (failure) {
@@ -410,6 +441,9 @@ internal class OfflineAgentCoordinator(
         OfflineAction.CLICK_LINK, OfflineAction.DOWNLOAD_LINK, OfflineAction.NAVIGATE, OfflineAction.SEARCH ->
             handleNetworkAction(action, curState, origin, query, domAction, approve, changed, result)
         OfflineAction.THEME -> applyOfflineTheme(query, origin, job, result)
+        OfflineAction.SUMMARIZE_DOCUMENT, OfflineAction.SEARCH_BOOK, OfflineAction.BOOKMARKS,
+        OfflineAction.TRANSLATE_PAGE, OfflineAction.READER_MODE, OfflineAction.TOGGLE_PROXY ->
+            OfflineAgentToolExecutor.execute(action, query, curState, navHooks, approve)
         OfflineAction.DONE, OfflineAction.ASK_USER -> result(query, true)
     }
 
@@ -573,6 +607,7 @@ internal class OfflineAgentCoordinator(
 
     private companion object {
         const val DOM_CMD_TIMEOUT_MS = 1_200L
+        const val STREAM_THROTTLE_MS = 50L
         const val MAX_TOOL_PREVIEW_CHARS = 750
         const val MAX_RESPONSE_PREVIEW_CHARS = 360
         const val MILLIS_PER_SEC_F = 1000.0

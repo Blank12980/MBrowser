@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -34,8 +35,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,9 +47,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -60,6 +65,7 @@ import app.mbrowser.engine.DocumentImage
 import app.mbrowser.engine.book.BookBookmark
 import app.mbrowser.engine.book.BookNote
 import app.mbrowser.engine.book.BookNoteColor
+import app.mbrowser.engine.book.OfflineWordDictionary
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserExtendedColors
 import app.mbrowser.ui.theme.MBrowserIcons
@@ -178,6 +184,8 @@ internal fun RenderBookParagraphItem(
     onLongPressParagraph: () -> Unit,
     onTapNote: (BookNote) -> Unit,
     onTapFootnote: (String) -> Unit,
+    dictionaryTapMode: Boolean = false,
+    onTapWord: ((String) -> Unit)? = null,
 ) {
     when (para.kind) {
         BookParagraphKind.EMPTY_LINE -> Spacer(Modifier.height(6.dp))
@@ -203,6 +211,8 @@ internal fun RenderBookParagraphItem(
                 onLongPressParagraph = onLongPressParagraph,
                 onTapNote = onTapNote,
                 onTapFootnote = onTapFootnote,
+                dictionaryTapMode = dictionaryTapMode,
+                onTapWord = onTapWord,
             )
         }
     }
@@ -307,9 +317,12 @@ internal fun BookParagraphRow(
     onLongPressParagraph: () -> Unit,
     onTapNote: (BookNote) -> Unit,
     onTapFootnote: (String) -> Unit,
+    dictionaryTapMode: Boolean = false,
+    onTapWord: ((String) -> Unit)? = null,
 ) {
     val c = MBrowserColors
     val primaryNoteColor = notes.firstOrNull()?.let { noteTagColor(it.colorTag, c) }
+    var textLayout by remember(para.text) { mutableStateOf<TextLayoutResult?>(null) }
 
     val baseStyle = when (para.kind) {
         BookParagraphKind.SUBTITLE -> MaterialTheme.typography.titleMedium.copy(
@@ -342,11 +355,26 @@ internal fun BookParagraphRow(
         else -> pageInk
     }
 
+    val gestureModifier = if (dictionaryTapMode && onTapWord != null) {
+        Modifier.pointerInput(para.text, dictionaryTapMode, onTapParagraph, onLongPressParagraph) {
+            detectTapGestures(
+                onTap = { pos ->
+                    val offset = textLayout?.getOffsetForPosition(pos)
+                    val word = offset?.let { OfflineWordDictionary.extractWordAtOffset(para.text, it) }
+                    if (word != null) onTapWord(word) else onTapParagraph()
+                },
+                onLongPress = { onLongPressParagraph() },
+            )
+        }
+    } else {
+        Modifier.combinedClickable(onClick = onTapParagraph, onLongClick = onLongPressParagraph)
+    }
+
     val containerModifier = Modifier
         .fillMaxWidth()
         .clip(RoundedCornerShape(8.dp))
         .then(if (isSpoken) Modifier.background(c.accentQuiet) else Modifier)
-        .combinedClickable(onClick = onTapParagraph, onLongClick = onLongPressParagraph)
+        .then(gestureModifier)
         .padding(horizontal = if (isSpoken) 8.dp else 0.dp, vertical = if (isSpoken) 4.dp else 0.dp)
 
     Column(modifier = containerModifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -374,6 +402,7 @@ internal fun BookParagraphRow(
                 text = highlightedBookText(para.text, searchQuery, c.accent, c.accentQuiet),
                 style = baseStyle,
                 color = textColor,
+                onTextLayout = { textLayout = it },
                 modifier = Modifier.weight(1f),
             )
             if (bookmark != null) {

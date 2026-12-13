@@ -32,6 +32,7 @@ import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.FingerprintConfig
 import app.mbrowser.data.HistoryEntry
 import app.mbrowser.data.LibraryBookEntry
+import app.mbrowser.data.OpdsCatalogEntry
 import app.mbrowser.data.OcrSettings
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.data.PasswordVaultEntry
@@ -94,6 +95,7 @@ enum class MBrowserScreen(val title: String) {
 enum class LibrarySubTab(val label: String) {
     BOOKMARKS("Закладки"),
     BOOKS("Книги"),
+    OPDS("OPDS"),
     READING_LIST("Офлайн"),
     HISTORY("История"),
     DOWNLOADS("Загрузки"),
@@ -188,6 +190,7 @@ data class MBrowserUiState(
     val addressInput: String = "",
     val bookmarks: List<BookmarkEntry> = emptyList(),
     val libraryBooks: List<LibraryBookEntry> = emptyList(),
+    val opdsCatalogs: List<OpdsCatalogEntry> = emptyList(),
     val deletedBookmarksBackup: List<BookmarkEntry> = emptyList(),
     val readingList: List<ReadingListEntry> = emptyList(),
     val missingOfflineEntry: ReadingListEntry? = null,

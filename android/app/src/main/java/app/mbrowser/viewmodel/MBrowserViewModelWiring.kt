@@ -30,6 +30,9 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 import java.io.File
 
+private const val SEARCH_SNIPPET_BEFORE = 60
+private const val SEARCH_SNIPPET_AFTER = 140
+
 internal fun createPrivacyEnginePort(
     geckoEngine: MBrowserGeckoEngine,
     engineBinder: () -> GeckoEngineBinder,
@@ -201,10 +204,14 @@ internal fun createPointMediaTranslationBridge(
 }
 
 internal fun createOfflineAgentNavHooks(
+    appContext: Context,
     geckoEngine: MBrowserGeckoEngine,
+    stateHolder: UiStateHolder,
     tabs: () -> NavigationTabsCoordinator,
     chrome: BrowserChromeCoordinator,
     downloads: () -> ArchiveDownloadsCoordinator,
+    pageTranslation: () -> WebPageTranslationCoordinator,
+    privacy: PrivacyProxyCoordinator,
 ): OfflineAgentNavHooks = object : OfflineAgentNavHooks {
     override fun createTab(incognito: Boolean) = tabs().createTab(incognito = incognito)
     override fun selectTab(tabId: String) = tabs().selectTab(tabId)
@@ -218,6 +225,51 @@ internal fun createOfflineAgentNavHooks(
     override fun openOfflineReadingItem(item: ReadingListEntry) = downloads().openOfflineReadingItemInBrowser(item)
     override fun startDownload(url: String) = downloads().startDownload(url)
     override fun navigateToUrl(url: String, replaceHistory: Boolean) = tabs().navigateToUrl(url, replaceHistory = replaceHistory)
+    override fun toggleReaderMode() = tabs().toggleReaderMode()
+    override fun translateActivePage() {
+        val st = stateHolder.value
+        pageTranslation().runPageTranslation(
+            app.mbrowser.data.TranslationMode.MODE_A_TEXT_CHUNKS,
+            st.activeTab.targetLanguage.ifBlank { "ru" },
+        )
+    }
+    override fun toggleQuickProxy(): Boolean = privacy.toggleQuickProxyForActiveContext()
+    override suspend fun readActiveDocumentExcerpt(maxChars: Int): String? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val docSrc = stateHolder.value.localDocument ?: return@withContext null
+            runCatching {
+                if (docSrc.extension.equals("pdf", true)) {
+                    val session = app.mbrowser.engine.PdfTextExtractor.openSession(appContext, docSrc)
+                    session.use {
+                        app.mbrowser.engine.PdfNarrationAdapter.buildNarrationDocument(docSrc.name, docSrc, it).plainText(maxChars)
+                    }
+                } else {
+                    app.mbrowser.engine.readLocalDocument(appContext, docSrc).plainText(maxChars)
+                }
+            }.getOrNull()
+        }
+    override suspend fun searchBookContent(query: String, maxHits: Int): String? =
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            val docSrc = stateHolder.value.localDocument ?: return@withContext null
+            val doc = runCatching {
+                if (docSrc.extension.equals("pdf", true)) {
+                    val session = app.mbrowser.engine.PdfTextExtractor.openSession(appContext, docSrc)
+                    session.use { app.mbrowser.engine.PdfNarrationAdapter.buildNarrationDocument(docSrc.name, docSrc, it) }
+                } else {
+                    app.mbrowser.engine.readLocalDocument(appContext, docSrc)
+                }
+            }.getOrNull() ?: return@withContext null
+            val matches = doc.sections.mapIndexedNotNull { secIdx, sec ->
+                val text = sec.text.ifBlank { sec.paragraphs.joinToString("\n") { it.text } }
+                val pos = text.indexOf(query, ignoreCase = true)
+                if (pos >= 0) {
+                    val start = (pos - SEARCH_SNIPPET_BEFORE).coerceAtLeast(0)
+                    val end = (pos + query.length + SEARCH_SNIPPET_AFTER).coerceAtMost(text.length)
+                    "${sec.title.ifBlank { "Раздел ${secIdx + 1}" }}: …${text.substring(start, end).replace('\n', ' ')}…"
+                } else null
+            }.take(maxHits)
+            matches.joinToString("\n").ifBlank { null }
+        }
 }
 
 internal fun createEngineBinderCallbacks(
@@ -384,6 +436,7 @@ internal fun buildInitialUiState(
         showNewTabHome = isNewTabHome,
         bookmarks = profileState.bookmarks,
         libraryBooks = profileState.libraryBooks,
+        opdsCatalogs = profileState.opdsCatalogs,
         readingList = profileState.readingList,
         history = profileState.history,
         downloads = profileState.downloads,
@@ -552,3 +605,19 @@ internal suspend fun transcribeAudioBytesOffline(
     val result = processor.transcribe(app.mbrowser.engine.sts.SpeechMedia.Web(memSource), 0L) { _, _ -> }
     result.cues.joinToString("\n") { it.text }
 }
+
+internal fun createOpdsCatalogCoordinator(
+    appContext: Context,
+    stateHolder: UiStateHolder,
+    persistencePort: ProfilePersistencePort,
+    privacy: PrivacyProxyCoordinator,
+    docs: LocalLibraryDocumentsCoordinator,
+    scope: kotlinx.coroutines.CoroutineScope,
+): OpdsCatalogCoordinator = OpdsCatalogCoordinator(
+    cacheDir = appContext.cacheDir,
+    state = stateHolder,
+    persistence = persistencePort,
+    proxyPort = privacy,
+    docs = docs,
+    scope = scope,
+)

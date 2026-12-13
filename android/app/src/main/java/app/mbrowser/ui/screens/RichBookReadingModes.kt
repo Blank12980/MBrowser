@@ -77,6 +77,8 @@ internal fun RichBookContinuousFeed(
     onSelectParagraph: (SelectedParagraphTarget) -> Unit,
     onEditNote: (EditingNoteTarget) -> Unit,
     onTapFootnote: (String) -> Unit,
+    dictionaryTapMode: Boolean = false,
+    onTapWord: ((String) -> Unit)? = null,
 ) {
     val feedIndex = remember(document) { BookFeedBuilder.build(document) }
     val initialFeedIdx = remember(docName, bookState?.bookId) {
@@ -183,6 +185,8 @@ internal fun RichBookContinuousFeed(
                         onLongPressParagraph = { onSelectParagraph(SelectedParagraphTarget(secIdx, secTitle, pIdx, item.paragraph)) },
                         onTapNote = { note -> onEditNote(EditingNoteTarget(note, secIdx, secTitle, pIdx, item.paragraph.text)) },
                         onTapFootnote = onTapFootnote,
+                        dictionaryTapMode = dictionaryTapMode,
+                        onTapWord = onTapWord,
                     )
                 }
             }
@@ -225,6 +229,8 @@ internal fun RichBookChapterSection(
     onSelectParagraph: (SelectedParagraphTarget) -> Unit,
     onEditNote: (EditingNoteTarget) -> Unit,
     onTapFootnote: (String) -> Unit,
+    dictionaryTapMode: Boolean = false,
+    onTapWord: ((String) -> Unit)? = null,
 ) {
     val paragraphs = remember(activeSection) {
         if (activeSection.paragraphs.isNotEmpty()) activeSection.paragraphs
@@ -337,6 +343,8 @@ internal fun RichBookChapterSection(
                     onLongPressParagraph = { if (isBook) onSelectParagraph(SelectedParagraphTarget(safeIdx, secTitle, pIdx, para)) },
                     onTapNote = { note -> onEditNote(EditingNoteTarget(note, safeIdx, secTitle, pIdx, para.text)) },
                     onTapFootnote = onTapFootnote,
+                    dictionaryTapMode = dictionaryTapMode,
+                    onTapWord = onTapWord,
                 )
             }
             if (document.images.isNotEmpty() && safeIdx == 0 && !isBook) {

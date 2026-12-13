@@ -71,6 +71,7 @@ internal fun RichBookAndOfficeViewer(
     readerTheme: BookReaderTheme = BookReaderTheme.SYSTEM,
     fontSizeSp: Int = 18,
     serifFont: Boolean = true,
+    dictionaryTapMode: Boolean = false,
     bookState: BookReadingState? = null,
     onSaveBookProgress: ((sectionIdx: Int, paraIdx: Int, scrollOffsetPx: Int, overallFraction: Float) -> Unit)? = null,
     onVisiblePositionChanged: ((sectionIdx: Int, paraIdx: Int) -> Unit)? = null,
@@ -133,6 +134,7 @@ internal fun RichBookAndOfficeViewer(
     var selectedParaInfo by remember { mutableStateOf<SelectedParagraphTarget?>(null) }
     var editingNoteTarget by remember { mutableStateOf<EditingNoteTarget?>(null) }
     var activeFootnoteId by remember { mutableStateOf<String?>(null) }
+    var tappedWord by remember { mutableStateOf<String?>(null) }
     var showAnnotationExpanded by remember(docName) { mutableStateOf(false) }
 
     val notesByPos = remember(bookState?.notes) { bookState?.notes?.groupBy { it.sectionIndex to it.paragraphIndex }.orEmpty() }
@@ -222,6 +224,8 @@ internal fun RichBookAndOfficeViewer(
                     onSelectParagraph = { selectedParaInfo = it },
                     onEditNote = { editingNoteTarget = it },
                     onTapFootnote = { activeFootnoteId = it },
+                    dictionaryTapMode = dictionaryTapMode && isBook,
+                    onTapWord = { tappedWord = it },
                 )
             }
             else -> Box(Modifier.weight(1f).fillMaxWidth()) {
@@ -258,6 +262,8 @@ internal fun RichBookAndOfficeViewer(
                     onSelectParagraph = { selectedParaInfo = it },
                     onEditNote = { editingNoteTarget = it },
                     onTapFootnote = { activeFootnoteId = it },
+                    dictionaryTapMode = dictionaryTapMode && isBook,
+                    onTapWord = { tappedWord = it },
                 )
             }
         }
@@ -305,8 +311,22 @@ internal fun RichBookAndOfficeViewer(
             },
             onTranslateSnippet = onTranslateSnippet,
             onAskAi = onAskAi,
+            onLookupWord = { word ->
+                selectedParaInfo = null
+                tappedWord = word
+            },
             onCopyText = { clipboard.setText(it) },
             onDismiss = { selectedParaInfo = null },
+        )
+    }
+
+    tappedWord?.let { word ->
+        BookWordDictionarySheet(
+            word = word,
+            onTranslateSnippet = onTranslateSnippet,
+            onAskAi = onAskAi,
+            onCopyWord = { clipboard.setText(it) },
+            onDismiss = { tappedWord = null },
         )
     }
 

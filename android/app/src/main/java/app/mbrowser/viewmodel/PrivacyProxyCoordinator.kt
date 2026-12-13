@@ -474,6 +474,26 @@ class PrivacyProxyCoordinator internal constructor(
         }.onFailure { if (it is ProxyRouteBlocked) state.setStatus(it.message) }.getOrNull()
     }
 
+    override fun fetchHttpGetWithProxy(
+        url: String,
+        headers: Map<String, String>,
+        incognito: Boolean,
+        maxBytes: Int,
+    ): app.mbrowser.engine.ProxyHttpGetResponse {
+        val st = state.value
+        val reqHeaders = headers + mapOf("User-Agent" to st.fingerprintConfig.customUserAgent.ifBlank { DEFAULT_USER_AGENT })
+        return app.mbrowser.engine.ProxyHttpGetClient.executeGet(
+            url = url,
+            headers = reqHeaders,
+            maxBytes = maxBytes,
+            pinFirstProxy = st.proxyKillSwitch,
+        ) { targetUrl ->
+            val profile = resolveEffectiveProxyForUrl(targetUrl, incognito, null, st.activeTab.incognitoProxyEnabled, st)
+            val creds = profile?.takeIf { it.username.isNotBlank() }?.let { HttpProxyCredentials(it.username, it.password) }
+            buildJavaProxy(profile) to creds
+        }
+    }
+
     private fun fetchHttpBytesWithRedirects(
         url: String,
         incognito: Boolean,

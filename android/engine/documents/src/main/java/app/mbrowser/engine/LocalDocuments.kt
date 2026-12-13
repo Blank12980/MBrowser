@@ -218,6 +218,7 @@ fun classifyDocumentFormat(ext: String): DocumentFormat = when (ext.lowercase(Lo
 
 fun readLocalDocument(context: Context, source: LocalDocumentSource): LocalDocument {
     val ext = source.extension
+    if (ext == "epub") return EpubZipReader.read(context, source)
     val format = classifyDocumentFormat(ext)
     return source.open(context).use { input ->
         when {
@@ -274,7 +275,7 @@ private fun readPalmBookDocument(bytes: ByteArray): LocalDocument {
     )
 }
 
-private fun decodeText(bytes: ByteArray): String = when {
+internal fun decodeText(bytes: ByteArray): String = when {
     bytes.size >= 2 && bytes[0] == UTF16_BOM_HI.toByte() && bytes[1] == UTF16_BOM_LO.toByte() ->
         bytes.toString(Charsets.UTF_16LE).removePrefix("\uFEFF")
     bytes.size >= 2 && bytes[0] == UTF16_BOM_LO.toByte() && bytes[1] == UTF16_BOM_HI.toByte() ->
@@ -433,7 +434,7 @@ private fun decodePackagedEntries(
     else -> error("Формат файла не поддерживается")
 }
 
-private fun withBookOffsets(raw: List<DocumentSection>): List<DocumentSection> {
+internal fun withBookOffsets(raw: List<DocumentSection>): List<DocumentSection> {
     var offset = 0
     return raw.map { sec ->
         val len = maxOf(sec.text.length, sec.title.length)
@@ -441,7 +442,7 @@ private fun withBookOffsets(raw: List<DocumentSection>): List<DocumentSection> {
     }
 }
 
-private inline fun elements(data: ByteArray, action: (XmlPullParser, Int) -> Unit) {
+internal inline fun elements(data: ByteArray, action: (XmlPullParser, Int) -> Unit) {
     val parser = Xml.newPullParser()
     parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, true)
     parser.setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
@@ -452,7 +453,7 @@ private inline fun elements(data: ByteArray, action: (XmlPullParser, Int) -> Uni
     }
 }
 
-private fun XmlPullParser.attr(name: String, ns: String? = null): String? =
+internal fun XmlPullParser.attr(name: String, ns: String? = null): String? =
     (0 until attributeCount).firstOrNull { getAttributeName(it) == name && (ns == null || getAttributeNamespace(it) == ns) }
         ?.let(::getAttributeValue)
 
@@ -478,7 +479,7 @@ private fun paragraphText(
         }
     }.trim()
 
-private fun packagePath(base: String, target: String): String? = runCatching {
+internal fun packagePath(base: String, target: String): String? = runCatching {
     URI(null, null, "/$base", null).resolve(target.replace(" ", "%20")).normalize()
         .takeIf { !it.isAbsolute && it.authority == null }
         ?.path?.removePrefix("/")?.takeUnless { it.startsWith("../") }

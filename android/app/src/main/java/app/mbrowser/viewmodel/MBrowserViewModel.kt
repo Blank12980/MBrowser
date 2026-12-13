@@ -362,7 +362,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         persistence = persistencePort,
         geckoEngine = geckoEngine,
         actionsHandler = agentActionsHandler,
-        navHooks = createOfflineAgentNavHooks(geckoEngine, { tabs }, chrome, { downloads }),
+        navHooks = createOfflineAgentNavHooks(
+            appContext, geckoEngine, stateHolder, { tabs }, chrome, { downloads }, { pageTranslation }, privacy,
+        ),
         offlineModelTitle = { translation.offlineAgentPack.displayTitle },
         scope = viewModelScope,
     )
@@ -383,6 +385,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     val mediaFind: BrowserMediaFindCoordinator = createMediaFindCoordinator(stateHolder, geckoEngine)
     internal val dubbing = DubbingCoordinator(appContext, stateHolder, translationModelStore, aiModels, geckoEngine, viewModelScope)
+    val opds: OpdsCatalogCoordinator = createOpdsCatalogCoordinator(appContext, stateHolder, persistencePort, privacy, docs, viewModelScope)
 
     val integrations: BrowserIntegrationCoordinator = createIntegrationCoordinator(
         stateHolder = stateHolder,

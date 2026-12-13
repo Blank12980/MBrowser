@@ -77,6 +77,7 @@ internal fun BookParagraphActionsSheet(
     onAskAi: ((String) -> Unit)?,
     onCopyText: (AnnotatedString) -> Unit,
     onDismiss: () -> Unit,
+    onLookupWord: ((String) -> Unit)? = null,
 ) {
     val c = MBrowserColors
     val scope = rememberCoroutineScope()
@@ -100,6 +101,19 @@ internal fun BookParagraphActionsSheet(
                 maxLines = 5,
                 overflow = TextOverflow.Ellipsis,
             )
+        }
+        if (onLookupWord != null) {
+            val words = remember(target.paragraph.text) {
+                Regex("""[\p{L}]{2,32}""").findAll(target.paragraph.text).map { it.value }.distinct().take(8).toList()
+            }
+            if (words.isNotEmpty()) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    words.forEach { w -> OfficeChip(label = w, active = false, onClick = { onLookupWord(w) }) }
+                }
+            }
         }
         existingNotes.forEach { n ->
             StatusBox(

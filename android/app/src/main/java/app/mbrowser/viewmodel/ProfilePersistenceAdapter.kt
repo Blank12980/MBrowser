@@ -5,6 +5,9 @@ import app.mbrowser.data.MBrowserRepository
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
 import app.mbrowser.data.ProfileStateWriter
+import app.mbrowser.data.loadOpdsCredentials
+import app.mbrowser.data.removeOpdsCredentials
+import app.mbrowser.data.saveOpdsCredentials
 import app.mbrowser.rust.withinImageBudget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -67,6 +70,7 @@ internal class ProfilePersistenceAdapter(
             activeConversationId = st.activeAgentConversationId.takeIf { id -> st.agentConversations.any { it.id == id } },
             siteCachedImageHosts = st.siteCachedImageHosts,
             siteZoomLevels = st.siteZoomLevels,
+            opdsCatalogs = st.opdsCatalogs,
         )
         if (immediate) {
             lastQueuedKey = st.activeProfileId to snapshot
@@ -105,6 +109,15 @@ internal class ProfilePersistenceAdapter(
         repo.pruneTabSessionStates(profileId, activeTabIds)
 
     override fun cacheDirectoryPath(profileId: String): String = repo.cacheDirectoryPath(profileId)
+
+    override fun saveOpdsCredentials(profileId: String, catalogId: String, username: String, password: String) =
+        repo.saveOpdsCredentials(profileId, catalogId, username, password)
+
+    override fun loadOpdsCredentials(profileId: String, catalogId: String): Pair<String, String>? =
+        repo.loadOpdsCredentials(profileId, catalogId)
+
+    override fun removeOpdsCredentials(profileId: String, catalogId: String) =
+        repo.removeOpdsCredentials(profileId, catalogId)
 
     fun close() = writer.close()
 

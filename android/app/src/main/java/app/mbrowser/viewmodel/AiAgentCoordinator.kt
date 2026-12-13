@@ -362,11 +362,12 @@ class AiAgentCoordinator internal constructor(
         }
         val quote = if (retry != null) retry.quote else stNow.pendingQuote.takeIf { !stNow.pendingQuoteFromIncognito || tab.incognito }
         val allAttachments = collectRequestAttachments(stNow, tab, retry)
-        if (useOfflineAgent && (allAttachments.isNotEmpty() || explicitMode == "modify_code")) {
+        val hasImages = allAttachments.any { it.isImage }
+        if (useOfflineAgent && (hasImages || explicitMode == "modify_code")) {
             state.update {
                 it.copy(
                     agentLastError =
-                        "Офлайн-ассистент работает с текстом и командами браузера. Для вложений и правки кода выберите другую модель.",
+                        "Офлайн-ассистент работает с текстом и документами. Для изображений и правки кода выберите облачную модель.",
                 )
             }
             return
@@ -413,12 +414,7 @@ class AiAgentCoordinator internal constructor(
             ?: return
         persistence.persistActiveProfile()
         if (offlineModel != null) {
-            val prompt = if (quote == null) userPrompt else {
-                buildString {
-                    append(userPrompt).append('\n').append('\n').append("Цитата").append('\n')
-                    append(quote.text.take(MAX_OFFLINE_QUOTE_CHARS))
-                }
-            }
+            val prompt = buildOfflineTurnPrompt(userPrompt, quote, allAttachments)
             val history = stNow.agentMessages.takeWhile { it.id != retry?.id }.takeLast(OFFLINE_HISTORY_COUNT).joinToString("\n") {
                 "${if (it.isUser) "User" else "Assistant"}: ${it.text.take(OFFLINE_HISTORY_CHARS)}"
             }
@@ -446,6 +442,30 @@ class AiAgentCoordinator internal constructor(
             retry = retry,
             started = started,
         )
+    }
+
+    private fun buildOfflineTurnPrompt(
+        userPrompt: String,
+        quote: AgentChatQuote?,
+        allAttachments: List<AgentAttachment>,
+    ): String {
+        val attachmentSnippet = allAttachments
+            .filter { !it.isImage && it.localPath.isNotBlank() }
+            .mapNotNull { att ->
+                runCatching { File(att.localPath).takeIf { it.isFile }?.readText()?.take(MAX_OFFLINE_QUOTE_CHARS) }.getOrNull()
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "${att.filename}:\n$it" }
+            }
+            .joinToString("\n\n")
+        return buildString {
+            append(userPrompt)
+            if (quote != null) {
+                append('\n').append('\n').append("Цитата").append('\n').append(quote.text.take(MAX_OFFLINE_QUOTE_CHARS))
+            }
+            if (attachmentSnippet.isNotBlank()) {
+                append('\n').append('\n').append("Текст файла").append('\n').append(attachmentSnippet.take(MAX_OFFLINE_QUOTE_CHARS))
+            }
+        }
     }
 
     private fun resolveAgentModelPair(stNow: MBrowserUiState): Pair<ResolvedAiModelRuntime?, ResolvedAiModelRuntime?> {

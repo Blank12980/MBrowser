@@ -92,13 +92,39 @@ void report(JNIEnv *env, jlongArray stats, jlong promptTokens, jlong outputToken
     env->SetLongArrayRegion(stats, 0, 5, values);
 }
 
+struct StreamEmitter {
+    JNIEnv *env;
+    jobject sink;
+    jmethodID onTokenMethod;
+
+    void emit(const char *bytes, int len, jint generated, jlong ttftMs) const {
+        if (!sink || !onTokenMethod || len <= 0) return;
+        jbyteArray arr = env->NewByteArray(len);
+        if (!arr) return;
+        env->SetByteArrayRegion(arr, 0, len, reinterpret_cast<const jbyte *>(bytes));
+        env->CallVoidMethod(sink, onTokenMethod, arr, generated, ttftMs);
+        env->DeleteLocalRef(arr);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+};
+
+StreamEmitter makeStreamEmitter(JNIEnv *env, jobject sink) {
+    if (!sink) return {env, nullptr, nullptr};
+    jclass cls = env->GetObjectClass(sink);
+    jmethodID method = cls ? env->GetMethodID(cls, "onToken", "([BIJ)V") : nullptr;
+    if (cls) env->DeleteLocalRef(cls);
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return {env, sink, method};
+}
+
 jbyteArray runCompletion(
     JNIEnv *env, Session &session, jbyteArray input, int outputLimit,
-    llama_sampler *chain, jobject callback, jlongArray stats
+    llama_sampler *chain, jobject callback, jlongArray stats, jobject tokenSink = nullptr
 ) {
     const auto started = Clock::now();
     const auto stop = stopCheck(env, callback);
     if (!stop.active()) return nullptr;
+    const auto emitter = makeStreamEmitter(env, tokenSink);
     const auto *vocab = llama_model_get_vocab(session.model.get());
     const auto size = env->GetArrayLength(input);
     std::vector<char> prompt(size);
@@ -172,6 +198,7 @@ jbyteArray runCompletion(
             return nullptr;
         }
         completed.append(piece, length);
+        emitter.emit(piece, length, generated, firstTokenMs);
         if (step + 1 >= outputLimit) break;
         const int status = llama_decode(session.context.get(), llama_batch_get_one(&token, 1));
         if (abortCheck.aborted) {
@@ -250,6 +277,24 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_complete(
     llama_sampler_chain_add(chain.get(), constrained);
     llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
     return runCompletion(env, session, input, 400, chain.get(), callback, stats);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_app_mbrowser_engine_agent_OfflineAgentNative_completeStreaming(
+    JNIEnv *env, jobject, jlong handle, jbyteArray input, jstring rules, jobject callback, jobject tokenSink, jlongArray stats
+) {
+    auto &session = *reinterpret_cast<Session *>(handle);
+    const auto *vocab = llama_model_get_vocab(session.model.get());
+    const std::string grammar = text(env, rules);
+    Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+    auto *constrained = llama_sampler_init_grammar(vocab, grammar.c_str(), "root");
+    if (!constrained) {
+        fail(env, "Не удалось применить схему команд модели");
+        return nullptr;
+    }
+    llama_sampler_chain_add(chain.get(), constrained);
+    llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
+    return runCompletion(env, session, input, 640, chain.get(), callback, stats, tokenSink);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
