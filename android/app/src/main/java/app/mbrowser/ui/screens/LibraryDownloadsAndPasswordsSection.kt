@@ -21,13 +21,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.DownloadTaskEntry
-import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.engine.DocumentSection
 import app.mbrowser.engine.LocalDocumentWriters
 import app.mbrowser.engine.supportsLocalDocument
@@ -351,145 +348,5 @@ private fun NewLocalDocumentSheet(
                 viewModel.docs.openNewLocalDocument("Презентация.pptx", "", initialBytes = bytes)
             },
         )
-    }
-}
-
-@Composable
-internal fun PasswordsSection(
-    state: MBrowserUiState,
-    viewModel: MBrowserViewModel,
-    hPad: Dp,
-    tabs: List<String>,
-    selectedTabIdx: Int,
-    onSelectTab: (Int) -> Unit,
-    showAddSheet: Boolean,
-    onDismissAddSheet: () -> Unit,
-) {
-    val c = MBrowserColors
-    var editTarget by remember { mutableStateOf<PasswordVaultEntry?>(null) }
-    var detailTarget by remember { mutableStateOf<PasswordVaultEntry?>(null) }
-
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = hPad),
-        contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
-    ) {
-        item { SectionIntroHeader("Библиотека") }
-        item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
-        item {
-            Spacer(Modifier.height(10.dp))
-            Text(
-                text = "Записи текущего профиля · Keystore AES-256",
-                style = MaterialTheme.typography.bodySmall,
-                color = c.inkSecondary,
-            )
-            Spacer(Modifier.height(10.dp))
-        }
-        if (state.passwords.isEmpty()) {
-            item {
-                EmptyStateView(
-                    icon = MBrowserIcons.Key,
-                    title = "Паролей пока нет",
-                    detail = "Добавьте запись вручную для подстановки на сайтах.",
-                )
-            }
-        } else {
-            item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
-            items(state.passwords, key = { it.id }) { pwd ->
-                RuleListRow(
-                    title = pwd.domain,
-                    detail = pwd.username.ifBlank { "Сохранённый логин" },
-                    leadingIcon = MBrowserIcons.Key,
-                    onClick = { detailTarget = pwd },
-                )
-            }
-        }
-    }
-
-    detailTarget?.let { pwd ->
-        var revealPassword by remember(pwd.id) { mutableStateOf(false) }
-        MBrowserBottomSheet(title = "Действия с паролем", onDismiss = { detailTarget = null }) {
-            Text(pwd.domain, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
-            if (pwd.username.isNotBlank()) {
-                Text("Логин: ${pwd.username}", style = MaterialTheme.typography.bodyMedium, color = c.ink)
-            }
-            MBrowserTextField(
-                label = "Пароль",
-                value = pwd.password,
-                onValueChange = {},
-                readOnly = true,
-                visualTransformation = if (revealPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                trailing = {
-                    MBrowserTextButton(
-                        label = if (revealPassword) "Скрыть" else "Показать",
-                        onClick = { revealPassword = !revealPassword },
-                    )
-                },
-            )
-            MBrowserActionsRow {
-                MBrowserSecondaryButton(
-                    label = "Подставить",
-                    onClick = {
-                        viewModel.library.autofillPassword(pwd)
-                        detailTarget = null
-                    },
-                )
-                MBrowserTextButton(
-                    label = "Копировать",
-                    onClick = { viewModel.geckoEngine.actions.copyToClipboard("Пароль", pwd.password, sensitive = true) },
-                )
-                MBrowserTextButton(
-                    label = "Редактировать",
-                    onClick = {
-                        editTarget = pwd
-                        detailTarget = null
-                    },
-                )
-                MBrowserDangerButton(
-                    label = "Удалить",
-                    onClick = {
-                        viewModel.library.deletePassword(pwd.id)
-                        detailTarget = null
-                    },
-                )
-            }
-        }
-    }
-
-    if (showAddSheet || editTarget != null) {
-        var domain by remember(editTarget) { mutableStateOf(editTarget?.domain ?: "") }
-        var user by remember(editTarget) { mutableStateOf(editTarget?.username ?: "") }
-        var pass by remember(editTarget) { mutableStateOf(editTarget?.password ?: "") }
-        var note by remember(editTarget) { mutableStateOf(editTarget?.note ?: "") }
-
-        MBrowserBottomSheet(
-            title = "Запись пароля",
-            onDismiss = {
-                editTarget = null
-                onDismissAddSheet()
-            },
-        ) {
-            MBrowserTextField(label = "Домен", value = domain, onValueChange = { domain = it })
-            MBrowserTextField(label = "Логин", value = user, onValueChange = { user = it })
-            MBrowserTextField(
-                label = "Пароль",
-                value = pass,
-                onValueChange = { pass = it },
-                visualTransformation = PasswordVisualTransformation(),
-            )
-            MBrowserTextField(label = "Заметка", value = note, onValueChange = { note = it })
-            MBrowserActionsRow {
-                MBrowserPrimaryButton(
-                    label = "Сохранить",
-                    enabled = domain.isNotBlank() && pass.isNotBlank(),
-                    onClick = {
-                        viewModel.library.savePassword(domain, user, pass, note, editTarget?.id)
-                        editTarget = null
-                        onDismissAddSheet()
-                    },
-                )
-            }
-        }
     }
 }

@@ -226,6 +226,7 @@ class ProfileCustomizationCoordinator internal constructor(
             agentPendingAttachments = emptyList(),
             pendingQuote = null,
             pendingAttachment = null,
+            siteZoomLevels = loaded.siteZoomLevels,
             activeAgentConversationId = loaded.activeConversationId,
             agentSelectedModelId = loaded.agentConversations
                 .firstOrNull { it.id == loaded.activeConversationId }?.selectedModelId,

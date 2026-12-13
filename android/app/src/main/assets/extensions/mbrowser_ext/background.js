@@ -14,7 +14,8 @@ const state = {
     adGuardDomains: [],
     uBlockDomains: [],
     cosmeticCss: "",
-    blockedDomains: []
+    blockedDomains: [],
+    hasRustSubscriptions: false
   },
   proxy: {
     globalProxy: null,
@@ -40,7 +41,8 @@ const state = {
     incognitoAntiFingerprintJs: ""
   },
   cachedImageHosts: [],
-  cachedImagesDefault: true
+  cachedImagesDefault: true,
+  siteZoomLevels: {}
 };
 
 let nativeConfigApplied = false;
@@ -106,6 +108,7 @@ function connectNative() {
       nativePort = null;
       nativeConnected = false;
       proxyAuthAttempts.clear();
+      clearPendingAdblockChecks();
       scheduleConnectNative();
     });
   } catch (_) {
@@ -135,6 +138,9 @@ function applyConfigObject(cfg) {
     state.cachedImageHosts = cfg.cachedImageHosts
       .map(h => String(h || "").toLowerCase().trim())
       .filter(Boolean);
+  }
+  if (cfg.siteZoomLevels && typeof cfg.siteZoomLevels === "object") {
+    state.siteZoomLevels = cfg.siteZoomLevels;
   }
   prepareRequestFilters();
   syncEarlyFingerprintScript();
@@ -171,6 +177,10 @@ function syncEarlyFingerprintScript() {
 }
 
 function handleNativeMessage(msg) {
+  if (msg?.type === "checkAdblockResult" && typeof msg.requestId === "string") {
+    resolvePendingAdblockCheck(msg);
+    return;
+  }
   if (msg?.type !== "updateConfig" || !msg.config) return;
   nativeConnected = false;
   savedNoProxyConfirmed = false;
@@ -192,6 +202,7 @@ function handleNativeMessage(msg) {
         fingerprint: msg.config.fingerprint,
         cachedImageHosts: msg.config.cachedImageHosts,
         cachedImagesDefault: msg.config.cachedImagesDefault,
+        siteZoomLevels: msg.config.siteZoomLevels || {},
         hasProxyRoutes: hasRoutes
       }
     }).catch(() => {});
@@ -283,30 +294,88 @@ let privateRoute = directRoute;
 const privateTabIds = new Map();
 let siteRoutes = [];
 let hasProxyRoutes = false;
-let blockedDomainRules = new Map(); // domain -> Array<{ domain, pathPrefix, thirdParty, engine, rawRule }>
+let blockedDomainRules = new Map(); // domain -> Array<{ domain, pathPrefix, thirdParty, isException, important, types, excludedTypes, domains, excludedDomains, engine, rawRule }>
+let exceptionDomainRules = new Map();
+const adblockNativeCache = new Map();
+const pendingAdblockChecks = new Map();
+let adblockCheckSeq = 0;
 let requestHeaderOverrides = new Map();
 
-function addRuleEntry(domain, pathPrefix, thirdParty, engine, rawRule) {
+function clearPendingAdblockChecks() {
+  for (const pending of pendingAdblockChecks.values()) {
+    clearTimeout(pending.timer);
+    pending.resolve({ blocked: false, engine: "none", rule: "" });
+  }
+  pendingAdblockChecks.clear();
+}
+
+function resolvePendingAdblockCheck(msg) {
+  const pending = pendingAdblockChecks.get(msg.requestId);
+  if (!pending) return;
+  pendingAdblockChecks.delete(msg.requestId);
+  clearTimeout(pending.timer);
+  pending.resolve({
+    blocked: Boolean(msg.blocked),
+    engine: String(msg.engine || "AdGuard"),
+    rule: String(msg.rule || ""),
+  });
+}
+
+function addRuleEntry(domain, entry, targetMap) {
   if (!domain) return;
-  let arr = blockedDomainRules.get(domain);
+  let arr = targetMap.get(domain);
   if (!arr) {
     arr = [];
-    blockedDomainRules.set(domain, arr);
+    targetMap.set(domain, arr);
   }
-  arr.push({ domain, pathPrefix: pathPrefix || "", thirdParty: Boolean(thirdParty), engine, rawRule });
+  arr.push(entry);
+}
+
+function normalizeResourceType(type) {
+  switch (String(type || "").toLowerCase()) {
+    case "sub_frame":
+      return "subdocument";
+    case "imageset":
+      return "image";
+    case "beacon":
+      return "ping";
+    case "main_frame":
+      return "document";
+    default:
+      return String(type || "other").toLowerCase();
+  }
 }
 
 function parseRuleItem(item, engine) {
   if (!item) return;
   if (typeof item === "string") {
     const d = normalizedDomain(item);
-    if (d) addRuleEntry(d, "", false, engine, "||" + d + "^");
+    if (d) {
+      addRuleEntry(d, {
+        domain: d, pathPrefix: "", thirdParty: false, firstPartyOnly: false, isException: false, important: false,
+        types: [], excludedTypes: [], domains: [], excludedDomains: [], engine, rawRule: "||" + d + "^"
+      }, blockedDomainRules);
+    }
     return;
   }
   const d = normalizedDomain(item.domain);
-  if (d) {
-    addRuleEntry(d, item.pathPrefix || "", Boolean(item.thirdParty), engine, item.raw || ("||" + d + "^"));
-  }
+  if (!d) return;
+  const isException = Boolean(item.isException);
+  const entry = {
+    domain: d,
+    pathPrefix: item.pathPrefix || "",
+    thirdParty: Boolean(item.thirdParty),
+    firstPartyOnly: Boolean(item.firstPartyOnly),
+    isException,
+    important: Boolean(item.important),
+    types: Array.isArray(item.types) ? item.types : [],
+    excludedTypes: Array.isArray(item.excludedTypes) ? item.excludedTypes : [],
+    domains: Array.isArray(item.domains) ? item.domains : [],
+    excludedDomains: Array.isArray(item.excludedDomains) ? item.excludedDomains : [],
+    engine,
+    rawRule: item.raw || ("||" + d + "^")
+  };
+  addRuleEntry(d, entry, isException ? exceptionDomainRules : blockedDomainRules);
 }
 
 function prepareRequestFilters() {
@@ -338,6 +407,8 @@ function prepareRequestFilters() {
     siteRoutes.some(r => r.route !== directRoute);
 
   blockedDomainRules = new Map();
+  exceptionDomainRules = new Map();
+  adblockNativeCache.clear();
   if (state.adblock.adGuardEnabled) {
     const structured = state.adblock.adGuardRules;
     if (Array.isArray(structured) && structured.length) {
@@ -579,7 +650,15 @@ function handleBeforeRequest(details) {
   if (!parsed) return {};
   const host = parsed.hostname.toLowerCase().replace(/\.$/, "");
   if (!host || isLoopbackHost(host) || !/^(https?|wss?):$/.test(parsed.protocol)) return {};
-  if (blockedDomainRules.size && blockAdRequest(details, parsed, host)) return { cancel: true };
+  const adDecision = evalLocalAdblock(details, parsed, host);
+  if (adDecision === true) return { cancel: true };
+  if (adDecision === null && Boolean(state.adblock?.hasRustSubscriptions) && nativePort) {
+    if (!nativeConfigApplied) {
+      return configReadyPromise.then(() => nativeConfigApplied ? handleBeforeRequest(details) : { cancel: true });
+    }
+    if (state.proxy.killSwitch && guardedRoute(details, host).blocked) return { cancel: true };
+    return queryNativeAdblock(details, host);
+  }
   if (!nativeConfigApplied) {
     return configReadyPromise.then(() => nativeConfigApplied ? handleBeforeRequest(details) : { cancel: true });
   }
@@ -587,26 +666,99 @@ function handleBeforeRequest(details) {
   return {};
 }
 
-function blockAdRequest(details, parsed, host) {
-  const isMainFrame = details.type === "main_frame";
-  const topHost = isMainFrame ? host : getTopLevelHost(details);
-  const isThirdParty = !isMainFrame && !isSameSiteHost(host, topHost);
+function hostMatchesDomainList(host, patterns) {
+  if (!host) return false;
+  for (const p of patterns) {
+    if (host === p || host.endsWith("." + p)) return true;
+  }
+  return false;
+}
 
+function ruleMatchesRequest(r, parsed, isMainFrame, isThirdParty, reqType, topHost) {
+  if (r.thirdParty && (!isThirdParty || isMainFrame)) return false;
+  if (r.firstPartyOnly && isThirdParty) return false;
+  if (r.pathPrefix && !parsed.pathname.startsWith(r.pathPrefix)) return false;
+  if (r.types.length && !r.types.includes(reqType)) return false;
+  if (r.excludedTypes.length && r.excludedTypes.includes(reqType)) return false;
+  if (r.domains.length && !hostMatchesDomainList(topHost, r.domains)) return false;
+  if (r.excludedDomains.length && hostMatchesDomainList(topHost, r.excludedDomains)) return false;
+  return true;
+}
+
+function findMatchingRuleInMap(map, host, parsed, isMainFrame, isThirdParty, reqType, topHost, requireImportant = false) {
   for (let candidate = host; candidate;) {
-    const rules = blockedDomainRules.get(candidate);
+    const rules = map.get(candidate);
     if (rules) {
       for (const r of rules) {
-        if (r.thirdParty && (!isThirdParty || isMainFrame)) continue;
-        if (r.pathPrefix && !parsed.pathname.startsWith(r.pathPrefix)) continue;
-        recordBlocked(details, host, r.rawRule, r.engine);
-        scheduleBlockedElementCollapse(details);
-        return true;
+        if (requireImportant && !r.important) continue;
+        if (ruleMatchesRequest(r, parsed, isMainFrame, isThirdParty, reqType, topHost)) return r;
       }
     }
     const dot = candidate.indexOf(".");
     candidate = dot >= 0 ? candidate.slice(dot + 1) : "";
   }
-  return false;
+  return null;
+}
+
+function evalLocalAdblock(details, parsed, host) {
+  if (!blockedDomainRules.size && !exceptionDomainRules.size) return null;
+  const isMainFrame = details.type === "main_frame";
+  const topHost = isMainFrame ? host : getTopLevelHost(details);
+  const isThirdParty = !isMainFrame && !isSameSiteHost(host, topHost);
+  const reqType = normalizeResourceType(details.type);
+
+  const importantBlock = findMatchingRuleInMap(blockedDomainRules, host, parsed, isMainFrame, isThirdParty, reqType, topHost, true);
+  if (importantBlock) {
+    recordBlocked(details, host, importantBlock.rawRule, importantBlock.engine);
+    scheduleBlockedElementCollapse(details);
+    return true;
+  }
+  const exceptionMatch = findMatchingRuleInMap(exceptionDomainRules, host, parsed, isMainFrame, isThirdParty, reqType, topHost, false);
+  if (exceptionMatch) return false;
+
+  const blockMatch = findMatchingRuleInMap(blockedDomainRules, host, parsed, isMainFrame, isThirdParty, reqType, topHost, false);
+  if (blockMatch) {
+    recordBlocked(details, host, blockMatch.rawRule, blockMatch.engine);
+    scheduleBlockedElementCollapse(details);
+    return true;
+  }
+  return null;
+}
+
+function queryNativeAdblock(details, host) {
+  const reqType = normalizeResourceType(details.type);
+  const sourceUrl = details.documentUrl || details.originUrl || details.url;
+  const cacheKey = `${reqType}|${getHostname(sourceUrl)}|${details.url}`;
+  if (adblockNativeCache.has(cacheKey)) {
+    const cached = adblockNativeCache.get(cacheKey);
+    if (cached.blocked) {
+      recordBlocked(details, host, cached.rule, cached.engine);
+      scheduleBlockedElementCollapse(details);
+      return { cancel: true };
+    }
+    return {};
+  }
+  const requestId = `ab-${++adblockCheckSeq}`;
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      pendingAdblockChecks.delete(requestId);
+      resolve({ blocked: false, engine: "none", rule: "" });
+    }, 120);
+    pendingAdblockChecks.set(requestId, { resolve, timer });
+    postToNative({ type: "checkAdblock", requestId, url: details.url, sourceUrl, resourceType: reqType });
+  }).then((decision) => {
+    if (adblockNativeCache.size >= 2048) {
+      const oldest = adblockNativeCache.keys().next().value;
+      if (oldest !== undefined) adblockNativeCache.delete(oldest);
+    }
+    adblockNativeCache.set(cacheKey, decision);
+    if (decision.blocked) {
+      recordBlocked(details, host, decision.rule, decision.engine);
+      scheduleBlockedElementCollapse(details);
+      return { cancel: true };
+    }
+    return {};
+  });
 }
 
 function handleBeforeSendHeaders(details) {
@@ -818,7 +970,8 @@ function syncListeners() {
   }
 
   const guardRequests = Boolean(state.proxy.killSwitch && hasProxyRoutes);
-  const needsAdblock = !nativeConfigApplied || guardRequests || blockedDomainRules.size > 0;
+  const needsAdblock = !nativeConfigApplied || guardRequests || blockedDomainRules.size > 0 ||
+    exceptionDomainRules.size > 0 || Boolean(state.adblock?.hasRustSubscriptions);
   if (needsAdblock !== adblockListenerActive) {
     adblockListenerActive = needsAdblock;
     if (needsAdblock) browser.webRequest.onBeforeRequest.addListener(handleBeforeRequest, allRequests, ["blocking"]);
@@ -860,6 +1013,7 @@ function syncListeners() {
 const PRIVILEGED_RELAY_TYPES = new Set([
   "configApplied",
   "adBlockedBatch",
+  "checkAdblock",
   "tabCommandResult",
   "credentialsSubmitted",
   "offlineScroll",
@@ -900,6 +1054,11 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     return Promise.resolve({
       css: String(state.adblock?.cosmeticCss || "")
     });
+  }
+  if (msg && msg.type === "getPageZoom") {
+    const host = getHostname(sender?.tab?.url || msg.url || "");
+    const zoom = host && state.siteZoomLevels ? Number(state.siteZoomLevels[host]) || 100 : 100;
+    return Promise.resolve({ zoomPercent: Math.max(50, Math.min(200, zoom)) });
   }
   if (msg && msg.type === "beginArchiveSession") {
     pruneArchiveSessions();

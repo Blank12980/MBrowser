@@ -10,6 +10,7 @@ import app.mbrowser.data.HistoryEntry
 import app.mbrowser.data.PageLoadLogEntry
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.data.TranslationMode
+import app.mbrowser.engine.AdBlockSubscriptionStore
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.WebPromptRequest
 import app.mbrowser.rust.RustBridge
@@ -52,9 +53,10 @@ internal class GeckoEngineBinder(
     private val callbacks: EngineBinderCallbacks,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val subscriptionStore: AdBlockSubscriptionStore? = null,
 ) {
     private val popupParentTabs = mutableMapOf<String, String>()
-    private var appliedAdBlockRules: Triple<List<String>, Boolean, Boolean>? = null
+    private var appliedAdBlockFingerprint: String? = null
     private var preloadedSession: Pair<String, String?>? = null
     private var pendingContentPermCallback: ((Boolean) -> Unit)? = null
 
@@ -73,12 +75,14 @@ internal class GeckoEngineBinder(
     }
 
     fun recordInitialAdBlockRules(config: AdBlockConfig) {
-        appliedAdBlockRules = adBlockRules(config)
+        appliedAdBlockFingerprint = subscriptionStore?.activeRulesAndFiles(config)?.fingerprint
+            ?: fallbackAdBlockFingerprint(config)
     }
 
     fun syncEngineConfig() {
         val st = state.value
         geckoEngine.updateSitePermissions(st.sitePermissions)
+        val bundle = subscriptionStore?.activeRulesAndFiles(st.adBlockConfig)
         geckoEngine.pushExtensionConfig(
             adBlock = st.adBlockConfig,
             proxyProfiles = st.proxyProfiles,
@@ -90,17 +94,35 @@ internal class GeckoEngineBinder(
             fingerprint = st.fingerprintConfig,
             siteCachedImageHosts = st.siteCachedImageHosts,
             cachedImagesDefault = st.customization.cacheSiteImagesByDefault,
+            subscriptionBundle = bundle,
+            siteZoomLevels = st.siteZoomLevels,
         )
         syncBrowserTransport(st)
-        val rules = adBlockRules(st.adBlockConfig)
-        if (rules != appliedAdBlockRules) {
-            RustBridge.reloadAdblockRules(
-                adguardRules = DefaultData.defaultAdGuardRules + rules.first,
-                ublockRules = DefaultData.defaultUBlockRules,
-                adguardEnabled = rules.second,
-                ublockEnabled = rules.third,
-            )
-            appliedAdBlockRules = rules
+        val fp = bundle?.fingerprint ?: fallbackAdBlockFingerprint(st.adBlockConfig)
+        if (fp != appliedAdBlockFingerprint) {
+            appliedAdBlockFingerprint = fp
+            if (bundle != null) {
+                RustBridge.reloadAdblockFromFiles(
+                    RustBridge.AdBlockFilesReloadRequest(
+                        adguardRules = bundle.adguardRules,
+                        ublockRules = bundle.ublockRules,
+                        adguardFiles = bundle.adguardFiles,
+                        ublockFiles = bundle.ublockFiles,
+                        customRules = st.adBlockConfig.customRules,
+                        adguardEnabled = st.adBlockConfig.adGuardEnabled,
+                        ublockEnabled = st.adBlockConfig.uBlockEnabled,
+                        cacheDir = bundle.cacheDirPath,
+                        fingerprint = bundle.fingerprint,
+                    ),
+                )
+            } else {
+                RustBridge.reloadAdblockRules(
+                    adguardRules = DefaultData.defaultAdGuardRules + st.adBlockConfig.customRules,
+                    ublockRules = DefaultData.defaultUBlockRules,
+                    adguardEnabled = st.adBlockConfig.adGuardEnabled,
+                    ublockEnabled = st.adBlockConfig.uBlockEnabled,
+                )
+            }
         }
     }
 
@@ -535,8 +557,17 @@ internal class GeckoEngineBinder(
         return popupSession
     }
 
-    private fun adBlockRules(config: AdBlockConfig) =
-        Triple(config.customRules, config.adGuardEnabled, config.uBlockEnabled)
+    private fun fallbackAdBlockFingerprint(config: AdBlockConfig): String = listOf(
+        config.adGuardEnabled,
+        config.uBlockEnabled,
+        config.adGuardBase,
+        config.adGuardTracking,
+        config.adGuardAnnoyances,
+        config.uBlockFilters,
+        config.uBlockPrivacy,
+        config.easyListRu,
+        config.customRules.joinToString("\n"),
+    ).joinToString("|")
 
     private companion object {
         const val DOUBLE_TAP_COUNT = 2

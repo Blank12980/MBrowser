@@ -36,7 +36,9 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imeAnimationTarget
 import androidx.compose.foundation.layout.navigationBars
+import android.app.Activity
 import android.os.Build
+import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.ui.theme.MBrowserColors
@@ -61,13 +63,19 @@ fun BrowserScreen(
     val c = MBrowserColors
     val activeTab = state.activeTab
     val loadStatus by viewModel.pageLoadStatus.collectAsStateWithLifecycle()
+    val fullscreenState by viewModel.mediaFind.fullscreenState.collectAsStateWithLifecycle()
+    val findState by viewModel.mediaFind.findState.collectAsStateWithLifecycle()
+    val biometricState by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
+    val context = LocalContext.current
+    val activity = context as? Activity
     val isOffline = activeTab.isOffline
     val offlineOriginalUrl = activeTab.offlineSourceUrl
         ?: state.readingList.firstOrNull { it.id == activeTab.offlineEntryId }?.url
     val offlineItem = remember(activeTab.offlineEntryId, state.readingList) {
         activeTab.offlineEntryId?.let { id -> state.readingList.firstOrNull { it.id == id } }
     }
-    val hideDock = activeTab.readerMode || isOffline || state.missingOfflineEntry != null
+    val hideChromeForMedia = fullscreenState.isFullscreen || fullscreenState.inPip
+    val hideDock = hideChromeForMedia || activeTab.readerMode || isOffline || state.missingOfflineEntry != null
     val incogProxyName = remember(state.proxyProfiles, state.incognitoDefaultProxyId) {
         state.proxyProfiles.firstOrNull { it.id == state.incognitoDefaultProxyId }?.name ?: "SOCKS5"
     }
@@ -90,6 +98,9 @@ fun BrowserScreen(
         dockShouldHide || !dockSettledVisible -> navBarBottomDp
         else -> dockHeightDp
     }
+    val incognitoLocked = activeTab.incognito &&
+        state.customization.biometricLockIncognito &&
+        !biometricState.incognitoUnlocked
 
     LaunchedEffect(imeTargetBottomPx, activeTab.id, state.showNewTabHome, overlayKeyboard) {
         if (!overlayKeyboard && !state.showNewTabHome && imeTargetBottomPx > 0) {
@@ -103,28 +114,38 @@ fun BrowserScreen(
             .fillMaxSize()
             .background(c.canvas),
     ) {
-        BrowserHeaderStrips(
-            state = state,
-            activeTab = activeTab,
-            isOffline = isOffline,
-            incogProxyName = incogProxyName,
-            offlineOriginalUrl = offlineOriginalUrl,
-            offlineItem = offlineItem,
-            viewModel = viewModel,
-            onOpenSiteInfo = onOpenSiteInfo,
-        )
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            BrowserMainViewportContent(
+        if (!hideChromeForMedia) {
+            BrowserHeaderStrips(
                 state = state,
                 activeTab = activeTab,
-                loadHasTransition = loadStatus.hasTransition,
-                coveredByAddressEditor = coveredByAddressEditor,
-                geckoBottomPaddingDp = geckoBottomPaddingDp,
-                visibleDockDp = visibleDockDp,
+                isOffline = isOffline,
+                incogProxyName = incogProxyName,
+                offlineOriginalUrl = offlineOriginalUrl,
+                offlineItem = offlineItem,
                 viewModel = viewModel,
-                onOpenReaderSettings = onOpenReaderSettings,
+                onOpenSiteInfo = onOpenSiteInfo,
             )
+        }
+
+        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            if (incognitoLocked) {
+                BiometricLockGate(
+                    title = "Приватная вкладка защищена",
+                    subtitle = "Подтвердите биометрию или PIN, чтобы продолжить просмотр Инкогнито.",
+                    onUnlock = { activity?.let(viewModel.integrations::unlockIncognito) },
+                )
+            } else {
+                BrowserMainViewportContent(
+                    state = state,
+                    activeTab = activeTab,
+                    loadHasTransition = loadStatus.hasTransition,
+                    coveredByAddressEditor = coveredByAddressEditor,
+                    geckoBottomPaddingDp = geckoBottomPaddingDp,
+                    visibleDockDp = visibleDockDp,
+                    viewModel = viewModel,
+                    onOpenReaderSettings = onOpenReaderSettings,
+                )
+            }
 
             state.activeTextSelection?.let { sel ->
                 TextSelectionActionsBar(
@@ -145,6 +166,20 @@ fun BrowserScreen(
                 PdfOcrFloatingChip(
                     onClick = viewModel.docs::openActiveWebPdfInViewer,
                     modifier = Modifier.align(Alignment.TopEnd),
+                )
+            }
+
+            if (findState.visible && !hideChromeForMedia && !state.showNewTabHome) {
+                BrowserFindInPageBar(
+                    findState = findState,
+                    onQueryChange = viewModel.mediaFind::updateFindQuery,
+                    onPrev = viewModel.mediaFind::findPrevious,
+                    onNext = viewModel.mediaFind::findNext,
+                    onToggleCase = viewModel.mediaFind::toggleFindMatchCase,
+                    onClose = viewModel.mediaFind::closeFindInPage,
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = visibleDockDp + 4.dp),
                 )
             }
 
@@ -172,6 +207,7 @@ fun BrowserScreen(
                         onBack = viewModel.tabs::browserBack,
                         onForward = { viewModel.geckoEngine.goForward(activeTab.id) },
                         onOpenTabs = {
+                            viewModel.integrations.capturePreviewForTab(activeTab.id, activeTab.incognito)
                             viewModel.chrome.selectTabsCollection(if (activeTab.incognito) 1 else 0)
                             viewModel.chrome.navigateScreen(MBrowserScreen.TABS)
                         },
@@ -253,10 +289,12 @@ private fun WebPageViewportLayer(
     viewModel: MBrowserViewModel,
 ) {
     val c = MBrowserColors
+    val fullscreenState by viewModel.mediaFind.fullscreenState.collectAsStateWithLifecycle()
     val sessionEpoch = state.sessionVersions[activeTab.id] ?: 0
     val session = remember(activeTab.id, activeTab.desktopMode, activeTab.incognito, sessionEpoch) {
         viewModel.geckoEngine.getOrCreateSession(activeTab, state.fingerprintConfig)
     }
+    var pullProgress by remember(activeTab.id) { mutableStateOf(0f) }
     Box(modifier = Modifier.fillMaxSize()) {
         Box(modifier = Modifier.fillMaxSize().padding(bottom = geckoBottomPaddingDp)) {
             GeckoViewport(
@@ -271,6 +309,22 @@ private fun WebPageViewportLayer(
                 revealMode = state.customization.chromeRevealMode,
                 onVerticalScroll = { down -> viewModel.chrome.onBrowserVerticalScroll(activeTab.id, down) },
                 onMultiTap = viewModel.chrome::onBrowserPageMultiTap,
+                isAtTopProvider = {
+                    !fullscreenState.isFullscreen &&
+                        !activeTab.isOffline &&
+                        !activeTab.readerMode &&
+                        !activeTab.frozen &&
+                        viewModel.geckoEngine.pageActions.isTabAtScrollTop(activeTab.id)
+                },
+                onPullProgress = { progress -> pullProgress = progress },
+                onPullRefresh = viewModel.tabs::reloadActivePage,
+                onAttachView = viewModel.geckoEngine.pageActions::attachGeckoView,
+            )
+        }
+        if (pullProgress > 0.05f && !fullscreenState.isFullscreen) {
+            PullToRefreshIndicatorStrip(
+                progress = pullProgress,
+                modifier = Modifier.align(Alignment.TopCenter),
             )
         }
         if (activeTab.frozen) {

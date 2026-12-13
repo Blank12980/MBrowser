@@ -167,6 +167,11 @@ export async function loadBackground({ savedConfig = null, failNativeConnect = f
         fn({ type: "updateConfig", config, revision });
       }
     },
+    sendNativeMessage(msg) {
+      for (const fn of portMessageListeners) {
+        fn(msg);
+      }
+    },
     async sendRuntimeMessage(msg, sender = {}) {
       const listener = browserMock.runtime.onMessage.listeners[0];
       return await listener(msg, sender);

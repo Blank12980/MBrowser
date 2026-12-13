@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import android.app.Activity
 import android.content.Context
 import android.net.Uri
 import android.os.Handler
@@ -17,6 +18,8 @@ import app.mbrowser.data.SiteProxyRule
 import org.json.JSONObject
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
 
 /**
@@ -106,6 +109,11 @@ class MBrowserGeckoEngine(
     var onPageLoadCancelled: ((tabId: String) -> Unit)? = null
     var onPdfPageDetected: ((tabId: String, isPdf: Boolean) -> Unit)? = null
     var loadPersistedSessionState: ((tabId: String) -> String?)? = null
+    var onFullScreenChanged: ((tabId: String, fullScreen: Boolean) -> Unit)? = null
+    var onFullScreenMediaChanged: ((tabId: String, fullScreen: Boolean, width: Long, height: Long) -> Unit)? = null
+
+    private var hostActivityRef: WeakReference<Activity>? = null
+    private var geckoViewRef: WeakReference<GeckoView>? = null
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val uploadStagingExecutor = Executors.newSingleThreadExecutor()
@@ -138,7 +146,12 @@ class MBrowserGeckoEngine(
     )
 
     private val promptDelegate = GeckoPromptDelegate(context, this, sharedState, actions)
-    private val sessionController = GeckoSessionController(
+    private val autofillBridge = GeckoAutofillBridge(context) { geckoViewRef?.get() }
+    private val printBridge = GeckoPrintBridge(context) { hostActivityRef?.get() }
+    internal val mediaBridge: GeckoMediaSessionBridge = GeckoMediaSessionBridge(context) { tabId, _ ->
+        sessionController.updateBackgroundMediaPolicy(tabId)
+    }
+    private val sessionController: GeckoSessionController = GeckoSessionController(
         engine = this,
         state = sharedState,
         runtimeProvider = { runtime },
@@ -146,7 +159,19 @@ class MBrowserGeckoEngine(
         offlineBridge = offline,
         selectionController = selection,
         promptDelegate = promptDelegate,
+        autofillBridge = autofillBridge,
+        printBridge = printBridge,
+        mediaBridge = mediaBridge,
         onBumpNetworkEpoch = ::bumpNetworkEpoch,
+    )
+
+    val pageActions = GeckoPageActionsBridge(
+        sharedState = sharedState,
+        sessionController = sessionController,
+        printBridge = printBridge,
+        activitySetter = { hostActivityRef = it },
+        viewSetter = { geckoViewRef = it },
+        viewGetter = { geckoViewRef?.get() },
     )
 
     val runtime: GeckoRuntime by lazy { runtimeSupport.createRuntime() }
@@ -192,6 +217,9 @@ class MBrowserGeckoEngine(
         sharedState.sessionStartedSeq.clear()
         sharedState.savedSessionStates.clear()
         sharedState.lastPageBaseUrls.clear()
+        sharedState.sessionScrollY.clear()
+        sharedState.fullscreenTabs.clear()
+        mediaBridge.stop()
         sharedState.sessions.values.forEach { it.close() }
         sharedState.sessions.clear()
         offline.stop()
@@ -210,6 +238,8 @@ class MBrowserGeckoEngine(
         fingerprint: FingerprintConfig,
         siteCachedImageHosts: List<String> = emptyList(),
         cachedImagesDefault: Boolean = extensionBridge.cachedImagesDefaultPref,
+        subscriptionBundle: AdBlockActiveBundle? = null,
+        siteZoomLevels: Map<String, Int> = emptyMap(),
     ) = extensionBridge.pushExtensionConfig(
         adBlock = adBlock,
         proxyProfiles = proxyProfiles,
@@ -221,6 +251,8 @@ class MBrowserGeckoEngine(
         fingerprint = fingerprint,
         siteCachedImageHosts = siteCachedImageHosts,
         cachedImagesDefault = cachedImagesDefault,
+        subscriptionBundle = subscriptionBundle,
+        siteZoomLevels = siteZoomLevels,
     )
 
     fun sendTabCommand(command: String, tabId: String, extras: JSONObject.() -> Unit = {}) =

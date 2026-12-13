@@ -129,6 +129,17 @@ internal class GeckoSessionDelegates(
             }
         }
 
+        override fun onFullScreen(session: GeckoSession, fullScreen: Boolean) {
+            if (state.sessions[tab.id] !== session) return
+            if (fullScreen) {
+                state.fullscreenTabs.add(tab.id)
+            } else {
+                state.fullscreenTabs.remove(tab.id)
+            }
+            sessionOps.updateBackgroundMediaPolicy(tab.id)
+            state.mainHandler.post { engine.onFullScreenChanged?.invoke(tab.id, fullScreen) }
+        }
+
         override fun onContextMenu(
             session: GeckoSession,
             screenX: Int,
@@ -207,6 +218,7 @@ internal class GeckoSessionDelegates(
             extensionBridge.onPageStartCleanup(tab.id)
         }
         engine.onPdfPageDetected?.invoke(tab.id, false)
+        state.scrollYReset(tab.id)
         if (url.startsWith("http", ignoreCase = true) && !OfflinePageHttpServer.isOfflineUrl(url)) {
             state.loadPhases[tab.id] = PageLoadPhaseState(seq = activeSeq, url = url)
             sessionOps.scheduleLoadWatchdog(tab.id, url)

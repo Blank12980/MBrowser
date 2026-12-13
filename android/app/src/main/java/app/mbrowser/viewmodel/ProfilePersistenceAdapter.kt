@@ -66,6 +66,7 @@ internal class ProfilePersistenceAdapter(
             agentConversations = st.agentConversations.take(MAX_SAVED_CONVERSATIONS),
             activeConversationId = st.activeAgentConversationId.takeIf { id -> st.agentConversations.any { it.id == id } },
             siteCachedImageHosts = st.siteCachedImageHosts,
+            siteZoomLevels = st.siteZoomLevels,
         )
         if (immediate) {
             lastQueuedKey = st.activeProfileId to snapshot

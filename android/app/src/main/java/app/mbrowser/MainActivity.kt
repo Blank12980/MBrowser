@@ -1,11 +1,18 @@
 package app.mbrowser
 
+import android.app.PictureInPictureParams
 import android.content.ComponentCallbacks2
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Color as AndroidColor
+import android.net.Uri
 import android.os.Bundle
 import android.view.WindowManager
+import androidx.core.content.IntentCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
@@ -32,6 +39,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.ContextCompat
 import app.mbrowser.data.ThemePreference
+import app.mbrowser.engine.AppShortcutsManager
 import app.mbrowser.engine.DownloadNotifications
 import app.mbrowser.ui.MBrowserRootScreen
 import app.mbrowser.ui.screens.BrowserStartup
@@ -63,6 +71,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        viewModel.geckoEngine.pageActions.attachActivity(this)
+        AppShortcutsManager.syncDynamicShortcuts(applicationContext)
         configureAndroidPermissionCallback()
         handleIncomingIntent(intent)
 
@@ -78,6 +88,17 @@ class MainActivity : ComponentActivity() {
             ).value
             val ready = viewModel.ready.collectAsState().value
             val startupPhase = viewModel.startupPhase.collectAsState().value
+            val fullscreenState = viewModel.mediaFind.fullscreenState.collectAsState().value
+            val isFullscreenWindow = fullscreenState.isFullscreen || fullscreenState.inPip
+            LaunchedEffect(isFullscreenWindow) {
+                val controller = WindowCompat.getInsetsController(window, window.decorView)
+                controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                if (isFullscreenWindow) {
+                    controller.hide(WindowInsetsCompat.Type.systemBars())
+                } else {
+                    controller.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
             val isSensitiveScreen = remember(viewModel) {
                 viewModel.uiState.map {
                     it.activeTab.incognito ||
@@ -190,7 +211,31 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        viewModel.integrations.lockAllOnBackground()
         viewModel.onAppBackgrounded()
+    }
+
+    override fun onDestroy() {
+        viewModel.geckoEngine.pageActions.attachActivity(null)
+        super.onDestroy()
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (viewModel.mediaFind.canEnterPipNow()) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(viewModel.mediaFind.pipAspectRatio())
+                .build()
+            runCatching { enterPictureInPictureMode(params) }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration,
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        viewModel.mediaFind.setPictureInPictureMode(isInPictureInPictureMode)
     }
 
     @Suppress("DEPRECATION")
@@ -222,20 +267,36 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == DownloadNotifications.OPEN_OFFLINE_AGENT_MODELS) {
-            viewModel.downloads.openOfflineAgentModels()
+        val action = intent?.action ?: return
+        when (action) {
+            DownloadNotifications.OPEN_OFFLINE_AGENT_MODELS -> viewModel.downloads.openOfflineAgentModels()
+            DownloadNotifications.OPEN_MODEL_CATALOG -> viewModel.downloads.openModelCatalogFromNotification()
+            DownloadNotifications.OPEN_DOWNLOADS -> viewModel.downloads.openDownloadsFromNotification()
+            AppShortcutsManager.ACTION_NEW_PRIVATE_TAB,
+            AppShortcutsManager.ACTION_OPEN_ASSISTANT,
+            AppShortcutsManager.ACTION_OPEN_LIBRARY -> viewModel.integrations.handleShortcutAction(action)
+            Intent.ACTION_SEND -> handleShareIntent(intent)
+            Intent.ACTION_PROCESS_TEXT -> {
+                val selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString().orEmpty()
+                viewModel.integrations.handleProcessText(selected)
+            }
+            Intent.ACTION_VIEW -> handleViewIntent(intent)
+        }
+    }
+
+    private fun handleShareIntent(intent: Intent) {
+        val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+        if (streamUri != null) {
+            viewModel.docs.openDocumentFromUri(streamUri)
             return
         }
-        if (intent?.action == DownloadNotifications.OPEN_MODEL_CATALOG) {
-            viewModel.downloads.openModelCatalogFromNotification()
-            return
-        }
-        if (intent?.action == DownloadNotifications.OPEN_DOWNLOADS) {
-            viewModel.downloads.openDownloadsFromNotification()
-            return
-        }
-        val data = intent?.data ?: return
-        if (data.scheme == "content" && intent.action == Intent.ACTION_VIEW) {
+        val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
+        viewModel.integrations.handleSharedText(sharedText)
+    }
+
+    private fun handleViewIntent(intent: Intent) {
+        val data = intent.data ?: return
+        if (data.scheme == "content") {
             viewModel.docs.openDocumentFromUri(data)
             return
         }

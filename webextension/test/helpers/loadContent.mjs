@@ -12,7 +12,8 @@ export async function loadContent({
   url = "https://example.org/article",
   html = "<!doctype html><html><head><title>Test</title></head><body><main><p>Hello world</p></main></body></html>",
   fingerprintJs = "",
-  cosmeticCss = ""
+  cosmeticCss = "",
+  pageZoomPercent = 100
 } = {}) {
   const dom = new JSDOM(html, {
     url,
@@ -87,6 +88,7 @@ export async function loadContent({
       async sendMessage(msg) {
         if (msg?.type === "getFingerprintScript") return { js: fingerprintJs };
         if (msg?.type === "getCosmeticCss") return { css: cosmeticCss };
+        if (msg?.type === "getPageZoom") return { zoomPercent: pageZoomPercent };
         if (msg?.type === "beginArchiveSession") return { token: "arch-tok-1" };
         if (msg?.type === "endArchiveSession") return { ok: true };
         return {};
@@ -96,6 +98,12 @@ export async function loadContent({
       }
     }
   };
+
+  if (!win.wrappedJSObject) {
+    win.wrappedJSObject = {
+      eval: (code) => vm.runInContext(String(code), dom.getInternalVMContext())
+    };
+  }
 
   const script = new vm.Script(CONTENT_CODE, { filename: pathToFileURL(CONTENT_PATH).href });
   script.runInContext(dom.getInternalVMContext());

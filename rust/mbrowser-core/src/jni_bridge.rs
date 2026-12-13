@@ -335,6 +335,48 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCheckAdblock(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeReloadAdblockFromFiles(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    payload_json: JString,
+) {
+    jni_guard!((), {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Payload {
+            adguard_rules: Vec<String>,
+            ublock_rules: Vec<String>,
+            #[serde(default)]
+            adguard_files: Vec<String>,
+            #[serde(default)]
+            ublock_files: Vec<String>,
+            #[serde(default)]
+            custom_rules: Vec<String>,
+            adguard_enabled: bool,
+            ublock_enabled: bool,
+            cache_dir: Option<String>,
+            fingerprint: Option<String>,
+        }
+        let raw = get_str(&mut env, payload_json);
+        if let (Some(k), Ok(p)) = (get_kernel(handle), serde_json::from_str::<Payload>(&raw)) {
+            let cache_path = p.cache_dir.map(PathBuf::from);
+            k.reload_adblock_from_files(
+                &p.adguard_rules,
+                &p.ublock_rules,
+                &p.adguard_files,
+                &p.ublock_files,
+                &p.custom_rules,
+                p.adguard_enabled,
+                p.ublock_enabled,
+                cache_path.as_deref(),
+                p.fingerprint.as_deref(),
+            );
+        }
+    })
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCosmeticCssForUrl(
     mut env: JNIEnv,
     _class: JClass,
@@ -347,6 +389,23 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCosmeticCssForUrl
             .map(|k| k.cosmetic_css_for_url(&u))
             .unwrap_or_default();
         to_jstring(&mut env, &css)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCosmeticResourcesForUrl(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    url: JString,
+) -> jstring {
+    jni_guard!(std::ptr::null_mut(), {
+        let u = get_str(&mut env, url);
+        let resources = get_kernel(handle)
+            .map(|k| k.cosmetic_resources_for_url(&u))
+            .unwrap_or_default();
+        let json = serde_json::to_string(&resources).unwrap_or_else(|_| "{}".into());
+        to_jstring(&mut env, &json)
     })
 }
 

@@ -1,6 +1,13 @@
+use adblock::lists::{FilterSet, ParseOptions};
+use adblock::resources::{PermissionMask, Resource, ResourceType};
 use adblock::{request::Request, Engine};
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use base64::Engine as _;
 use serde::{Deserialize, Serialize};
+use std::fs;
+use std::io::Write;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use url::Url;
 
@@ -46,6 +53,14 @@ pub struct AdBlockDecision {
     pub blocked: bool,
     pub engine: String,
     pub matched_rule: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CosmeticResourcesDto {
+    pub css: String,
+    pub injected_script: String,
+    pub generichide: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -265,6 +280,18 @@ pub fn clean_tracking_url(raw_url: &str) -> CleanUrlResult {
     }
 }
 
+const MAX_SUBSCRIPTION_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const ADBLOCK_CACHE_FP_FILE: &str = "adblock_v1.sha256";
+const ADBLOCK_CACHE_AG_FILE: &str = "adblock_ag_v1.dat";
+const ADBLOCK_CACHE_UB_FILE: &str = "adblock_ub_v1.dat";
+const ADBLOCK_CACHE_COSMETIC_FILE: &str = "adblock_cosmetic_v1.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+struct CachedGenericCosmetics {
+    adguard: Vec<String>,
+    ublock: Vec<String>,
+}
+
 pub struct DualAdBlockEngine {
     adguard: Engine,
     ublock: Engine,
@@ -274,15 +301,178 @@ pub struct DualAdBlockEngine {
     ublock_generic_cosmetic: Vec<String>,
 }
 
-fn extract_generic_cosmetic_selectors(rules: &[String]) -> Vec<String> {
-    rules
-        .iter()
-        .filter_map(|r| {
-            let trimmed = r.trim();
-            trimmed.strip_prefix("##").map(|sel| sel.trim().to_string())
+fn scriptlet_resource(name: &str, aliases: &[&str], script: &str) -> Resource {
+    Resource {
+        name: name.to_string(),
+        aliases: aliases.iter().map(|s| (*s).to_string()).collect(),
+        kind: ResourceType::Template,
+        content: BASE64_STANDARD.encode(script),
+        dependencies: Vec::new(),
+        permission: PermissionMask::default(),
+    }
+}
+
+pub fn default_scriptlet_resources() -> Vec<Resource> {
+    vec![
+        scriptlet_resource(
+            "noopjs",
+            &["noop.js", "ubo-noop.js", "noopjs.js"],
+            "(function(){})();",
+        ),
+        scriptlet_resource(
+            "abort-on-property-read",
+            &["aopr.js", "abort-on-property-read.js"],
+            "(function(){const p='{{1}}';if(!p||p.indexOf('{{')===0)return;const parts=p.split('.');let o=window;for(let i=0;i<parts.length-1;i++){if(!o||typeof o!=='object')return;o=o[parts[i]];}const k=parts[parts.length-1];if(o&&k){try{Object.defineProperty(o,k,{configurable:true,get(){throw new ReferenceError('MBrowser blocked property read');}});}catch(_){}}})();",
+        ),
+        scriptlet_resource(
+            "abort-current-inline-script",
+            &["acis.js", "abort-current-inline-script.js"],
+            "(function(){const p='{{1}}';if(!p||p.indexOf('{{')===0)return;const needle='{{2}}';const re=(needle&&needle.indexOf('{{')!==0)?needle:'';const parts=p.split('.');let o=window;for(let i=0;i<parts.length-1;i++){if(!o||typeof o!=='object')return;o=o[parts[i]];}const k=parts[parts.length-1];if(!o||!k)return;let cur=o[k];try{Object.defineProperty(o,k,{configurable:true,get(){const cs=document.currentScript;if(cs&&cs.textContent&&(!re||cs.textContent.indexOf(re)!==-1)){throw new ReferenceError('MBrowser blocked inline script');}return cur;},set(v){cur=v;}});}catch(_){}})();",
+        ),
+        scriptlet_resource(
+            "set-constant",
+            &["set.js", "set-constant.js"],
+            "(function(){const p='{{1}}';const raw='{{2}}';if(!p||p.indexOf('{{')===0)return;let val=undefined;if(raw==='true')val=true;else if(raw==='false')val=false;else if(raw==='null')val=null;else if(raw==='emptyStr')val='';else if(raw==='noopFunc')val=function(){};else if(raw==='trueFunc')val=function(){return true;};else if(raw==='falseFunc')val=function(){return false;};else if(/^-?\\d+$/.test(raw))val=Number(raw);const parts=p.split('.');let o=window;for(let i=0;i<parts.length-1;i++){if(!o[parts[i]]||typeof o[parts[i]]!=='object')o[parts[i]]={};o=o[parts[i]];}try{Object.defineProperty(o,parts[parts.length-1],{configurable:true,get(){return val;},set(){}});}catch(_){}})();",
+        ),
+        scriptlet_resource(
+            "remove-attr",
+            &["ra.js", "remove-attr.js"],
+            "(function(){const attr='{{1}}';const sel='{{2}}';if(!attr||attr.indexOf('{{')===0)return;const s=(sel&&sel.indexOf('{{')!==0)?sel:'['+attr+']';const clean=()=>{try{document.querySelectorAll(s).forEach(el=>el.removeAttribute(attr));}catch(_){}};clean();if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',clean,{once:true});}})();",
+        ),
+        scriptlet_resource(
+            "nowebrtc",
+            &["nowebrtc.js"],
+            "(function(){const noop=function(){throw new DOMException('Disabled','NotAllowedError');};try{window.RTCPeerConnection=noop;window.webkitRTCPeerConnection=noop;}catch(_){}})();",
+        ),
+    ]
+}
+
+fn extract_generic_cosmetic_selectors_from_str(list_text: &str) -> Vec<String> {
+    list_text
+        .lines()
+        .filter_map(|line| {
+            let trimmed = line.trim();
+            if trimmed.starts_with("##")
+                && !trimmed.starts_with("##+js")
+                && !trimmed.starts_with("##^")
+            {
+                let sel = trimmed.trim_start_matches('#').trim();
+                if sel.is_empty() {
+                    None
+                } else {
+                    Some(sel.to_string())
+                }
+            } else {
+                None
+            }
         })
-        .filter(|sel| !sel.is_empty())
         .collect()
+}
+
+fn build_engine_from_text(list_text: String) -> Engine {
+    let mut filter_set = FilterSet::new(false);
+    if !list_text.trim().is_empty() {
+        filter_set.add_filter_list(list_text, ParseOptions::default());
+    }
+    let mut engine = Engine::new_with_filter_set(filter_set);
+    engine.use_resources(default_scriptlet_resources());
+    engine
+}
+
+fn combine_rule_sources(base_rules: &[String], files: &[String], custom_rules: &[String]) -> String {
+    let mut out = String::new();
+    for rule in base_rules {
+        if !rule.is_empty() {
+            out.push_str(rule);
+            out.push('\n');
+        }
+    }
+    for path in files {
+        let Ok(meta) = fs::metadata(path) else {
+            continue;
+        };
+        if !meta.is_file() || meta.len() > MAX_SUBSCRIPTION_FILE_BYTES {
+            continue;
+        }
+        if let Ok(content) = fs::read_to_string(path) {
+            out.push_str(&content);
+            if !content.ends_with('\n') {
+                out.push('\n');
+            }
+        }
+    }
+    for rule in custom_rules {
+        if !rule.is_empty() {
+            out.push_str(rule);
+            out.push('\n');
+        }
+    }
+    out
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+    {
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn try_load_cached_engines(
+    cache_dir: &Path,
+    fingerprint: &str,
+) -> Option<(Engine, Engine, CachedGenericCosmetics)> {
+    if fingerprint.trim().is_empty() {
+        return None;
+    }
+    let fp_path = cache_dir.join(ADBLOCK_CACHE_FP_FILE);
+    let stored_fp = fs::read_to_string(fp_path).ok()?;
+    if stored_fp.trim() != fingerprint.trim() {
+        return None;
+    }
+    let ag_bytes = fs::read(cache_dir.join(ADBLOCK_CACHE_AG_FILE)).ok()?;
+    let ub_bytes = fs::read(cache_dir.join(ADBLOCK_CACHE_UB_FILE)).ok()?;
+    let cos_bytes = fs::read(cache_dir.join(ADBLOCK_CACHE_COSMETIC_FILE)).ok()?;
+    let cosmetics: CachedGenericCosmetics = serde_json::from_slice(&cos_bytes).ok()?;
+
+    let mut ag = Engine::default();
+    ag.deserialize(&ag_bytes).ok()?;
+    ag.use_resources(default_scriptlet_resources());
+
+    let mut ub = Engine::default();
+    ub.deserialize(&ub_bytes).ok()?;
+    ub.use_resources(default_scriptlet_resources());
+
+    Some((ag, ub, cosmetics))
+}
+
+fn save_cached_engines(
+    cache_dir: &Path,
+    fingerprint: &str,
+    ag: &Engine,
+    ub: &Engine,
+    cosmetics: &CachedGenericCosmetics,
+) {
+    if fingerprint.trim().is_empty() {
+        return;
+    }
+    let Ok(cos_json) = serde_json::to_vec(cosmetics) else {
+        return;
+    };
+    let ag_bytes = ag.serialize();
+    let ub_bytes = ub.serialize();
+    if write_atomic_bytes(&cache_dir.join(ADBLOCK_CACHE_AG_FILE), &ag_bytes).is_ok()
+        && write_atomic_bytes(&cache_dir.join(ADBLOCK_CACHE_UB_FILE), &ub_bytes).is_ok()
+        && write_atomic_bytes(&cache_dir.join(ADBLOCK_CACHE_COSMETIC_FILE), &cos_json).is_ok()
+    {
+        let _ = write_atomic_bytes(&cache_dir.join(ADBLOCK_CACHE_FP_FILE), fingerprint.as_bytes());
+    }
 }
 
 impl DualAdBlockEngine {
@@ -292,13 +482,17 @@ impl DualAdBlockEngine {
         adguard_enabled: bool,
         ublock_enabled: bool,
     ) -> Self {
+        let ag_text = adguard_rules.join("\n");
+        let ub_text = ublock_rules.join("\n");
+        let ag_generic = extract_generic_cosmetic_selectors_from_str(&ag_text);
+        let ub_generic = extract_generic_cosmetic_selectors_from_str(&ub_text);
         Self {
-            adguard: Engine::new_with_list_text(adguard_rules.join("\n")),
-            ublock: Engine::new_with_list_text(ublock_rules.join("\n")),
+            adguard: build_engine_from_text(ag_text),
+            ublock: build_engine_from_text(ub_text),
             adguard_enabled,
             ublock_enabled,
-            adguard_generic_cosmetic: extract_generic_cosmetic_selectors(adguard_rules),
-            ublock_generic_cosmetic: extract_generic_cosmetic_selectors(ublock_rules),
+            adguard_generic_cosmetic: ag_generic,
+            ublock_generic_cosmetic: ub_generic,
         }
     }
 
@@ -309,12 +503,62 @@ impl DualAdBlockEngine {
         adguard_enabled: bool,
         ublock_enabled: bool,
     ) {
-        self.adguard = Engine::new_with_list_text(adguard_rules.join("\n"));
-        self.ublock = Engine::new_with_list_text(ublock_rules.join("\n"));
-        self.adguard_enabled = adguard_enabled;
-        self.ublock_enabled = ublock_enabled;
-        self.adguard_generic_cosmetic = extract_generic_cosmetic_selectors(adguard_rules);
-        self.ublock_generic_cosmetic = extract_generic_cosmetic_selectors(ublock_rules);
+        *self = Self::new(adguard_rules, ublock_rules, adguard_enabled, ublock_enabled);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn from_files(
+        adguard_rules: &[String],
+        ublock_rules: &[String],
+        adguard_files: &[String],
+        ublock_files: &[String],
+        custom_rules: &[String],
+        adguard_enabled: bool,
+        ublock_enabled: bool,
+        cache_dir: Option<&Path>,
+        fingerprint: Option<&str>,
+    ) -> Self {
+        if let (Some(dir), Some(fp)) = (cache_dir, fingerprint) {
+            if let Some((ag, ub, cosmetics)) = try_load_cached_engines(dir, fp) {
+                return Self {
+                    adguard: ag,
+                    ublock: ub,
+                    adguard_enabled,
+                    ublock_enabled,
+                    adguard_generic_cosmetic: cosmetics.adguard,
+                    ublock_generic_cosmetic: cosmetics.ublock,
+                };
+            }
+        }
+
+        let ag_text = combine_rule_sources(adguard_rules, adguard_files, custom_rules);
+        let ub_text = combine_rule_sources(ublock_rules, ublock_files, custom_rules);
+        let mut ag_generic = extract_generic_cosmetic_selectors_from_str(&ag_text);
+        ag_generic.sort();
+        ag_generic.dedup();
+        let mut ub_generic = extract_generic_cosmetic_selectors_from_str(&ub_text);
+        ub_generic.sort();
+        ub_generic.dedup();
+
+        let ag_engine = build_engine_from_text(ag_text);
+        let ub_engine = build_engine_from_text(ub_text);
+
+        if let (Some(dir), Some(fp)) = (cache_dir, fingerprint) {
+            let cosmetics = CachedGenericCosmetics {
+                adguard: ag_generic.clone(),
+                ublock: ub_generic.clone(),
+            };
+            save_cached_engines(dir, fp, &ag_engine, &ub_engine, &cosmetics);
+        }
+
+        Self {
+            adguard: ag_engine,
+            ublock: ub_engine,
+            adguard_enabled,
+            ublock_enabled,
+            adguard_generic_cosmetic: ag_generic,
+            ublock_generic_cosmetic: ub_generic,
+        }
     }
 
     pub fn check_request(&self, url: &str, source_url: &str, request_type: &str) -> AdBlockDecision {
@@ -326,26 +570,61 @@ impl DualAdBlockEngine {
             };
         };
 
+        let mut any_exception = false;
+        let mut normal_hit: Option<(&str, Option<String>)> = None;
+
         if self.adguard_enabled {
             let res = self.adguard.check_network_request(&req);
+            if res.exception.is_some() {
+                any_exception = true;
+            }
             if res.should_block() {
-                return AdBlockDecision {
-                    blocked: true,
-                    engine: "AdGuard".into(),
-                    matched_rule: res.filter.as_ref().map(|f| format!("{f:?}")),
-                };
+                let rule = res.filter.as_ref().map(|f| format!("{f:?}"));
+                if res.important {
+                    return AdBlockDecision {
+                        blocked: true,
+                        engine: "AdGuard".into(),
+                        matched_rule: rule,
+                    };
+                }
+                normal_hit = Some(("AdGuard", rule));
             }
         }
 
         if self.ublock_enabled {
             let res = self.ublock.check_network_request(&req);
-            if res.should_block() {
-                return AdBlockDecision {
-                    blocked: true,
-                    engine: "uBlock Origin".into(),
-                    matched_rule: res.filter.as_ref().map(|f| format!("{f:?}")),
-                };
+            if res.exception.is_some() {
+                any_exception = true;
             }
+            if res.should_block() {
+                let rule = res.filter.as_ref().map(|f| format!("{f:?}"));
+                if res.important {
+                    return AdBlockDecision {
+                        blocked: true,
+                        engine: "uBlock Origin".into(),
+                        matched_rule: rule,
+                    };
+                }
+                if normal_hit.is_none() {
+                    normal_hit = Some(("uBlock Origin", rule));
+                }
+            }
+        }
+
+        if any_exception {
+            return AdBlockDecision {
+                blocked: false,
+                engine: "none".into(),
+                matched_rule: None,
+            };
+        }
+
+        if let Some((engine, matched_rule)) = normal_hit {
+            return AdBlockDecision {
+                blocked: true,
+                engine: engine.into(),
+                matched_rule,
+            };
         }
 
         AdBlockDecision {
@@ -355,29 +634,49 @@ impl DualAdBlockEngine {
         }
     }
 
-    pub fn cosmetic_css_for_url(&self, url: &str) -> String {
+    pub fn cosmetic_resources_for_url(&self, url: &str) -> CosmeticResourcesDto {
         let mut selectors: Vec<String> = Vec::new();
+        let mut scripts: Vec<String> = Vec::new();
+        let mut any_generichide = false;
+
         if self.adguard_enabled {
             let res = self.adguard.url_cosmetic_resources(url);
+            any_generichide |= res.generichide;
             if !res.generichide {
                 selectors.extend(self.adguard_generic_cosmetic.iter().cloned());
             }
             selectors.extend(res.hide_selectors);
+            if !res.injected_script.trim().is_empty() {
+                scripts.push(res.injected_script);
+            }
         }
         if self.ublock_enabled {
             let res = self.ublock.url_cosmetic_resources(url);
+            any_generichide |= res.generichide;
             if !res.generichide {
                 selectors.extend(self.ublock_generic_cosmetic.iter().cloned());
             }
             selectors.extend(res.hide_selectors);
+            if !res.injected_script.trim().is_empty() {
+                scripts.push(res.injected_script);
+            }
         }
         selectors.sort();
         selectors.dedup();
-        if selectors.is_empty() {
+        let css = if selectors.is_empty() {
             String::new()
         } else {
             format!("{} {{ display: none !important; }}", selectors.join(", "))
+        };
+        CosmeticResourcesDto {
+            css,
+            injected_script: scripts.join("\n"),
+            generichide: any_generichide,
         }
+    }
+
+    pub fn cosmetic_css_for_url(&self, url: &str) -> String {
+        self.cosmetic_resources_for_url(url).css
     }
 }
 
@@ -682,5 +981,127 @@ mod tests {
         let closed = test_proxy_connectivity(&uri);
         assert!(!closed.reachable);
         assert!(closed.error.is_some());
+    }
+
+    #[test]
+    fn adblock_cross_engine_exception_script_domain_cache_and_scriptlets_work() {
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "mb_adblock_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let ag_file = tmp_dir.join("ag.txt");
+        let ub_file = tmp_dir.join("ub.txt");
+        fs::write(
+            &ag_file,
+            "||banner.example.net^$script,domain=news.example.org\nexample.org##+js(noopjs)\n",
+        )
+        .unwrap();
+        fs::write(&ub_file, "||metrics.example.net^\n").unwrap();
+        let custom = vec!["@@||metrics.example.net^".to_string()];
+
+        let engine = DualAdBlockEngine::from_files(
+            &["||base-ad.example.com^".to_string()],
+            &[],
+            &[ag_file.display().to_string()],
+            &[ub_file.display().to_string()],
+            &custom,
+            true,
+            true,
+            Some(&tmp_dir),
+            Some("fp_v1"),
+        );
+
+        assert!(
+            engine
+                .check_request(
+                    "https://banner.example.net/ad.js",
+                    "https://news.example.org/post",
+                    "script"
+                )
+                .blocked
+        );
+        assert!(
+            !engine
+                .check_request(
+                    "https://banner.example.net/ad.png",
+                    "https://news.example.org/post",
+                    "image"
+                )
+                .blocked
+        );
+        assert!(
+            !engine
+                .check_request(
+                    "https://banner.example.net/ad.js",
+                    "https://other.example.org/post",
+                    "script"
+                )
+                .blocked
+        );
+        assert!(
+            !engine
+                .check_request(
+                    "https://metrics.example.net/p.js",
+                    "https://news.example.org/post",
+                    "script"
+                )
+                .blocked
+        );
+
+        let cosmetic = engine.cosmetic_resources_for_url("https://news.example.org/post");
+        assert!(cosmetic.injected_script.contains("function(){}"));
+
+        // Cache hit: even if original list files are removed, matching fingerprint loads serialized engine.
+        fs::remove_file(&ag_file).unwrap();
+        fs::remove_file(&ub_file).unwrap();
+        let cached = DualAdBlockEngine::from_files(
+            &[],
+            &[],
+            &[ag_file.display().to_string()],
+            &[ub_file.display().to_string()],
+            &[],
+            true,
+            true,
+            Some(&tmp_dir),
+            Some("fp_v1"),
+        );
+        assert!(
+            cached
+                .check_request(
+                    "https://banner.example.net/ad.js",
+                    "https://news.example.org/post",
+                    "script"
+                )
+                .blocked
+        );
+
+        // Corrupt cache fallback: bad .dat falls back cleanly without panicking.
+        fs::write(tmp_dir.join(ADBLOCK_CACHE_AG_FILE), b"corrupt").unwrap();
+        let fallback = DualAdBlockEngine::from_files(
+            &["||fallback-ad.example.com^".to_string()],
+            &[],
+            &[],
+            &[],
+            &[],
+            true,
+            true,
+            Some(&tmp_dir),
+            Some("fp_v1"),
+        );
+        assert!(
+            fallback
+                .check_request(
+                    "https://fallback-ad.example.com/a.js",
+                    "https://site.test/",
+                    "script"
+                )
+                .blocked
+        );
+
+        let _ = fs::remove_dir_all(&tmp_dir);
     }
 }

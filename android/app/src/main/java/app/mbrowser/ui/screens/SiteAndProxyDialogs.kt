@@ -3,8 +3,11 @@
 package app.mbrowser.ui.screens
 
 import android.net.Uri
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -12,10 +15,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.unit.dp
 import app.mbrowser.data.ProxyProtocol
 import app.mbrowser.engine.domainMatchesPatternApex
 import app.mbrowser.engine.isValidProxyEndpoint
@@ -227,6 +232,46 @@ fun SiteInfoDialog(
                         onDismiss()
                     },
                 )
+                if (host.isNotBlank() && !isOffline) {
+                    val zoomPct = viewModel.integrations.zoomForHost(host)
+                    Row(
+                        modifier = Modifier
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag(MBrowserTestTags.SITE_ZOOM_ROW),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Масштаб сайта",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = c.ink,
+                            modifier = Modifier.weight(1f),
+                        )
+                        MBrowserTextButton(
+                            label = "−",
+                            onClick = { viewModel.integrations.stepSiteZoom(host, -10) },
+                        )
+                        Text(
+                            text = "$zoomPct%",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = FontFamily.Monospace,
+                                fontFeatureSettings = "tnum",
+                            ),
+                            color = c.ink,
+                        )
+                        MBrowserTextButton(
+                            label = "+",
+                            onClick = { viewModel.integrations.stepSiteZoom(host, 10) },
+                        )
+                        if (zoomPct != 100) {
+                            MBrowserTextButton(
+                                label = "Сброс",
+                                onClick = { viewModel.integrations.resetSiteZoom(host) },
+                            )
+                        }
+                    }
+                    HorizontalDivider(thickness = 1.dp, color = c.divider)
+                }
                 if (host.isNotBlank() && !isOffline && !tab.incognito) {
                     val useCachedImages = viewModel.siteImageCache.isSiteCachedImagesEnabled(host)
                     val siteUsage = state.siteStorageUsage.firstOrNull { it.host.equals(host, ignoreCase = true) }

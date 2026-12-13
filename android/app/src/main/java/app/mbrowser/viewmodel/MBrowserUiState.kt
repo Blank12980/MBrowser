@@ -258,6 +258,7 @@ data class MBrowserUiState(
     val deviceStorageBreakdown: DeviceStorageBreakdown = DeviceStorageBreakdown(),
     val dataMemory: DataMemoryReport = DataMemoryReport(),
     val siteCachedImageHosts: List<String> = emptyList(),
+    val siteZoomLevels: Map<String, Int> = emptyMap(),
     val activePageLoads: Map<String, PageLoadState> = emptyMap(),
     val sessionVersions: Map<String, Int> = emptyMap(),
     val foregroundResumeCounter: Int = 0,

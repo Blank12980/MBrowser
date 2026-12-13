@@ -63,12 +63,22 @@ data class SearchEngineEntry(
     val name: String,
     val urlTemplate: String, // e.g. "https://www.google.com/search?q={query}" or "%s"
     val isBuiltIn: Boolean = false,
+    val suggestUrlTemplate: String = "",
 ) {
     fun buildSearchUrl(query: String, encodedQuery: String): String {
         return when {
             urlTemplate.contains("{query}") -> urlTemplate.replace("{query}", encodedQuery)
             urlTemplate.contains("%s") -> urlTemplate.replace("%s", encodedQuery)
             else -> urlTemplate + encodedQuery
+        }
+    }
+
+    fun buildSuggestUrl(encodedQuery: String): String? {
+        if (suggestUrlTemplate.isBlank()) return null
+        return when {
+            suggestUrlTemplate.contains("{query}") -> suggestUrlTemplate.replace("{query}", encodedQuery)
+            suggestUrlTemplate.contains("%s") -> suggestUrlTemplate.replace("%s", encodedQuery)
+            else -> suggestUrlTemplate + encodedQuery
         }
     }
 }
@@ -580,6 +590,10 @@ data class AdBlockConfig(
     val easyListRu: Boolean = true,
     val customRules: List<String> = emptyList(),
     val totalBlockedCount: Long = 0L,
+    val autoUpdateSubscriptions: Boolean = true,
+    val lastSubscriptionsUpdateMs: Long = 0L,
+    val subscriptionRuleCounts: Map<String, Int> = emptyMap(),
+    val subscriptionUpdatedAtMs: Map<String, Long> = emptyMap(),
 )
 
 @Serializable
@@ -816,6 +830,9 @@ data class CustomizationConfig(
     val includePrereleaseUpdates: Boolean = false,
     val lastUpdateCheckAtMs: Long = 0L,
     val lastKnownRemoteVersion: String = "",
+    val searchSuggestionsEnabled: Boolean = false,
+    val biometricLockPasswords: Boolean = false,
+    val biometricLockIncognito: Boolean = false,
 )
 
 @Serializable
@@ -1100,4 +1117,5 @@ data class PersistedProfileState(
     val agentConversations: List<AgentConversation> = emptyList(),
     val activeConversationId: String? = null,
     val siteCachedImageHosts: List<String> = emptyList(),
+    val siteZoomLevels: Map<String, Int> = emptyMap(),
 )

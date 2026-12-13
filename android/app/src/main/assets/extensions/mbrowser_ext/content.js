@@ -392,6 +392,38 @@
     browser.runtime.sendMessage({ type: "getCosmeticCss" }).then((resp) => {
       if (resp && resp.css) injectStyleRule("mbrowser-adblock-cosmetic", resp.css);
     }).catch(() => {});
+    browser.runtime.sendMessage({ type: "getPageZoom" }).then((resp) => {
+      if (resp && typeof resp.zoomPercent === "number" && resp.zoomPercent !== 100) {
+        applyPageZoom(resp.zoomPercent);
+      }
+    }).catch(() => {});
+  }
+
+  function applyPageZoom(percent) {
+    const clamped = Math.max(50, Math.min(200, Math.round(Number(percent) || 100)));
+    const root = document.documentElement;
+    if (!root) return false;
+    root.style.zoom = clamped === 100 ? "" : `${clamped}%`;
+    return true;
+  }
+
+  function injectPageScriptlet(jsCode) {
+    const code = String(jsCode || "").trim();
+    if (!code) return;
+    try {
+      if (window.wrappedJSObject && typeof window.wrappedJSObject.eval === "function") {
+        window.wrappedJSObject.eval(code);
+        return;
+      }
+    } catch (_) {}
+    try {
+      const script = document.createElement("script");
+      const nonceEl = document.querySelector("script[nonce]");
+      if (nonceEl?.nonce) script.nonce = nonceEl.nonce;
+      script.textContent = code;
+      (document.documentElement || document.head || document.body)?.prepend(script);
+      script.remove();
+    } catch (_) {}
   }
 
   function resolveElementUrl(raw, base) {
@@ -3530,6 +3562,16 @@
       case "applyCosmeticCss":
         injectStyleRule("mbrowser-adblock-site-cosmetic", msg.css || "");
         return { ok: true };
+      case "applyCosmeticResources":
+        if (typeof msg.css === "string") {
+          injectStyleRule("mbrowser-adblock-site-cosmetic", msg.css);
+        }
+        if (typeof msg.script === "string" && msg.script.trim()) {
+          injectPageScriptlet(msg.script);
+        }
+        return { ok: true };
+      case "setPageZoom":
+        return { ok: applyPageZoom(msg.zoomPercent) };
       case "autofill":
         return { ok: autofillCredentials(msg.username || "", msg.password || "") };
       case "getSelection":

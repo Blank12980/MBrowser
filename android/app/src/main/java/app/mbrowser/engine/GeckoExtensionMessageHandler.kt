@@ -24,6 +24,7 @@ internal class GeckoExtensionMessageHandler(
     private val completeTabCommand: (String, JSONObject, WebExtension.Port?) -> Unit,
     private val onConfigAppliedRevision: (Int) -> Unit,
     private val cancelLoadWatchdog: (String) -> Unit,
+    private val postNativeMessage: (JSONObject) -> Unit = {},
 ) {
     @Volatile
     var lastContentContextImage: RecentImageContext? = null
@@ -47,6 +48,7 @@ internal class GeckoExtensionMessageHandler(
         when (val type = json.optString("type")) {
             "configApplied" -> if (isBackground) onConfigAppliedRevision(json.optInt("revision", -1))
             "adBlockedBatch" -> if (isBackground) handleAdBlockedBatch(json)
+            "checkAdblock" -> if (isBackground) handleCheckAdblock(json)
             "tabCommandResult" -> handleTabCommandResult(json, contentPort)
             "contextImage", "contextLink", "contextAudio" ->
                 handleContextMessage(type, json, tabId, contentPort)
@@ -54,6 +56,25 @@ internal class GeckoExtensionMessageHandler(
                 if (contentPort != null) handleDiscoveryMessage(type, json, tabId)
             "credentialsSubmitted", "offlineScroll", "archiveProgress", "pageScroll", "pageContentVisible" ->
                 if (contentPort?.sender?.isTopLevel == true) handleTabStateMessage(type, json, tabId)
+        }
+    }
+
+    private fun handleCheckAdblock(json: JSONObject) {
+        val requestId = json.optString("requestId")
+        val url = json.optString("url")
+        val sourceUrl = json.optString("sourceUrl")
+        val resourceType = json.optString("resourceType", "other")
+        if (requestId.isBlank() || url.isBlank()) return
+        state.uploadStagingExecutor.execute {
+            val decision = app.mbrowser.rust.RustBridge.checkAdblock(url, sourceUrl, resourceType)
+            val reply = JSONObject().apply {
+                put("type", "checkAdblockResult")
+                put("requestId", requestId)
+                put("blocked", decision.blocked)
+                put("engine", decision.engine)
+                put("rule", decision.matchedRule.orEmpty())
+            }
+            postNativeMessage(reply)
         }
     }
 

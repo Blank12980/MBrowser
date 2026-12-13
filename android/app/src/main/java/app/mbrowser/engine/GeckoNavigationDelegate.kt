@@ -120,7 +120,7 @@ internal class GeckoNavigationDelegate(
             engine.onAdsBlocked?.invoke(listOf(event), 1)
             return true
         }
-        if (extensionBridge.hasComplexCustomAdblock) {
+        if (extensionBridge.hasRustSubscriptions || extensionBridge.hasComplexCustomAdblock) {
             val decision = RustBridge.checkAdblock(reqUri, lastDocumentUrl, "document")
             if (decision.blocked) {
                 val event = BlockedTrackerEvent(
@@ -160,11 +160,15 @@ internal class GeckoNavigationDelegate(
             state.pendingOnlineRetries.remove(tab.id)
         }
         engine.onPageNavigated?.invoke(tab.id, url, null)
-        if (extensionBridge.hasComplexCustomAdblock) {
+        if (extensionBridge.hasRustSubscriptions || extensionBridge.hasComplexCustomAdblock) {
             state.uploadStagingExecutor.execute {
-                val css = RustBridge.cosmeticCssForUrl(url)
-                if (css.isNotBlank() && css != extensionBridge.lastGlobalCosmeticCss) {
-                    extensionBridge.sendTabCommand("applyCosmeticCss", tab.id) { put("css", css) }
+                val res = RustBridge.cosmeticResourcesForUrl(url)
+                val siteCss = if (res.css.isNotBlank() && res.css != extensionBridge.lastGlobalCosmeticCss) res.css else ""
+                if (siteCss.isNotBlank() || res.injectedScript.isNotBlank()) {
+                    extensionBridge.sendTabCommand("applyCosmeticResources", tab.id) {
+                        put("css", siteCss)
+                        put("script", res.injectedScript)
+                    }
                 }
             }
         }

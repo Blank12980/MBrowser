@@ -109,6 +109,20 @@ fun SearchSettingsSubScreen(
                 )
             }
             item {
+                MBrowserRuleList {
+                    MBrowserToggleRow(
+                        title = "Поисковые подсказки",
+                        subtitle = "Отправляет ввод в выбранный поисковик через прокси. Всегда отключено в Инкогнито.",
+                        checked = cust.searchSuggestionsEnabled,
+                        onCheckedChange = { enabled ->
+                            viewModel.profiles.updateCustomization { copy(searchSuggestionsEnabled = enabled) }
+                            if (!enabled) viewModel.integrations.clearSearchSuggestions()
+                        },
+                        showBottomDivider = false,
+                    )
+                }
+            }
+            item {
                 MBrowserActionsRow(modifier = Modifier.padding(vertical = 2.dp)) {
                     MBrowserPrimaryButton(
                         label = "Добавить поисковик",

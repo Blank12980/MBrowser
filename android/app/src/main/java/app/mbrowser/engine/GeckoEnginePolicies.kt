@@ -14,26 +14,129 @@ internal data class ParsedAdBlockRule(
     val domain: String,
     val pathPrefix: String = "",
     val thirdParty: Boolean = false,
+    val firstPartyOnly: Boolean = false,
     val raw: String,
+    val isException: Boolean = false,
+    val important: Boolean = false,
+    val types: List<String> = emptyList(),
+    val excludedTypes: List<String> = emptyList(),
+    val domains: List<String> = emptyList(),
+    val excludedDomains: List<String> = emptyList(),
 )
+
+private val supportedAdBlockResourceTypes = mapOf(
+    "script" to "script",
+    "image" to "image",
+    "imageset" to "image",
+    "stylesheet" to "stylesheet",
+    "css" to "stylesheet",
+    "xmlhttprequest" to "xmlhttprequest",
+    "xhr" to "xmlhttprequest",
+    "subdocument" to "subdocument",
+    "sub_frame" to "subdocument",
+    "media" to "media",
+    "font" to "font",
+    "object" to "object",
+    "ping" to "ping",
+    "beacon" to "ping",
+    "websocket" to "websocket",
+    "document" to "document",
+    "main_frame" to "document",
+)
+
+private data class ParsedAdBlockOptions(
+    val thirdParty: Boolean = false,
+    val firstPartyOnly: Boolean = false,
+    val important: Boolean = false,
+    val types: List<String> = emptyList(),
+    val excludedTypes: List<String> = emptyList(),
+    val domains: List<String> = emptyList(),
+    val excludedDomains: List<String> = emptyList(),
+)
+
+private fun parseAdBlockOptions(optionsPart: String): ParsedAdBlockOptions? {
+    if (optionsPart.isBlank()) return ParsedAdBlockOptions()
+    var thirdParty = false
+    var firstPartyOnly = false
+    var important = false
+    val types = mutableListOf<String>()
+    val excludedTypes = mutableListOf<String>()
+    val domains = mutableListOf<String>()
+    val excludedDomains = mutableListOf<String>()
+    for (rawToken in optionsPart.split(',')) {
+        val token = rawToken.trim().lowercase()
+        when {
+            token.isEmpty() -> Unit
+            token == "third-party" || token == "3p" -> {
+                thirdParty = true
+                firstPartyOnly = false
+            }
+            token == "~third-party" || token == "first-party" || token == "1p" -> {
+                thirdParty = false
+                firstPartyOnly = true
+            }
+            token == "important" -> important = true
+            token.startsWith("domain=") -> parseDomainListOption(token.removePrefix("domain="), domains, excludedDomains)
+            token.startsWith("~") -> {
+                val mapped = supportedAdBlockResourceTypes[token.removePrefix("~")] ?: return null
+                excludedTypes.add(mapped)
+            }
+            else -> {
+                val mapped = supportedAdBlockResourceTypes[token] ?: return null
+                types.add(mapped)
+            }
+        }
+    }
+    return ParsedAdBlockOptions(thirdParty, firstPartyOnly, important, types, excludedTypes, domains, excludedDomains)
+}
+
+private fun parseDomainListOption(
+    raw: String,
+    domains: MutableList<String>,
+    excludedDomains: MutableList<String>,
+) {
+    raw.split('|').forEach { item ->
+        val clean = item.trim().lowercase().removeSuffix(".")
+        when {
+            clean.isEmpty() -> Unit
+            clean.startsWith("~") -> clean.removePrefix("~").takeIf { it.isNotEmpty() }?.let(excludedDomains::add)
+            else -> domains.add(clean)
+        }
+    }
+}
 
 internal fun parseAdBlockRuleForExtension(rule: String): ParsedAdBlockRule? {
     val trimmed = rule.trim()
-    val unsupported = trimmed.isEmpty() || trimmed.startsWith("##") || trimmed.startsWith("!")
-    if (unsupported || trimmed.startsWith("@@")) {
-        return null
-    }
-    val beforeOptions = trimmed.substringBefore("$")
-    val optionsPart = trimmed.substringAfter("$", "").lowercase()
-    val thirdParty = optionsPart.split(',').any { it.trim() == "third-party" }
+    val cosmeticOrComment = trimmed.isEmpty() || trimmed.startsWith("##") ||
+        trimmed.startsWith("#@#") || trimmed.startsWith("!") || "##" in trimmed || "#@#" in trimmed
+    if (cosmeticOrComment) return null
+
+    val isException = trimmed.startsWith("@@")
+    val body = if (isException) trimmed.removePrefix("@@").trim() else trimmed
+    val beforeOptions = body.substringBefore("$")
+    val optionsPart = body.substringAfter("$", "")
+    val opts = parseAdBlockOptions(optionsPart) ?: return null
+
     val withoutPrefix = beforeOptions.removePrefix("||").trim()
     val domain = withoutPrefix.substringBefore("^").substringBefore("/").trim().lowercase()
-    if (domain.length < MIN_ADBLOCK_DOMAIN_LEN || '.' !in domain) return null
+    val invalidDomain = domain.length < MIN_ADBLOCK_DOMAIN_LEN || '.' !in domain || '*' in domain
+    if (invalidDomain) return null
+
     val slashIdx = withoutPrefix.indexOf('/')
-    val pathPrefix = if (slashIdx >= 0) {
-        withoutPrefix.substring(slashIdx).substringBefore("^").trim()
-    } else ""
-    return ParsedAdBlockRule(domain = domain, pathPrefix = pathPrefix, thirdParty = thirdParty, raw = trimmed)
+    val pathPrefix = if (slashIdx >= 0) withoutPrefix.substring(slashIdx).substringBefore("^").trim() else ""
+    return ParsedAdBlockRule(
+        domain = domain,
+        pathPrefix = pathPrefix,
+        thirdParty = opts.thirdParty,
+        firstPartyOnly = opts.firstPartyOnly,
+        raw = trimmed,
+        isException = isException,
+        important = opts.important,
+        types = opts.types,
+        excludedTypes = opts.excludedTypes,
+        domains = opts.domains,
+        excludedDomains = opts.excludedDomains,
+    )
 }
 
 internal fun domainMatchesPatternApex(host: String, pattern: String): Boolean {
@@ -149,6 +252,15 @@ internal class GeckoSharedRuntimeState(
     val pendingLoads = mutableMapOf<String, Runnable>()
     val savedSessionStates = ConcurrentHashMap<String, GeckoSession.SessionState>()
     val lastPageBaseUrls = ConcurrentHashMap<String, String>()
+    val sessionScrollY = ConcurrentHashMap<String, Int>()
+    val fullscreenTabs = ConcurrentHashMap.newKeySet<String>()
+
+    fun scrollYReset(tabId: String) {
+        sessionScrollY[tabId] = 0
+    }
+
+    @Volatile
+    var inPictureInPicture = false
 
     @Volatile
     var lastKnownFingerprint = app.mbrowser.data.FingerprintConfig()

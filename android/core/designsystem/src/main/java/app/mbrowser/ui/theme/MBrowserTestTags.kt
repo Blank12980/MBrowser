@@ -65,4 +65,17 @@ object MBrowserTestTags {
     // Local Document Viewer
     const val LOCAL_DOCUMENT_SCREEN = "mb_local_document_screen"
     const val LOCAL_DOC_SEARCH_FIELD = "mb_local_doc_search_field"
+
+    // Level 1 integrations
+    const val FIND_IN_PAGE_BAR = "mb_find_in_page_bar"
+    const val FIND_IN_PAGE_INPUT = "mb_find_in_page_input"
+    const val FIND_IN_PAGE_COUNT = "mb_find_in_page_count"
+    const val FIND_IN_PAGE_NEXT = "mb_find_in_page_next"
+    const val FIND_IN_PAGE_PREV = "mb_find_in_page_prev"
+    const val FIND_IN_PAGE_CLOSE = "mb_find_in_page_close"
+    const val BIOMETRIC_LOCK_GATE = "mb_biometric_lock_gate"
+    const val BIOMETRIC_UNLOCK_BUTTON = "mb_biometric_unlock_button"
+    const val ADBLOCK_UPDATE_LISTS_BUTTON = "mb_adblock_update_lists_button"
+    const val SITE_ZOOM_ROW = "mb_site_zoom_row"
+    const val SEARCH_SUGGESTIONS_LIST = "mb_search_suggestions_list"
 }

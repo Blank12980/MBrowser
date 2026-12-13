@@ -5,6 +5,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -15,6 +20,50 @@ import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * Process-scoped registry keeping track of running [DownloadManagerEngine] transfers
+ * so [app.mbrowser.engine.FileDownloadService] survives Activity/ViewModel recreation.
+ */
+object DownloadRuntimeRegistry {
+    val processScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val _activeDownloads = MutableStateFlow<Map<String, DownloadTaskEntry>>(emptyMap())
+    val activeDownloads: StateFlow<Map<String, DownloadTaskEntry>> = _activeDownloads.asStateFlow()
+
+    @Volatile
+    var onStartService: (() -> Unit)? = null
+
+    @Volatile
+    var activeEngine: DownloadManagerEngine? = null
+
+    fun markStarted(entry: DownloadTaskEntry) {
+        val wasEmpty = _activeDownloads.value.isEmpty()
+        _activeDownloads.update { it + (entry.id to entry) }
+        if (wasEmpty) onStartService?.invoke()
+    }
+
+    fun updateEntry(entry: DownloadTaskEntry) {
+        if (entry.completed || entry.paused || entry.failedMessage != null) {
+            _activeDownloads.update { it - entry.id }
+        } else {
+            _activeDownloads.update { current ->
+                if (entry.id in current) current + (entry.id to entry) else current
+            }
+        }
+    }
+
+    fun remove(id: String) {
+        _activeDownloads.update { it - id }
+    }
+
+    fun pauseAllActive() {
+        val engine = activeEngine ?: return
+        _activeDownloads.value.values.toList().forEach { entry ->
+            if (entry.resumable) engine.pause(entry) else engine.cancel(entry.id)
+        }
+    }
+}
 
 /**
  * HTTP Range-resumable download manager supporting Pause/Resume, proxy routing,
@@ -72,7 +121,12 @@ class DownloadManagerEngine(
             }
         }
         activeJobs.put(entry.id, job)?.cancel()
-        job.invokeOnCompletion { activeJobs.remove(entry.id, job) }
+        DownloadRuntimeRegistry.activeEngine = this
+        DownloadRuntimeRegistry.markStarted(entry)
+        job.invokeOnCompletion {
+            activeJobs.remove(entry.id, job)
+            if (activeJobs[entry.id] == null) DownloadRuntimeRegistry.remove(entry.id)
+        }
         job.start()
     }
 
@@ -140,6 +194,7 @@ class DownloadManagerEngine(
                     if (runningJob?.isActive == true && now - lastNotify >= PROGRESS_NOTIFY_INTERVAL_MS) {
                         lastNotify = now
                         val snapshot = current
+                        DownloadRuntimeRegistry.updateEntry(snapshot)
                         scope.launch(Dispatchers.Main.immediate) {
                             if (activeJobs[entry.id] === runningJob && runningJob.isActive) onUpdate(snapshot)
                         }
@@ -147,17 +202,17 @@ class DownloadManagerEngine(
                 }
             }
             if (runningJob?.isActive == true && activeJobs[entry.id] === runningJob) {
-                onUpdate(
-                    current.copy(
-                        localPath = targetFile.absolutePath,
-                        downloadedBytes = result.bytes,
-                        totalBytes = result.total,
-                        resumable = result.resumable,
-                        paused = false,
-                        completed = true,
-                        failedMessage = null,
-                    ),
+                val done = current.copy(
+                    localPath = targetFile.absolutePath,
+                    downloadedBytes = result.bytes,
+                    totalBytes = result.total,
+                    resumable = result.resumable,
+                    paused = false,
+                    completed = true,
+                    failedMessage = null,
                 )
+                DownloadRuntimeRegistry.updateEntry(done)
+                onUpdate(done)
             }
         }
     }
@@ -169,14 +224,14 @@ class DownloadManagerEngine(
         e: Exception,
     ) {
         if (runningJob?.isActive == true && activeJobs[entry.id] === runningJob) {
-            onUpdate(
-                entry.copy(
-                    localPath = targetFile.absolutePath,
-                    paused = true,
-                    completed = false,
-                    failedMessage = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName,
-                ),
+            val failed = entry.copy(
+                localPath = targetFile.absolutePath,
+                paused = true,
+                completed = false,
+                failedMessage = e.message?.takeIf { it.isNotBlank() } ?: e.javaClass.simpleName,
             )
+            DownloadRuntimeRegistry.updateEntry(failed)
+            onUpdate(failed)
         }
     }
 
@@ -199,7 +254,12 @@ class DownloadManagerEngine(
             }
         }
         activeJobs.put(entry.id, job)?.cancel()
-        job.invokeOnCompletion { activeJobs.remove(entry.id, job) }
+        DownloadRuntimeRegistry.activeEngine = this
+        DownloadRuntimeRegistry.markStarted(entry)
+        job.invokeOnCompletion {
+            activeJobs.remove(entry.id, job)
+            if (activeJobs[entry.id] == null) DownloadRuntimeRegistry.remove(entry.id)
+        }
         job.start()
     }
 
@@ -287,6 +347,7 @@ class DownloadManagerEngine(
     }
 
     fun cancel(id: String) {
+        DownloadRuntimeRegistry.remove(id)
         activeJobs.remove(id)?.cancel()
     }
 
@@ -294,6 +355,8 @@ class DownloadManagerEngine(
 
     fun pause(entry: DownloadTaskEntry) {
         cancel(entry.id)
-        onUpdate(entry.copy(paused = true, speedBytesPerSec = 0L))
+        val paused = entry.copy(paused = true, speedBytesPerSec = 0L)
+        DownloadRuntimeRegistry.updateEntry(paused)
+        onUpdate(paused)
     }
 }

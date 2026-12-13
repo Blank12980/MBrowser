@@ -154,6 +154,7 @@ internal interface NavigationCoordinatorHooks {
     fun clearPrivateTranslationCache(tabId: String)
     fun clearDiscoveryCacheIfNeeded()
     fun removePopupParent(tabId: String)
+    fun evictTabPreview(tabId: String) {}
 }
 
 /**
@@ -477,6 +478,7 @@ class NavigationTabsCoordinator internal constructor(
 
     private fun cleanupClosedTabResources(profileId: String, target: BrowserTabState) {
         if (target.incognito) hooks.clearPrivateTranslationCache(target.id)
+        hooks.evictTabPreview(target.id)
         hooks.removePopupParent(target.id)
         hooks.takeOfflineOrigin(target.id)
         pageCache.clearTab(target.id)
@@ -499,6 +501,7 @@ class NavigationTabsCoordinator internal constructor(
         val toClose = st.tabs.filterNot { it.pinned || it.incognito }
         val closeIds = toClose.map { it.id }.toSet()
         toClose.forEach {
+            hooks.evictTabPreview(it.id)
             pageCache.clearTab(it.id)
             hooks.cancelSiteImageJobs(it.id)
             hooks.cancelTabSessionSave(it.id)

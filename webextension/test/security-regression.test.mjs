@@ -7,7 +7,7 @@ test("background rejects spoofed privileged relay messages from content scripts"
   const bg = await loadBackground();
   try {
     const beforeCount = bg.postedNativeMessages.length;
-    for (const type of ["configApplied", "adBlockedBatch", "tabCommandResult", "credentialsSubmitted"]) {
+    for (const type of ["configApplied", "adBlockedBatch", "checkAdblock", "tabCommandResult", "credentialsSubmitted"]) {
       const resp = await bg.sendRuntimeMessage({ type, tabId: "t1", count: 99 }, { tab: { id: 1 } });
       assert.deepEqual(resp, { ok: false });
     }

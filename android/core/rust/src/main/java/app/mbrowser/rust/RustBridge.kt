@@ -15,6 +15,13 @@ data class AdBlockDecisionDto(
 )
 
 @Serializable
+data class CosmeticResourcesDto(
+    val css: String = "",
+    val injectedScript: String = "",
+    val generichide: Boolean = false,
+)
+
+@Serializable
 data class ParsedProxyConfigDto(
     val protocol: String = "direct",
     val host: String = "",
@@ -395,9 +402,11 @@ object RustBridge {
         }.getOrDefault(AdBlockDecisionDto())
     }
 
-    fun cosmeticCssForUrl(url: String): String {
-        if (!isNativeLoaded || kernelHandle == 0L || url.isBlank()) return ""
-        return runCatching { nativeCosmeticCssForUrl(kernelHandle, url) }.getOrDefault("")
+    fun cosmeticResourcesForUrl(url: String): CosmeticResourcesDto {
+        if (!isNativeLoaded || kernelHandle == 0L || url.isBlank()) return CosmeticResourcesDto()
+        return runCatching {
+            json.decodeFromString<CosmeticResourcesDto>(nativeCosmeticResourcesForUrl(kernelHandle, url))
+        }.getOrDefault(CosmeticResourcesDto())
     }
 
     fun reloadAdblockRules(
@@ -417,6 +426,24 @@ object RustBridge {
         """.trimIndent()
         nativeReloadAdblockRules(kernelHandle, payload)
     }
+
+    fun reloadAdblockFromFiles(request: AdBlockFilesReloadRequest) {
+        if (!isNativeLoaded || kernelHandle == 0L) return
+        nativeReloadAdblockFromFiles(kernelHandle, json.encodeToString(request))
+    }
+
+    @Serializable
+    data class AdBlockFilesReloadRequest(
+        val adguardRules: List<String>,
+        val ublockRules: List<String>,
+        val adguardFiles: List<String> = emptyList(),
+        val ublockFiles: List<String> = emptyList(),
+        val customRules: List<String> = emptyList(),
+        val adguardEnabled: Boolean = true,
+        val ublockEnabled: Boolean = true,
+        val cacheDir: String? = null,
+        val fingerprint: String? = null,
+    )
 
     fun resolveProxy(payloadJson: String): ResolvedProxyRouteDto {
         if (!isNativeLoaded) return ResolvedProxyRouteDto()
@@ -704,8 +731,9 @@ object RustBridge {
 
     private external fun nativeInitKernel(configJson: String): Long
     private external fun nativeReloadAdblockRules(handle: Long, payloadJson: String)
+    private external fun nativeReloadAdblockFromFiles(handle: Long, payloadJson: String)
     private external fun nativeCheckAdblock(handle: Long, url: String, sourceUrl: String, requestType: String): String
-    private external fun nativeCosmeticCssForUrl(handle: Long, url: String): String
+    private external fun nativeCosmeticResourcesForUrl(handle: Long, url: String): String
     private external fun nativeResolveProxy(payloadJson: String): String
     private external fun nativeTestProxy(proxyUri: String): String
     private external fun nativeCleanUrl(rawUrl: String): String

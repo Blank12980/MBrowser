@@ -130,6 +130,19 @@ fun AddressEditorScreen(
         }
     }
     val downloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
+    val suggestions by viewModel.integrations.searchSuggestions.collectAsStateWithLifecycle()
+    val onAddressChanged: (String) -> Unit = { next ->
+        viewModel.tabs.setAddressInput(next)
+        viewModel.integrations.onAddressQueryChanged(next)
+    }
+    val submitQuery: () -> Unit = {
+        viewModel.integrations.clearSearchSuggestions()
+        viewModel.tabs.navigateToInput(searchEngineOverride = effectiveEngine)
+    }
+    val closeEditor: () -> Unit = {
+        viewModel.integrations.clearSearchSuggestions()
+        onBack()
+    }
     val matchingDownloads = remember(downloads, queryLower) {
         if (queryLower.isEmpty()) downloads.take(2)
         else downloads.asSequence().filter {
@@ -161,7 +174,7 @@ fun AddressEditorScreen(
     ) {
         MBrowserCompactTopBar(
             title = "Поиск или адрес",
-            onBack = onBack,
+            onBack = closeEditor,
             trailing = {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Settings,
@@ -213,10 +226,10 @@ fun AddressEditorScreen(
                 hasClipboard = hasClipboard,
                 focusRequester = focusRequester,
                 overlayKeyboard = true,
-                onValueChange = viewModel.tabs::setAddressInput,
+                onValueChange = onAddressChanged,
                 onPasteClipboard = { pasteFromClipboard(false) },
-                onNavigate = { viewModel.tabs.navigateToInput(searchEngineOverride = effectiveEngine) },
-                onBack = onBack,
+                onNavigate = submitQuery,
+                onBack = closeEditor,
             )
             HorizontalDivider(thickness = 1.dp, color = c.divider)
         }
@@ -246,9 +259,25 @@ fun AddressEditorScreen(
                                 leadingIcon = if (looksLikeUrl) MBrowserIcons.Globe else MBrowserIcons.Search,
                                 active = true,
                                 showBottomDivider = false,
-                                onClick = { viewModel.tabs.navigateToInput(query, effectiveEngine) },
+                                onClick = {
+                                    viewModel.integrations.clearSearchSuggestions()
+                                    viewModel.tabs.navigateToInput(query, effectiveEngine)
+                                },
                             )
                         }
+                    }
+                }
+
+                if (!state.activeTab.incognito && suggestions.isNotEmpty()) {
+                    item {
+                        AddressSuggestionsSection(
+                            suggestions = suggestions,
+                            engineName = effectiveEngine.name,
+                            onSelectSuggestion = { chosen ->
+                                viewModel.integrations.clearSearchSuggestions()
+                                viewModel.tabs.navigateToInput(chosen, effectiveEngine)
+                            },
+                        )
                     }
                 }
 
@@ -362,10 +391,10 @@ fun AddressEditorScreen(
                 hasClipboard = hasClipboard,
                 focusRequester = focusRequester,
                 overlayKeyboard = false,
-                onValueChange = viewModel.tabs::setAddressInput,
+                onValueChange = onAddressChanged,
                 onPasteClipboard = { pasteFromClipboard(false) },
-                onNavigate = { viewModel.tabs.navigateToInput(searchEngineOverride = effectiveEngine) },
-                onBack = onBack,
+                onNavigate = submitQuery,
+                onBack = closeEditor,
             )
         }
     }

@@ -2,14 +2,18 @@
 
 package app.mbrowser.ui.screens
 
+import android.app.Activity
+import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,8 +29,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.EmptyStateView
@@ -63,6 +69,17 @@ fun TabsScreen(
     val regularTabs = remember(state.tabs) { state.tabs.filterNot { it.incognito } }
     val privateTabs = remember(state.tabs) { state.tabs.filter { it.incognito } }
     val showingPrivate = state.activeTabsCollection == 1
+    val previewRevision by viewModel.integrations.tabPreviews.revision.collectAsStateWithLifecycle()
+    val biometric by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
+    val activity = LocalContext.current as? Activity
+    val incognitoLocked = state.customization.biometricLockIncognito && !biometric.incognitoUnlocked
+    val openTabWithPreviewCapture: (String) -> Unit = { tabId ->
+        val cur = state.activeTab
+        if (!state.showNewTabHome && cur.id != tabId) {
+            viewModel.integrations.capturePreviewForTab(cur.id, cur.incognito)
+        }
+        viewModel.tabs.selectTab(tabId)
+    }
 
     var menuTargetTab by remember { mutableStateOf<BrowserTabState?>(null) }
     var showNewGroupSheet by remember { mutableStateOf(false) }
@@ -111,7 +128,16 @@ fun TabsScreen(
                     }
 
                     if (showingPrivate) {
-                        if (privateTabs.isEmpty()) {
+                        if (incognitoLocked) {
+                            item { Spacer(Modifier.height(16.dp)) }
+                            item {
+                                BiometricLockGate(
+                                    title = "Приватные вкладки защищены",
+                                    subtitle = "Подтвердите биометрию или PIN, чтобы открыть вкладки Инкогнито.",
+                                    onUnlock = { activity?.let(viewModel.integrations::unlockIncognito) },
+                                )
+                            }
+                        } else if (privateTabs.isEmpty()) {
                             item {
                                 EmptyStateView(
                                     icon = MBrowserIcons.Private,
@@ -123,11 +149,12 @@ fun TabsScreen(
                             }
                         } else {
                             item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
-                            items(privateTabs, key = { it.id }) { tab ->
+                            items(privateTabs, key = { "${it.id}-$previewRevision" }) { tab ->
                                 TabRuleRow(
                                     tab = tab,
                                     isActive = tab.id == state.activeTabId,
-                                    onOpen = { viewModel.tabs.selectTab(tab.id) },
+                                    previewBitmap = viewModel.integrations.tabPreviews.get(tab.id, tab.incognito),
+                                    onOpen = { openTabWithPreviewCapture(tab.id) },
                                     onMenu = { menuTargetTab = tab },
                                 )
                             }
@@ -145,11 +172,12 @@ fun TabsScreen(
                             val ungrouped = regularTabs.filter { it.groupId == null }
                             if (ungrouped.isNotEmpty()) {
                                 item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
-                                items(ungrouped, key = { it.id }) { tab ->
+                                items(ungrouped, key = { "${it.id}-$previewRevision" }) { tab ->
                                     TabRuleRow(
                                         tab = tab,
                                         isActive = tab.id == state.activeTabId,
-                                        onOpen = { viewModel.tabs.selectTab(tab.id) },
+                                        previewBitmap = viewModel.integrations.tabPreviews.get(tab.id, tab.incognito),
+                                        onOpen = { openTabWithPreviewCapture(tab.id) },
                                         onMenu = { menuTargetTab = tab },
                                     )
                                 }
@@ -177,7 +205,8 @@ fun TabsScreen(
                                             TabRuleRow(
                                                 tab = tab,
                                                 isActive = tab.id == state.activeTabId,
-                                                onOpen = { viewModel.tabs.selectTab(tab.id) },
+                                                previewBitmap = viewModel.integrations.tabPreviews.get(tab.id, tab.incognito),
+                                                onOpen = { openTabWithPreviewCapture(tab.id) },
                                                 onMenu = { menuTargetTab = tab },
                                             )
                                         }
@@ -354,6 +383,7 @@ fun TabsScreen(
 private fun TabRuleRow(
     tab: BrowserTabState,
     isActive: Boolean,
+    previewBitmap: Bitmap?,
     onOpen: () -> Unit,
     onMenu: () -> Unit,
 ) {
@@ -376,11 +406,14 @@ private fun TabRuleRow(
         onClick = onOpen,
         showChevron = false,
         trailing = {
-            MBrowserIconButton(
-                icon = MBrowserIcons.More,
-                contentDescription = "Действия вкладки «${tab.title}»",
-                onClick = onMenu,
-            )
-        }
+            Row(horizontalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(8.dp)) {
+                TabPreviewThumbnail(tab = tab, previewBitmap = previewBitmap)
+                MBrowserIconButton(
+                    icon = MBrowserIcons.More,
+                    contentDescription = "Действия вкладки «${tab.title}»",
+                    onClick = onMenu,
+                )
+            }
+        },
     )
 }

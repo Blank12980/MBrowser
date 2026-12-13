@@ -75,6 +75,7 @@ internal class GeckoExtensionBridge(
         },
         onConfigAppliedRevision = ::onConfigAppliedRevision,
         cancelLoadWatchdog = cancelLoadWatchdog,
+        postNativeMessage = { payload -> state.runOnMain { runCatching { nativePort?.postMessage(payload) } } },
     )
 
     val lastContentContextImage: RecentImageContext? get() = messageHandler.lastContentContextImage
@@ -82,6 +83,7 @@ internal class GeckoExtensionBridge(
     val lastContentContextAudio: RecentImageContext? get() = messageHandler.lastContentContextAudio
     val fastBlockedHosts: Set<String> get() = configBuilder.fastBlockedHosts
     val hasComplexCustomAdblock: Boolean get() = configBuilder.hasComplexCustomAdblock
+    val hasRustSubscriptions: Boolean get() = configBuilder.hasRustSubscriptions
     val lastGlobalCosmeticCss: String get() = configBuilder.lastGlobalCosmeticCss
     val hasActiveProxyConfig: Boolean get() = configBuilder.hasActiveProxyConfig
 
@@ -234,19 +236,23 @@ internal class GeckoExtensionBridge(
         fingerprint: FingerprintConfig,
         siteCachedImageHosts: List<String> = emptyList(),
         cachedImagesDefault: Boolean = cachedImagesDefaultPref,
+        subscriptionBundle: AdBlockActiveBundle? = null,
+        siteZoomLevels: Map<String, Int> = emptyMap(),
     ) {
         cachedImagesDefaultPref = cachedImagesDefault
         val payload = configBuilder.buildConfigPayload(
-            adBlock = adBlock,
-            proxyProfiles = proxyProfiles,
-            siteRules = siteRules,
-            globalProxyId = globalProxyId,
-            incognitoDefaultProxyId = incognitoDefaultProxyId,
-            proxyKillSwitch = proxyKillSwitch,
-            tabs = tabs,
-            fingerprint = fingerprint,
-            siteCachedImageHosts = siteCachedImageHosts,
-            cachedImagesDefault = cachedImagesDefault,
+            adBlock,
+            proxyProfiles,
+            siteRules,
+            globalProxyId,
+            incognitoDefaultProxyId,
+            proxyKillSwitch,
+            tabs,
+            fingerprint,
+            siteCachedImageHosts,
+            cachedImagesDefault,
+            subscriptionBundle,
+            siteZoomLevels,
         )
         applyExtensionPayloadToRuntime(payload, tabs, fingerprint)
     }

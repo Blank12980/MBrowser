@@ -9,8 +9,11 @@ mod translation_document;
 mod comic_archive;
 
 use cache_and_archive::SitePartitionedCache;
-use proxy_and_adblock::{default_adguard_rules, default_ublock_rules, AdBlockDecision, DualAdBlockEngine};
-use std::path::PathBuf;
+use proxy_and_adblock::{
+    default_adguard_rules, default_ublock_rules, AdBlockDecision, CosmeticResourcesDto,
+    DualAdBlockEngine,
+};
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
 
 pub struct MBrowserKernel {
@@ -79,6 +82,34 @@ impl MBrowserKernel {
         *guard = rebuilt;
     }
 
+    #[allow(clippy::too_many_arguments)]
+    pub fn reload_adblock_from_files(
+        &self,
+        adguard_rules: &[String],
+        ublock_rules: &[String],
+        adguard_files: &[String],
+        ublock_files: &[String],
+        custom_rules: &[String],
+        adguard_enabled: bool,
+        ublock_enabled: bool,
+        cache_dir: Option<&Path>,
+        fingerprint: Option<&str>,
+    ) {
+        let rebuilt = DualAdBlockEngine::from_files(
+            adguard_rules,
+            ublock_rules,
+            adguard_files,
+            ublock_files,
+            custom_rules,
+            adguard_enabled,
+            ublock_enabled,
+            cache_dir,
+            fingerprint,
+        );
+        let mut guard = self.adblock.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *guard = rebuilt;
+    }
+
     pub fn check_adblock(&self, url: &str, source_url: &str, request_type: &str) -> AdBlockDecision {
         self.adblock
             .read()
@@ -94,6 +125,13 @@ impl MBrowserKernel {
         self.adblock
             .read()
             .map(|g| g.cosmetic_css_for_url(url))
+            .unwrap_or_default()
+    }
+
+    pub fn cosmetic_resources_for_url(&self, url: &str) -> CosmeticResourcesDto {
+        self.adblock
+            .read()
+            .map(|g| g.cosmetic_resources_for_url(url))
             .unwrap_or_default()
     }
 

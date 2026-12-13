@@ -29,10 +29,34 @@ object DefaultData {
     )
 
     val defaultSearchEngines = listOf(
-        SearchEngineEntry(id = "duckduckgo", name = "DuckDuckGo", urlTemplate = "https://duckduckgo.com/?q={query}", isBuiltIn = true),
-        SearchEngineEntry(id = "yandex", name = "Поиск Яндекса", urlTemplate = "https://yandex.ru/search/?text={query}", isBuiltIn = true),
-        SearchEngineEntry(id = "google", name = "Google", urlTemplate = "https://www.google.com/search?q={query}", isBuiltIn = true),
-        SearchEngineEntry(id = "bing", name = "Bing", urlTemplate = "https://www.bing.com/search?q={query}", isBuiltIn = true),
+        SearchEngineEntry(
+            id = "duckduckgo",
+            name = "DuckDuckGo",
+            urlTemplate = "https://duckduckgo.com/?q={query}",
+            isBuiltIn = true,
+            suggestUrlTemplate = "https://duckduckgo.com/ac/?q={query}&type=list",
+        ),
+        SearchEngineEntry(
+            id = "yandex",
+            name = "Поиск Яндекса",
+            urlTemplate = "https://yandex.ru/search/?text={query}",
+            isBuiltIn = true,
+            suggestUrlTemplate = "https://suggest.yandex.ru/suggest-ff.cgi?part={query}",
+        ),
+        SearchEngineEntry(
+            id = "google",
+            name = "Google",
+            urlTemplate = "https://www.google.com/search?q={query}",
+            isBuiltIn = true,
+            suggestUrlTemplate = "https://suggestqueries.google.com/complete/search?client=firefox&q={query}",
+        ),
+        SearchEngineEntry(
+            id = "bing",
+            name = "Bing",
+            urlTemplate = "https://www.bing.com/search?q={query}",
+            isBuiltIn = true,
+            suggestUrlTemplate = "https://api.bing.com/osjson.aspx?query={query}",
+        ),
     )
 
     data class AccentColorPreset(val name: String, val hex: String)

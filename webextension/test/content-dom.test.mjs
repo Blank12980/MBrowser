@@ -127,12 +127,24 @@ test("content.js injects cosmetic CSS on http(s) top frame and skips fingerprint
 
   const online = await loadContent({
     url: "https://news.example.org/",
-    cosmeticCss: ".ad { display: none; }"
+    cosmeticCss: ".ad { display: none; }",
+    pageZoomPercent: 120
   });
   try {
     const style = online.document.getElementById("mbrowser-adblock-cosmetic");
     assert.ok(style);
     assert.equal(style.textContent, ".ad { display: none; }");
+    assert.equal(online.document.documentElement.style.zoom, "120%");
+
+    await online.sendCommand("applyCosmeticResources", {
+      css: ".promo { display: none; }",
+      script: "window.__scriptletRan = 42;"
+    });
+    assert.equal(online.document.getElementById("mbrowser-adblock-site-cosmetic").textContent, ".promo { display: none; }");
+    assert.equal(online.window.__scriptletRan, 42);
+
+    await online.sendCommand("setPageZoom", { zoomPercent: 100 });
+    assert.equal(online.document.documentElement.style.zoom, "");
   } finally {
     online.cleanup();
   }

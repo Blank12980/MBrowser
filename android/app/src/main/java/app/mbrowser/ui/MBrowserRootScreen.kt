@@ -56,14 +56,20 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
         onGranted = { viewModel.downloads.refreshDownloadNotifications() },
     )
 
+    val findState by viewModel.mediaFind.findState.collectAsStateWithLifecycle()
+    val fullscreenState by viewModel.mediaFind.fullscreenState.collectAsStateWithLifecycle()
+
     val screenState = rememberSaveableStateHolder()
     val onBack: () -> Unit = { viewModel.chrome.navigateBack() }
 
     BackHandler(
-        enabled = state.showAgentSheet || state.activeScreen != MBrowserScreen.BROWSER ||
+        enabled = fullscreenState.isFullscreen || findState.visible ||
+            state.showAgentSheet || state.activeScreen != MBrowserScreen.BROWSER ||
             !state.showNewTabHome || state.missingOfflineEntry != null,
     ) {
         when {
+            fullscreenState.isFullscreen -> viewModel.mediaFind.exitFullScreen()
+            findState.visible -> viewModel.mediaFind.closeFindInPage()
             state.showAgentSheet -> viewModel.agent.closeAgentSheet()
             state.activeScreen != MBrowserScreen.BROWSER -> viewModel.chrome.navigateBack()
             else -> viewModel.tabs.browserBack()

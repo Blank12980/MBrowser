@@ -81,11 +81,15 @@ internal class GeckoViewportTouchHelper(
     private val sensitivityProvider: () -> ChromeScrollSensitivity,
     private val revealModeProvider: () -> ChromeRevealMode,
     private val coveredProvider: () -> Boolean,
+    private val isAtTopProvider: () -> Boolean = { false },
+    private val onPullProgress: () -> ((Float) -> Unit) = { {} },
+    private val onPullRefresh: () -> (() -> Unit) = { {} },
 ) {
     private var downX = 0f
     private var downY = 0f
     private var lastY = 0f
     private var accumDy = 0f
+    private var pullDy = 0f
     private var trackingScroll = false
     private var triggeredDir = 0
     private var tapCandidate = false
@@ -116,6 +120,7 @@ internal class GeckoViewportTouchHelper(
         downY = event.y
         lastY = event.y
         accumDy = 0f
+        pullDy = 0f
         trackingScroll = true
         triggeredDir = 0
         tapCandidate = true
@@ -139,29 +144,53 @@ internal class GeckoViewportTouchHelper(
         val dyTotal = event.y - downY
         val stepDy = event.y - lastY
         lastY = event.y
-        if (abs(dyTotal) > touchSlop && abs(dyTotal) > abs(dx) * VERTICAL_AXIS_BIAS) {
-            accumDy = if (accumDy != 0f && (accumDy > 0f) != (stepDy > 0f)) stepDy else accumDy + stepDy
-            val sensitivity = sensitivityProvider()
-            val hideThresholdPx = sensitivity.hideThresholdDp * density
-            val showThresholdPx = sensitivity.showThresholdDp * density
-            if (accumDy <= -hideThresholdPx) {
-                accumDy = 0f
-                if (triggeredDir != 1) {
-                    triggeredDir = 1
-                    onScrollChanged()(true)
-                }
-            } else if (accumDy >= showThresholdPx) {
-                accumDy = 0f
-                if (triggeredDir != -1) {
-                    triggeredDir = -1
-                    onScrollChanged()(false)
-                }
+        val isVertical = abs(dyTotal) > touchSlop && abs(dyTotal) > abs(dx) * VERTICAL_AXIS_BIAS
+        if (!isVertical) return
+        updatePullToRefresh(dyTotal, stepDy)
+        accumDy = if (accumDy != 0f && (accumDy > 0f) != (stepDy > 0f)) stepDy else accumDy + stepDy
+        val sensitivity = sensitivityProvider()
+        val hideThresholdPx = sensitivity.hideThresholdDp * density
+        val showThresholdPx = sensitivity.showThresholdDp * density
+        if (accumDy <= -hideThresholdPx) {
+            accumDy = 0f
+            if (triggeredDir != 1) {
+                triggeredDir = 1
+                onScrollChanged()(true)
             }
+        } else if (accumDy >= showThresholdPx) {
+            accumDy = 0f
+            if (triggeredDir != -1) {
+                triggeredDir = -1
+                onScrollChanged()(false)
+            }
+        }
+    }
+
+    private fun updatePullToRefresh(dyTotal: Float, stepDy: Float) {
+        if (dyTotal > touchSlop && isAtTopProvider()) {
+            pullDy = (pullDy + stepDy).coerceAtLeast(0f)
+            val progress = (pullDy / (PULL_REFRESH_THRESHOLD_DP * density)).coerceIn(0f, 1f)
+            onPullProgress()(progress)
+        } else if (pullDy > 0f) {
+            pullDy = 0f
+            onPullProgress()(0f)
         }
     }
 
     private fun handleUp(event: MotionEvent) {
         trackingScroll = false
+        val thresholdPx = PULL_REFRESH_THRESHOLD_DP * density
+        val triggeredPull = pullDy >= thresholdPx && isAtTopProvider()
+        if (pullDy > 0f) {
+            pullDy = 0f
+            onPullProgress()(0f)
+        }
+        if (triggeredPull) {
+            tapCandidate = false
+            tapCount = 0
+            onPullRefresh()()
+            return
+        }
         val isTap = tapCandidate && (event.eventTime - tapDownTime) <= MAX_TAP_DURATION_MS
         tapCandidate = false
         if (!isTap) {
@@ -190,12 +219,17 @@ internal class GeckoViewportTouchHelper(
         trackingScroll = false
         tapCandidate = false
         tapCount = 0
+        if (pullDy > 0f) {
+            pullDy = 0f
+            onPullProgress()(0f)
+        }
     }
 
     private companion object {
         const val MAX_TAP_DURATION_MS = 300L
         const val MAX_INTER_TAP_GAP_MS = 420L
         const val MAX_TAP_RADIUS_DP = 48f
+        const val PULL_REFRESH_THRESHOLD_DP = 112f
         const val VERTICAL_AXIS_BIAS = 1.4f
         const val DOUBLE_TAP_COUNT = 2
         const val TRIPLE_TAP_COUNT = 3
@@ -213,12 +247,19 @@ internal fun GeckoViewport(
     revealMode: ChromeRevealMode,
     onVerticalScroll: (scrollingDown: Boolean) -> Unit,
     onMultiTap: (tapCount: Int) -> Unit,
+    isAtTopProvider: () -> Boolean = { false },
+    onPullProgress: (Float) -> Unit = {},
+    onPullRefresh: () -> Unit = {},
+    onAttachView: (GeckoView?) -> Unit = {},
 ) {
     val onScrollChanged by rememberUpdatedState(onVerticalScroll)
     val onTapChanged by rememberUpdatedState(onMultiTap)
     val currentSensitivity by rememberUpdatedState(scrollSensitivity)
     val currentRevealMode by rememberUpdatedState(revealMode)
     val covered by rememberUpdatedState(coveredByAddressEditor)
+    val currentAtTop by rememberUpdatedState(isAtTopProvider)
+    val currentPullProgress by rememberUpdatedState(onPullProgress)
+    val currentPullRefresh by rememberUpdatedState(onPullRefresh)
     val lastMaxHeightHolder = remember { intArrayOf(-1) }
     val lastClippingHolder = remember { intArrayOf(Int.MIN_VALUE) }
     val lastResumeCounter = remember { intArrayOf(resumeCounter) }
@@ -234,12 +275,17 @@ internal fun GeckoViewport(
                 sensitivityProvider = { currentSensitivity },
                 revealModeProvider = { currentRevealMode },
                 coveredProvider = { covered },
+                isAtTopProvider = { currentAtTop() },
+                onPullProgress = { currentPullProgress },
+                onPullRefresh = { currentPullRefresh },
             )
             GeckoView(context).apply {
+                setAutofillEnabled(true)
                 setOnTouchListener { _, event ->
                     helper.onTouch(event)
                     false
                 }
+                onAttachView(this)
             }
         },
         update = { view ->
@@ -270,7 +316,10 @@ internal fun GeckoViewport(
                 } else View.IMPORTANT_FOR_ACCESSIBILITY_AUTO
             }
         },
-        onRelease = { view -> if (view.session != null) view.releaseSession() },
+        onRelease = { view ->
+            onAttachView(null)
+            if (view.session != null) view.releaseSession()
+        },
         modifier = Modifier.fillMaxSize(),
     )
 }

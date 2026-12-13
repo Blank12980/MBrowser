@@ -21,6 +21,9 @@ internal class GeckoSessionController(
     private val offlineBridge: GeckoOfflinePageBridge,
     private val selectionController: GeckoSelectionController,
     private val promptDelegate: GeckoPromptDelegate,
+    private val autofillBridge: GeckoAutofillBridge,
+    private val printBridge: GeckoPrintBridge,
+    private val mediaBridge: GeckoMediaSessionBridge,
     private val onBumpNetworkEpoch: (String) -> Unit,
 ) {
     private var touchClock = 0L
@@ -205,6 +208,8 @@ internal class GeckoSessionController(
     fun handleSessionDeath(tab: BrowserTabState, deadSession: GeckoSession, reason: String) {
         Log.w(SESSION_TAG, "Session ${tab.id} died ($reason)")
         state.deadSessions.add(tab.id)
+        state.fullscreenTabs.remove(tab.id)
+        mediaBridge.clearIfTabClosed(tab.id)
         state.pendingLoads.remove(tab.id)
         state.mainHandler.post { engine.onWebPromptDismissedByTab?.invoke(tab.id) }
         cancelLoadWatchdog(tab.id)
@@ -239,6 +244,23 @@ internal class GeckoSessionController(
         session.permissionDelegate = delegates.buildPermissionDelegate()
         session.selectionActionDelegate = selectionController.createDelegate()
         session.promptDelegate = promptDelegate.build(tab.id)
+        session.autofillDelegate = autofillBridge.delegate
+        session.printDelegate = printBridge.buildDelegate { state.lastKnownTabs[tab.id]?.title.orEmpty() }
+        session.mediaSessionDelegate = mediaBridge.buildDelegate(
+            tabId = tab.id,
+            incognito = tab.incognito,
+            titleProvider = { state.lastKnownTabs[tab.id]?.title.orEmpty() },
+            onFullscreenMedia = { enabled, width, height ->
+                if (enabled) state.fullscreenTabs.add(tab.id) else state.fullscreenTabs.remove(tab.id)
+                updateBackgroundMediaPolicy(tab.id)
+                state.mainHandler.post { engine.onFullScreenMediaChanged?.invoke(tab.id, enabled, width, height) }
+            },
+        )
+        session.scrollDelegate = object : GeckoSession.ScrollDelegate {
+            override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+                state.sessionScrollY[tab.id] = scrollY
+            }
+        }
 
         state.sessions[tab.id] = session
         state.sessionTouchOrder[tab.id] = ++touchClock
@@ -439,7 +461,12 @@ internal class GeckoSessionController(
     private fun evictOldestLiveSessionIfNeeded(excludingTabId: String) {
         if (state.sessions.size < MAX_LIVE_SESSIONS) return
         val victimId = state.sessions.keys
-            .filter { id -> id != excludingTabId && id != state.visibleTabId && state.lastKnownTabs[id]?.pinned != true }
+            .filter { id ->
+                id != excludingTabId &&
+                    id != state.visibleTabId &&
+                    state.lastKnownTabs[id]?.pinned != true &&
+                    !shouldKeepSessionAliveForMedia(id)
+            }
             .minByOrNull { id -> state.sessionTouchOrder[id] ?: 0L }
             ?: return
         clearTabLoadTracking(victimId)
@@ -453,6 +480,15 @@ internal class GeckoSessionController(
         }
     }
 
+    fun updateBackgroundMediaPolicy(tabId: String) = state.runOnMain {
+        val session = state.sessions[tabId] ?: return@runOnMain
+        val keepAlive = shouldKeepSessionAliveForMedia(tabId)
+        runCatching { session.settings.suspendMediaWhenInactive = !keepAlive }
+    }
+
+    private fun shouldKeepSessionAliveForMedia(tabId: String): Boolean =
+        mediaBridge.isTabMediaActive(tabId) || tabId in state.fullscreenTabs || state.inPictureInPicture
+
     private fun markVisible(tabId: String, session: GeckoSession) {
         state.sessionTouchOrder[tabId] = ++touchClock
         if (session.isOpen) {
@@ -461,9 +497,11 @@ internal class GeckoSessionController(
         if (state.visibleTabId != tabId && session.isOpen) {
             state.visibleTabId?.let { prevId ->
                 state.sessions[prevId]?.takeIf { it.isOpen }?.let { prev ->
-                    runCatching {
-                        prev.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
-                        prev.setActive(false)
+                    if (!shouldKeepSessionAliveForMedia(prevId)) {
+                        runCatching {
+                            prev.setPriorityHint(GeckoSession.PRIORITY_DEFAULT)
+                            prev.setActive(false)
+                        }
                     }
                 }
             }

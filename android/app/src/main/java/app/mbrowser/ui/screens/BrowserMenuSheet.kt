@@ -350,6 +350,36 @@ private fun BrowserMenuPageActionsSection(
                     label = if (tab.frozen) "Разморозить" else "Заморозить",
                     onClick = { viewModel.tabs.toggleFreezeActiveTab(); onDismiss() },
                 )
+                MBrowserTextButton(
+                    label = "Найти на странице",
+                    icon = MBrowserIcons.Search,
+                    onClick = {
+                        onDismiss()
+                        viewModel.mediaFind.openFindInPage()
+                    },
+                )
+                val siteHost = android.net.Uri.parse(tab.url).host.orEmpty()
+                val siteZoomPct = viewModel.integrations.zoomForHost(siteHost)
+                MBrowserTextButton(
+                    label = "Масштаб: $siteZoomPct%",
+                    onClick = onOpenSiteInfo,
+                )
+                MBrowserTextButton(
+                    label = "Печать страницы",
+                    icon = MBrowserIcons.File,
+                    onClick = {
+                        onDismiss()
+                        viewModel.integrations.printActivePage()
+                    },
+                )
+                MBrowserTextButton(
+                    label = "Сохранить как PDF",
+                    icon = MBrowserIcons.Archive,
+                    onClick = {
+                        onDismiss()
+                        viewModel.integrations.saveActivePageAsPdf()
+                    },
+                )
                 MBrowserTextButton(label = "О сайте", onClick = onOpenSiteInfo)
                 if (tab.readerMode) {
                     MBrowserTextButton(label = "Настройки чтения", onClick = onOpenReaderSettings)

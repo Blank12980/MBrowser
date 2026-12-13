@@ -94,3 +94,150 @@ test("hydrates saved storage config on cold boot before native port updates", as
     bg.cleanup();
   }
 });
+
+test("adblock supports @@ exceptions, $important, $script/$domain, native fallback + cache, and getPageZoom", async () => {
+  const bg = await loadBackground();
+  try {
+    bg.sendNativeConfig({
+      adblock: {
+        adGuardEnabled: true,
+        uBlockEnabled: true,
+        hasRustSubscriptions: true,
+        adGuardRules: [
+          {
+            domain: "ads.example.com",
+            pathPrefix: "",
+            thirdParty: false,
+            firstPartyOnly: false,
+            isException: false,
+            important: false,
+            types: ["script"],
+            excludedTypes: [],
+            domains: ["news.org"],
+            excludedDomains: ["vip.news.org"],
+            raw: "||ads.example.com^$script,domain=news.org|~vip.news.org"
+          },
+          {
+            domain: "ads.example.com",
+            pathPrefix: "",
+            thirdParty: false,
+            firstPartyOnly: false,
+            isException: true,
+            important: false,
+            types: ["script"],
+            excludedTypes: [],
+            domains: ["free.news.org"],
+            excludedDomains: [],
+            raw: "@@||ads.example.com^$script,domain=free.news.org"
+          },
+          {
+            domain: "mustblock.example.net",
+            pathPrefix: "",
+            thirdParty: false,
+            firstPartyOnly: true,
+            isException: false,
+            important: true,
+            types: [],
+            excludedTypes: [],
+            domains: [],
+            excludedDomains: [],
+            raw: "||mustblock.example.net^$1p,important"
+          },
+          {
+            domain: "mustblock.example.net",
+            pathPrefix: "",
+            thirdParty: false,
+            firstPartyOnly: false,
+            isException: true,
+            important: false,
+            types: [],
+            excludedTypes: [],
+            domains: [],
+            excludedDomains: [],
+            raw: "@@||mustblock.example.net^"
+          }
+        ],
+        uBlockRules: []
+      },
+      proxy: { siteRules: [] },
+      siteZoomLevels: { "news.org": 130, "tiny.org": 10 }
+    });
+
+    const onBeforeRequest = bg.browser.webRequest.onBeforeRequest.listeners[0];
+    assert.deepEqual(onBeforeRequest({
+      url: "https://ads.example.com/ad.js",
+      type: "script",
+      documentUrl: "https://sub.news.org/story"
+    }), { cancel: true });
+
+    // Excluded domain allows (even with native check timeout)
+    const excludedReq = onBeforeRequest({
+      url: "https://ads.example.com/ad.js",
+      type: "script",
+      documentUrl: "https://vip.news.org/story"
+    });
+    bg.flushTimers();
+    assert.deepEqual(await excludedReq, {});
+
+    // @@ exception overrides normal block on free.news.org
+    assert.deepEqual(onBeforeRequest({
+      url: "https://ads.example.com/ad.js",
+      type: "script",
+      documentUrl: "https://free.news.org/story"
+    }), {});
+
+    // $important beats @@ exception on first-party
+    assert.deepEqual(onBeforeRequest({
+      url: "https://mustblock.example.net/banner.js",
+      type: "script",
+      documentUrl: "https://mustblock.example.net/home"
+    }), { cancel: true });
+
+    // Native checkAdblock fallback + LRU cache
+    const pendingPromise = onBeforeRequest({
+      url: "https://unknown-ad.example/track.js",
+      type: "script",
+      tabId: 7,
+      documentUrl: "https://news.org/page"
+    });
+    const reqMsg = bg.postedNativeMessages.filter(m => m.type === "checkAdblock").at(-1);
+    assert.ok(reqMsg);
+    bg.sendNativeMessage({
+      type: "checkAdblockResult",
+      requestId: reqMsg.requestId,
+      blocked: true,
+      engine: "AdGuard",
+      rule: "||unknown-ad.example^"
+    });
+    assert.deepEqual(await pendingPromise, { cancel: true });
+
+    // Second request hits LRU cache synchronously without another native roundtrip
+    const countBefore = bg.postedNativeMessages.filter(m => m.type === "checkAdblock").length;
+    assert.deepEqual(onBeforeRequest({
+      url: "https://unknown-ad.example/track.js",
+      type: "script",
+      tabId: 7,
+      documentUrl: "https://news.org/page"
+    }), { cancel: true });
+    assert.equal(bg.postedNativeMessages.filter(m => m.type === "checkAdblock").length, countBefore);
+
+    // Timeout on unmatched native check fails open
+    const timedOut = onBeforeRequest({
+      url: "https://slow-site.example/lib.js",
+      type: "script",
+      documentUrl: "https://news.org/page"
+    });
+    bg.flushTimers();
+    assert.deepEqual(await timedOut, {});
+
+    // Per-site zoom query & clamp
+    const zoomNews = await bg.sendRuntimeMessage({ type: "getPageZoom" }, { tab: { url: "https://news.org/article" } });
+    assert.equal(zoomNews.zoomPercent, 130);
+    const zoomTiny = await bg.sendRuntimeMessage({ type: "getPageZoom" }, { tab: { url: "https://tiny.org/" } });
+    assert.equal(zoomTiny.zoomPercent, 50);
+    const zoomDefault = await bg.sendRuntimeMessage({ type: "getPageZoom" }, { tab: { url: "https://other.org/" } });
+    assert.equal(zoomDefault.zoomPercent, 100);
+  } finally {
+    bg.cleanup();
+  }
+});

@@ -106,7 +106,18 @@ fun PrivacyProxyScreen(
                     if (state.adBlockConfig.customRules.isNotEmpty()) {
                         item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                         items(state.adBlockConfig.customRules) { rule ->
-                            RuleListRow(title = rule, detail = "Добавлено вручную")
+                            RuleListRow(
+                                title = rule,
+                                detail = "Добавлено вручную",
+                                showChevron = false,
+                                trailing = {
+                                    MBrowserIconButton(
+                                        icon = MBrowserIcons.Close,
+                                        contentDescription = "Удалить правило",
+                                        onClick = { viewModel.integrations.removeCustomAdBlockRule(rule) },
+                                    )
+                                },
+                            )
                         }
                     }
                     item { SubheadTitle("Последние блокировки") }
@@ -262,53 +273,6 @@ fun PrivacyProxyScreen(
             state = state,
             viewModel = viewModel,
             onDismiss = { showAddSiteRule = false },
-        )
-    }
-}
-
-@Composable
-private fun PrivacyAdBlockSettingsCard(
-    state: MBrowserUiState,
-    newCustomRule: String,
-    onNewRuleChange: (String) -> Unit,
-    onClearRuleDraft: () -> Unit,
-    viewModel: MBrowserViewModel,
-) {
-    val c = MBrowserColors
-    SubheadTitle("Источники правил")
-    HorizontalDivider(thickness = 1.dp, color = c.divider)
-    MBrowserToggleRow(
-        title = "AdGuard",
-        subtitle = "Реклама и трекеры",
-        checked = state.adBlockConfig.adGuardEnabled,
-        onCheckedChange = { v -> viewModel.privacy.updateAdBlock { copy(adGuardEnabled = v) } },
-    )
-    MBrowserToggleRow(
-        title = "uBlock Origin",
-        subtitle = "Дополнительные списки и EasyList RU",
-        checked = state.adBlockConfig.uBlockEnabled,
-        onCheckedChange = { v -> viewModel.privacy.updateAdBlock { copy(uBlockEnabled = v) } },
-    )
-    MBrowserToggleRow(
-        title = "Удалять метки из ссылок",
-        checked = state.adBlockConfig.stripTrackingParams,
-        onCheckedChange = { v -> viewModel.privacy.updateAdBlock { copy(stripTrackingParams = v) } },
-    )
-    SubheadTitle("Пользовательское правило")
-    MBrowserTextField(
-        label = "Правило фильтра",
-        value = newCustomRule,
-        onValueChange = onNewRuleChange,
-        placeholder = "||tracker.example^",
-    )
-    MBrowserActionsRow {
-        MBrowserPrimaryButton(
-            label = "Добавить",
-            enabled = newCustomRule.isNotBlank(),
-            onClick = {
-                viewModel.privacy.addCustomAdBlockRule(newCustomRule)
-                onClearRuleDraft()
-            },
         )
     }
 }

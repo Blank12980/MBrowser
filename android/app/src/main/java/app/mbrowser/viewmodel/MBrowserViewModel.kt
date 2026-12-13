@@ -1,8 +1,10 @@
 package app.mbrowser.viewmodel
 
 import android.app.Application
+import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.Uri
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import app.mbrowser.data.AppLogEntry
@@ -13,10 +15,14 @@ import app.mbrowser.data.MBrowserRepository
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.ReaderPreferences
+import app.mbrowser.engine.AdBlockSubscriptionStore
 import app.mbrowser.engine.DownloadManagerEngine
 import app.mbrowser.engine.DownloadNotifications
+import app.mbrowser.engine.DownloadRuntimeRegistry
+import app.mbrowser.engine.FileDownloadService
 import app.mbrowser.engine.HttpFileTransfer
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.TabPreviewStore
 import app.mbrowser.engine.WebPromptRequest
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.OcrModelStore
@@ -29,9 +35,15 @@ import app.mbrowser.engine.translation.TranslationEngine
 import app.mbrowser.engine.translation.TranslationModelStore
 import app.mbrowser.engine.translation.TranslationProgressState
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -58,13 +70,15 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     private val downloadNotifications by lazy { DownloadNotifications(appContext) }
     private val downloadManagerLazy = lazy {
         DownloadManagerEngine(
-            scope = viewModelScope,
+            scope = DownloadRuntimeRegistry.processScope,
             downloadsDir = repo.downloadsDirectory(),
             onUpdate = { updated -> downloads.upsertDownload(updated) },
             transfer = fileTransfer,
         )
     }
     private val downloadManager: DownloadManagerEngine by downloadManagerLazy
+    private val subscriptionStore by lazy { AdBlockSubscriptionStore(appContext.filesDir) }
+    private val tabPreviews by lazy { TabPreviewStore(appContext.cacheDir) }
     private val pageTranslationCache = PageTranslationCache()
     private val persistencePort = ProfilePersistenceAdapter(repo, stateHolder, viewModelScope)
 
@@ -169,6 +183,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         diagnosticsPort = createChromeDiagnosticsPort(diagnostics),
         updateCustomization = profiles::updateCustomization,
         scope = viewModelScope,
+        canAutoHideChromeBlocked = {
+            mediaFind.fullscreenState.value.isFullscreen || mediaFind.findState.value.visible
+        },
     )
 
     private val translationModelStore = TranslationModelStore(application, fileTransfer)
@@ -202,48 +219,10 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
     )
 
-    private val ocrTranslator = createOcrWebImageTranslator(
-        appContext = appContext,
-        stateHolder = stateHolder,
-        aiModels = aiModels,
-        geckoEngine = geckoEngine,
-        ocrManager = ocrManager,
-        translationModelStore = translationModelStore,
-        translationEngine = translationEngine,
-        pageTranslationCache = pageTranslationCache,
-        seriesGlossaryCache = seriesGlossaryCache,
-        webCaptureHelper = webCaptureHelper,
-        translation = { translation },
-        pageTranslation = { pageTranslation },
-    )
-
-    private val visionTranslator = createVisionWebImageTranslator(
-        stateHolder = stateHolder,
-        aiModels = aiModels,
-        geckoEngine = geckoEngine,
-        pageTranslationCache = pageTranslationCache,
-        webCaptureHelper = webCaptureHelper,
-        ocrTranslator = ocrTranslator,
-        pageTranslation = { pageTranslation },
-    )
-
-    val pageTranslation: WebPageTranslationCoordinator = WebPageTranslationCoordinator(
-        state = stateHolder,
-        persistence = persistencePort,
-        logger = diagnostics,
-        aiModels = aiModels,
-        geckoEngine = geckoEngine,
-        pageTranslationCache = pageTranslationCache,
-        translationModels = translationModelStore,
-        translationEngine = translationEngine,
-        captureHelper = webCaptureHelper,
-        ocrTranslator = ocrTranslator,
-        visionTranslator = visionTranslator,
-        translationResult = { block -> translation.translationResult(block) },
-        saveTranslationLogs = { tab, logs -> translation.saveTranslationLogs(tab, logs) },
-        markTranslationActivity = { maintenance.markTranslationActivity() },
-        refreshCacheStats = { diagnostics.refreshCacheStats() },
-        scope = viewModelScope,
+    val pageTranslation: WebPageTranslationCoordinator = createWebPageTranslationCoordinator(
+        appContext, stateHolder, persistencePort, diagnostics, aiModels, geckoEngine, ocrManager,
+        translationModelStore, translationEngine, pageTranslationCache, seriesGlossaryCache,
+        webCaptureHelper, { translation }, { pageTranslation }, { maintenance }, viewModelScope,
     )
 
     private val libraryGateway = AndroidLibraryPlatformGateway(appContext, repo, geckoEngine)
@@ -324,6 +303,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             pageTranslation = pageTranslation,
             pageTranslationCache = pageTranslationCache,
             engineBinder = { engineBinder },
+            onEvictTabPreview = { tabId -> integrations.evictTabPreview(tabId) },
         ),
         scope = viewModelScope,
     )
@@ -400,6 +380,17 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
     )
 
+    val mediaFind: BrowserMediaFindCoordinator = createMediaFindCoordinator(stateHolder, geckoEngine)
+
+    val integrations: BrowserIntegrationCoordinator = createIntegrationCoordinator(
+        stateHolder = stateHolder,
+        persistencePort = persistencePort,
+        privacy = privacy,
+        deps = IntegrationPlatformDeps(appContext, repo, geckoEngine, subscriptionStore, tabPreviews) { _ready.value },
+        refs = IntegrationCoordinatorRefs(profiles, chrome, { downloads }, { tabs }, { agent }, { engineBinder }),
+        scope = viewModelScope,
+    )
+
     private val engineBinder: GeckoEngineBinder = GeckoEngineBinder(
         state = stateHolder,
         persistence = persistencePort,
@@ -416,15 +407,34 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         loadPersistedSession = repo::loadTabSessionState,
         callbacks = createEngineBinderCallbacks(pageTranslation),
         scope = viewModelScope,
+        subscriptionStore = subscriptionStore,
     )
 
     init {
         ModelDownloads.notifierFactory = { DownloadNotifications(it) }
+        DownloadRuntimeRegistry.onStartService = {
+            runCatching {
+                ContextCompat.startForegroundService(appContext, Intent(appContext, FileDownloadService::class.java))
+            }
+        }
+        geckoEngine.onFullScreenChanged = { tabId, fullScreen -> mediaFind.onFullscreenChanged(tabId, fullScreen) }
+        geckoEngine.onFullScreenMediaChanged = { tabId, fullScreen, width, height ->
+            mediaFind.onFullscreenChanged(tabId, fullScreen, width, height)
+        }
         viewModelScope.launch { ModelDownloads.messages.collect(diagnostics::notifyStatus) }
         viewModelScope.launch {
             translation.modelCatalogRevision.collect {
                 if (stateHolder.value.activeScreen == MBrowserScreen.DATA_MEMORY) diagnostics.refreshDataMemory()
             }
+        }
+        viewModelScope.launch {
+            stateHolder.flow
+                .map { it.activeTabId to it.activeScreen }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    if (mediaFind.findState.value.visible) mediaFind.closeFindInPage()
+                }
         }
         engineBinder.wireCallbacks()
         viewModelScope.launch { loadStartupProfile() }
@@ -432,7 +442,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     private suspend fun loadStartupProfile() {
         val (bundle, initialState) = withContext(Dispatchers.IO) {
-            val loaded = loadStartupProfileBundle(repo, downloads) { _startupPhase.value = it }
+            val loaded = loadStartupProfileBundle(repo, downloads, subscriptionStore) { _startupPhase.value = it }
             loaded to buildInitialUiState(loaded.profiles, loaded.profile, loaded.state, loaded.tab, loaded.initialPasswords)
         }
         val activeProf = bundle.profile
@@ -448,6 +458,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         engineBinder.syncEngineConfig()
         _startupPhase.value = StartupPhase.READY
         _ready.value = true
+        integrations.runPendingStartupAction()
+        integrations.maybeAutoUpdateAdBlockSubscriptions()
         updates.maybeAutoCheckAppUpdates()
         pendingStartupUrl?.let { url ->
             val targetProfile = pendingStartupProfileId

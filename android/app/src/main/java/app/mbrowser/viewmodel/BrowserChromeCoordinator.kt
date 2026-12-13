@@ -45,6 +45,7 @@ class BrowserChromeCoordinator internal constructor(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
+    private val canAutoHideChromeBlocked: () -> Boolean = { false },
 ) {
     private var lastPageMultiTapMs = INITIAL_TAP_MS
     private var lastChromeTransitionMs = INITIAL_TAP_MS
@@ -355,7 +356,8 @@ class BrowserChromeCoordinator internal constructor(
             !tab.frozen &&
             !showAgentSheet &&
             activePageLoad == null &&
-            !customization.chromePinned
+            !customization.chromePinned &&
+            !canAutoHideChromeBlocked()
     }
 
     private companion object {

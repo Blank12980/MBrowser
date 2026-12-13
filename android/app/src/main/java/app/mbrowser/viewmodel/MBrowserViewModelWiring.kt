@@ -13,8 +13,10 @@ import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
 import app.mbrowser.data.ReadingListEntry
 import app.mbrowser.data.ResolvedAiModelRuntime
+import app.mbrowser.engine.AdBlockSubscriptionStore
 import app.mbrowser.engine.DownloadManagerEngine
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.TabPreviewStore
 import app.mbrowser.engine.WebPromptRequest
 import app.mbrowser.engine.book.BookStateStore
 import app.mbrowser.engine.ocr.OcrEngineManager
@@ -134,6 +136,7 @@ internal fun createNavigationHooks(
     pageTranslation: WebPageTranslationCoordinator,
     pageTranslationCache: app.mbrowser.data.PageTranslationCache,
     engineBinder: () -> GeckoEngineBinder,
+    onEvictTabPreview: (String) -> Unit = {},
 ): NavigationCoordinatorHooks = object : NavigationCoordinatorHooks {
     override fun isReady(): Boolean = isReady()
     override fun queueStartupUrl(url: String, profileId: String?, incognito: Boolean?) =
@@ -155,6 +158,7 @@ internal fun createNavigationHooks(
     override fun clearPrivateTranslationCache(tabId: String) = pageTranslationCache.closePrivateTab(tabId)
     override fun clearDiscoveryCacheIfNeeded() = pageTranslation.trimDiscoveryOutcomesIfNeeded()
     override fun removePopupParent(tabId: String) = engineBinder().removePopupParent(tabId)
+    override fun evictTabPreview(tabId: String) = onEvictTabPreview(tabId)
 }
 
 internal fun createPointMediaTranslationBridge(
@@ -311,6 +315,7 @@ internal data class StartupProfileBundle(
 internal fun loadStartupProfileBundle(
     repo: MBrowserRepository,
     downloads: ArchiveDownloadsCoordinator,
+    subscriptionStore: AdBlockSubscriptionStore,
     onPhase: (StartupPhase) -> Unit,
 ): StartupProfileBundle {
     val bytesPerMib = 1024L * 1024L
@@ -320,15 +325,31 @@ internal fun loadStartupProfileBundle(
     val stored = repo.loadProfileState(activeProf)
     val profileState = stored.copy(downloads = stored.downloads.map(downloads::restoreFileDownload))
     onPhase(StartupPhase.ENGINE)
+    val adBundle = subscriptionStore.activeRulesAndFiles(profileState.adBlockConfig)
     RustBridge.initKernel(
-        adguardRules = DefaultData.defaultAdGuardRules + profileState.adBlockConfig.customRules,
-        ublockRules = DefaultData.defaultUBlockRules,
+        adguardRules = adBundle.adguardRules,
+        ublockRules = adBundle.ublockRules,
         adguardEnabled = profileState.adBlockConfig.adGuardEnabled,
         ublockEnabled = profileState.adBlockConfig.uBlockEnabled,
         maxCacheBytes = profileState.concurrencySettings.maxCacheBudgetMb.toLong() * bytesPerMib,
         perSiteQuotaBytes = profileState.concurrencySettings.perSiteQuotaMb.toLong() * bytesPerMib,
         cacheDir = repo.cacheDirectoryPath(activeProf.id),
     )
+    if (adBundle.hasDownloadedLists || profileState.adBlockConfig.customRules.isNotEmpty()) {
+        RustBridge.reloadAdblockFromFiles(
+            RustBridge.AdBlockFilesReloadRequest(
+                adguardRules = adBundle.adguardRules,
+                ublockRules = adBundle.ublockRules,
+                adguardFiles = adBundle.adguardFiles,
+                ublockFiles = adBundle.ublockFiles,
+                customRules = profileState.adBlockConfig.customRules,
+                adguardEnabled = profileState.adBlockConfig.adGuardEnabled,
+                ublockEnabled = profileState.adBlockConfig.uBlockEnabled,
+                cacheDir = adBundle.cacheDirPath,
+                fingerprint = adBundle.fingerprint,
+            ),
+        )
+    }
     onPhase(StartupPhase.SESSION)
     val tab = profileState.tabs.firstOrNull { it.id == profileState.activeTabId } ?: profileState.tabs.first()
     val sessionState = if (!tab.isOffline && tab.title != "Новая вкладка") repo.loadTabSessionState(activeProf.id, tab.id) else null
@@ -392,5 +413,118 @@ internal fun buildInitialUiState(
         activeAgentConversationId = profileState.activeConversationId,
         agentSelectedModelId = profileState.agentConversations.firstOrNull { it.id == profileState.activeConversationId }?.selectedModelId,
         siteCachedImageHosts = profileState.siteCachedImageHosts,
+        siteZoomLevels = profileState.siteZoomLevels,
+    )
+}
+
+internal fun createMediaFindCoordinator(
+    stateHolder: UiStateHolder,
+    geckoEngine: MBrowserGeckoEngine,
+): BrowserMediaFindCoordinator = BrowserMediaFindCoordinator(
+    state = stateHolder,
+    enginePort = BrowserMediaFindCoordinator.createAndroidPort(geckoEngine),
+    mediaState = geckoEngine.mediaBridge.mediaState,
+    onPlay = geckoEngine.mediaBridge::play,
+    onPause = geckoEngine.mediaBridge::pause,
+    onStopMedia = geckoEngine.mediaBridge::stop,
+    onNextTrack = geckoEngine.mediaBridge::nextTrack,
+    onPrevTrack = geckoEngine.mediaBridge::previousTrack,
+)
+
+internal data class IntegrationCoordinatorRefs(
+    val profiles: ProfileCustomizationCoordinator,
+    val chrome: BrowserChromeCoordinator,
+    val downloads: () -> ArchiveDownloadsCoordinator,
+    val tabs: () -> NavigationTabsCoordinator,
+    val agent: () -> AiAgentCoordinator,
+    val engineBinder: () -> GeckoEngineBinder,
+)
+
+internal fun createIntegrationCoordinator(
+    stateHolder: UiStateHolder,
+    persistencePort: ProfilePersistencePort,
+    privacy: PrivacyProxyCoordinator,
+    deps: IntegrationPlatformDeps,
+    refs: IntegrationCoordinatorRefs,
+    scope: kotlinx.coroutines.CoroutineScope,
+): BrowserIntegrationCoordinator = BrowserIntegrationCoordinator(
+    state = stateHolder,
+    persistence = persistencePort,
+    proxyPort = privacy,
+    deps = deps,
+    hooks = object : IntegrationActionHooks {
+        override fun updateCustomization(block: app.mbrowser.data.CustomizationConfig.() -> app.mbrowser.data.CustomizationConfig) =
+            refs.profiles.updateCustomization(block)
+        override fun syncEngineConfig() = refs.engineBinder().syncEngineConfig()
+        override fun updateAdBlock(block: app.mbrowser.data.AdBlockConfig.() -> app.mbrowser.data.AdBlockConfig) =
+            privacy.updateAdBlock(block)
+        override fun upsertDownload(entry: DownloadTaskEntry) = refs.downloads().upsertDownload(entry)
+        override fun openPdfFile(file: File, title: String) {
+            stateHolder.update {
+                it.copy(localDocument = app.mbrowser.engine.LocalDocumentSource(name = title, path = file.absolutePath))
+            }
+        }
+        override fun openExternalUrl(url: String, incognito: Boolean?) =
+            refs.tabs().openExternalUrl(url, incognito = incognito)
+        override fun createIncognitoTab() {
+            refs.tabs().createTab(incognito = true)
+            refs.chrome.navigateScreen(MBrowserScreen.BROWSER)
+        }
+        override fun openAssistantWithPrompt(prompt: String, openSheet: Boolean) {
+            if (prompt.isNotBlank()) {
+                stateHolder.update {
+                    it.copy(showAgentSheet = true, showAgentHistory = false, agentUsePageContext = false, agentDraftSeed = prompt)
+                }
+            } else if (openSheet) {
+                refs.agent().openAgentSheet()
+            }
+        }
+        override fun navigateScreen(screen: MBrowserScreen) = refs.chrome.navigateScreen(screen)
+    },
+    scope = scope,
+)
+
+internal fun createWebPageTranslationCoordinator(
+    appContext: Context,
+    stateHolder: UiStateHolder,
+    persistencePort: ProfilePersistencePort,
+    diagnostics: DataMemoryDiagnosticsCoordinator,
+    aiModels: AiModelsCoordinator,
+    geckoEngine: MBrowserGeckoEngine,
+    ocrManager: OcrEngineManager,
+    translationModelStore: app.mbrowser.engine.translation.TranslationModelStore,
+    translationEngine: app.mbrowser.engine.translation.TranslationEngine,
+    pageTranslationCache: app.mbrowser.data.PageTranslationCache,
+    seriesGlossaryCache: app.mbrowser.engine.translation.SeriesGlossaryCache,
+    webCaptureHelper: WebImageCaptureHelper,
+    translation: () -> TranslationModelsCoordinator,
+    pageTranslation: () -> WebPageTranslationCoordinator,
+    maintenance: () -> MemoryMaintenanceCoordinator,
+    scope: kotlinx.coroutines.CoroutineScope,
+): WebPageTranslationCoordinator {
+    val ocrTranslator = createOcrWebImageTranslator(
+        appContext, stateHolder, aiModels, geckoEngine, ocrManager, translationModelStore,
+        translationEngine, pageTranslationCache, seriesGlossaryCache, webCaptureHelper, translation, pageTranslation,
+    )
+    val visionTranslator = createVisionWebImageTranslator(
+        stateHolder, aiModels, geckoEngine, pageTranslationCache, webCaptureHelper, ocrTranslator, pageTranslation,
+    )
+    return WebPageTranslationCoordinator(
+        state = stateHolder,
+        persistence = persistencePort,
+        logger = diagnostics,
+        aiModels = aiModels,
+        geckoEngine = geckoEngine,
+        pageTranslationCache = pageTranslationCache,
+        translationModels = translationModelStore,
+        translationEngine = translationEngine,
+        captureHelper = webCaptureHelper,
+        ocrTranslator = ocrTranslator,
+        visionTranslator = visionTranslator,
+        translationResult = { block -> translation().translationResult(block) },
+        saveTranslationLogs = { tab, logs -> translation().saveTranslationLogs(tab, logs) },
+        markTranslationActivity = { maintenance().markTranslationActivity() },
+        refreshCacheStats = { diagnostics.refreshCacheStats() },
+        scope = scope,
     )
 }
