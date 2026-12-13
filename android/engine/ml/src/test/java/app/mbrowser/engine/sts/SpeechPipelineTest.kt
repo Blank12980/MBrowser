@@ -157,8 +157,10 @@ class SpeechPipelineTest {
         assertTrue(frames.all { row -> row.all { it.isFinite() } && row.any { abs(it) > 1 } })
         val logits = FloatBuffer.wrap(floatArrayOf(0f, 1f, 0f, 2f, 3f, 1f, 0f, 3f))
         assertEquals("aa", decodeCtc(logits, 2, mapOf(1 to "a")))
-        assertTrue(russianPhones("Привет 12").startsWith("prʲivʲet"))
-        assertFalse(russianPhones("Привет 12").any { it.isDigit() })
+        val ipa = russianPhones("Привет 12")
+        assertTrue(ipa.contains("prʲivʲˈet"))
+        assertTrue(ipa.contains("ˈ"))
+        assertFalse(ipa.any { it.isDigit() })
     }
 
     @Test

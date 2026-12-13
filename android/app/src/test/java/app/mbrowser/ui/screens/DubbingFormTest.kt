@@ -101,6 +101,29 @@ class DubbingFormTest {
     }
 
     @Test
+    fun transcribeOnlyModeWorksOfflineWithAutoLanguage() {
+        var chosen: StsOptions? = null
+        val state = MBrowserUiState(translationSettings = TranslationSettings(offlineOnly = true))
+        compose.setContent {
+            MBrowserTheme(preference = ThemePreference.LIGHT) {
+                Column(Modifier.verticalScroll(rememberScrollState())) {
+                    DubbingForm(
+                        state = state,
+                        file = true,
+                        onStart = { opts, _ -> chosen = opts },
+                        initialOptions = StsOptions(mode = StsMode.TRANSCRIBE_ONLY, source = "auto"),
+                        onCatalog = {},
+                    )
+                }
+            }
+        }
+        compose.onNodeWithText("Транскрибация").assertExists()
+        compose.onNodeWithText("Транскрибировать файл").performScrollTo().assertIsEnabled().performClick()
+        assertEquals(StsMode.TRANSCRIBE_ONLY, chosen?.mode)
+        assertEquals("auto", chosen?.source)
+    }
+
+    @Test
     fun speechLeaseBlocksModelDeletionUntilReleased() = runBlocking {
         val ctx = RuntimeEnvironment.getApplication()
         val store = TranslationModelStore(ctx)

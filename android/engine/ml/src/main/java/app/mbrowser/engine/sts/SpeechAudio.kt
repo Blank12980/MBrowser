@@ -18,7 +18,7 @@ private const val FLOOR_GAIN = .15849f
 private const val ATTACK = 150 * PER_MS
 private const val RELEASE = 250 * PER_MS
 
-internal data class AudioWindow(val startMs: Long, val samples: ShortArray, val rate: Int, val channels: Int) {
+data class AudioWindow(val startMs: Long, val samples: ShortArray, val rate: Int, val channels: Int) {
     val durationMs get() = samples.size.toLong() * 1000 / (rate * channels)
     fun mono(): FloatArray {
         val frames = samples.size / channels
@@ -106,7 +106,7 @@ internal fun energy(pcm: FloatArray): Float {
 internal fun Float.toPcm(): Short =
     (this * FULL_SCALE).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
 
-internal fun pcmBytes(samples: FloatArray, wav: Boolean = false): ByteArray {
+internal fun pcmBytes(samples: FloatArray, wav: Boolean = false, sampleRate: Int = RATE): ByteArray {
     val count = samples.size * Short.SIZE_BYTES
     val header = if (wav) 44 else 0
     val buffer = ByteBuffer.allocate(count + header).order(ByteOrder.LITTLE_ENDIAN)
@@ -115,7 +115,7 @@ internal fun pcmBytes(samples: FloatArray, wav: Boolean = false): ByteArray {
         val fmtSize = 16
         val depth: Short = 16
         buffer.put("RIFF".toByteArray()).putInt(riffSize).put("WAVEfmt ".toByteArray())
-        buffer.putInt(fmtSize).putShort(1).putShort(1).putInt(RATE).putInt(RATE * Short.SIZE_BYTES)
+        buffer.putInt(fmtSize).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * Short.SIZE_BYTES)
         buffer.putShort(Short.SIZE_BYTES.toShort()).putShort(depth).put("data".toByteArray()).putInt(count)
     }
     for (sample in samples) buffer.putShort(sample.toPcm())

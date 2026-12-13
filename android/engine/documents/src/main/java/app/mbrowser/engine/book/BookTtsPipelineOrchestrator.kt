@@ -80,6 +80,8 @@ data class ResolvedBookTtsPipeline(
     val bufferAheadMinutes: Int = 3,
     val voice: TtsVoice? = null,
     val effectiveVoiceLabel: String = ttsEndpoint.voiceId,
+    val localSynthesizer: LocalTtsSynthesizer? = null,
+    val localVoiceKey: String = "",
 )
 
 data class ActiveAudioStreamHandle(
@@ -489,20 +491,31 @@ class BookTtsPipelineOrchestrator(
             runCatching {
                 synthSemaphore.withPermit {
                     var signalledReady = false
-                    val synth = TtsSynthesisClient.synthesizeStream(
-                        text = markup.markedText.ifBlank { plan.text },
-                        config = pipeline.ttsEndpoint,
-                        voiceOverride = markup.voiceOverride,
-                        featureTag = "book_tts",
-                        shouldCancel = { buffer.isCancelled },
-                        onAudioChunk = { bytes, len ->
-                            buffer.append(bytes, 0, len)
-                            if (!signalledReady && buffer.currentSize >= readyThreshold) {
-                                signalledReady = true
-                                firstAudioOrError.complete(Result.success(Unit))
-                            }
-                        },
-                    )
+                    val chunkCallback: (ByteArray, Int) -> Unit = { bytes, len ->
+                        buffer.append(bytes, 0, len)
+                        if (!signalledReady && buffer.currentSize >= readyThreshold) {
+                            signalledReady = true
+                            firstAudioOrError.complete(Result.success(Unit))
+                        }
+                    }
+                    val localSynth = pipeline.localSynthesizer
+                    val synth = if (localSynth != null) {
+                        localSynth.synthesizeWav(
+                            text = markup.markedText.ifBlank { plan.text },
+                            voiceKey = pipeline.localVoiceKey.ifBlank { pipeline.ttsEndpoint.voiceId },
+                            shouldCancel = { buffer.isCancelled },
+                            onAudioChunk = chunkCallback,
+                        )
+                    } else {
+                        TtsSynthesisClient.synthesizeStream(
+                            text = markup.markedText.ifBlank { plan.text },
+                            config = pipeline.ttsEndpoint,
+                            voiceOverride = markup.voiceOverride,
+                            featureTag = "book_tts",
+                            shouldCancel = { buffer.isCancelled },
+                            onAudioChunk = chunkCallback,
+                        )
+                    }
                     handleSynthesisOutcome(
                         synth = synth,
                         profKey = profKey,

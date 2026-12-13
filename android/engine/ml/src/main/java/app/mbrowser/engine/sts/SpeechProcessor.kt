@@ -1,10 +1,14 @@
 package app.mbrowser.engine.sts
 
+import android.media.MediaExtractor
+import android.media.MediaFormat
 import app.mbrowser.engine.translation.TranslationModelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
+
+private const val TRANSCRIPT_OVERLAP_MS = 1500L
 
 data class DubbingProgress(val positionMs: Long, val totalMs: Long, val phrases: Int)
 data class SpeechCue(val at: Long, val audio: ByteArray)
@@ -58,7 +62,7 @@ class SpeechProcessor(
     }
 
     suspend fun play(
-        source: SpeechMedia.Web,
+        source: SpeechMedia,
         fromMs: Long,
         send: suspend (SpeechBuffer) -> Unit,
     ) = withContext(Dispatchers.IO) {
@@ -90,5 +94,77 @@ class SpeechProcessor(
             Locale.ROOT, "%02d:%02d:%02d,%03d",
             seconds / minute / minute, seconds / minute % minute, seconds % minute, ms % US_PER_MS,
         )
+    }
+
+    suspend fun exportTranscript(
+        source: SpeechMedia.Document,
+        title: String,
+        subtitlesSrt: File,
+        markdownFile: File,
+        onProgress: (DubbingProgress) -> Unit,
+    ): TranscriptResult = withContext(Dispatchers.IO) {
+        val total = probeDurationMs(source)
+        var merged = emptyList<TranscriptCue>()
+        var detectedLanguage = ""
+        SpeechModels(store, options, cloud = null).use { models ->
+            val transcriber = models.prepareTranscriber()
+            decode(source, overlapMs = TRANSCRIPT_OVERLAP_MS).collect { window ->
+                val rawCues = transcriber.transcribeWindow(window, options.source)
+                for (cue in rawCues) {
+                    if (detectedLanguage.isEmpty() && cue.language.isNotEmpty()) detectedLanguage = cue.language
+                    merged = TranscriptDeduplicator.merge(merged, cue)
+                }
+                onProgress(DubbingProgress(window.startMs + window.durationMs, total, merged.size))
+            }
+        }
+        check(merged.isNotEmpty()) { "Речь не обнаружена. Проверьте язык и звуковую дорожку" }
+        subtitlesSrt.writeText(TranscriptFormatter.toSrt(merged))
+        markdownFile.writeText(TranscriptFormatter.toMarkdown(title, merged, detectedLanguage))
+        TranscriptResult(merged, detectedLanguage)
+    }
+
+    suspend fun transcribe(
+        source: SpeechMedia,
+        fromMs: Long,
+        onCue: suspend (TranscriptCue, Long) -> Unit,
+    ): TranscriptResult = withContext(Dispatchers.IO) {
+        val overlap = if (source is SpeechMedia.LivePcm) 0L else TRANSCRIPT_OVERLAP_MS
+        var merged = emptyList<TranscriptCue>()
+        var detectedLanguage = ""
+        SpeechModels(store, options, cloud = null).use { models ->
+            val transcriber = models.prepareTranscriber()
+            decode(source, startMs = fromMs, overlapMs = overlap).collect { window ->
+                val rawCues = transcriber.transcribeWindow(window, options.source)
+                val until = window.startMs + window.durationMs
+                for (cue in rawCues) {
+                    if (detectedLanguage.isEmpty() && cue.language.isNotEmpty()) detectedLanguage = cue.language
+                    val next = TranscriptDeduplicator.merge(merged, cue)
+                    if (next.size > merged.size || next.lastOrNull() != merged.lastOrNull()) {
+                        next.lastOrNull()?.let { onCue(it, until) }
+                    }
+                    merged = next
+                }
+            }
+        }
+        check(merged.isNotEmpty()) { "Речь не обнаружена. Проверьте язык и звуковую дорожку" }
+        TranscriptResult(merged, detectedLanguage)
+    }
+
+    private fun probeDurationMs(source: SpeechMedia): Long {
+        val extractor = MediaExtractor()
+        return try {
+            source.bind(extractor)
+            val track = extractor.track("audio/")
+            val format = track?.let { extractor.getTrackFormat(it) }
+            if (format != null && format.containsKey(MediaFormat.KEY_DURATION)) {
+                format.getLong(MediaFormat.KEY_DURATION) / US_PER_MS
+            } else {
+                0L
+            }
+        } catch (_: Exception) {
+            0L
+        } finally {
+            runCatching { extractor.release() }
+        }
     }
 }

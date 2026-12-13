@@ -28,6 +28,7 @@ private const val MAX_RATE = 96_000
 sealed interface SpeechMedia {
     class Document(val context: Context, val uri: Uri) : SpeechMedia
     class Web(val data: MediaDataSource) : SpeechMedia
+    class LivePcm(val chunks: Flow<AudioWindow>) : SpeechMedia
 }
 
 internal fun SpeechMedia.bind(extractor: MediaExtractor) {
@@ -37,6 +38,7 @@ internal fun SpeechMedia.bind(extractor: MediaExtractor) {
             extractor.setDataSource(context, uri, null)
         }
         is SpeechMedia.Web -> extractor.setDataSource(data)
+        is SpeechMedia.LivePcm -> error("LivePcm does not use MediaExtractor")
     }
 }
 
@@ -55,7 +57,11 @@ internal suspend fun decodeVoice(data: MediaDataSource): FloatArray {
     return FloatArray(pcm.remaining()) { pcm.get() / FULL_SCALE }
 }
 
-internal fun decode(source: SpeechMedia, startMs: Long = 0): Flow<AudioWindow> = flow {
+internal fun decode(source: SpeechMedia, startMs: Long = 0, overlapMs: Long = 0L): Flow<AudioWindow> = flow {
+    if (source is SpeechMedia.LivePcm) {
+        source.chunks.collect { emit(it) }
+        return@flow
+    }
     val extractor = MediaExtractor()
     try {
         source.bind(extractor)
@@ -68,7 +74,7 @@ internal fun decode(source: SpeechMedia, startMs: Long = 0): Flow<AudioWindow> =
         try {
             decoder.configure(format, null, null, 0)
             decoder.start()
-            val windows = WindowBuffer(startMs)
+            val windows = WindowBuffer(startMs, overlapMs)
             pump(extractor, decoder, windows) { emit(it) }
             windows.finish()?.let { emit(it) }
         } finally {
@@ -128,7 +134,7 @@ private fun feed(extractor: MediaExtractor, codec: MediaCodec, index: Int): Bool
     return eof
 }
 
-private class WindowBuffer(private val seekMs: Long) {
+internal class WindowBuffer(private val seekMs: Long, private val overlapMs: Long = 0L) {
     private var rate = 0
     val configured: Boolean get() = rate > 0
     private var channels = 0
@@ -165,15 +171,24 @@ private class WindowBuffer(private val seekMs: Long) {
         pcm.get(buffer, used, n)
         used += n
         if (used < buffer.size) return null
+        return rollWindow(pcm)
+    }
+
+    private fun rollWindow(pcm: java.nio.ShortBuffer): AudioWindow? {
         val full = buffer
-        used = speechBoundary(full, rate, channels)
-        val remaining = full.size - used
+        used = if (overlapMs > 0L) full.size else speechBoundary(full, rate, channels)
+        val overlapSamples = if (overlapMs > 0L) {
+            val wantedFrames = (overlapMs * rate / US_PER_MS).toInt()
+            minOf(wantedFrames * channels, used / 2)
+        } else 0
+        val tailRemaining = full.size - used + overlapSamples
         val result = finish()
-        buffer = ShortArray(WINDOW_SECONDS * rate * channels)
-        full.copyInto(buffer, 0, full.size - remaining)
-        used = remaining + pcm.remaining()
-        check(used <= buffer.size)
-        pcm.get(buffer, remaining, used - remaining)
+        frames = maxOf(0L, frames - overlapSamples / channels)
+        val nextCapacity = maxOf(WINDOW_SECONDS * rate * channels, tailRemaining + pcm.remaining())
+        buffer = ShortArray(nextCapacity)
+        full.copyInto(buffer, 0, full.size - tailRemaining)
+        used = tailRemaining + pcm.remaining()
+        pcm.get(buffer, tailRemaining, pcm.remaining())
         return result
     }
 

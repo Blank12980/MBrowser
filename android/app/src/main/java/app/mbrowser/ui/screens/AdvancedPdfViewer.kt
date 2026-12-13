@@ -89,6 +89,7 @@ internal fun AdvancedPdfViewer(
     isInLibrary: Boolean = false,
     onAddToLibrary: (() -> Unit)? = null,
     onPageProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
+    narrationDeps: PdfNarrationDeps? = null,
 ) {
     val c = MBrowserColors
     val context = LocalContext.current
@@ -170,6 +171,7 @@ internal fun AdvancedPdfViewer(
     var indexingAllPages by remember { mutableStateOf(false) }
 
     var showNavSheet by remember { mutableStateOf(false) }
+    var showNarrationSheet by remember { mutableStateOf(false) }
     var outlineEntries by remember { mutableStateOf<List<PdfOutlineEntry>>(emptyList()) }
 
     var activeTool by remember { mutableStateOf(PdfAnnotationTool.NONE) }
@@ -362,6 +364,7 @@ internal fun AdvancedPdfViewer(
                     if (zoom <= 1.02f) pan = Offset.Zero
                 },
                 onPrint = { printPdfDocument(context, activeSession, source, onNotify) },
+                onNarrate = if (narrationDeps != null) ({ showNarrationSheet = true }) else null,
                 onOpenOcrSettings = onOpenOcrSettings,
                 onAddToLibrary = { onAddToLibrary?.invoke() },
             )
@@ -511,14 +514,14 @@ internal fun AdvancedPdfViewer(
                 }
             }
 
-            if (fullscreen) {
-                PdfFullscreenPill(
-                    colorFilter = colorFilter,
-                    onOpenFilterSheet = { showFilterSheet = true },
-                    onExitFullscreen = { fullscreen = false },
-                )
-            }
+            if (fullscreen) PdfFullscreenPill(colorFilter, { showFilterSheet = true }, { fullscreen = false })
         }
+        AdvancedPdfNarrationHost(
+            context, source, enteredPassword, activeSession, showNarrationSheet, narrationDeps,
+            onJumpToPage = { idx -> scope.launch { listState.animateScrollToItem(idx) } },
+            onDismissSheet = { showNarrationSheet = false },
+            onNotify = onNotify,
+        )
     }
 
     if (showFilterSheet) {

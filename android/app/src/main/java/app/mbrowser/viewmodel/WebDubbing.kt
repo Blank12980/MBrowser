@@ -2,10 +2,14 @@ package app.mbrowser.viewmodel
 
 import android.media.MediaDataSource
 import app.mbrowser.data.AudioTranscriptState
+import app.mbrowser.engine.LocalDubbingStreamServer
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.sts.SpeechBuffer
 import app.mbrowser.engine.sts.SpeechMedia
 import app.mbrowser.engine.sts.SpeechProcessor
+import app.mbrowser.engine.sts.TranscriptCue
+import app.mbrowser.engine.sts.TranscriptResult
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
@@ -13,6 +17,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.consumeAsFlow
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -23,10 +28,13 @@ import java.io.IOException
 import java.util.Base64
 import java.util.UUID
 
+internal class LiveCaptureSwitchException : IllegalStateException("Переключение на прямой захват аудио")
+
 internal class WebDubbing(
     private val gecko: MBrowserGeckoEngine,
     private val tab: String,
     private val selected: AudioTranscriptState?,
+    private val streamServer: LocalDubbingStreamServer? = null,
 ) {
     private val session = UUID.randomUUID().toString()
     private var document = selected?.documentId.orEmpty()
@@ -54,13 +62,21 @@ internal class WebDubbing(
             put("action", "stop")
             if (document.isNotBlank()) put("documentId", document)
         }
+        streamServer?.clearSession(session)
     }
 
     suspend fun play(processor: SpeechProcessor, status: (String) -> Unit) = coroutineScope {
         try {
-            val info = command("start") { selected?.let { put("url", it.audioUrl) } }
+            val info = command("start") {
+                selected?.let { put("url", it.audioUrl) }
+                streamServer?.let { srv ->
+                    put("loopbackUrl", srv.baseUrl())
+                    put("token", srv.token)
+                }
+            }
             document = info.getString("documentId")
             var from = time(info)
+            var useLiveCapture = info.optString("streamMode") == "live_capture"
             var worker: Job? = null
             var suspended = 0
             while (true) {
@@ -69,9 +85,15 @@ internal class WebDubbing(
                     ready = from
                     position = from
                     finished = false
-                    status("Подготовка озвучки…")
+                    status(if (useLiveCapture) "Захват аудио потока…" else "Подготовка озвучки…")
                     val offset = from
-                    worker = launch(Dispatchers.IO) { stream(processor, offset, status) }
+                    val liveMode = useLiveCapture
+                    worker = launch(Dispatchers.IO) {
+                        runWorker(processor, offset, liveMode, status) {
+                            useLiveCapture = true
+                            worker = null
+                        }
+                    }
                 }
                 delay(POLL)
                 val state = command("state")
@@ -80,22 +102,126 @@ internal class WebDubbing(
                 check(suspended < RESUME_LIMIT) { "Нажмите воспроизведение на странице и повторите перевод" }
                 position = time(state)
                 val earliest = (state.getDouble("since") * MILLIS).toLong()
-                if ((!finished && position > ready + TOLERANCE) || position + TOLERANCE < earliest) {
-                    worker.cancelAndJoin()
+                if (needsReset(useLiveCapture, earliest)) {
+                    worker?.cancelAndJoin()
                     worker = null
                     from = time(command("reset"))
                 }
             }
-            worker.cancelAndJoin()
+            worker?.cancelAndJoin()
         } finally {
             stop()
         }
     }
 
-    private suspend fun stream(processor: SpeechProcessor, from: Long, status: (String) -> Unit) {
+    suspend fun transcribe(
+        processor: SpeechProcessor,
+        onCue: (TranscriptCue) -> Unit,
+        status: (String) -> Unit,
+    ): TranscriptResult = coroutineScope {
+        try {
+            val info = command("start") {
+                selected?.let { put("url", it.audioUrl) }
+                put("transcribeOnly", true)
+                streamServer?.let { srv ->
+                    put("loopbackUrl", srv.baseUrl())
+                    put("token", srv.token)
+                }
+            }
+            document = info.getString("documentId")
+            val from = time(info)
+            val useLive = info.optString("streamMode") == "live_capture"
+            if (useLive && streamServer != null) {
+                val ch = streamServer.openLivePcmChannel(session)
+                processor.transcribe(SpeechMedia.LivePcm(ch.consumeAsFlow()), from) { cue, until ->
+                    pushSubtitle(cue, until, onCue, status)
+                }
+            } else {
+                transcribeRangeOrSwitch(processor, from, onCue, status)
+            }
+        } finally {
+            stop()
+        }
+    }
+
+    private suspend fun transcribeRangeOrSwitch(
+        processor: SpeechProcessor,
+        from: Long,
+        onCue: (TranscriptCue) -> Unit,
+        status: (String) -> Unit,
+    ): TranscriptResult = coroutineScope {
         val job = currentCoroutineContext().job
-        PageDataSource(job) { offset ->
-            command("read") { put("offset", offset).put("size", BLOCK) }
+        val source = PageDataSource(job, session, streamServer, this) { reqId, offset, size ->
+            command("read") {
+                put("offset", offset)
+                put("size", size)
+                if (reqId != null) put("req", reqId)
+            }
+        }
+        try {
+            source.use { data ->
+                data.prepare()
+                processor.transcribe(SpeechMedia.Web(data), from) { cue, until ->
+                    pushSubtitle(cue, until, onCue, status)
+                }
+            }
+        } catch (_: LiveCaptureSwitchException) {
+            val srv = checkNotNull(streamServer)
+            val ch = srv.openLivePcmChannel(session)
+            processor.transcribe(SpeechMedia.LivePcm(ch.consumeAsFlow()), from) { cue, until ->
+                pushSubtitle(cue, until, onCue, status)
+            }
+        }
+    }
+
+    private suspend fun pushSubtitle(
+        cue: TranscriptCue,
+        until: Long,
+        onCue: (TranscriptCue) -> Unit,
+        status: (String) -> Unit,
+    ) {
+        onCue(cue)
+        status("Распознано до ${until / MILLIS} с")
+        gecko.requestTabCommand("dubbing", tab, TIMEOUT) {
+            put("action", "subtitle")
+            put("session", session)
+            if (document.isNotEmpty()) put("documentId", document)
+            put("text", cue.text)
+        }
+    }
+
+    private suspend fun runWorker(
+        processor: SpeechProcessor,
+        from: Long,
+        liveMode: Boolean,
+        status: (String) -> Unit,
+        onSwitchToLive: () -> Unit,
+    ) {
+        if (liveMode && streamServer != null) {
+            val ch = streamServer.openLivePcmChannel(session)
+            processor.play(SpeechMedia.LivePcm(ch.consumeAsFlow()), from) { part ->
+                push(part)
+                ready = part.until
+                finished = part.finished
+                status(if (finished) "Перевод готов" else "Переведено до ${ready / MILLIS} с")
+            }
+            return
+        }
+        try {
+            stream(processor, from, status)
+        } catch (_: LiveCaptureSwitchException) {
+            onSwitchToLive()
+        }
+    }
+
+    private suspend fun stream(processor: SpeechProcessor, from: Long, status: (String) -> Unit) = coroutineScope {
+        val job = currentCoroutineContext().job
+        PageDataSource(job, session, streamServer, this) { reqId, offset, size ->
+            command("read") {
+                put("offset", offset)
+                put("size", size)
+                if (reqId != null) put("req", reqId)
+            }
         }.use { data ->
             data.prepare()
             processor.play(SpeechMedia.Web(data), from) { part ->
@@ -111,13 +237,24 @@ internal class WebDubbing(
 
     private suspend fun push(part: SpeechBuffer) {
         val clips = JSONArray()
-        part.cues.forEach {
-            clips.put(JSONObject().put("at", it.at).put("data", Base64.getEncoder().encodeToString(it.audio)))
+        part.cues.forEach { cue ->
+            val obj = JSONObject().put("at", cue.at)
+            if (streamServer != null) {
+                obj.put("cueId", streamServer.putCue(session, cue.audio))
+            } else {
+                obj.put("data", Base64.getEncoder().encodeToString(cue.audio))
+            }
+            clips.put(obj)
         }
         command("push") { put("clips", clips).put("until", part.until).put("eof", part.finished) }
     }
 
     private fun time(info: JSONObject) = (info.getDouble("time") * MILLIS).toLong().coerceAtLeast(0)
+
+    private fun needsReset(useLiveCapture: Boolean, earliest: Long): Boolean {
+        val overranRange = !finished && !useLiveCapture && position > ready + TOLERANCE
+        return overranRange || position + TOLERANCE < earliest
+    }
 
     private companion object {
         const val MILLIS = 1000L
@@ -129,46 +266,111 @@ internal class WebDubbing(
     }
 }
 
-private const val BLOCK = 512 * 1024
+internal const val DUBBING_BLOCK_SIZE = 512 * 1024
+private const val MAX_CACHED_BLOCKS = 8
+private const val LRU_LOAD_FACTOR = 0.75f
 
-// MediaExtractor calls readAt synchronously on its media thread. The Gecko port stays on Main.
-private class PageDataSource(
+/**
+ * Multi-block LRU [MediaDataSource] supporting asynchronous next-block prefetch and binary loopback
+ * transfers via [LocalDubbingStreamServer] (with automatic Base64 port IPC fallback).
+ */
+internal class PageDataSource(
     private val job: Job,
-    private val fetch: suspend (Long) -> JSONObject,
+    private val sessionId: String,
+    private val streamServer: LocalDubbingStreamServer?,
+    private val prefetchScope: CoroutineScope? = null,
+    private val fetch: suspend (reqId: String?, offset: Long, size: Int) -> JSONObject,
 ) : MediaDataSource() {
     private var length = 0L
-    private var base = 0L
-    private var bytes = ByteArray(0)
+    private val cacheLock = Any()
+    private val blockCache = object : LinkedHashMap<Long, ByteArray>(MAX_CACHED_BLOCKS, LRU_LOAD_FACTOR, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Long, ByteArray>?): Boolean =
+            size > MAX_CACHED_BLOCKS
+    }
+    private val inFlightPrefetch = mutableSetOf<Long>()
 
-    suspend fun prepare() = load(0)
-
-    private suspend fun load(at: Long) {
-        val result = fetch(at)
-        val total = result.getLong("total")
-        check(total > at && (length == 0L || total == length)) { "Источник видео изменился" }
-        val encoded = result.getString("data")
-        check(encoded.length <= BLOCK * 2)
-        val data = Base64.getDecoder().decode(encoded)
-        check(data.isNotEmpty() && data.size <= minOf(BLOCK.toLong(), total - at)) { "Неверный диапазон аудио" }
-        length = total
-        base = at
-        bytes = data
+    suspend fun prepare() {
+        loadBlock(0L)
+        schedulePrefetch(DUBBING_BLOCK_SIZE.toLong())
     }
 
-    override fun getSize() = length
+    private suspend fun loadBlock(alignedStart: Long): ByteArray {
+        synchronized(cacheLock) {
+            blockCache[alignedStart]?.let { return it }
+        }
+        val reqId = streamServer?.let { UUID.randomUUID().toString() }
+        val pendingUpload = reqId?.let { streamServer.registerUpload(sessionId, it) }
+        var fetchSucceeded = false
+        val result = try {
+            fetch(reqId, alignedStart, DUBBING_BLOCK_SIZE).also { fetchSucceeded = true }
+        } finally {
+            if (!fetchSucceeded && reqId != null) streamServer.cancelUpload(sessionId, reqId)
+        }
+        if (result.optBoolean("liveCapture")) {
+            if (reqId != null) streamServer.cancelUpload(sessionId, reqId)
+            throw LiveCaptureSwitchException()
+        }
+        val total = result.getLong("total")
+        check(total > alignedStart && (length == 0L || total == length)) { "Источник видео изменился" }
+        val data = if (result.optBoolean("uploaded") && pendingUpload != null) {
+            pendingUpload.await()
+        } else {
+            if (reqId != null) streamServer.cancelUpload(sessionId, reqId)
+            val encoded = result.getString("data")
+            check(encoded.length <= DUBBING_BLOCK_SIZE * 2)
+            Base64.getDecoder().decode(encoded)
+        }
+        check(data.isNotEmpty() && data.size <= minOf(DUBBING_BLOCK_SIZE.toLong(), total - alignedStart)) {
+            "Неверный диапазон аудио"
+        }
+        synchronized(cacheLock) {
+            length = total
+            blockCache[alignedStart] = data
+        }
+        return data
+    }
+
+    private fun schedulePrefetch(nextAlignedStart: Long) {
+        val scope = prefetchScope ?: return
+        val knownLen = synchronized(cacheLock) { length }
+        if (knownLen <= 0L || nextAlignedStart >= knownLen) return
+        val shouldStart = synchronized(cacheLock) {
+            if (blockCache.containsKey(nextAlignedStart) || !inFlightPrefetch.add(nextAlignedStart)) false else true
+        }
+        if (!shouldStart) return
+        scope.launch(Dispatchers.IO) {
+            try {
+                if (job.isActive) loadBlock(nextAlignedStart)
+            } catch (_: IOException) {
+            } catch (_: IllegalStateException) {
+            } finally {
+                synchronized(cacheLock) { inFlightPrefetch.remove(nextAlignedStart) }
+            }
+        }
+    }
+
+    override fun getSize() = synchronized(cacheLock) { length }
+
     override fun close() {
-        bytes = ByteArray(0)
+        synchronized(cacheLock) {
+            blockCache.clear()
+            inFlightPrefetch.clear()
+        }
     }
 
     override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
-        if (position !in 0 until length) return -1
-        if (position !in base until base + bytes.size) {
-            runCatching { runBlocking { withTimeout(READ_TIMEOUT) { job.ensureActive(); load(position) } } }
-                .getOrElse { throw IOException("Не удалось получить фрагмент медиа", it) }
-        }
-        val start = (position - base).toInt()
-        val n = minOf(size, bytes.size - start)
-        bytes.copyInto(buffer, offset, start, start + n)
+        val currentLength = synchronized(cacheLock) { length }
+        if (position !in 0 until currentLength) return -1
+        val alignedStart = (position / DUBBING_BLOCK_SIZE) * DUBBING_BLOCK_SIZE
+        val block = synchronized(cacheLock) { blockCache[alignedStart] }
+            ?: runCatching {
+                runBlocking { withTimeout(READ_TIMEOUT) { job.ensureActive(); loadBlock(alignedStart) } }
+            }.getOrElse { throw IOException("Не удалось получить фрагмент медиа", it) }
+        val start = (position - alignedStart).toInt()
+        val n = minOf(size, block.size - start)
+        if (n <= 0) return -1
+        block.copyInto(buffer, offset, start, start + n)
+        schedulePrefetch(alignedStart + DUBBING_BLOCK_SIZE)
         return n
     }
 

@@ -49,6 +49,8 @@ class PointTextAudioCoordinator internal constructor(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val offlineTranscribeBytes: (suspend (ByteArray) -> Result<String>)? = null,
+    private val isOfflineTranscribeReady: () -> Boolean = { false },
 ) {
     private fun pointTextPageKey(tab: BrowserTabState, lang: String): PageTranslationCache.PageKey {
         val host = runCatching { Uri.parse(tab.url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("point-text")
@@ -275,48 +277,70 @@ class PointTextAudioCoordinator internal constructor(
         val stNow = state.value
         val tab = stNow.activeTab
         val audioState = stNow.audioTranscriptState ?: return
-        val (asr, fallbackAsr) = aiResolver.resolveFeatureModels(AiRoutingFeature.ASR, stNow)
-        if (asr == null) {
-            state.setStatus("Добавьте ASR модель в разделе «Модели ИИ»")
+        val useOffline = stNow.translationSettings.offlineOnly && isOfflineTranscribeReady()
+        val (asr, fallbackAsr) = if (useOffline) null to null else aiResolver.resolveFeatureModels(AiRoutingFeature.ASR, stNow)
+        val offlineReady = offlineTranscribeBytes != null && isOfflineTranscribeReady()
+        if (asr == null && !offlineReady) {
+            state.setStatus(
+                if (stNow.translationSettings.offlineOnly) "Установите модель SenseVoice для офлайн-транскрибации"
+                else "Добавьте ASR модель в разделе «Модели ИИ» или установите SenseVoice",
+            )
             return
         }
         state.update { it.copy(audioTranscriptState = audioState.copy(loading = true)) }
         scope.launch(ioDispatcher) {
-            val (bytes, inferredMime) = fetchAudioBytes(audioState.audioUrl, tab)
-            if (bytes.isEmpty()) {
-                state.update { st ->
-                    if (st.activeProfileId != tab.profileId) return@update st
-                    st.copy(
-                        audioTranscriptState = audioState.copy(
-                            loading = false,
-                            transcript = "Не удалось скачать аудио с учётом прокси/сессии (${audioState.audioUrl.take(MAX_ERR_URL_CHARS)})",
-                        ),
-                    )
-                }
-                return@launch
-            }
-            val filename = "audio.${inferAudioExt(audioState.audioUrl, inferredMime)}"
-            val resp = RustBridge.transcribeAudio(
-                audioBytes = bytes,
-                filename = filename,
-                modelJson = AiModelsCoordinator.resolvedToDtoJson(asr),
-                fallbackJson = fallbackAsr?.let(AiModelsCoordinator::resolvedToDtoJson) ?: "null",
-                maxRetries = state.value.concurrencySettings.maxRetries,
+            executeAudioTranscription(tab, audioState, asr, fallbackAsr)
+        }
+    }
+
+    private suspend fun executeAudioTranscription(
+        tab: BrowserTabState,
+        audioState: app.mbrowser.data.AudioTranscriptState,
+        asr: ResolvedAiModelRuntime?,
+        fallbackAsr: ResolvedAiModelRuntime?,
+    ) {
+        val (bytes, inferredMime) = fetchAudioBytes(audioState.audioUrl, tab)
+        if (bytes.isEmpty()) {
+            val urlPreview = audioState.audioUrl.take(MAX_ERR_URL_CHARS)
+            publishTranscriptResult(tab, audioState, "Не удалось скачать аудио с учётом прокси/сессии ($urlPreview)")
+            return
+        }
+        if (asr == null && offlineTranscribeBytes != null) {
+            val localText = offlineTranscribeBytes.invoke(bytes).getOrElse { it.message ?: "Не удалось распознать аудио локально" }
+            publishTranscriptResult(tab, audioState, localText.ifBlank { "Речь не обнаружена" })
+            return
+        }
+        val activeAsr = checkNotNull(asr)
+        val filename = "audio.${inferAudioExt(audioState.audioUrl, inferredMime)}"
+        val resp = RustBridge.transcribeAudio(
+            audioBytes = bytes,
+            filename = filename,
+            modelJson = AiModelsCoordinator.resolvedToDtoJson(activeAsr),
+            fallbackJson = fallbackAsr?.let(AiModelsCoordinator::resolvedToDtoJson) ?: "null",
+            maxRetries = state.value.concurrencySettings.maxRetries,
+        )
+        val errDetail = resp.logs.firstOrNull { !it.errorMessage.isNullOrBlank() }?.errorMessage
+        state.update { st ->
+            if (st.activeProfileId != tab.profileId) return@update st
+            st.copy(
+                aiLogs = AiModelsCoordinator.prependAiLogs(resp.logs, st.aiLogs, tab.incognito),
+                audioTranscriptState = audioState.copy(
+                    loading = false,
+                    transcript = resp.transcript.ifBlank { errDetail ?: "Не удалось получить транскрипт" },
+                ),
             )
-            val errDetail = resp.logs.firstOrNull { !it.errorMessage.isNullOrBlank() }?.errorMessage
-            state.update { st ->
-                if (st.activeProfileId != tab.profileId) return@update st
-                st.copy(
-                    aiLogs = AiModelsCoordinator.prependAiLogs(resp.logs, st.aiLogs, tab.incognito),
-                    audioTranscriptState = audioState.copy(
-                        loading = false,
-                        transcript = resp.transcript.ifBlank {
-                            errDetail ?: "Не удалось получить транскрипт (проверьте API-ключ ASR модели)"
-                        },
-                    ),
-                )
-            }
-            if (resp.logs.isNotEmpty() && state.value.activeProfileId == tab.profileId) persistence.persistActiveProfile()
+        }
+        if (resp.logs.isNotEmpty() && state.value.activeProfileId == tab.profileId) persistence.persistActiveProfile()
+    }
+
+    private fun publishTranscriptResult(
+        tab: BrowserTabState,
+        audioState: app.mbrowser.data.AudioTranscriptState,
+        transcript: String,
+    ) {
+        state.update { st ->
+            if (st.activeProfileId != tab.profileId) return@update st
+            st.copy(audioTranscriptState = audioState.copy(loading = false, transcript = transcript))
         }
     }
 

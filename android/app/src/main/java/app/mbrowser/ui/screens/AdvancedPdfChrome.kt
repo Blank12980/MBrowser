@@ -20,8 +20,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.data.AiModelConfig
+import app.mbrowser.data.TtsVoice
 import app.mbrowser.engine.PdfSearchHit
 import app.mbrowser.engine.PdfViewerSession
+import app.mbrowser.engine.book.ResolvedBookTtsPipeline
+import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
@@ -35,6 +39,16 @@ private const val PERCENT_MULTIPLIER = 100
 private const val ZOOM_STEP = 0.5f
 private const val ZOOM_MIN_DISABLE_THRESHOLD = 1.05f
 private const val ZOOM_MAX_DISABLE_THRESHOLD = 4.9f
+
+internal class PdfNarrationDeps(
+    val ttsModels: List<AiModelConfig>,
+    val availableVoices: (String) -> List<TtsVoice>,
+    val resolvePipeline: (String?, String?) -> ResolvedBookTtsPipeline?,
+    val onTelemetryLogs: (List<AiRequestTelemetryDto>) -> Unit,
+    val onPersistBufferAhead: (String, Int) -> Unit,
+    val onOpenModelsSettings: () -> Unit,
+    val onOpenModelCatalog: () -> Unit,
+)
 
 @Composable
 internal fun PdfTopAppBar(
@@ -109,6 +123,7 @@ internal fun PdfSecondaryActionStrip(
     onEnterFullscreen: () -> Unit,
     onZoomChange: (Float) -> Unit,
     onPrint: () -> Unit,
+    onNarrate: (() -> Unit)? = null,
     onOpenOcrSettings: () -> Unit,
     onAddToLibrary: () -> Unit,
 ) {
@@ -157,6 +172,7 @@ internal fun PdfSecondaryActionStrip(
         PdfToolChip("${(zoom * PERCENT_MULTIPLIER).roundToInt()}%", true) { onZoomChange(1f) }
         PdfToolChip("+", zoom < ZOOM_MAX_DISABLE_THRESHOLD) { onZoomChange(zoom + ZOOM_STEP) }
         PdfToolChip("Печать", activeSession != null, onClick = onPrint)
+        if (onNarrate != null) PdfToolChip("Озвучка", activeSession != null, onClick = onNarrate)
         PdfToolChip("OCR движок", true, onClick = onOpenOcrSettings)
         if (hasAddToLibrary) {
             PdfToolChip(if (isInLibrary) "В библиотеке ✓" else "В библиотеку", !isInLibrary, onClick = onAddToLibrary)

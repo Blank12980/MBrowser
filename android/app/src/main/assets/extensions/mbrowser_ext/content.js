@@ -3198,12 +3198,123 @@
     s.applied = s.media.volume;
   }
 
+  function removeSubtitleOverlay(s) {
+    if (s.subtitleEl && s.subtitleEl.parentNode) s.subtitleEl.parentNode.removeChild(s.subtitleEl);
+    s.subtitleEl = null;
+  }
+
+  function renderSubtitleOverlay(s, text) {
+    if (!text) return;
+    let el = s.subtitleEl;
+    if (!el || !el.isConnected) {
+      el = document.createElement("div");
+      el.id = "__mbrowser_live_subtitle";
+      Object.assign(el.style, {
+        position: "fixed", left: "6%", right: "6%", bottom: "11%", zIndex: "2147483647",
+        padding: "8px 14px", borderRadius: "10px", background: "rgba(15, 23, 42, 0.84)",
+        color: "#F8FAFC", fontSize: "15px", lineHeight: "1.35", textAlign: "center",
+        fontFamily: "system-ui, sans-serif", pointerEvents: "none", boxShadow: "0 4px 16px rgba(0,0,0,0.35)"
+      });
+      (document.body || document.documentElement).appendChild(el);
+      s.subtitleEl = el;
+    }
+    el.textContent = text;
+  }
+
+  function hasCaptureStream(el) {
+    return typeof el.mozCaptureStream === "function" || typeof el.captureStream === "function";
+  }
+
+  function isHlsOrLiveUrl(url) {
+    return /\.m3u8(?:[?#]|$)/i.test(url);
+  }
+
+  function stopLiveCapture(s) {
+    if (s.liveProcessor) {
+      s.liveProcessor.onaudioprocess = null;
+      s.liveProcessor.disconnect();
+      s.liveProcessor = null;
+    }
+    if (s.liveSource) {
+      s.liveSource.disconnect();
+      s.liveSource = null;
+    }
+  }
+
+  function downsampleMonoToInt16(input, inRate, outRate) {
+    if (inRate === outRate) {
+      const exact = new Int16Array(input.length);
+      for (let i = 0; i < input.length; i++) {
+        exact[i] = Math.max(-32768, Math.min(32767, Math.round(input[i] * 32768)));
+      }
+      return exact;
+    }
+    const step = inRate / outRate;
+    const len = Math.max(1, Math.floor(input.length / step));
+    const out = new Int16Array(len);
+    for (let i = 0; i < len; i++) {
+      const idx = Math.min(input.length - 1, Math.floor(i * step));
+      out[i] = Math.max(-32768, Math.min(32767, Math.round(input[idx] * 32768)));
+    }
+    return out;
+  }
+
+  function flushLivePcm(s) {
+    if (!s.liveSamples || !s.liveSamples.length || !s.loopbackUrl) return;
+    const total = s.liveSamples.reduce((acc, a) => acc + a.length, 0);
+    if (!total) return;
+    const merged = new Int16Array(total);
+    let offset = 0;
+    for (const part of s.liveSamples) {
+      merged.set(part, offset);
+      offset += part.length;
+    }
+    const atMs = s.liveStartMs != null ? s.liveStartMs : Math.round((s.media.currentTime || 0) * 1000);
+    s.liveSamples = [];
+    s.liveStartMs = null;
+    const url = s.loopbackUrl + "/live-pcm?session=" + encodeURIComponent(s.id) + "&at=" + atMs + "&rate=16000";
+    fetch(url, {
+      method: "POST",
+      headers: { "X-MBrowser-Token": s.token, "Content-Type": "application/octet-stream" },
+      body: merged.buffer
+    }).catch(() => {});
+  }
+
+  function startLiveAudioCapture(s) {
+    if (s.liveSource || !s.loopbackUrl || !hasCaptureStream(s.media)) return false;
+    try {
+      const stream = s.media.mozCaptureStream ? s.media.mozCaptureStream() : s.media.captureStream();
+      s.liveSource = s.context.createMediaStreamSource(stream);
+      s.liveProcessor = s.context.createScriptProcessor(4096, 1, 1);
+      s.liveSamples = [];
+      s.liveStartMs = null;
+      s.liveProcessor.onaudioprocess = ev => {
+        if (dubbing !== s || s.media.paused) return;
+        const ch = ev.inputBuffer.getChannelData(0);
+        const int16 = downsampleMonoToInt16(ch, s.context.sampleRate || 48000, 16000);
+        if (s.liveStartMs == null) s.liveStartMs = Math.round((s.media.currentTime || 0) * 1000);
+        s.liveSamples.push(int16);
+        const collected = s.liveSamples.reduce((acc, a) => acc + a.length, 0);
+        if (collected >= 24000) flushLivePcm(s);
+      };
+      s.liveSource.connect(s.liveProcessor);
+      s.liveProcessor.connect(s.context.destination);
+      s.streamMode = "live_capture";
+      return true;
+    } catch (_e) {
+      stopLiveCapture(s);
+      return false;
+    }
+  }
+
   function stopDubbing() {
     const s = dubbing;
     if (!s) return;
     dubbing = null;
     clearInterval(s.tick);
     s.pending?.abort();
+    stopLiveCapture(s);
+    removeSubtitleOverlay(s);
     stopDubVoice(s);
     if (s.media.volume === s.applied) applyDubVolume(s, false);
     for (const name of s.events) s.media.removeEventListener(name, s.sync);
@@ -3229,7 +3340,7 @@
       applyDubVolume(s, !!s.voice);
     }
     const now = el.currentTime;
-    if (!s.eof && now >= s.until && !el.paused && !el.ended) {
+    if (s.streamMode !== "live_capture" && !s.eof && now >= s.until && !el.paused && !el.ended) {
       s.resume = true;
       el.pause();
     }
@@ -3269,8 +3380,10 @@
     const gain = context.createGain();
     gain.gain.value = el.volume;
     gain.connect(context.destination);
+    const srcUrl = mediaSource(el);
     const s = {
-      id: msg.session, url: mediaSource(el), media: el, context, gain, volume: el.volume,
+      id: msg.session, url: srcUrl, media: el, context, gain, volume: el.volume,
+      loopbackUrl: msg.loopbackUrl || "", token: msg.token || "", streamMode: "range",
       clips: [], since: el.currentTime, until: el.currentTime, expires: Date.now() + 15000, resume: !el.paused,
       applied: el.volume, events: ["pause", "playing", "ratechange", "volumechange", "seeking", "seeked", "waiting", "ended"]
     };
@@ -3284,21 +3397,41 @@
     document.addEventListener("touchstart", s.unlock, true);
     s.sync = () => syncDubbing(s);
     for (const name of s.events) el.addEventListener(name, s.sync);
-    el.pause();
+    const useLiveCapture = !!(s.loopbackUrl && hasCaptureStream(el) && (isHlsOrLiveUrl(srcUrl) || msg.liveCapture));
+    if (useLiveCapture && startLiveAudioCapture(s)) {
+      if (el.paused) el.play().catch(() => {});
+    } else if (!msg.transcribeOnly) {
+      el.pause();
+    }
     s.tick = setInterval(s.sync, 60);
     s.unlock();
-    return { documentId, time: el.currentTime, title: el.title || document.title };
+    return { documentId, time: el.currentTime, title: el.title || document.title, streamMode: s.streamMode };
+  }
+
+  async function deliverMediaBytes(s, bytesOrBlob, total, reqId) {
+    if (s.loopbackUrl && reqId) {
+      const body = bytesOrBlob instanceof Uint8Array ? bytesOrBlob : new Uint8Array(await bytesOrBlob.arrayBuffer());
+      const url = s.loopbackUrl + "/upload?session=" + encodeURIComponent(s.id) + "&req=" + encodeURIComponent(reqId);
+      const resp = await fetch(url, {
+        method: "POST",
+        headers: { "X-MBrowser-Token": s.token, "Content-Type": "application/octet-stream" },
+        body
+      });
+      if (!resp.ok) return { error: "upload" };
+      return { total, uploaded: true, size: body.length };
+    }
+    const blob = bytesOrBlob instanceof Blob ? bytesOrBlob : new Blob([bytesOrBlob]);
+    return { total, data: (await blobAsDataUrl(blob)).split(",")[1] };
   }
 
   // Read only the selected element. Never accept an arbitrary fetch URL from a range request.
-  async function readMediaRange(s, start, size) {
+  async function readMediaRange(s, start, size, reqId) {
     if (!Number.isSafeInteger(start) || start < 0 || !Number.isInteger(size) || size < 1 || size > 524288) {
       return { error: "range" };
     }
     if (s.whole) {
       if (start >= s.whole.size) return { error: "range" };
-      const part = s.whole.slice(start, start + size);
-      return { total: s.whole.size, data: (await blobAsDataUrl(part)).split(",")[1] };
+      return await deliverMediaBytes(s, s.whole.slice(start, start + size), s.whole.size, reqId);
     }
     const ctrl = new AbortController();
     s.pending = ctrl;
@@ -3316,11 +3449,15 @@
         const wholeBlob = await response.blob();
         if (!wholeBlob || !wholeBlob.size || wholeBlob.size > 16 * 1024 * 1024 || s !== dubbing) return { error: "range" };
         s.whole = wholeBlob;
-        const data = (await blobAsDataUrl(wholeBlob.slice(0, size))).split(",")[1];
-        return { total: wholeBlob.size, data };
+        return await deliverMediaBytes(s, wholeBlob.slice(0, size), wholeBlob.size, reqId);
       }
       if (!full && (response.status !== 206 || !range || +range[1] !== start || +range[2] >= start + size ||
-          +range[2] < start || +range[3] <= +range[2])) return { error: "unseekable" };
+          +range[2] < start || +range[3] <= +range[2])) {
+        if (s.loopbackUrl && hasCaptureStream(s.media) && startLiveAudioCapture(s)) {
+          return { liveCapture: true };
+        }
+        return { error: "unseekable" };
+      }
       const expected = full ? length : +range[2] - start + 1;
       const reader = response.body.getReader();
       const bytes = new Uint8Array(expected);
@@ -3333,15 +3470,40 @@
         n += part.value.length;
       }
       if (n !== expected || s !== dubbing) return { error: "range" };
-      const blob = new Blob([bytes]);
-      if (full) s.whole = blob;
-      const data = (await blobAsDataUrl(blob.slice(0, size))).split(",")[1];
-      return { total: full ? length : +range[3], data };
+      if (full) s.whole = new Blob([bytes]);
+      const slice = full && bytes.length > size ? bytes.slice(0, size) : bytes;
+      return await deliverMediaBytes(s, slice, full ? length : +range[3], reqId);
+    } catch (err) {
+      if (s.url.startsWith("blob:") && s.loopbackUrl && hasCaptureStream(s.media) && startLiveAudioCapture(s)) {
+        return { liveCapture: true };
+      }
+      throw err;
     } finally {
       clearTimeout(timeout);
       ctrl.abort();
       s.pending = null;
     }
+  }
+
+  async function decodeDubCueBuffer(s, item) {
+    if (item.cueId && s.loopbackUrl) {
+      const url = s.loopbackUrl + "/cue?session=" + encodeURIComponent(s.id) + "&id=" + encodeURIComponent(item.cueId);
+      const resp = await fetch(url, { headers: { "X-MBrowser-Token": s.token } });
+      if (!resp.ok) return null;
+      const pcm = new Int16Array(await resp.arrayBuffer());
+      const audio = s.context.createBuffer(1, pcm.length, 16000);
+      const track = audio.getChannelData(0);
+      for (let i = 0; i < pcm.length; i++) track[i] = pcm[i] / 32768;
+      return audio;
+    }
+    const raw = atob(item.data);
+    const audio = s.context.createBuffer(1, raw.length / 2, 16000);
+    const track = audio.getChannelData(0);
+    for (let i = 0; i < track.length; i++) {
+      const value = raw.charCodeAt(i * 2) | raw.charCodeAt(i * 2 + 1) << 8;
+      track[i] = (value << 16 >> 16) / 32768;
+    }
+    return audio;
   }
 
   async function dubbingCommand(msg) {
@@ -3350,10 +3512,15 @@
     if (!s || s.id !== msg.session || s.failed || mediaSource(s.media) !== s.url) return { error: "expired" };
     s.expires = Date.now() + 15000;
     if (msg.action === "stop") {
+      flushLivePcm(s);
       stopDubbing();
       return { ok: true };
     }
-    if (msg.action === "read") return await readMediaRange(s, msg.offset, msg.size);
+    if (msg.action === "subtitle") {
+      renderSubtitleOverlay(s, msg.text || "");
+      return { ok: true };
+    }
+    if (msg.action === "read") return await readMediaRange(s, msg.offset, msg.size, msg.req || "");
     if (msg.action === "reset") {
       stopDubVoice(s);
       s.clips = [];
@@ -3367,15 +3534,11 @@
       s.since = Math.max(s.since, now - 20);
       s.clips = s.clips.filter(c => c.end >= s.since);
       for (const item of msg.clips) {
-        const raw = atob(item.data);
-        const audio = s.context.createBuffer(1, raw.length / 2, 16000);
-        const track = audio.getChannelData(0);
-        for (let i = 0; i < track.length; i++) {
-          const value = raw.charCodeAt(i * 2) | raw.charCodeAt(i * 2 + 1) << 8;
-          track[i] = (value << 16 >> 16) / 32768;
+        const audio = await decodeDubCueBuffer(s, item);
+        if (audio) {
+          const at = item.at / 1000;
+          s.clips.push({ at, end: at + audio.duration, audio });
         }
-        const at = item.at / 1000;
-        s.clips.push({ at, end: at + audio.duration, audio });
       }
       s.until = msg.until / 1000;
       s.eof = msg.eof;
@@ -3385,7 +3548,10 @@
       }
       syncDubbing(s);
     }
-    return { time: s.media.currentTime, since: s.since, ended: s.media.ended, paused: s.media.paused, audio: s.context.state };
+    return {
+      time: s.media.currentTime, since: s.since, ended: s.media.ended,
+      paused: s.media.paused, audio: s.context.state, streamMode: s.streamMode
+    };
   }
 
   async function fetchMediaBase64(url) {

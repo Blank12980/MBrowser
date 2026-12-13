@@ -6,6 +6,7 @@ import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.AudioTranscriptState
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.resolveEffectiveTtsVoice
+import app.mbrowser.engine.LocalDubbingStreamServer
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.book.TtsEndpointConfig
 import app.mbrowser.engine.sts.SpeechMedia
@@ -13,6 +14,8 @@ import app.mbrowser.engine.sts.SpeechProcessor
 import app.mbrowser.engine.sts.StsCloud
 import app.mbrowser.engine.sts.StsMode
 import app.mbrowser.engine.sts.StsOptions
+import app.mbrowser.engine.sts.TranscriptCue
+import app.mbrowser.engine.sts.TranscriptFormatter
 import app.mbrowser.engine.translation.TranslationModelStore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -42,6 +45,8 @@ internal data class DubbingState(
     val saving: Boolean = false,
     val options: StsOptions = StsOptions(),
     val llmId: String = "",
+    val transcriptMode: Boolean = false,
+    val transcriptText: String = "",
 )
 
 internal class DubbingCoordinator(
@@ -51,6 +56,7 @@ internal class DubbingCoordinator(
     private val ai: AiRuntimeResolverPort,
     private val gecko: MBrowserGeckoEngine,
     private val scope: CoroutineScope,
+    private val streamServer: LocalDubbingStreamServer = LocalDubbingStreamServer(),
 ) {
     private val current = MutableStateFlow(DubbingState())
     val ui = current.asStateFlow()
@@ -79,7 +85,7 @@ internal class DubbingCoordinator(
         owner = state.value.activeProfileId
         current.update {
             if (it.running || it.done) it.copy(visible = true)
-            else it.copy(visible = true, selected = selected, file = null, error = "")
+            else it.copy(visible = true, selected = selected, file = null, error = "", transcriptText = "")
         }
         if (selected != null) {
             if (current.value.file == null) tab = state.value.activeTabId
@@ -113,24 +119,35 @@ internal class DubbingCoordinator(
         current.value = DubbingState()
     }
 
+    fun close() {
+        stop()
+        streamServer.close()
+    }
+
     fun start(options: StsOptions, llmId: String) {
         val initial = current.value
         if (!initial.visible || initial.running || initial.done) return
         val snapshot = state.value
         val id = ++generation
         if (initial.file == null) tab = snapshot.activeTabId
-        online = options.mode != StsMode.OFFLINE
+        online = options.mode == StsMode.CLOUD || options.mode == StsMode.HYBRID
+        val isTranscript = options.mode == StsMode.TRANSCRIBE_ONLY
         current.update {
-            it.copy(running = true, error = "", message = "Подготовка моделей…", progress = null, options = options, llmId = llmId)
+            it.copy(
+                running = true, error = "", message = "Подготовка моделей…", progress = null,
+                options = options, llmId = llmId, transcriptMode = isTranscript, transcriptText = "",
+            )
         }
         task = scope.launch {
             runCatching {
                 val cloud = if (online) endpoints(snapshot, options, llmId) else null
                 val processor = SpeechProcessor(models, options, cloud)
-                if (initial.file != null) {
+                if (isTranscript) {
+                    runTranscription(processor, initial, snapshot.activeTabId, id)
+                } else if (initial.file != null) {
                     export(processor, initial.file, id)
                 } else {
-                    val session = WebDubbing(gecko, snapshot.activeTabId, initial.selected)
+                    val session = WebDubbing(gecko, snapshot.activeTabId, initial.selected, streamServer)
                     page = session
                     session.play(processor) { text -> updateIfCurrent(id) { it.copy(message = text) } }
                     if (generation == id) stop()
@@ -144,6 +161,61 @@ internal class DubbingCoordinator(
                     }
                 }
             }
+        }
+    }
+
+    private suspend fun runTranscription(
+        processor: SpeechProcessor,
+        initial: DubbingState,
+        activeTabId: String,
+        id: Long,
+    ) {
+        val dir = File(File(context.cacheDir, "dubbing"), UUID.randomUUID().toString())
+        try {
+            withContext(Dispatchers.IO) { check(dir.mkdirs()) { "Не удалось создать временную папку" } }
+            val transcriptTitle = initial.file?.lastPathSegment?.substringAfterLast('/')
+                ?: initial.selected?.title ?: "Веб-поток"
+            val resultSummary = if (initial.file != null) {
+                val transcriptRes = processor.exportTranscript(
+                    source = SpeechMedia.Document(context, initial.file),
+                    title = transcriptTitle,
+                    subtitlesSrt = File(dir, SRT),
+                    markdownFile = File(dir, MARKDOWN),
+                ) { progress ->
+                    val ratio = progress.totalMs.takeIf { it > 0 }?.let { (progress.positionMs.toFloat() / it).coerceIn(0f, 1f) }
+                    updateIfCurrent(id) { it.copy(message = "Распознано реплик — ${progress.phrases}", progress = ratio) }
+                }
+                transcriptRes.cues.joinToString("\n") { it.text }
+            } else {
+                val session = WebDubbing(gecko, activeTabId, initial.selected, streamServer)
+                page = session
+                val cues = mutableListOf<TranscriptCue>()
+                val webRes = session.transcribe(
+                    processor = processor,
+                    onCue = { cue ->
+                        cues.add(cue)
+                        val live = cues.takeLast(MAX_LIVE_LINES).joinToString("\n") { it.text }
+                        updateIfCurrent(id) { it.copy(transcriptText = live) }
+                    },
+                    status = { text -> updateIfCurrent(id) { it.copy(message = text) } },
+                )
+                withContext(Dispatchers.IO) {
+                    File(dir, SRT).writeText(TranscriptFormatter.toSrt(webRes.cues))
+                    File(dir, MARKDOWN).writeText(TranscriptFormatter.toMarkdown(transcriptTitle, webRes.cues, webRes.detectedLanguage))
+                }
+                webRes.cues.joinToString("\n") { it.text }
+            }
+            currentCoroutineContext().ensureActive()
+            result = dir
+            current.update {
+                it.copy(
+                    visible = true, message = "Транскрибация готова", running = false, done = true,
+                    transcriptMode = true, transcriptText = resultSummary,
+                )
+            }
+            awaitCancellation()
+        } finally {
+            withContext(NonCancellable + Dispatchers.IO) { removeResult(dir) }
         }
     }
 
@@ -186,10 +258,15 @@ internal class DubbingCoordinator(
         }
     }
 
-    fun save(uri: Uri, subtitles: Boolean) {
+    fun save(uri: Uri, target: ExportKind) {
         val dir = result ?: return
         if (current.value.saving) return
-        val source = File(dir, if (subtitles) SRT else MOVIE)
+        val fileName = when (target) {
+            ExportKind.MOVIE -> MOVIE
+            ExportKind.SRT -> SRT
+            ExportKind.MARKDOWN -> MARKDOWN
+        }
+        val source = File(dir, fileName)
         val id = generation
         current.update { it.copy(saving = true, error = "") }
         saving = scope.launch {
@@ -224,6 +301,7 @@ internal class DubbingCoordinator(
     private fun removeResult(dir: File) {
         File(dir, MOVIE).delete()
         File(dir, SRT).delete()
+        File(dir, MARKDOWN).delete()
         dir.delete()
     }
 
@@ -235,8 +313,12 @@ internal class DubbingCoordinator(
         else -> "Проверьте формат файла, свободное место и установленные модели"
     }
 
+    internal enum class ExportKind { MOVIE, SRT, MARKDOWN }
+
     private companion object {
         const val MOVIE = "dub.mp4"
         const val SRT = "dub.srt"
+        const val MARKDOWN = "transcript.md"
+        const val MAX_LIVE_LINES = 6
     }
 }

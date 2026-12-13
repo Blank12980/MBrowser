@@ -27,6 +27,7 @@ import app.mbrowser.engine.WebPromptRequest
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.OcrModelStore
 import app.mbrowser.engine.secondaryDownloadNetwork
+import app.mbrowser.engine.sts.PiperLocalTtsSynthesizer
 import app.mbrowser.engine.translation.ImageTranslationStatus
 import app.mbrowser.engine.translation.ModelDownloads
 import app.mbrowser.engine.translation.OfflineMlRuntimePool
@@ -35,9 +36,6 @@ import app.mbrowser.engine.translation.TranslationEngine
 import app.mbrowser.engine.translation.TranslationModelStore
 import app.mbrowser.engine.translation.TranslationProgressState
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -157,11 +155,14 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     val appUpdateState: StateFlow<AppUpdateUiState> = updates.appUpdateState
     val dataBackupState: StateFlow<DataBackupUiState> = updates.dataBackupState
 
+    private val translationModelStore = TranslationModelStore(application, fileTransfer)
+
     val aiModels = AiModelsCoordinator(
         state = stateHolder,
         persistence = persistencePort,
         gateway = RepoAiModelsGateway(repo),
         scope = viewModelScope,
+        localTtsSynthesizer = PiperLocalTtsSynthesizer(translationModelStore),
     )
 
     internal val siteImageCache = SiteImageCacheCoordinator(
@@ -188,8 +189,6 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         },
     )
 
-    private val translationModelStore = TranslationModelStore(application, fileTransfer)
-    internal val dubbing = DubbingCoordinator(appContext, stateHolder, translationModelStore, aiModels, geckoEngine, viewModelScope)
     private val translationEngine = TranslationEngine(pageTranslationCache, translationModelStore)
     private val seriesGlossaryCache by lazy { SeriesGlossaryCache(File(appContext.filesDir, "translation-glossaries")) }
     private val webCaptureHelper = WebImageCaptureHelper(
@@ -341,6 +340,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         translateSnippetQuick = { text, useCache -> translation.translateSnippetQuick(text, useCache) },
         upsertDownload = { entry -> downloads.upsertDownload(entry) },
         scope = viewModelScope,
+        offlineTranscribeBytes = { bytes -> transcribeAudioBytesOffline(translationModelStore, bytes) },
+        isOfflineTranscribeReady = { translationModelStore.installedPath("sts-sensevoice") != null },
     )
 
     private val agentActionsHandler = AgentActionsHandler(
@@ -381,6 +382,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     )
 
     val mediaFind: BrowserMediaFindCoordinator = createMediaFindCoordinator(stateHolder, geckoEngine)
+    internal val dubbing = DubbingCoordinator(appContext, stateHolder, translationModelStore, aiModels, geckoEngine, viewModelScope)
 
     val integrations: BrowserIntegrationCoordinator = createIntegrationCoordinator(
         stateHolder = stateHolder,
@@ -487,7 +489,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     fun onAppBackgrounded() = maintenance.onAppBackgrounded()
 
     override fun onCleared() {
-        dubbing.stop()
+        dubbing.close()
+        aiModels.tts.releaseLocalTts()
         OfflineMlRuntimePool.tryEvictIdle()
         ocrManager.paddle.releaseSessions()
         persistencePort.close()

@@ -4,6 +4,7 @@ pub mod cache_and_archive;
 pub mod inpaint;
 pub mod jni_bridge;
 pub mod proxy_and_adblock;
+pub mod russian_g2p;
 mod translation_core;
 mod translation_document;
 mod comic_archive;

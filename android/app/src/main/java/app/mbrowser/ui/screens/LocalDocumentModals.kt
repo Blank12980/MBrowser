@@ -11,7 +11,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import app.mbrowser.data.AiModelRole
 import app.mbrowser.engine.LocalDocument
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.book.BookNarrationController
@@ -74,6 +73,20 @@ internal fun LocalDocumentSpecializedDialog(
                         state.proxyKillSwitch,
                     ) {
                         viewModel.aiModels.resolveOcrVisionFallback()
+                    },
+                    narrationDeps = remember(state.aiModels, state.ttsVoices, state.translationSettings.offlineOnly) {
+                        PdfNarrationDeps(
+                            ttsModels = viewModel.aiModels.tts.availableBookTtsModels(viewModel.aiModels::resolveModelRuntime),
+                            availableVoices = viewModel.aiModels.tts::availableBookTtsVoices,
+                            resolvePipeline = viewModel.aiModels::resolveBookTtsPipeline,
+                            onTelemetryLogs = viewModel.aiModels::recordBookAiTelemetry,
+                            onPersistBufferAhead = viewModel.aiModels.tts::updateTtsModelBufferAheadMinutes,
+                            onOpenModelsSettings = viewModel.aiModels::openModelsSettingsFromReader,
+                            onOpenModelCatalog = {
+                                viewModel.docs.closeLocalDocument()
+                                viewModel.downloads.openModelCatalogFromNotification()
+                            },
+                        )
                     },
                     onTranslateSnippet = viewModel.translation::translateSnippetQuick,
                     onTranslatePage = viewModel.translation::translatePdfPage,
@@ -248,8 +261,8 @@ internal fun BoxScope.LocalDocumentOverlaySheets(
     val canShowNarrationSheet = showNarrationSheet && isBookDoc && doc != null
     if (canShowNarrationSheet && narrationController != null) {
         val safeDoc = requireNotNull(doc)
-        val ttsModels = remember(state.aiModels) {
-            state.aiModels.filter { it.enabled && it.role == AiModelRole.TTS && viewModel.aiModels.resolveModelRuntime(it) != null }
+        val ttsModels = remember(state.aiModels, state.translationSettings.offlineOnly) {
+            viewModel.aiModels.tts.availableBookTtsModels(viewModel.aiModels::resolveModelRuntime)
         }
         val activePipeline = remember(
             state.aiModels,
@@ -257,6 +270,7 @@ internal fun BoxScope.LocalDocumentOverlaySheets(
             state.aiApiKeys,
             state.aiProviders,
             state.aiFeatureRouting,
+            state.translationSettings.offlineOnly,
             narrationState.selectedTtsModelId,
             narrationState.selectedVoiceEntityId,
         ) {
@@ -266,7 +280,7 @@ internal fun BoxScope.LocalDocumentOverlaySheets(
             )
         }
         val availableVoices = remember(state.ttsVoices, activePipeline?.ttsModel?.id) {
-            activePipeline?.let { app.mbrowser.data.voicesForTtsModel(state.ttsVoices, it.ttsModel.id) }.orEmpty()
+            activePipeline?.let { viewModel.aiModels.tts.availableBookTtsVoices(it.ttsModel.id) }.orEmpty()
         }
         BookNarrationSheet(
             narrationState = narrationState,
@@ -281,6 +295,11 @@ internal fun BoxScope.LocalDocumentOverlaySheets(
             onOpenModelsSettings = {
                 narrationController.stop()
                 viewModel.aiModels.openModelsSettingsFromReader()
+            },
+            onOpenModelCatalog = {
+                narrationController.stop()
+                viewModel.docs.closeLocalDocument()
+                viewModel.downloads.openModelCatalogFromNotification()
             },
             onDismiss = onDismissNarrationSheet,
         )

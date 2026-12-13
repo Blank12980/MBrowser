@@ -528,3 +528,27 @@ internal fun createWebPageTranslationCoordinator(
         scope = scope,
     )
 }
+
+internal suspend fun transcribeAudioBytesOffline(
+    store: app.mbrowser.engine.translation.TranslationModelStore,
+    bytes: ByteArray,
+): Result<String> = runCatching {
+    val memSource = object : android.media.MediaDataSource() {
+        override fun readAt(position: Long, buffer: ByteArray, offset: Int, size: Int): Int {
+            if (position < 0 || position >= bytes.size) return -1
+            val start = position.toInt()
+            val n = minOf(size, bytes.size - start)
+            bytes.copyInto(buffer, offset, start, start + n)
+            return n
+        }
+        override fun getSize(): Long = bytes.size.toLong()
+        override fun close() = Unit
+    }
+    val processor = app.mbrowser.engine.sts.SpeechProcessor(
+        store,
+        app.mbrowser.engine.sts.StsOptions(mode = app.mbrowser.engine.sts.StsMode.TRANSCRIBE_ONLY, source = "auto"),
+        endpoints = null,
+    )
+    val result = processor.transcribe(app.mbrowser.engine.sts.SpeechMedia.Web(memSource), 0L) { _, _ -> }
+    result.cues.joinToString("\n") { it.text }
+}

@@ -4,10 +4,24 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import app.mbrowser.engine.translation.configureOrtSessionOptions
+import app.mbrowser.rust.RustSpeechBridge
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
 import java.nio.FloatBuffer
+import kotlin.math.max
+
+private const val PIPER_SENTENCE_MAX_CHARS = 240
+private const val PIPER_PAUSE_MS = 110
+private const val MILLIS_PER_SECOND = 1000
+private const val SILERO_CONTEXT_SAMPLES = 64
+private const val SILERO_STATE_WIDTH = 128
+private const val SILERO_THRESHOLD = 0.45f
+private const val TEN = 10
+private const val ELEVEN = 11
+private const val TWENTY = 20
+private const val HUNDRED = 100
+private const val THOUSAND = 1000
 
 internal class SpeechSession(file: File) : Closeable {
     private val env = OrtEnvironment.getEnvironment()
@@ -34,8 +48,8 @@ internal class SpeechSession(file: File) : Closeable {
 private fun OrtSession.Result.floats(index: Int) = (get(index) as OnnxTensor).floatBuffer
 
 internal class Silero(private val session: SpeechSession) {
-    private val context = FloatArray(64)
-    private val state = Array(2) { arrayOf(FloatArray(128)) }
+    private val context = FloatArray(SILERO_CONTEXT_SAMPLES)
+    private val state = Array(2) { arrayOf(FloatArray(SILERO_STATE_WIDTH)) }
 
     fun active(frame: FloatArray): Boolean {
         val samples = context + frame
@@ -43,8 +57,7 @@ internal class Silero(private val session: SpeechSession) {
         return session.infer("input" to arrayOf(samples), "sr" to RATE.toLong(), "state" to state) { result ->
             val updated = result.floats(1)
             for (layer in state) updated.get(layer.single())
-            val threshold = .45f
-            result.floats(0).get() >= threshold
+            result.floats(0).get() >= SILERO_THRESHOLD
         }
     }
 }
@@ -56,19 +69,26 @@ internal class SenseVoice(private val session: SpeechSession, directory: File) {
         lines.filter(String::isNotBlank).associate { it.substringAfterLast(' ').toInt() to it.substringBeforeLast(' ') }
     }
     private val tags = Regex("<\\|[^|]+\\|>")
+    private val langTag = Regex("<\\|(en|zh|ja|ko|yue)\\|>")
 
-    fun recognize(samples: FloatArray, lang: String): String {
+    fun recognize(samples: FloatArray, lang: String): String = recognizeWithLanguage(samples, lang).first
+
+    fun recognizeWithLanguage(samples: FloatArray, lang: String): Pair<String, String> {
         val x = features.extract(samples)
+        val langKey = "lang_$lang"
+        val langId = (meta[langKey] ?: meta["lang_auto"] ?: meta.getValue("lang_en")).toInt()
         val result = session.infer(
             "x" to arrayOf(x),
             "x_length" to intArrayOf(x.size),
-            "language" to intArrayOf(meta.getValue("lang_$lang").toInt()),
+            "language" to intArrayOf(langId),
             "text_norm" to intArrayOf(meta.getValue("with_itn").toInt()),
         ) { output ->
             val width = (output[0] as OnnxTensor).info.shape.last().toInt()
             decodeCtc(output.floats(0), width, tokens)
         }
-        return if ("<|nospeech|>" in result) "" else result.replace(tags, "").trim()
+        if ("<|nospeech|>" in result) return "" to ""
+        val detected = langTag.find(result)?.groupValues?.getOrNull(1).orEmpty()
+        return result.replace(tags, "").trim() to detected
     }
 }
 
@@ -97,7 +117,29 @@ internal class Piper(private val session: SpeechSession, file: File) {
         config.getJSONObject("inference").getDouble(it).toFloat()
     }.toFloatArray()
 
-    fun synthesize(text: String): FloatArray {
+    val sampleRate: Int get() = rate
+
+    fun synthesize(text: String): FloatArray = resample(synthesizeNative(text), rate, RATE)
+
+    fun synthesizeNative(text: String): FloatArray {
+        val chunks = splitIntoPiperChunks(text, PIPER_SENTENCE_MAX_CHARS)
+        if (chunks.isEmpty()) return FloatArray(0)
+        if (chunks.size == 1) return synthesizeChunk(chunks[0])
+        val pauseSamples = (rate * PIPER_PAUSE_MS) / MILLIS_PER_SECOND
+        val parts = chunks.mapNotNull { chunk -> synthesizeChunk(chunk).takeIf { it.isNotEmpty() } }
+        if (parts.isEmpty()) return FloatArray(0)
+        val totalSize = parts.sumOf { it.size } + pauseSamples * max(0, parts.size - 1)
+        val out = FloatArray(totalSize)
+        var offset = 0
+        parts.forEachIndexed { idx, pcm ->
+            pcm.copyInto(out, offset)
+            offset += pcm.size
+            if (idx < parts.lastIndex) offset += pauseSamples
+        }
+        return out
+    }
+
+    private fun synthesizeChunk(text: String): FloatArray {
         val ids = buildList<Long> {
             add(1L)
             for (ch in russianPhones(text)) {
@@ -116,9 +158,52 @@ internal class Piper(private val session: SpeechSession, file: File) {
             val values = output.floats(0)
             val pcm = FloatArray(values.remaining())
             values.get(pcm)
-            resample(pcm, rate, RATE)
+            pcm
         }
     }
+}
+
+internal fun splitIntoPiperChunks(text: String, maxChars: Int = PIPER_SENTENCE_MAX_CHARS): List<String> {
+    val clean = text.trim()
+    if (clean.isEmpty()) return emptyList()
+    if (clean.length <= maxChars) return listOf(clean)
+    val sentences = clean.split(Regex("(?<=[.!?…])\\s+")).filter { it.isNotBlank() }
+    val out = mutableListOf<String>()
+    val current = StringBuilder()
+    for (sentence in sentences) {
+        if (sentence.length > maxChars) {
+            if (current.isNotEmpty()) {
+                out.add(current.toString().trim())
+                current.clear()
+            }
+            out.addAll(splitByWhitespace(sentence, maxChars))
+        } else if (current.isNotEmpty() && current.length + 1 + sentence.length > maxChars) {
+            out.add(current.toString().trim())
+            current.clear()
+            current.append(sentence)
+        } else {
+            if (current.isNotEmpty()) current.append(' ')
+            current.append(sentence)
+        }
+    }
+    if (current.isNotEmpty()) out.add(current.toString().trim())
+    return out
+}
+
+private fun splitByWhitespace(text: String, maxChars: Int): List<String> {
+    val out = mutableListOf<String>()
+    val buf = StringBuilder()
+    for (word in text.split(Regex("\\s+"))) {
+        if (word.isEmpty()) continue
+        if (buf.isNotEmpty() && buf.length + 1 + word.length > maxChars) {
+            out.add(buf.toString())
+            buf.clear()
+        }
+        if (buf.isNotEmpty()) buf.append(' ')
+        buf.append(word)
+    }
+    if (buf.isNotEmpty()) out.add(buf.toString())
+    return out
 }
 
 private val phones = mapOf(
@@ -129,20 +214,102 @@ private val phones = mapOf(
     'ь' to "", 'ъ' to "",
 )
 private val digits = listOf("ноль", "один", "два", "три", "четыре", "пять", "шесть", "семь", "восемь", "девять")
+private val teens = listOf(
+    "десять", "одиннадцать", "двенадцать", "тринадцать", "четырнадцать",
+    "пятнадцать", "шестнадцать", "семнадцать", "восемнадцать", "девятнадцать",
+)
+private val tensWords = listOf("", "", "двадцать", "тридцать", "сорок", "пятьдесят", "шестьдесят", "семьдесят", "восемьдесят", "девяносто")
+private val hundredsWords = listOf("", "сто", "двести", "триста", "четыреста", "пятьсот", "шестьсот", "семьсот", "восемьсот", "девятьсот")
 private val devoiced = mapOf('б' to 'п', 'в' to 'ф', 'г' to 'к', 'д' to 'т', 'ж' to 'ш', 'з' to 'с')
+private val ruVowels = setOf('а', 'е', 'ё', 'и', 'о', 'у', 'ы', 'э', 'ю', 'я')
 
-// Lightweight Russian grapheme-to-phoneme rules. Piper consumes IPA symbols, not Cyrillic.
-internal fun russianPhones(text: String): String = buildString {
-    val words = text.lowercase().replace(Regex("[0-9]")) { " " + digits[it.value.toInt()] + " " }
-        .replace(Regex("\\s+"), " ").replace("что", "што")
-    for ((i, letter) in words.withIndex()) {
-        val next = words.getOrNull(i + 1) ?: ' '
-        val prev = words.getOrNull(i - 1) ?: ' '
+/** Russian grapheme-to-phoneme entry point: delegates to Rust native G2P on device with Kotlin JVM fallback. */
+internal fun russianPhones(text: String): String =
+    RustSpeechBridge.russianToIpa(text) ?: kotlinRussianPhonesFallback(text)
+
+internal fun kotlinRussianPhonesFallback(text: String): String {
+    val expanded = text.lowercase()
+        .replace(Regex("\\d+")) { " " + verbalizeSmallInt(it.value) + " " }
+        .replace("что", "што")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+    if (expanded.isEmpty()) return ""
+    return expanded.split(' ').joinToString(" ") { word -> fallbackWordIpa(word) }
+}
+
+private fun fallbackWordIpa(word: String): String = buildString {
+    val stressIdx = fallbackStressIndex(word)
+    var currentVowel = 0
+    for ((i, letter) in word.withIndex()) {
+        val next = word.getOrNull(i + 1) ?: ' '
+        val prev = word.getOrNull(i - 1) ?: ' '
         val ch = if (!next.isLetter()) devoiced[letter] ?: letter else letter
-        val soft = ch in "бвгдзклмнпрстфх" && next in "еёиюяь"
-        if (ch in "еёюя" && (!prev.isLetter() || prev in "аеёиоуыэюяьъ")) append('j')
-        if (ch == 'ё') append('ˈ')
-        append(if (soft && ch == 'л') "l" else phones[ch] ?: ch.toString())
-        if (soft) append('ʲ')
+        val needJ = ch in "еёюя" && (!prev.isLetter() || prev in "аеёиоуыэюяьъ")
+        val isVowel = ch in ruVowels
+        val stressed = isVowel && currentVowel == stressIdx
+        if (isVowel) currentVowel++
+        appendFallbackSymbol(ch, next, needJ, stressed)
     }
+}
+
+private val fallbackStressDict = mapOf(
+    "привет" to 1,
+    "двенадцать" to 1,
+    "тысячи" to 0,
+    "двадцать" to 0,
+)
+
+private fun fallbackStressIndex(word: String): Int {
+    val vowelCount = word.count { it in ruVowels }
+    return when {
+        'ё' in word -> word.filter { it in ruVowels }.indexOf('ё')
+        word in fallbackStressDict -> fallbackStressDict.getValue(word).coerceIn(0, (vowelCount - 1).coerceAtLeast(0))
+        vowelCount <= 1 -> 0
+        else -> (vowelCount - 2).coerceAtLeast(0)
+    }
+}
+
+private fun StringBuilder.appendFallbackSymbol(ch: Char, next: Char, needJ: Boolean, stressed: Boolean) {
+    val soft = ch in "бвгдзклмнпрстфх" && next in "еёиюяь"
+    if (needJ) append('j')
+    if (ch in ruVowels && stressed) append('ˈ')
+    val ipa = when {
+        ch == 'о' && !stressed -> "a"
+        ch == 'е' && !stressed && !needJ -> "i"
+        soft && ch == 'л' -> "l"
+        else -> phones[ch] ?: ch.toString()
+    }
+    append(ipa)
+    if (soft) append('ʲ')
+}
+
+private fun verbalizeSmallInt(raw: String): String {
+    val num = raw.toIntOrNull()
+    if (num == null || num >= THOUSAND * THOUSAND) return raw.map { digits.getOrNull(it - '0') ?: "" }.joinToString(" ")
+    if (num == 0) return "ноль"
+    val parts = mutableListOf<String>()
+    val thousands = num / THOUSAND
+    if (thousands > 0) {
+        parts += underThousandWords(thousands)
+        parts += if (thousands % TEN == 1 && thousands % HUNDRED != ELEVEN) "тысяча" else "тысяч"
+    }
+    val rem = num % THOUSAND
+    if (rem > 0) parts += underThousandWords(rem)
+    return parts.joinToString(" ")
+}
+
+private fun underThousandWords(n: Int): List<String> {
+    val out = mutableListOf<String>()
+    val h = n / HUNDRED
+    if (h > 0) out += hundredsWords[h]
+    val rem = n % HUNDRED
+    if (rem >= TWENTY) {
+        out += tensWords[rem / TEN]
+        if (rem % TEN > 0) out += digits[rem % TEN]
+    } else if (rem >= TEN) {
+        out += teens[rem - TEN]
+    } else if (rem > 0) {
+        out += digits[rem]
+    }
+    return out
 }

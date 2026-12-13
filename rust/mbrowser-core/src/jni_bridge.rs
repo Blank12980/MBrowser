@@ -1071,6 +1071,19 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeRunAgent(
     })
 }
 
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustSpeechBridge_nativeRussianToIpa(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+) -> jstring {
+    jni_guard!(std::ptr::null_mut(), {
+        let input = get_str(&mut env, text);
+        let ipa = crate::russian_g2p::russian_to_ipa(&input);
+        to_jstring(&mut env, &ipa)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{lock_or_recover, Mutex};

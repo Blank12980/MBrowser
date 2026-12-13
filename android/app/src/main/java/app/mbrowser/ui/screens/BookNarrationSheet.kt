@@ -74,6 +74,7 @@ internal fun BookNarrationSheet(
     onDismiss: () -> Unit,
     currentSectionIndex: Int = narrationState.sectionIndex,
     currentSectionTitle: String = "",
+    onOpenModelCatalog: (() -> Unit)? = null,
 ) {
     val c = MBrowserColors
     var confirmClearCache by remember { mutableStateOf(false) }
@@ -83,7 +84,7 @@ internal fun BookNarrationSheet(
             StatusBox(
                 title = "TTS-модель не настроена",
                 detail = "Добавьте модель с ролью «TTS (Текст в речь)» (например Fish Audio или OpenAI TTS) " +
-                    "в разделе «Модели ИИ». При желании прикрепите к ней скилл разметки (*.md).",
+                    "в разделе «Модели ИИ», либо установите бесплатный офлайн-голос Piper (Дмитрий / Ирина).",
                 tone = SemanticTone.WARNING,
             )
             MBrowserActionsRow {
@@ -94,6 +95,15 @@ internal fun BookNarrationSheet(
                         onOpenModelsSettings()
                     },
                 )
+                if (onOpenModelCatalog != null) {
+                    MBrowserSecondaryButton(
+                        label = "Установить голос Piper",
+                        onClick = {
+                            onDismiss()
+                            onOpenModelCatalog()
+                        },
+                    )
+                }
             }
             return@MBrowserBottomSheet
         }

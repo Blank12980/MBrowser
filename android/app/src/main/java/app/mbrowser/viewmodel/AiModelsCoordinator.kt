@@ -20,7 +20,9 @@ import app.mbrowser.engine.HttpProxyCredentials
 import app.mbrowser.engine.PROXY_BLOCKED_MESSAGE
 import app.mbrowser.engine.ProxyRoute
 import app.mbrowser.engine.proxyEndpointHost
+import app.mbrowser.engine.book.LOCAL_PIPER_TTS_MODEL_ID
 import app.mbrowser.engine.book.LlmEndpointConfig
+import app.mbrowser.engine.book.LocalTtsSynthesizer
 import app.mbrowser.engine.book.ResolvedBookTtsPipeline
 import app.mbrowser.engine.book.TtsEndpointConfig
 import app.mbrowser.engine.ocr.XiaomiOcrEngine
@@ -76,8 +78,9 @@ class AiModelsCoordinator internal constructor(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    localTtsSynthesizer: LocalTtsSynthesizer? = null,
 ) : AiRuntimeResolverPort {
-    val tts = TtsCatalogHelper(state, persistence, gateway)
+    val tts = TtsCatalogHelper(state, persistence, gateway, localTtsSynthesizer)
     fun addOrUpdateProvider(
         name: String,
         baseUrl: String,
@@ -401,7 +404,11 @@ class AiModelsCoordinator internal constructor(
         explicitTtsModelId: String? = null,
         explicitVoiceEntityId: String? = null,
     ): ResolvedBookTtsPipeline? {
-        val ttsRt = resolveTtsRuntime(explicitTtsModelId) ?: return null
+        if (explicitTtsModelId == LOCAL_PIPER_TTS_MODEL_ID || state.value.translationSettings.offlineOnly) {
+            return tts.resolveLocalPiperPipeline(explicitVoiceEntityId)
+        }
+        val ttsRt = resolveTtsRuntime(explicitTtsModelId)
+            ?: return if (explicitTtsModelId.isNullOrBlank()) tts.resolveLocalPiperPipeline(explicitVoiceEntityId) else null
         val cfg = ttsRt.model.ttsConfig
         val resolvedVoice = resolveEffectiveTtsVoice(ttsRt.model, state.value.ttsVoices, explicitVoiceEntityId)
         val (ttsProxy, ttsCreds) = resolveJavaProxyForRuntime(ttsRt)

@@ -23,6 +23,7 @@ enum class StsMode(val label: String) {
     CLOUD("Облачный"),
     HYBRID("Гибридный"),
     OFFLINE("Офлайн"),
+    TRANSCRIBE_ONLY("Транскрибация"),
 }
 
 data class StsOptions(
@@ -137,10 +138,13 @@ internal class SpeechModels(
 
     fun prepare(): StsPipeline {
         app.mbrowser.engine.translation.OfflineMlRuntimePool.tryEvictIdle()
-        require(options.target in TARGETS)
         require(options.mode == StsMode.CLOUD || options.source in SOURCES)
-        require((network == null) == (options.mode == StsMode.OFFLINE))
+        val needsTarget = options.mode != StsMode.TRANSCRIBE_ONLY
+        if (needsTarget) require(options.target in TARGETS)
+        val offlineCapable = options.mode == StsMode.OFFLINE || options.mode == StsMode.TRANSCRIBE_ONLY
+        require((network == null) == offlineCapable)
         if (options.mode == StsMode.OFFLINE) {
+            check(options.source != "auto") { "Для офлайн-перевода укажите исходный язык" }
             require(options.target == "ru" && options.voice in setOf("dmitri", "irina"))
             val id = "marian-${options.source}-ru"
             model(id)
@@ -157,6 +161,42 @@ internal class SpeechModels(
             Silero(session(File(dir, "silero_vad_v5.onnx")))
         }
         return StsPipeline(this, vad?.let { it::active })
+    }
+
+    fun prepareTranscriber(): LocalTranscriber {
+        app.mbrowser.engine.translation.OfflineMlRuntimePool.tryEvictIdle()
+        require(options.source in SOURCES)
+        val directory = model("sts-sensevoice")
+        val asr = SenseVoice(session(File(directory, "model.int8.onnx")), directory)
+        recognizer = asr
+        val vad = store.leaseInstalledPath("sts-silero")?.let { (dir, release) ->
+            modelLeases += release
+            Silero(session(File(dir, "silero_vad_v5.onnx")))
+        }
+        return LocalTranscriber(asr, vad?.let { it::active })
+    }
+
+    internal class LocalTranscriber(
+        private val asr: SenseVoice,
+        private val detector: ((FloatArray) -> Boolean)?,
+    ) {
+        fun transcribeWindow(window: AudioWindow, sourceLang: String): List<TranscriptCue> {
+            val phrases = detectSpeech(window.mono(), detector)
+            return phrases.mapNotNull { phrase ->
+                val (text, detectedLang) = asr.recognizeWithLanguage(phrase.pcm, sourceLang)
+                val clean = text.trim()
+                if (clean.isEmpty()) {
+                    null
+                } else {
+                    TranscriptCue(
+                        startMs = window.startMs + phrase.offset / PER_MS,
+                        endMs = window.startMs + phrase.end / PER_MS,
+                        text = clean,
+                        language = detectedLang,
+                    )
+                }
+            }
+        }
     }
 
     override suspend fun translate(phrases: List<Phrase>): List<Line?> {
@@ -195,7 +235,7 @@ internal class SpeechModels(
     }
 
     private companion object {
-        val SOURCES = setOf("en", "ja", "ko", "zh")
-        val TARGETS = SOURCES + setOf("ru", "fr", "de", "es")
+        val SOURCES = setOf("auto", "en", "ja", "ko", "zh", "yue")
+        val TARGETS = setOf("en", "ja", "ko", "zh", "ru", "fr", "de", "es")
     }
 }

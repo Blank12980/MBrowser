@@ -384,13 +384,23 @@ object MpegAudioFrameParser {
         if (!file.isFile || file.length() <= 0L) return 0L
         return runCatching {
             file.inputStream().buffered().use { input ->
-                val reader = MpegFrameStreamReader(input)
-                var totalUs = 0L
-                while (true) {
-                    val frame = reader.nextFrame() ?: break
-                    totalUs += frame.durationUs
+                input.mark(RIFF_HEADER_BYTES + HEADER_FOUR_BYTES)
+                val prefix = ByteArray(RIFF_HEADER_BYTES)
+                val read = input.read(prefix)
+                input.reset()
+                if (read >= RIFF_HEADER_BYTES && WavHeaderParser.isWavPrefix(prefix, read)) {
+                    val info = WavHeaderParser.parseUntilData(input) ?: return@runCatching 0L
+                    val bytesPerSec = info.sampleRate.toLong() * info.channelCount * (info.bitsPerSample / BITS_PER_BYTE)
+                    if (bytesPerSec > 0L) (info.dataSizeBytes * MICROS_PER_MILLI) / bytesPerSec else 0L
+                } else {
+                    val reader = MpegFrameStreamReader(input)
+                    var totalUs = 0L
+                    while (true) {
+                        val frame = reader.nextFrame() ?: break
+                        totalUs += frame.durationUs
+                    }
+                    totalUs / MICROS_PER_MILLI
                 }
-                totalUs / MICROS_PER_MILLI
             }
         }.getOrDefault(0L)
     }

@@ -1,14 +1,24 @@
 package app.mbrowser.viewmodel
 
 import android.net.Uri
+import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.AiModelRole
+import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.TtsModelConfig
 import app.mbrowser.data.TtsVoice
+import app.mbrowser.data.voicesForTtsModel
+import app.mbrowser.engine.book.LOCAL_PIPER_TTS_MODEL_ID
+import app.mbrowser.engine.book.LocalTtsSynthesizer
+import app.mbrowser.engine.book.ResolvedBookTtsPipeline
+import app.mbrowser.engine.book.TtsEndpointConfig
+import app.mbrowser.engine.book.buildLocalPiperModelConfig
+import app.mbrowser.engine.book.buildLocalPiperTtsVoices
 
 class TtsCatalogHelper internal constructor(
     private val state: UiStateHolder,
     private val persistence: ProfilePersistencePort,
     private val gateway: AiModelsGateway,
+    private val localSynthesizer: LocalTtsSynthesizer? = null,
 ) {
     private companion object {
         const val MAX_TTS_BUFFER_MINUTES = 15
@@ -90,5 +100,60 @@ class TtsCatalogHelper internal constructor(
             )
         }
         persistence.persistActiveProfile()
+    }
+
+    fun availableBookTtsModels(resolveRuntime: (AiModelConfig) -> ResolvedAiModelRuntime?): List<AiModelConfig> {
+        val st = state.value
+        val localReady = localSynthesizer?.voices()?.any { it.installed } == true
+        val localList = if (localReady) listOf(buildLocalPiperModelConfig()) else emptyList()
+        if (st.translationSettings.offlineOnly) return localList
+        val cloud = st.aiModels.filter { it.enabled && it.role == AiModelRole.TTS && resolveRuntime(it) != null }
+        return cloud + localList
+    }
+
+    fun availableBookTtsVoices(ttsModelId: String): List<TtsVoice> {
+        if (ttsModelId == LOCAL_PIPER_TTS_MODEL_ID) {
+            return buildLocalPiperTtsVoices(localSynthesizer?.voices().orEmpty())
+        }
+        return voicesForTtsModel(state.value.ttsVoices, ttsModelId)
+    }
+
+    fun resolveLocalPiperPipeline(explicitVoiceEntityId: String? = null): ResolvedBookTtsPipeline? {
+        val synth = localSynthesizer ?: return null
+        val installed = synth.voices().filter { it.installed }
+        if (installed.isEmpty()) return null
+        val normalizedExplicit = explicitVoiceEntityId?.trim().orEmpty()
+        val picked = installed.firstOrNull {
+            it.id == normalizedExplicit || it.voiceKey.equals(normalizedExplicit, ignoreCase = true)
+        } ?: installed.first()
+        val model = buildLocalPiperModelConfig()
+        val endpoint = TtsEndpointConfig(
+            providerName = "Piper Офлайн",
+            baseUrl = "local://piper",
+            apiKey = "",
+            modelId = model.modelId,
+            apiFormat = "local_piper",
+            voiceId = picked.voiceKey,
+            audioFormat = "wav",
+            proxyLabel = "offline",
+        )
+        return ResolvedBookTtsPipeline(
+            ttsModel = model,
+            ttsEndpoint = endpoint,
+            llmEndpoint = null,
+            skillName = "",
+            skillContent = "",
+            chunkMinChars = model.ttsConfig.chunkMinChars,
+            chunkMaxChars = model.ttsConfig.chunkMaxChars,
+            bufferAheadMinutes = model.ttsConfig.bufferAheadMinutes,
+            voice = buildLocalPiperTtsVoices(installed).firstOrNull { it.id == picked.id },
+            effectiveVoiceLabel = picked.displayName,
+            localSynthesizer = synth,
+            localVoiceKey = picked.voiceKey,
+        )
+    }
+
+    fun releaseLocalTts() {
+        localSynthesizer?.release()
     }
 }
