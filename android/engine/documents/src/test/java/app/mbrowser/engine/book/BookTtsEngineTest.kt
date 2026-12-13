@@ -1308,4 +1308,55 @@ class BookTtsEngineTest {
         val roundTripped = json.decodeFromString<TtsModelConfig>(json.encodeToString(customConfig))
         assertEquals(10, roundTripped.bufferAheadMinutes)
     }
+
+    @Test
+    fun audioChunkStoreCachesManifestsInMemoryAndInvalidatesOnClear() {
+        val dir = temp.newFolder("manifest_cache")
+        val store = BookAudioChunkStore(dir)
+        val plan = TtsChunkPlan(
+            sectionIndex = 0,
+            chunkIndex = 0,
+            startParagraphIndex = 0,
+            endParagraphIndex = 0,
+            text = "Тестовый фрагмент.",
+            previousContext = "",
+            textHash = BookTtsChunker.sha256Short("Тестовый фрагмент."),
+        )
+        val prof = BookAudioChunkStore.computeProfileKey("m1", "v1", "", useSkillMarkup = false)
+        val markupKey = BookAudioChunkStore.computeMarkupKey("m1", "# Skill", useSkillMarkup = true)
+
+        store.saveChunk(
+            bookId = "book-cache",
+            profileKey = prof,
+            bookTitle = "Тест",
+            ttsModelName = "M1",
+            skillName = "",
+            plan = plan,
+            audioBytes = byteArrayOf(1, 2, 3),
+            fileExtension = "mp3",
+            mimeType = "audio/mpeg",
+            markedText = "",
+            emotionSummary = "",
+            usedToolCall = false,
+        )
+        store.saveMarkup(
+            bookId = "book-cache",
+            markupKey = markupKey,
+            ttsModelId = "m1",
+            skillName = "skill.md",
+            plan = plan,
+            markedText = "(calm) Тестовый фрагмент.",
+            emotionSummary = "Спокойно",
+        )
+
+        // Delete manifest JSONs externally: in-memory cache still serves the loaded entries
+        java.io.File(dir, "book-cache").walkTopDown().filter { it.name == "manifest.json" }.forEach { it.delete() }
+        assertEquals(1, store.loadManifest("book-cache", prof).entries.size)
+        assertEquals(1, store.loadMarkupManifest("book-cache", markupKey).entries.size)
+
+        // clearBookCache drops both disk files and cached manifests
+        store.clearBookCache("book-cache")
+        assertTrue(store.loadManifest("book-cache", prof).entries.isEmpty())
+        assertTrue(store.loadMarkupManifest("book-cache", markupKey).entries.isEmpty())
+    }
 }

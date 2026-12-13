@@ -459,6 +459,29 @@ object RustBridge {
         return nativeArchivePageZip(archiveJson)
     }
 
+    object MediaOps {
+        fun archivePageZipToFile(archiveJson: String, outputPath: String): Long {
+            if (!isNativeLoaded) return -1L
+            return nativeArchivePageZipFile(archiveJson, outputPath)
+        }
+
+        fun inpaintRgba(
+            rgba: ByteArray,
+            mask: ByteArray,
+            width: Int,
+            height: Int,
+            radius: Int = 3,
+            navierStokes: Boolean = false,
+        ): ByteArray? {
+            if (!isNativeLoaded || width <= 0 || height <= 0) return null
+            return try {
+                nativeInpaintRgba(rgba, mask, width, height, radius, navierStokes)
+            } catch (_: UnsatisfiedLinkError) {
+                null
+            }
+        }
+    }
+
     fun cachePut(host: String, key: String, kind: String, payload: ByteArray) {
         if (!isNativeLoaded || kernelHandle == 0L) return
         nativeCachePut(kernelHandle, host, key, kind, payload)
@@ -695,6 +718,15 @@ object RustBridge {
         formatPref: String,
     ): String
     private external fun nativeArchivePageZip(archiveJson: String): ByteArray
+    private external fun nativeArchivePageZipFile(archiveJson: String, outPath: String): Long
+    private external fun nativeInpaintRgba(
+        rgba: ByteArray,
+        mask: ByteArray,
+        width: Int,
+        height: Int,
+        radius: Int,
+        navierStokes: Boolean,
+    ): ByteArray?
     private external fun nativeCachePut(handle: Long, host: String, key: String, kind: String, payload: ByteArray)
     private external fun nativeCacheGet(handle: Long, host: String, key: String): ByteArray
     private external fun nativeCacheGetWithTtl(handle: Long, host: String, key: String, maxAgeMs: Long): ByteArray

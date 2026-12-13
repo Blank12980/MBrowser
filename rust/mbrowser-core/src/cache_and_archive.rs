@@ -5,10 +5,10 @@ use image::{DynamicImage, GenericImageView, ImageEncoder, ImageFormat, RgbaImage
 use lru::LruCache;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
-use std::io::{Cursor, Write};
-use std::path::PathBuf;
+use std::io::{BufWriter, Cursor, Write};
+use std::path::{Path, PathBuf};
 use zip::write::SimpleFileOptions;
 use zip::ZipWriter;
 
@@ -167,6 +167,17 @@ pub fn encode_dynamic_image_with_prefs(
                 return (w_bytes, "image/webp".into());
             }
             return (j_bytes, "image/jpeg".into());
+        }
+    }
+
+    // Fast-path for large opaque photo/scan frames in auto mode: encode JPEG directly without a slow lossless WebP pass.
+    if (pref.is_empty() || pref == "auto")
+        && !img.color().has_alpha()
+        && clamped_q < 95
+        && u64::from(w) * u64::from(h) >= 64_000
+    {
+        if let Some(jb) = encode_jpeg() {
+            return (jb, "image/jpeg".into());
         }
     }
 
@@ -500,77 +511,111 @@ pub fn stitch_vertical_tiles(
     DynamicImage::ImageRgba8(canvas)
 }
 
+fn write_page_archive_into<W: Write + std::io::Seek>(
+    writer: W,
+    input: PageArchiveInput,
+) -> zip::result::ZipResult<()> {
+    let mut html_out = input.html_snapshot;
+    let mut zip = ZipWriter::new(writer);
+    let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+
+    let mut asset_entries = Vec::new();
+    for asset in input.images {
+        let compressed = compress_image_lossless(&asset.data);
+        let ext = match compressed.mime_type.as_str() {
+            "image/webp" => "webp",
+            "image/png" => "png",
+            "image/jpeg" => "jpg",
+            "image/gif" => "gif",
+            _ => "bin",
+        };
+        let safe_name = asset
+            .filename
+            .replace("..", "")
+            .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+        let entry_path = format!("assets/{safe_name}.{ext}");
+        let token_placeholder = format!("assets/{safe_name}.asset");
+        if html_out.contains(&token_placeholder) {
+            html_out = html_out.replace(&token_placeholder, &entry_path);
+        }
+        let quoted_placeholder = format!("assets/{safe_name}\"");
+        if html_out.contains(&quoted_placeholder) {
+            html_out = html_out.replace(&quoted_placeholder, &format!("{entry_path}\""));
+        }
+        zip.start_file(&entry_path, options)?;
+        zip.write_all(&compressed.bytes)?;
+        asset_entries.push(serde_json::json!({
+            "path": entry_path,
+            "mimeType": compressed.mime_type,
+            "originalBytes": compressed.original_bytes,
+            "compressedBytes": compressed.compressed_bytes,
+            "width": compressed.width,
+            "height": compressed.height,
+        }));
+    }
+
+    zip.start_file("index.html", options)?;
+    zip.write_all(html_out.as_bytes())?;
+
+    zip.start_file("styles.css", options)?;
+    zip.write_all(input.inline_css.as_bytes())?;
+
+    zip.start_file("state.json", options)?;
+    zip.write_all(input.state_json.as_bytes())?;
+
+    let manifest = serde_json::json!({
+        "url": input.url,
+        "title": input.title,
+        "archivedAt": chrono::Utc::now().to_rfc3339(),
+        "assetCount": asset_entries.len(),
+        "assets": asset_entries,
+        "compression": "lossless-webp-png"
+    });
+    zip.start_file("manifest.json", options)?;
+    zip.write_all(manifest.to_string().as_bytes())?;
+
+    zip.finish()?;
+    Ok(())
+}
+
 /// Saves full web page (HTML + styles + live state JSON + losslessly pre-compressed images) into a ZIP archive.
 pub fn archive_page_to_zip(input: PageArchiveInput) -> Vec<u8> {
     let mut buffer = Cursor::new(Vec::new());
-    let mut html_out = input.html_snapshot;
-    let write_res: zip::result::ZipResult<()> = (|| {
-        let mut zip = ZipWriter::new(&mut buffer);
-        let options =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-
-        let mut asset_entries = Vec::new();
-        for asset in input.images {
-            let compressed = compress_image_lossless(&asset.data);
-            let ext = match compressed.mime_type.as_str() {
-                "image/webp" => "webp",
-                "image/png" => "png",
-                "image/jpeg" => "jpg",
-                "image/gif" => "gif",
-                _ => "bin",
-            };
-            let safe_name = asset
-                .filename
-                .replace("..", "")
-                .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
-            let entry_path = format!("assets/{safe_name}.{ext}");
-            let token_placeholder = format!("assets/{safe_name}.asset");
-            if html_out.contains(&token_placeholder) {
-                html_out = html_out.replace(&token_placeholder, &entry_path);
-            }
-            let quoted_placeholder = format!("assets/{safe_name}\"");
-            if html_out.contains(&quoted_placeholder) {
-                html_out = html_out.replace(&quoted_placeholder, &format!("{entry_path}\""));
-            }
-            zip.start_file(&entry_path, options)?;
-            zip.write_all(&compressed.bytes)?;
-            asset_entries.push(serde_json::json!({
-                "path": entry_path,
-                "mimeType": compressed.mime_type,
-                "originalBytes": compressed.original_bytes,
-                "compressedBytes": compressed.compressed_bytes,
-                "width": compressed.width,
-                "height": compressed.height,
-            }));
-        }
-
-        zip.start_file("index.html", options)?;
-        zip.write_all(html_out.as_bytes())?;
-
-        zip.start_file("styles.css", options)?;
-        zip.write_all(input.inline_css.as_bytes())?;
-
-        zip.start_file("state.json", options)?;
-        zip.write_all(input.state_json.as_bytes())?;
-
-        let manifest = serde_json::json!({
-            "url": input.url,
-            "title": input.title,
-            "archivedAt": chrono::Utc::now().to_rfc3339(),
-            "assetCount": asset_entries.len(),
-            "assets": asset_entries,
-            "compression": "lossless-webp-png"
-        });
-        zip.start_file("manifest.json", options)?;
-        zip.write_all(manifest.to_string().as_bytes())?;
-
-        zip.finish()?;
-        Ok(())
-    })();
-    if write_res.is_err() {
+    if write_page_archive_into(&mut buffer, input).is_err() {
         return Vec::new();
     }
     buffer.into_inner()
+}
+
+/// Streams a full web page ZIP archive directly to a disk file without holding an extra JVM byte[] copy.
+pub fn archive_page_to_zip_file(input: PageArchiveInput, out_path: &Path) -> Result<u64, String> {
+    if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent).map_err(|e| format!("create_dir_all failed: {e}"))?;
+    }
+    let mut tmp_os = out_path.as_os_str().to_os_string();
+    tmp_os.push(".tmp");
+    let tmp_path = PathBuf::from(tmp_os);
+
+    let write_result: Result<u64, String> = (|| {
+        let file = fs::File::create(&tmp_path).map_err(|e| format!("create tmp archive failed: {e}"))?;
+        let mut writer = BufWriter::new(file);
+        write_page_archive_into(&mut writer, input)
+            .map_err(|e| format!("zip write failed: {e}"))?;
+        writer.flush().map_err(|e| format!("flush tmp archive failed: {e}"))?;
+        let written_len = writer
+            .into_inner()
+            .map_err(|e| format!("into_inner failed: {e}"))?
+            .metadata()
+            .map_err(|e| format!("metadata failed: {e}"))?
+            .len();
+        fs::rename(&tmp_path, out_path).map_err(|e| format!("rename archive failed: {e}"))?;
+        Ok(written_len)
+    })();
+
+    if write_result.is_err() {
+        let _ = fs::remove_file(&tmp_path);
+    }
+    write_result
 }
 
 /// Disk-backed cache with separate accounting for the resident hot set.
@@ -582,6 +627,7 @@ pub struct SitePartitionedCache {
     lru: LruCache<String, Vec<u8>>,
     host_totals: HashMap<String, (u64, u32)>,
     entries: HashMap<String, PersistedCacheEntry>,
+    order: VecDeque<(i64, String)>,
     disk_dir: Option<PathBuf>,
 }
 
@@ -598,6 +644,7 @@ impl SitePartitionedCache {
             lru: LruCache::unbounded(),
             host_totals: HashMap::new(),
             entries: HashMap::new(),
+            order: VecDeque::new(),
             disk_dir,
         };
         cache.load_entries();
@@ -656,6 +703,17 @@ impl SitePartitionedCache {
                 }
             }
         }
+        self.rebuild_order();
+    }
+
+    fn rebuild_order(&mut self) {
+        let mut sorted: Vec<_> = self
+            .entries
+            .values()
+            .map(|e| (e.created_at_ms, e.composite.clone()))
+            .collect();
+        sorted.sort_unstable();
+        self.order = sorted.into();
     }
 
     fn valid_disk_entry(&self, entry: &PersistedCacheEntry) -> bool {
@@ -709,6 +767,7 @@ impl SitePartitionedCache {
         let totals = self.host_totals.entry(entry.host.clone()).or_default();
         totals.0 += entry.bytes;
         totals.1 += 1;
+        self.order.push_back((entry.created_at_ms, entry.composite.clone()));
         self.entries.insert(entry.composite.clone(), entry);
     }
 
@@ -738,18 +797,46 @@ impl SitePartitionedCache {
         if usage(self).saturating_add(incoming) <= limit {
             return;
         }
-        let mut victims: Vec<_> = self
-            .entries
-            .values()
-            .filter(|entry| host.is_none_or(|name| entry.host == name))
-            .map(|entry| (entry.created_at_ms, entry.composite.clone()))
-            .collect();
-        victims.sort_unstable();
-        for (_, key) in victims {
-            self.remove_entry(&key, true);
-            if usage(self).saturating_add(incoming) <= limit {
-                break;
+        if let Some(target_host) = host {
+            let mut needed = usage(self).saturating_add(incoming).saturating_sub(limit);
+            let mut victims = Vec::new();
+            for (ts, key) in &self.order {
+                if let Some(entry) = self.entries.get(key) {
+                    if entry.created_at_ms == *ts && entry.host == target_host {
+                        victims.push(key.clone());
+                        needed = needed.saturating_sub(entry.bytes);
+                        if needed == 0 {
+                            break;
+                        }
+                    }
+                }
             }
+            for key in victims {
+                self.remove_entry(&key, true);
+                if usage(self).saturating_add(incoming) <= limit {
+                    break;
+                }
+            }
+            if self.order.len() > self.entries.len() * 2 + 64 {
+                self.rebuild_order();
+            }
+            return;
+        }
+
+        while self.total_bytes.saturating_add(incoming) > limit {
+            if let Some((ts, key)) = self.order.pop_front() {
+                if self.entries.get(&key).is_some_and(|e| e.created_at_ms == ts) {
+                    self.remove_entry(&key, true);
+                }
+            } else {
+                self.rebuild_order();
+                if self.order.is_empty() {
+                    break;
+                }
+            }
+        }
+        if self.order.len() > self.entries.len() * 2 + 64 {
+            self.rebuild_order();
         }
     }
 
@@ -881,6 +968,7 @@ impl SitePartitionedCache {
         for key in keys {
             self.remove_entry(&key, true);
         }
+        self.order.clear();
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -1052,5 +1140,62 @@ mod tests {
         assert!(kernel.get_site_cache("site.test", "k", None).is_none());
         let _ = std::fs::remove_dir_all(&d1);
         let _ = std::fs::remove_dir_all(&d2);
+    }
+
+    #[test]
+    fn auto_encode_uses_jpeg_fast_path_for_large_opaque_frames() {
+        let img = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(320, 240, image::Rgb([30, 120, 210])));
+        let (bytes, mime) = encode_dynamic_image_with_prefs(&img, 80, "auto");
+        assert_eq!(mime, "image/jpeg");
+        assert!(!bytes.is_empty());
+    }
+
+    #[test]
+    fn archive_page_to_zip_file_streams_valid_zip_without_leftover_tmp() {
+        let dir = std::env::temp_dir().join(format!("mbrowser-zip-file-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let out_zip = dir.join("archived.zip");
+        let len = archive_page_to_zip_file(
+            PageArchiveInput {
+                url: "https://example.org".into(),
+                title: "Title".into(),
+                html_snapshot: "<html><body>ok</body></html>".into(),
+                inline_css: String::new(),
+                state_json: "{}".into(),
+                images: Vec::new(),
+                max_image_dim: 1280,
+                webp_quality: 80,
+            },
+            &out_zip,
+        )
+        .expect("archive zip file");
+        assert!(len > 0);
+        assert!(out_zip.is_file());
+        let mut tmp_name = out_zip.as_os_str().to_os_string();
+        tmp_name.push(".tmp");
+        assert!(!std::path::Path::new(&tmp_name).exists());
+        let file = fs::File::open(&out_zip).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        assert!(archive.by_name("manifest.json").is_ok());
+        assert!(archive.by_name("index.html").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn site_partitioned_cache_evicts_fifo_and_clears_order() {
+        let mut cache = SitePartitionedCache::new(30, 30, None);
+        cache.put("a.example", "k1", "img", vec![1; 10]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        cache.put("b.example", "k2", "img", vec![2; 10]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        cache.put("c.example", "k3", "img", vec![3; 10]);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+        cache.put("d.example", "k4", "img", vec![4; 10]);
+
+        assert!(cache.get("a.example", "k1", None).is_none());
+        assert!(cache.get("d.example", "k4", None).is_some());
+        cache.clear_all();
+        assert_eq!(cache.entry_count(), 0);
+        assert!(cache.order.is_empty());
     }
 }

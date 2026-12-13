@@ -72,14 +72,14 @@ internal fun buildGeckoConfigYaml(): String = """
       browser.sessionhistory.max_entries: 25
       image.mem.discardable: true
       image.mem.animated.discardable: true
-      image.mem.surfacecache.max_size_kb: 262144
-      image.mem.surfacecache.min_expiration_ms: 60000
-      image.mem.shared.unmap.min_expiration_ms: 60000
-      browser.cache.memory.capacity: 98304
-      browser.cache.memory.max_entry_size: 16384
-      media.memory_cache_max_size: 16384
-      media.memory_caches_combined_limit_kb: 65536
-      javascript.options.mem.high_water_mark: 64
+      image.mem.surfacecache.max_size_kb: 65536
+      image.mem.surfacecache.min_expiration_ms: 30000
+      image.mem.shared.unmap.min_expiration_ms: 30000
+      browser.cache.memory.capacity: 24576
+      browser.cache.memory.max_entry_size: 4096
+      media.memory_cache_max_size: 8192
+      media.memory_caches_combined_limit_kb: 16384
+      javascript.options.mem.high_water_mark: 32
 """.trimIndent()
 
 internal data class NetworkObserverState(
@@ -137,6 +137,7 @@ internal class GeckoSharedRuntimeState(
     val uploadStagingExecutor: ExecutorService,
 ) {
     val sessions = ConcurrentHashMap<String, GeckoSession>()
+    val sessionTouchOrder = ConcurrentHashMap<String, Long>()
     val deadSessions = ConcurrentHashMap.newKeySet<String>()
     val lastKnownTabs = ConcurrentHashMap<String, app.mbrowser.data.BrowserTabState>()
     val sessionLoadSeq = ConcurrentHashMap<String, Long>()

@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.graphics.Bitmap
+import app.mbrowser.engine.translation.configureOrtSessionOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.currentCoroutineContext
@@ -27,6 +28,8 @@ class PaddleOnnxOcrEngine(
     private val lock = Any()
     private var detSession: OrtSession? = null
     private var recSession: OrtSession? = null
+    private var translationDetSession: OrtSession? = null
+    private var translationDetStamp: String = ""
     private var cachedDict: List<String> = emptyList()
     private var cachedStamp: String = ""
 
@@ -96,14 +99,24 @@ class PaddleOnnxOcrEngine(
         }
     }
 
-    fun detectTranslationRegions(bitmap: Bitmap, detector: File): List<NormalizedRect> {
+    fun detectTranslationRegions(bitmap: Bitmap, detector: File): List<NormalizedRect> = synchronized(lock) {
         val env = OrtEnvironment.getEnvironment()
-        return OrtSession.SessionOptions().use { options ->
-            options.setIntraOpNumThreads(2)
-            env.createSession(File(detector, "inference.onnx").absolutePath, options).use {
-                runDetection(env, it, bitmap)
+        val modelFile = File(detector, "inference.onnx")
+        val stamp = "${modelFile.absolutePath}|${modelFile.lastModified()}"
+        val session = if (translationDetSession != null && translationDetStamp == stamp) {
+            translationDetSession!!
+        } else {
+            runCatching { translationDetSession?.close() }
+            translationDetSession = null
+            OrtSession.SessionOptions().use { options ->
+                configureOrtSessionOptions(options, lowMemory = false)
+                env.createSession(modelFile.absolutePath, options).also {
+                    translationDetSession = it
+                    translationDetStamp = stamp
+                }
             }
         }
+        runDetection(env, session, bitmap)
     }
 
     private suspend fun recognizeWithSessions(bitmap: Bitmap, sessions: LoadedSessions): OcrResult {
@@ -135,8 +148,11 @@ class PaddleOnnxOcrEngine(
         synchronized(lock) {
             runCatching { detSession?.close() }
             runCatching { recSession?.close() }
+            runCatching { translationDetSession?.close() }
             detSession = null
             recSession = null
+            translationDetSession = null
+            translationDetStamp = ""
             cachedStamp = ""
         }
     }
@@ -167,7 +183,7 @@ class PaddleOnnxOcrEngine(
         detSession = null
         recSession = null
         OrtSession.SessionOptions().use { opts ->
-            opts.setIntraOpNumThreads(configuredIntraOpThreads())
+            configureOrtSessionOptions(opts, lowMemory = false)
             detSession = env.createSession(detFile.absolutePath, opts)
             recSession = env.createSession(recFile.absolutePath, opts)
         }
@@ -193,7 +209,7 @@ class PaddleOnnxOcrEngine(
         detSession = null
         recSession = null
         OrtSession.SessionOptions().use { opts ->
-            opts.setIntraOpNumThreads(configuredIntraOpThreads())
+            configureOrtSessionOptions(opts, lowMemory = false)
             recSession = env.createSession(recFile.absolutePath, opts)
             if (detFallbackFile != null && detFallbackFile.isFile) {
                 detSession = env.createSession(detFallbackFile.absolutePath, opts)

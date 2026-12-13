@@ -410,9 +410,10 @@ internal fun OfflineFooterActions(
         }
     }
     if (showOfflineTranslation) {
-        TranslationBarStrip(
+        TranslationBarStripHost(
             tab = activeTab,
             state = state,
+            translationProgress = viewModel.translationProgress,
             onToggleOriginal = { viewModel.pageTranslation.toggleActiveTabTranslationOriginal() },
             onOpenTranslator = onOpenTranslator,
             onAbortTranslation = { viewModel.pageTranslation.abortTranslation() },

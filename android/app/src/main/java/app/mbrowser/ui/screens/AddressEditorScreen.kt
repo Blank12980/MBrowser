@@ -48,6 +48,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.SearchEngineEntry
 import app.mbrowser.ui.theme.LocalKeyboardOverlaysContent
 import app.mbrowser.ui.theme.MBrowserActionsRow
@@ -78,9 +79,9 @@ fun AddressEditorScreen(
     val focusRequester = remember { FocusRequester() }
     val keyboard = LocalSoftwareKeyboardController.current
     val overlayKeyboard = LocalKeyboardOverlaysContent.current
-    var clipboardPreview by remember { mutableStateOf("") }
+    var hasClipboard by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
-        clipboardPreview = viewModel.geckoEngine.actions.readClipboardText().trim()
+        hasClipboard = viewModel.geckoEngine.actions.hasClipboardText()
         focusRequester.requestFocus()
         keyboard?.show()
     }
@@ -120,9 +121,18 @@ fun AddressEditorScreen(
                 it.tags.any { tag -> tag.contains(queryLower, ignoreCase = true) }
         }.take(5).toList()
     }
-    val matchingDownloads = remember(state.downloads, queryLower) {
-        if (queryLower.isEmpty()) state.downloads.take(2)
-        else state.downloads.asSequence().filter {
+    val pasteFromClipboard: (Boolean) -> Unit = { autoNavigate ->
+        val clip = viewModel.geckoEngine.actions.readClipboardText().trim()
+        if (clip.isNotEmpty()) {
+            val isUrl = clip.startsWith("http://", true) || clip.startsWith("https://", true)
+            if (autoNavigate && isUrl) viewModel.tabs.navigateToInput(clip, effectiveEngine)
+            else viewModel.tabs.setAddressInput(clip)
+        }
+    }
+    val downloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
+    val matchingDownloads = remember(downloads, queryLower) {
+        if (queryLower.isEmpty()) downloads.take(2)
+        else downloads.asSequence().filter {
             it.filename.contains(queryLower, ignoreCase = true) ||
                 it.sourceUrl.contains(queryLower, ignoreCase = true)
         }.take(4).toList()
@@ -200,10 +210,11 @@ fun AddressEditorScreen(
                 addressInput = state.addressInput,
                 incognito = state.activeTab.incognito,
                 effectiveEngine = effectiveEngine,
-                clipboardPreview = clipboardPreview,
+                hasClipboard = hasClipboard,
                 focusRequester = focusRequester,
                 overlayKeyboard = true,
                 onValueChange = viewModel.tabs::setAddressInput,
+                onPasteClipboard = { pasteFromClipboard(false) },
                 onNavigate = { viewModel.tabs.navigateToInput(searchEngineOverride = effectiveEngine) },
                 onBack = onBack,
             )
@@ -241,19 +252,15 @@ fun AddressEditorScreen(
                     }
                 }
 
-                if (clipboardPreview.isNotBlank() && clipboardPreview != query) {
+                if (hasClipboard) {
                     item {
-                        val isUrl = clipboardPreview.startsWith("http://", true) || clipboardPreview.startsWith("https://", true)
                         MBrowserRuleList {
                             RuleListRow(
-                                title = if (isUrl) "Скопированная ссылка" else "Вставить из буфера",
-                                detail = clipboardPreview,
+                                title = "Вставить из буфера",
+                                detail = "Вставить скопированную ссылку или текст",
                                 leadingIcon = MBrowserIcons.Copy,
                                 showBottomDivider = false,
-                                onClick = {
-                                    if (isUrl) viewModel.tabs.navigateToInput(clipboardPreview, effectiveEngine)
-                                    else viewModel.tabs.setAddressInput(clipboardPreview)
-                                },
+                                onClick = { pasteFromClipboard(true) },
                             )
                         }
                     }
@@ -352,10 +359,11 @@ fun AddressEditorScreen(
                 addressInput = state.addressInput,
                 incognito = state.activeTab.incognito,
                 effectiveEngine = effectiveEngine,
-                clipboardPreview = clipboardPreview,
+                hasClipboard = hasClipboard,
                 focusRequester = focusRequester,
                 overlayKeyboard = false,
                 onValueChange = viewModel.tabs::setAddressInput,
+                onPasteClipboard = { pasteFromClipboard(false) },
                 onNavigate = { viewModel.tabs.navigateToInput(searchEngineOverride = effectiveEngine) },
                 onBack = onBack,
             )
@@ -368,10 +376,11 @@ private fun AddressEditorDock(
     addressInput: String,
     incognito: Boolean,
     effectiveEngine: SearchEngineEntry,
-    clipboardPreview: String,
+    hasClipboard: Boolean,
     focusRequester: FocusRequester,
     overlayKeyboard: Boolean,
     onValueChange: (String) -> Unit,
+    onPasteClipboard: () -> Unit,
     onNavigate: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -424,11 +433,11 @@ private fun AddressEditorDock(
             )
             MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                 MBrowserTextButton(label = "Отмена", onClick = onBack)
-                if (clipboardPreview.isNotBlank() && addressInput.isBlank()) {
+                if (hasClipboard && addressInput.isBlank()) {
                     MBrowserTextButton(
                         label = "Вставить",
                         icon = MBrowserIcons.Copy,
-                        onClick = { onValueChange(clipboardPreview) },
+                        onClick = onPasteClipboard,
                     )
                 }
                 MBrowserPrimaryButton(

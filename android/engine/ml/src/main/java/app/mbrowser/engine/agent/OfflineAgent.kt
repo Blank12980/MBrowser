@@ -1,6 +1,7 @@
 package app.mbrowser.engine.agent
 
 import androidx.annotation.Keep
+import app.mbrowser.engine.translation.OfflineMlRuntimePool
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -124,11 +125,9 @@ class OfflineAgent {
             }
             onPhase("Загружает локальную модель")
             val loadStarted = System.nanoTime()
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(MIN_SLM_THREADS, MAX_SLM_THREADS)
-            val handle = OfflineAgentNative.open(model.absolutePath, threads, cancellation)
-            // The load belongs to the first completion of the turn only.
-            val initialLoadMs = (System.nanoTime() - loadStarted) / NANOS_PER_MILLISECOND
-            try {
+            OfflineMlRuntimePool.withLocalSlm(model, cancellation) { handle ->
+                // The load belongs to the first completion of the turn only.
+                val initialLoadMs = (System.nanoTime() - loadStarted) / NANOS_PER_MILLISECOND
                 runAgentLoop(
                     handle = handle,
                     cancellation = cancellation,
@@ -143,8 +142,6 @@ class OfflineAgent {
                     onInference = onInference,
                     setUnfinished = { unfinished = it },
                 )
-            } finally {
-                if (handle != 0L) OfflineAgentNative.close(handle)
             }
         } ?: OFFLINE_TIMEOUT.also { unfinished?.invoke() }
     }

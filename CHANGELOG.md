@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+## [1.2.2] - 2026-12-13
+
+### Changed / Performance
+
+* **Сокращение размера APK на 56,7% (arm64-v8a release: со `309 116 723` байт / 294,8 МиБ в `v1.2.1` до `133 774 666` байт / 127,6 МиБ без учёта подписи):**
+  * Зависимость OpenCV (`libopencv_java4.so`, ~22,4 МБ) полностью заменена на нативный Rust Telea FMM инпейнтинг ([`inpaint.rs`](rust/mbrowser-core/src/inpaint.rs) + `RustBridge.MediaOps.inpaintRgba`), удалён неиспользуемый пакет `material-icons-extended`, сужены правила R8 в [proguard-rules.pro](android/app/proguard-rules.pro).
+  * Включено сжатие нативных библиотек (`useLegacyPackaging = true`, переопределяется `-PmbrowserCompressNativeLibs`), общий `c++_shared` STL, `-O3` + `--gc-sections` + [`offline_llm.map`](android/app/src/main/cpp/offline_llm.map) для `libmbrowser_offline_llm.so` (3,48 МиБ) и оптимизация по размеру `opt-level = "s"` с удалением лишних фич в `rust/mbrowser-core/Cargo.toml` (`libmbrowser_core.so`: 7,60 МиБ) при сохранении 16 KiB выравнивания всех ELF-сегментов.
+* **Ускорение офлайн-ИИ, OCR, речи и перевода:**
+  * `llama.cpp` переведён на `GGML_TYPE_Q8_0` KV-кэш, `n_batch=512`/`n_ubatch=256`, порционный prefill и повторное использование префикса токенов `Session::cachedTokens`; [`OfflineAgent`](android/engine/ml/src/main/java/app/mbrowser/engine/agent/OfflineAgent.kt) синхронизирован через `OfflineMlRuntimePool.withLocalSlm`.
+  * Кэширование экземпляров `SentencePieceProcessor` (`SPM_CACHE`, LRU 8) в Rust, включение XNNPACK и динамического числа потоков (`2..4`) для ONNX Runtime (MarianMT, PaddleOCR, Whisper/SenseVoice, Piper), кэширование сессии детектора текста в `PaddleOnnxOcrEngine`, вытеснение простаивающих моделей при прогреве `SpeechModels.prepare()` и сброс чистых полотен на диск (`PreparedCleanCanvas.spillToDisk()`) в двухпроходном `OfflineDualGearRunner`.
+* **Холодный старт, память GeckoView и расширение `mbrowser_ext`:**
+  * Вынесена точка входа [`MBrowserApplication`](android/app/src/main/java/app/mbrowser/MBrowserApplication.kt) (однократное применение отложенного restore и фоновый прогрев `RustBridge.isNativeLoaded`), расширены [`baseline-prof.txt`](android/app/src/main/baseline-prof.txt) и [`startup-prof.txt`](android/app/src/main/startup-prof.txt), в `MainActivity.onTrimMemory` добавлен вызов `handleBackgroundCacheTrim()`.
+  * Введена LRU-ротация живых `GeckoSession` (до 4 активных сессий в `GeckoSessionController`), уменьшены лимиты кэшей GeckoView в `GeckoEnginePolicies`, добавлены пороги RSS/PSS процесса (`450`/`650` МиБ `appBytes`) в `MemoryMaintenanceCoordinator`, кэш картинок сайтов по умолчанию отключён (`cacheSiteImagesByDefault = false`).
+  * В `background.js` добавлен fast-path `savedNoProxyConfirmed` для обычных вкладок без прокси (с сохранением fail-closed для инкогнито и активных маршрутов), в `content.js` 350-мс интервальный опрос готовности страницы заменён на `MutationObserver` с дебаунсом и отсечкой 2,5 с.
+* **Rust-ядро, хранилище, Compose UI и читалки документов:**
+  * Добавлены LRU-кэш ZIP/страниц комиксов (24 МиБ) в `comic_archive.rs`, fast-path автосжатия JPEG для крупных непрозрачных кадров, потоковая запись архивов страниц прямо в ZIP-файл (`archive_page_to_zip_file`) и `VecDeque`-очередь вытеснения в `SitePartitionedCache` (`cache_and_archive.rs`), пул HTTP-клиентов и `spawn_blocking` для обработки изображений в `ai_orchestrator.rs`/`agent_turn.rs`.
+  * Крупные data-URL изображений из `aiLogs` выносятся в боковые файлы `ai_log_media/<sha256>.txt` с очисткой сирот (`MBrowserRepository`), `ProfilePersistenceAdapter` дедуплицирует неизменённые сохранения.
+  * Вынесены высокочастотные потоки `downloadsFlow`, `totalBlockedCount`, `translationProgress`, `imageTranslationStatuses` в [`UiProjections`](android/app/src/main/java/app/mbrowser/viewmodel/UiProjections.kt), изолирован таймер `BrowserPageLoaderOverlay`, проверка буфера в `AddressEditorScreen` переведена на тихий `hasClipboardText()` без преждевременного чтения буфера.
+  * Оптимизированы PDF (`PdfTextSession` с общим `PDDocument`, ленивые пропорции страниц, потоковое чтение `content://` URI, дебаунс поиска 250 мс, `cache = false` для OCR-рендеров), асинхронное декодирование иллюстраций книг с `LruCache` и кэширование манифестов в `BookAudioChunkStore` с остановкой опроса `BookNarrationReserveManager` на паузе.
+
 ## [1.2.1] - 2026-12-13
 
 ### Security

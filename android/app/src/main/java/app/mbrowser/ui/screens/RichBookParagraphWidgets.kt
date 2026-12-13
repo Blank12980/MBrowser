@@ -3,6 +3,7 @@
 package app.mbrowser.ui.screens
 
 import android.graphics.BitmapFactory
+import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -32,6 +33,8 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
@@ -39,6 +42,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.AnnotatedString
@@ -59,7 +63,56 @@ import app.mbrowser.engine.book.BookNoteColor
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserExtendedColors
 import app.mbrowser.ui.theme.MBrowserIcons
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.withContext
+
+private const val BOOK_IMG_INLINE_MAX_DIM_PX = 1080
+private const val BOOK_IMG_THUMB_MAX_DIM_PX = 320
+private const val BOOK_IMG_CACHE_SLOTS = 16
+
+private data class BookImageCacheKey(val id: String, val size: Int, val maxDim: Int)
+
+private val BOOK_IMAGE_CACHE = LruCache<BookImageCacheKey, ImageBitmap>(BOOK_IMG_CACHE_SLOTS)
+
+private suspend fun decodeBookImageCached(
+    img: DocumentImage,
+    maxDimPx: Int,
+    key: BookImageCacheKey,
+): ImageBitmap? {
+    BOOK_IMAGE_CACHE.get(key)?.let { return it }
+    return withContext(Dispatchers.IO) {
+        BOOK_IMAGE_CACHE.get(key)?.let { return@withContext it }
+        runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, bounds)
+            var sampleSize = 1
+            val longest = maxOf(bounds.outWidth, bounds.outHeight)
+            if (longest > maxDimPx && maxDimPx > 0) {
+                while (longest / (sampleSize * 2) >= maxDimPx) {
+                    sampleSize *= 2
+                }
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            val decoded = BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, opts)?.asImageBitmap()
+            if (decoded != null) {
+                BOOK_IMAGE_CACHE.put(key, decoded)
+            }
+            decoded
+        }.getOrNull()
+    }
+}
+
+@Composable
+private fun rememberDecodedBookImage(img: DocumentImage, maxDimPx: Int): ImageBitmap? {
+    val key = remember(img.id, img.bytes.size, maxDimPx) {
+        BookImageCacheKey(img.id, img.bytes.size, maxDimPx)
+    }
+    val state = produceState<ImageBitmap?>(initialValue = BOOK_IMAGE_CACHE.get(key), key1 = key) {
+        value = decodeBookImageCached(img, maxDimPx, key)
+    }
+    return state.value
+}
 
 internal enum class BookReaderTheme(val label: String, val bg: Color, val ink: Color, val secondary: Color) {
     SYSTEM("Обычная", Color.Transparent, Color.Unspecified, Color.Unspecified),
@@ -178,15 +231,10 @@ internal fun BookCoverIntroBlock(
             verticalAlignment = Alignment.Top,
         ) {
             if (coverImage != null) {
-                val bmp = remember(coverImage) {
-                    runCatching {
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                        BitmapFactory.decodeByteArray(coverImage.bytes, 0, coverImage.bytes.size, opts)
-                    }.getOrNull()
-                }
+                val bmp = rememberDecodedBookImage(coverImage, BOOK_IMG_THUMB_MAX_DIM_PX)
                 if (bmp != null) {
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = bmp,
                         contentDescription = meta.title.ifBlank { "Обложка" },
                         modifier = Modifier
                             .size(width = 88.dp, height = 128.dp)
@@ -394,12 +442,7 @@ internal fun InlineBookImage(
     onClick: () -> Unit,
 ) {
     val c = MBrowserColors
-    val bmp = remember(img) {
-        runCatching {
-            val opts = BitmapFactory.Options().apply { inSampleSize = 1 }
-            BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, opts)
-        }.getOrNull()
-    }
+    val bmp = rememberDecodedBookImage(img, BOOK_IMG_INLINE_MAX_DIM_PX)
     if (bmp != null) {
         Box(
             modifier = Modifier
@@ -409,7 +452,7 @@ internal fun InlineBookImage(
                 .clickable(onClick = onClick),
         ) {
             Image(
-                bitmap = bmp.asImageBitmap(),
+                bitmap = bmp,
                 contentDescription = img.caption,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 120.dp, max = 360.dp),
                 contentScale = ContentScale.Fit,
@@ -456,12 +499,7 @@ internal fun EmbeddedImagesStrip(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             images.forEach { img ->
-                val bmp = remember(img) {
-                    runCatching {
-                        val opts = BitmapFactory.Options().apply { inSampleSize = 2 }
-                        BitmapFactory.decodeByteArray(img.bytes, 0, img.bytes.size, opts)
-                    }.getOrNull()
-                }
+                val bmp = rememberDecodedBookImage(img, BOOK_IMG_THUMB_MAX_DIM_PX)
                 if (bmp != null) {
                     Box(
                         modifier = Modifier
@@ -471,7 +509,7 @@ internal fun EmbeddedImagesStrip(
                             .clickable { onOpenImage(img) },
                     ) {
                         Image(
-                            bitmap = bmp.asImageBitmap(),
+                            bitmap = bmp,
                             contentDescription = img.caption,
                             modifier = Modifier.fillMaxSize(),
                             contentScale = ContentScale.Crop,

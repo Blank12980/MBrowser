@@ -35,6 +35,7 @@ import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserViewModel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
@@ -49,16 +50,9 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
     val showReaderSettings = remember { mutableStateOf(false) }
     val showAiLogOptionsSheet = remember { mutableStateOf(false) }
 
-    val activeDownload = state.downloads.firstOrNull {
-        it.kind == "file" && !it.completed && !it.paused &&
-            it.failedMessage == null && (!it.notificationPrivate || state.activeTab.incognito)
-    }
-    val hasModelDownloads by viewModel.translation.hasModelDownloads.collectAsStateWithLifecycle()
-    val hasNotifiableDownload = hasModelDownloads || state.downloads.any {
-        it.kind == "file" && !it.completed && !it.paused && it.failedMessage == null && !it.notificationPrivate
-    }
     DownloadNotificationPermissionEffect(
-        hasNotifiableDownload = hasNotifiableDownload,
+        downloadsFlow = viewModel.downloadsFlow,
+        hasModelDownloadsFlow = viewModel.translation.hasModelDownloads,
         onGranted = { viewModel.downloads.refreshDownloadNotifications() },
     )
 
@@ -125,10 +119,10 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
 
         RootBottomStatusOverlay(
             state = state,
+            downloadsFlow = viewModel.downloadsFlow,
             archiveProgressFlow = viewModel.archiveProgress,
             modelDownloadFlow = viewModel.translation.modelDownloads,
             modelImportFlow = viewModel.translation.modelImports,
-            activeDownload = activeDownload,
             onOpenDownloads = viewModel.downloads::openDownloadsFromNotification,
             onOpenTranslationModels = viewModel.downloads::openCurrentModelDownloads,
             onUndo = viewModel.library::performUndo,
@@ -152,9 +146,15 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
 
 @Composable
 private fun DownloadNotificationPermissionEffect(
-    hasNotifiableDownload: Boolean,
+    downloadsFlow: StateFlow<List<DownloadTaskEntry>>,
+    hasModelDownloadsFlow: StateFlow<Boolean>,
     onGranted: () -> Unit,
 ) {
+    val downloads by downloadsFlow.collectAsStateWithLifecycle()
+    val hasModelDownloads by hasModelDownloadsFlow.collectAsStateWithLifecycle()
+    val hasNotifiableDownload = hasModelDownloads || downloads.any {
+        it.kind == "file" && !it.completed && !it.paused && it.failedMessage == null && !it.notificationPrivate
+    }
     val context = LocalContext.current
     val downloadPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) onGranted()

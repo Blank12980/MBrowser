@@ -75,6 +75,7 @@ class BrowserShellUiTest {
                     isOffline = false,
                     isLoading = false,
                     pageProgress = MutableStateFlow(50),
+                    translationProgress = MutableStateFlow(state.translationProgress),
                     overlayKeyboard = false,
                     onOpenAddressEditor = { addressClicks += 1 },
                     onOpenSiteInfo = { siteInfoClicks += 1 },

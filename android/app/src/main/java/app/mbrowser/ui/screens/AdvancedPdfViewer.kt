@@ -202,16 +202,16 @@ internal fun AdvancedPdfViewer(
 
     LaunchedEffect(activeSession) {
         if (activeSession == null) return@LaunchedEffect
-        outlineEntries = runCatching { PdfTextExtractor.extractOutline(context, source, enteredPassword) }.getOrDefault(emptyList())
+        outlineEntries = runCatching { activeSession.getOrOpenTextSession(context, source).extractOutline() }.getOrDefault(emptyList())
     }
     LaunchedEffect(activeSession, currentPageIndex) {
         if (activeSession == null) return@LaunchedEffect
         onPageProgressChanged?.invoke(currentPageIndex, activeSession.pageCount)
         val toPrefetch = listOf(currentPageIndex, currentPageIndex + 1).filter { it in 0 until activeSession.pageCount }
+        val textSession = runCatching { activeSession.getOrOpenTextSession(context, source) }.getOrNull() ?: return@LaunchedEffect
         for (pIdx in toPrefetch) {
             if (!textLayers.containsKey(pIdx)) {
-                runCatching { PdfTextExtractor.extractPageTextLayer(context, source, pIdx, enteredPassword) }
-                    .onSuccess { layer -> textLayers[pIdx] = layer }
+                runCatching { textSession.extractPage(pIdx) }.onSuccess { textLayers[pIdx] = it }
             }
         }
     }
@@ -223,8 +223,9 @@ internal fun AdvancedPdfViewer(
             searchHitIdx = 0
             return@LaunchedEffect
         }
+        kotlinx.coroutines.delay(250L)
         indexingAllPages = true
-        val extractedAll = runCatching { PdfTextExtractor.extractAllPagesText(context, source, enteredPassword) }.getOrDefault(emptyMap())
+        val extractedAll = runCatching { activeSession.getOrOpenTextSession(context, source).extractAllPages() }.getOrDefault(emptyMap())
         val merged = HashMap(extractedAll)
         textLayers.forEach { (k, v) -> if ((merged[k]?.words?.isEmpty() != false) && v.hasText) merged[k] = v }
         indexingAllPages = false
@@ -240,7 +241,7 @@ internal fun AdvancedPdfViewer(
         scope.launch {
             ocrBusyPages[pageIdx] = true
             try {
-                val bmp = s.renderPage(pageIdx, targetWidthPx = 1920)
+                val bmp = s.renderPage(pageIdx, targetWidthPx = 1920, cache = false)
                 val cacheKey = "pdf:${source.name}:${source.path ?: source.uri}:${pageIdx}"
                 ocrManager.recognize(
                     cacheKey = cacheKey,
@@ -322,8 +323,8 @@ internal fun AdvancedPdfViewer(
                         val p = currentPageIndex
                         pageTranslationJob = scope.launch {
                             runCatching {
-                                val layer = textLayers[p] ?: PdfTextExtractor.extractPageTextLayer(context, source, p, enteredPassword)
-                                val image = activeSession.renderPage(p, targetWidthPx = 1920)
+                                val layer = textLayers[p] ?: activeSession.getOrOpenTextSession(context, source).extractPage(p)
+                                val image = activeSession.renderPage(p, targetWidthPx = 1920, cache = false)
                                 onTranslatePage(image, layer).onSuccess { result ->
                                     translatedPage = p to result
                                     showTranslatedPage = true

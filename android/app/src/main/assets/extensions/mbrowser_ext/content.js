@@ -32,8 +32,9 @@
   const activeImageRetryTimers = new Set();
   let cachedDataUriImageAllowed = null;
   let contentVisibleReported = false;
-  let contentVisibleTimer = null;
-  let contentVisibleTicks = 0;
+  let contentVisibleObserver = null;
+  let contentVisibleDebounceTimer = null;
+  let contentVisibleCutoffTimer = null;
   const translatedWatchSources = new Map();
   const imageWatchFailures = new Map();
   let activeImageTranslationWatch = false;
@@ -138,7 +139,7 @@
     }
   }
   function startMemoryPruneTicker() {
-    if (memoryPruneInterval || !pageVisible) return;
+    if (memoryPruneInterval || !pageVisible || !/^https?:$/i.test(location.protocol)) return;
     memoryPruneInterval = setInterval(() => {
       if (!pageVisible) return;
       if (cachedImages.size || imageTranslations.size || imageOverlays.size ||
@@ -254,9 +255,19 @@
   }
 
   function stopContentVisibleWatch() {
-    if (contentVisibleTimer) {
-      clearInterval(contentVisibleTimer);
-      contentVisibleTimer = null;
+    if (contentVisibleDebounceTimer) {
+      clearTimeout(contentVisibleDebounceTimer);
+      contentVisibleDebounceTimer = null;
+    }
+    if (contentVisibleCutoffTimer) {
+      clearTimeout(contentVisibleCutoffTimer);
+      contentVisibleCutoffTimer = null;
+    }
+    if (contentVisibleObserver) {
+      try {
+        contentVisibleObserver.disconnect();
+      } catch (_) {}
+      contentVisibleObserver = null;
     }
   }
 
@@ -273,14 +284,22 @@
   function startContentVisibleWatch() {
     if (contentVisibleReported || !topFrame || !pageVisible || !/^https?:$/i.test(location.protocol) || isOfflineSnapshotLocation()) return;
     if (maybeReportContentVisible()) return;
-    if (contentVisibleTimer) return;
-    contentVisibleTicks = 0;
-    contentVisibleTimer = setInterval(() => {
-      contentVisibleTicks += 1;
-      if (maybeReportContentVisible() || contentVisibleTicks >= 40 || !pageVisible) {
+    if (contentVisibleObserver || contentVisibleCutoffTimer) return;
+    if (typeof MutationObserver === "function" && document.documentElement) {
+      contentVisibleObserver = new MutationObserver(() => {
+        if (contentVisibleDebounceTimer) return;
+        contentVisibleDebounceTimer = setTimeout(() => {
+          contentVisibleDebounceTimer = null;
+          maybeReportContentVisible();
+        }, 150);
+      });
+      contentVisibleObserver.observe(document.documentElement, { childList: true, subtree: true });
+    }
+    contentVisibleCutoffTimer = setTimeout(() => {
+      if (!maybeReportContentVisible()) {
         stopContentVisibleWatch();
       }
-    }, 350);
+    }, 2500);
   }
 
   connectToApp();

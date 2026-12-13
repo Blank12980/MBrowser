@@ -101,4 +101,30 @@ class LocalDocumentReaderTest {
             assertTrue(rect.lowerLeftY >= 0f && rect.upperRightY <= page.mediaBox.height + 1f)
         }
     }
+
+    @Test
+    fun pdfTextSessionReusesOpenDocumentAcrossPagesAndOutline() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        PDFBoxResourceLoader.init(app.applicationContext)
+        val rawPdf = ByteArrayOutputStream().use { baos ->
+            PDDocument().use { doc ->
+                doc.addPage(PDPage(PDRectangle.A4))
+                doc.addPage(PDPage(PDRectangle.LETTER))
+                doc.save(baos)
+            }
+            baos.toByteArray()
+        }
+        val session = PdfTextExtractor.openSession(app, LocalDocumentSource(name = "multi.pdf", bytes = rawPdf))
+        try {
+            assertEquals(2, session.pageCount)
+            val p0 = session.extractPage(0)
+            val p0Cached = session.extractPage(0)
+            assertEquals(p0, p0Cached)
+            val all = session.extractAllPages()
+            assertEquals(2, all.size)
+            assertTrue(session.extractOutline().isEmpty())
+        } finally {
+            session.close()
+        }
+    }
 }

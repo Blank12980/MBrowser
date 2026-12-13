@@ -22,6 +22,7 @@ internal class ProfilePersistenceAdapter(
 ) : ProfilePersistencePort {
     private val writer = ProfileStateWriter(repo::saveProfileState)
     private var debouncedPersistJob: Job? = null
+    private var lastQueuedKey: Pair<String, PersistedProfileState>? = null
 
     @Volatile
     override var suppressPersistenceForPendingRestart: Boolean = false
@@ -66,8 +67,15 @@ internal class ProfilePersistenceAdapter(
             activeConversationId = st.activeAgentConversationId.takeIf { id -> st.agentConversations.any { it.id == id } },
             siteCachedImageHosts = st.siteCachedImageHosts,
         )
-        if (immediate) writer.flushNow(st.activeProfileId, snapshot)
-        else writer.enqueue(st.activeProfileId, snapshot)
+        if (immediate) {
+            lastQueuedKey = st.activeProfileId to snapshot
+            writer.flushNow(st.activeProfileId, snapshot)
+        } else {
+            val candidate = st.activeProfileId to snapshot
+            if (lastQueuedKey == candidate) return
+            lastQueuedKey = candidate
+            writer.enqueue(st.activeProfileId, snapshot)
+        }
     }
 
     fun scheduleDebouncedPersist() {

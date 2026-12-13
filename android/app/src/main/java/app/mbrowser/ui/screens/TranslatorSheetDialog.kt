@@ -42,6 +42,7 @@ import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.engine.translation.TranslationOcr
 import app.mbrowser.engine.translation.TranslationPipelineMode
+import app.mbrowser.engine.translation.TranslationProgressState
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
@@ -158,7 +159,11 @@ fun TranslatorSheetDialog(
         }
 
         when {
-            state.isTranslating -> TranslatorProgressBody(state = state, selectedLangLabel = selectedLangLabel)
+            state.isTranslating -> TranslatorProgressBody(
+                state = state,
+                translationProgressFlow = viewModel.translationProgress,
+                selectedLangLabel = selectedLangLabel,
+            )
             !state.translationError.isNullOrBlank() -> {
                 Text("Язык → $selectedLangLabel", style = MaterialTheme.typography.titleMedium, color = c.ink)
                 StatusBox(
@@ -225,9 +230,13 @@ private fun TranslatorSheetFooter(
 }
 
 @Composable
-private fun TranslatorProgressBody(state: MBrowserUiState, selectedLangLabel: String) {
+private fun TranslatorProgressBody(
+    state: MBrowserUiState,
+    translationProgressFlow: kotlinx.coroutines.flow.StateFlow<TranslationProgressState>,
+    selectedLangLabel: String,
+) {
     val c = MBrowserColors
-    val prog = state.translationProgress
+    val prog by translationProgressFlow.collectAsStateWithLifecycle()
     var elapsedMs by remember(prog.startedAtMs) {
         mutableLongStateOf(if (prog.startedAtMs > 0L) (SystemClock.elapsedRealtime() - prog.startedAtMs).coerceAtLeast(0L) else 0L)
     }

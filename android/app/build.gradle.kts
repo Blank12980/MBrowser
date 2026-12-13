@@ -19,8 +19,8 @@ android {
         applicationId = "app.mbrowser"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "1.2.1"
+        versionCode = 12
+        versionName = "1.2.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         val targetAbis = (findProperty("mbrowserAbis") as String?)
@@ -34,7 +34,7 @@ android {
         externalNativeBuild {
             cmake {
                 targets += "mbrowser_offline_llm"
-                arguments += listOf("-DANDROID_STL=c++_static", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
+                arguments += listOf("-DANDROID_STL=c++_shared", "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON")
                 (findProperty("mbrowserLlamaArchive") as String?)?.let {
                     arguments += "-DMBROWSER_LLAMA_ARCHIVE=$it"
                 }
@@ -78,6 +78,9 @@ android {
         }
     }
     packaging {
+        jniLibs {
+            useLegacyPackaging = (findProperty("mbrowserCompressNativeLibs") as String?)?.toBoolean() ?: true
+        }
         resources {
             excludes += listOf(
                 // Таблицы постквантовой криптографии BouncyCastle (SIKE, Picnic), ~7,8 МБ без сжатия.
@@ -113,7 +116,6 @@ dependencies {
     implementation(composeBom)
     implementation(libs.androidx.compose.ui)
     implementation(libs.androidx.compose.material3)
-    implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.viewmodel.compose)

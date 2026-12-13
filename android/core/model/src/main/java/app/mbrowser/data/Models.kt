@@ -811,7 +811,7 @@ data class CustomizationConfig(
     val keepChromeHiddenOnSameHostNavigation: Boolean = true,
     val keyboardOverlaysContent: Boolean = false,
     val openHomepageUrlOnHomeButton: Boolean = false,
-    val cacheSiteImagesByDefault: Boolean = true,
+    val cacheSiteImagesByDefault: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val includePrereleaseUpdates: Boolean = false,
     val lastUpdateCheckAtMs: Long = 0L,

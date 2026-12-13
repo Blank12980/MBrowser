@@ -45,6 +45,7 @@ const state = {
 
 let nativeConfigApplied = false;
 let nativeConnected = false;
+let savedNoProxyConfirmed = false;
 let resolveConfigReady = null;
 const configReadyPromise = new Promise((resolve) => {
   resolveConfigReady = resolve;
@@ -68,7 +69,10 @@ function markConfigReady() {
 browser.storage.local.get(STORAGE_CONFIG_KEY).then((res) => {
   const saved = res && res[STORAGE_CONFIG_KEY];
   if (!nativeConfigApplied && saved && typeof saved === "object") {
-    const { adblock, fingerprint, cachedImagesDefault, cachedImageHosts } = saved;
+    const { adblock, fingerprint, cachedImagesDefault, cachedImageHosts, hasProxyRoutes: savedHasProxy } = saved;
+    if (savedHasProxy === false) {
+      savedNoProxyConfirmed = true;
+    }
     applyConfigObject({ adblock, fingerprint, cachedImagesDefault, cachedImageHosts });
     syncListeners();
   }
@@ -169,11 +173,17 @@ function syncEarlyFingerprintScript() {
 function handleNativeMessage(msg) {
   if (msg?.type !== "updateConfig" || !msg.config) return;
   nativeConnected = false;
+  savedNoProxyConfirmed = false;
   applyConfigObject(msg.config);
   nativeConfigApplied = true;
   syncListeners();
   nativeConnected = true;
   markConfigReady();
+  const hasRoutes = Boolean(
+    msg.config.proxy?.globalProxy ||
+    msg.config.proxy?.incognitoDefaultProxy ||
+    (Array.isArray(msg.config.proxy?.siteRules) && msg.config.proxy.siteRules.length > 0)
+  );
   // Replacing the old object also removes proxy credentials persisted by older versions.
   try {
     browser.storage.local.set({
@@ -181,7 +191,8 @@ function handleNativeMessage(msg) {
         adblock: msg.config.adblock,
         fingerprint: msg.config.fingerprint,
         cachedImageHosts: msg.config.cachedImageHosts,
-        cachedImagesDefault: msg.config.cachedImagesDefault
+        cachedImagesDefault: msg.config.cachedImagesDefault,
+        hasProxyRoutes: hasRoutes
       }
     }).catch(() => {});
   } catch (_) {}
@@ -488,6 +499,7 @@ function proxyChoice(details) {
 function handleProxyRequest(details) {
   if (nativeConfigApplied) return proxyChoice(details);
   if (isLoopbackHost(getHostname(details.url))) return directRoute.info;
+  if (savedNoProxyConfirmed && !details.incognito) return directRoute.info;
   return configReadyPromise.then(() => proxyChoice(details));
 }
 

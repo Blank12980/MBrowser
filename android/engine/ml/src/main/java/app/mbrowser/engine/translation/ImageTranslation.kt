@@ -299,12 +299,54 @@ data class PreparedRegionPatch(
     val backgroundColor: Int,
 )
 
+private const val SPILL_PNG_QUALITY = 100
+
 class PreparedCleanCanvas(
-    val cleanBitmap: Bitmap,
+    cleanBitmap: Bitmap,
     val patches: Map<String, PreparedRegionPatch>,
 ) : AutoCloseable {
+    private var bitmap: Bitmap? = cleanBitmap
+    private var spilledFile: java.io.File? = null
+
+    val cleanBitmap: Bitmap
+        @Synchronized get() {
+            val active = bitmap
+            if (active != null && !active.isRecycled) return active
+            val disk = spilledFile
+            if (disk != null && disk.isFile) {
+                val opts = BitmapFactory.Options().apply { inMutable = true }
+                val decoded = BitmapFactory.decodeFile(disk.absolutePath, opts)
+                if (decoded != null) {
+                    bitmap = decoded
+                    return decoded
+                }
+            }
+            return checkNotNull(bitmap) { "Cleaned canvas bitmap was already recycled" }
+        }
+
+    @Synchronized
+    fun spillToDisk() {
+        val active = bitmap ?: return
+        if (active.isRecycled || spilledFile != null) return
+        val tmp = java.io.File.createTempFile("mb_clean_", ".png")
+        val saved = runCatching {
+            tmp.outputStream().use { active.compress(Bitmap.CompressFormat.PNG, SPILL_PNG_QUALITY, it) }
+        }.getOrDefault(false)
+        if (saved) {
+            spilledFile = tmp
+            active.recycle()
+            bitmap = null
+        } else {
+            tmp.delete()
+        }
+    }
+
+    @Synchronized
     override fun close() {
-        if (!cleanBitmap.isRecycled) cleanBitmap.recycle()
+        bitmap?.let { if (!it.isRecycled) it.recycle() }
+        bitmap = null
+        spilledFile?.delete()
+        spilledFile = null
     }
 }
 

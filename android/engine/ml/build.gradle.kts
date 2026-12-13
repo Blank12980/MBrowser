@@ -49,7 +49,6 @@ dependencies {
     implementation(libs.commons.compress)
     implementation(libs.litert)
     implementation(libs.tesseract4android)
-    implementation(libs.opencv)
     implementation(libs.mlkit.translate)
     implementation(libs.mlkit.language.id)
     implementation(libs.mlkit.text.recognition)

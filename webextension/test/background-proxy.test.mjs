@@ -266,3 +266,28 @@ test("computeArchiveReferer enforces strict-origin, same-origin, and https downg
     bg.cleanup();
   }
 });
+
+test("savedNoProxyConfirmed fast-path skips PROXY_WAIT only for non-incognito direct profiles", async () => {
+  const noProxyBg = await loadBackground({
+    savedConfig: { hasProxyRoutes: false, proxy: { killSwitch: true, globalProxy: null, siteRules: [] } }
+  });
+  try {
+    const route = noProxyBg.browser.proxy.onRequest.listeners[0];
+    assert.equal(route(protectedRequest).type, "direct");
+    const incog = route({ ...protectedRequest, incognito: true });
+    assert.ok(incog && typeof incog.then === "function");
+  } finally {
+    noProxyBg.cleanup();
+  }
+
+  const withProxyBg = await loadBackground({
+    savedConfig: { hasProxyRoutes: true, proxy: { killSwitch: true, siteRules: [rule] } }
+  });
+  try {
+    const route = withProxyBg.browser.proxy.onRequest.listeners[0];
+    const pending = route(protectedRequest);
+    assert.ok(pending && typeof pending.then === "function");
+  } finally {
+    withProxyBg.cleanup();
+  }
+});

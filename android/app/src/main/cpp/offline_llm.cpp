@@ -17,6 +17,7 @@ using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
 struct Session {
     Model model{nullptr, llama_model_free};
     Context context{nullptr, llama_free};
+    std::vector<llama_token> cachedTokens;
 };
 
 struct StopCheck {
@@ -116,13 +117,35 @@ jbyteArray runCompletion(
     AbortCheck abortCheck{&stop, Clock::now()};
     llama_set_abort_callback(session.context.get(), shouldAbort, &abortCheck);
     const AbortScope abortScope{session.context.get()};
-    llama_memory_clear(llama_get_memory(session.context.get()), false);
-    for (int offset = 0; offset < count; offset += 128) {
-        if (!stop.active()) return nullptr;
-        auto batch = llama_batch_get_one(tokens.data() + offset, std::min(128, count - offset));
+    auto *mem = llama_get_memory(session.context.get());
+    int commonLen = 0;
+    const int maxCommon = std::min(static_cast<int>(session.cachedTokens.size()), std::max(0, count - 1));
+    while (commonLen < maxCommon && session.cachedTokens[commonLen] == tokens[commonLen]) {
+        ++commonLen;
+    }
+    if (commonLen > 0) {
+        if (!llama_memory_seq_rm(mem, 0, commonLen, -1)) {
+            llama_memory_clear(mem, false);
+            commonLen = 0;
+        }
+    } else {
+        llama_memory_clear(mem, false);
+    }
+    session.cachedTokens.clear();
+    constexpr int kBatchCap = 512;
+    for (int offset = commonLen; offset < count; offset += kBatchCap) {
+        if (!stop.active()) {
+            llama_memory_clear(mem, false);
+            return nullptr;
+        }
+        auto batch = llama_batch_get_one(tokens.data() + offset, std::min(kBatchCap, count - offset));
         const int status = llama_decode(session.context.get(), batch);
-        if (abortCheck.aborted) return nullptr;
+        if (abortCheck.aborted) {
+            llama_memory_clear(mem, false);
+            return nullptr;
+        }
         if (status != 0) {
+            llama_memory_clear(mem, false);
             fail(env, "Не удалось обработать контекст локальной модели");
             return nullptr;
         }
@@ -131,8 +154,12 @@ jbyteArray runCompletion(
     jlong firstTokenMs = 0;
     int generated = 0;
     std::string completed;
+    std::vector<llama_token> newTokens(tokens.begin(), tokens.begin() + count);
     for (int step = 0; step < outputLimit; ++step) {
-        if (!stop.active()) return nullptr;
+        if (!stop.active()) {
+            llama_memory_clear(mem, false);
+            return nullptr;
+        }
         auto token = llama_sampler_sample(chain, session.context.get(), -1);
         if (step == 0) firstTokenMs = elapsedMs(started, Clock::now());
         if (llama_vocab_is_eog(vocab, token)) break;
@@ -140,17 +167,25 @@ jbyteArray runCompletion(
         char piece[256];
         const int length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
         if (length < 0) {
+            llama_memory_clear(mem, false);
             fail(env, "Локальная модель вернула слишком длинный токен");
             return nullptr;
         }
         completed.append(piece, length);
+        if (step + 1 >= outputLimit) break;
         const int status = llama_decode(session.context.get(), llama_batch_get_one(&token, 1));
-        if (abortCheck.aborted) return nullptr;
+        if (abortCheck.aborted) {
+            llama_memory_clear(mem, false);
+            return nullptr;
+        }
         if (status != 0) {
+            llama_memory_clear(mem, false);
             fail(env, "Не удалось завершить ответ локальной модели");
             return nullptr;
         }
+        newTokens.push_back(token);
     }
+    session.cachedTokens = std::move(newTokens);
     report(env, stats, count, generated, prefillMs, firstTokenMs, elapsedMs(started, Clock::now()));
     auto result = env->NewByteArray(static_cast<jsize>(completed.size()));
     if (result) env->SetByteArrayRegion(result, 0, completed.size(), reinterpret_cast<const jbyte *>(completed.data()));
@@ -185,8 +220,10 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_open(
     }
     auto contextParams = llama_context_default_params();
     contextParams.n_ctx = 4096;
-    contextParams.n_batch = 128;
-    contextParams.n_ubatch = 128;
+    contextParams.n_batch = 512;
+    contextParams.n_ubatch = 256;
+    contextParams.type_k = GGML_TYPE_Q8_0;
+    contextParams.type_v = GGML_TYPE_Q8_0;
     contextParams.n_threads = threads;
     contextParams.n_threads_batch = threads;
     session->context.reset(llama_init_from_model(session->model.get(), contextParams));

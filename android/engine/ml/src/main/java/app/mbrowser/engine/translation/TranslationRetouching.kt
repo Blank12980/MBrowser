@@ -5,12 +5,7 @@ import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import android.graphics.Bitmap
 import android.graphics.Color
-import org.opencv.android.OpenCVLoader
-import org.opencv.android.Utils
-import org.opencv.core.CvType
-import org.opencv.core.Mat
-import org.opencv.imgproc.Imgproc
-import org.opencv.photo.Photo
+import app.mbrowser.rust.RustBridge
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
@@ -25,7 +20,12 @@ private const val AUTO_LAMA_MIN_RATIO = 0.25f
 private const val AUTO_LAMA_MIN_AREA = 40_000L
 private const val MIN_RETOUCH_DIMENSION_PX = 8
 private const val MAX_RETOUCH_AREA_PX = 1_048_576L
-private const val OPENCV_INPAINT_RADIUS = 3.0
+private const val INPAINT_RADIUS = 3
+private const val BYTES_PER_PIXEL = 4
+private const val RED_BYTE_OFFSET = 0
+private const val GREEN_BYTE_OFFSET = 1
+private const val BLUE_BYTE_OFFSET = 2
+private const val ALPHA_BYTE_OFFSET = 3
 private const val UNIFORM_PERIMETER_QUANTILE = 8
 private const val UNIFORM_PERIMETER_UPPER_NUMERATOR = 7
 private const val UNIFORM_LUMA_DELTA_MAX = 26
@@ -40,6 +40,7 @@ private const val LUMA_WEIGHT_BLUE = 114
 private const val LUMA_DIVISOR = 1000
 private const val RGB_CHANNELS = 3
 private const val CHANNEL_MASK = 0xFF
+private const val ALPHA_SHIFT = 24
 private const val RED_SHIFT = 16
 private const val GREEN_SHIFT = 8
 private const val KNOWN_BG_U8 = 255
@@ -49,8 +50,6 @@ class TranslationRetouching(
     private val directory: File?,
     private val miganDir: File? = null,
 ) : AutoCloseable {
-    private val openCv by lazy { runCatching { OpenCVLoader.initLocal() }.getOrDefault(false) }
-
     suspend fun restore(bitmap: Bitmap): Bitmap? {
         val validDimensions = bitmap.width >= MIN_RETOUCH_DIMENSION_PX &&
             bitmap.height >= MIN_RETOUCH_DIMENSION_PX &&
@@ -63,7 +62,7 @@ class TranslationRetouching(
             TranslationRetouch.AUTO -> restoreAuto(bitmap, mask, area, maskRatio)
             TranslationRetouch.FILL -> if (mask.uniformBackground) fill(bitmap, mask) else null
             TranslationRetouch.TELEA, TranslationRetouch.NAVIER_STOKES ->
-                if (openCv) restoreOpenCv(bitmap, mask.values) else fill(bitmap, mask)
+                restoreNativeInpaint(bitmap, mask.values) ?: fill(bitmap, mask)
             TranslationRetouch.MIGAN ->
                 if (mask.uniformBackground) fill(bitmap, mask) else restoreMiganWithFallback(bitmap, mask)
             TranslationRetouch.LAMA ->
@@ -83,8 +82,7 @@ class TranslationRetouching(
             restoreMiganWithFallback(bitmap, mask)
         directory != null && maskRatio > AUTO_LAMA_MIN_RATIO && area >= AUTO_LAMA_MIN_AREA ->
             restoreLamaWithFallback(bitmap, mask)
-        openCv -> restoreOpenCv(bitmap, mask.values)
-        else -> fill(bitmap, mask)
+        else -> restoreNativeInpaint(bitmap, mask.values) ?: fill(bitmap, mask)
     }
 
     private suspend fun restoreMiganWithFallback(bitmap: Bitmap, mask: TextMask): Bitmap? {
@@ -102,10 +100,7 @@ class TranslationRetouching(
             val restored = runCatching { restoreLama(bitmap, mask.values, dir) }.getOrNull()
             if (restored != null) return restored
         }
-        if (openCv) {
-            return runCatching { restoreOpenCv(bitmap, mask.values) }.getOrNull() ?: fill(bitmap, mask)
-        }
-        return fill(bitmap, mask)
+        return restoreNativeInpaint(bitmap, mask.values) ?: fill(bitmap, mask)
     }
 
     private fun fill(bitmap: Bitmap, mask: TextMask): Bitmap =
@@ -116,30 +111,39 @@ class TranslationRetouching(
             copy.setPixels(data, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
         }
 
-    private fun restoreOpenCv(img: Bitmap, mask: ByteArray): Bitmap {
-        val rgba = Mat()
-        val rgb = Mat()
-        val result = Mat()
-        val selected = Mat(img.height, img.width, CvType.CV_8UC1)
-        try {
-            Utils.bitmapToMat(img, rgba)
-            Imgproc.cvtColor(rgba, rgb, Imgproc.COLOR_RGBA2RGB)
-            selected.put(0, 0, mask)
-            Photo.inpaint(
-                rgb,
-                selected,
-                result,
-                OPENCV_INPAINT_RADIUS,
-                if (mode == TranslationRetouch.NAVIER_STOKES) Photo.INPAINT_NS else Photo.INPAINT_TELEA,
+    private fun restoreNativeInpaint(img: Bitmap, mask: ByteArray): Bitmap? {
+        val count = img.width * img.height
+        val argb = IntArray(count)
+        img.getPixels(argb, 0, img.width, 0, 0, img.width, img.height)
+        val rgba = ByteArray(count * BYTES_PER_PIXEL)
+        for (i in 0 until count) {
+            val px = argb[i]
+            val off = i * BYTES_PER_PIXEL
+            rgba[off + RED_BYTE_OFFSET] = ((px ushr RED_SHIFT) and CHANNEL_MASK).toByte()
+            rgba[off + GREEN_BYTE_OFFSET] = ((px ushr GREEN_SHIFT) and CHANNEL_MASK).toByte()
+            rgba[off + BLUE_BYTE_OFFSET] = (px and CHANNEL_MASK).toByte()
+            rgba[off + ALPHA_BYTE_OFFSET] = ((px ushr ALPHA_SHIFT) and CHANNEL_MASK).toByte()
+        }
+        val inpainted = RustBridge.MediaOps.inpaintRgba(
+            rgba = rgba,
+            mask = mask,
+            width = img.width,
+            height = img.height,
+            radius = INPAINT_RADIUS,
+            navierStokes = mode == TranslationRetouch.NAVIER_STOKES,
+        ) ?: return null
+        if (inpainted.size != rgba.size) return null
+        val outPixels = IntArray(count) { i ->
+            val off = i * BYTES_PER_PIXEL
+            Color.argb(
+                inpainted[off + ALPHA_BYTE_OFFSET].toInt() and CHANNEL_MASK,
+                inpainted[off + RED_BYTE_OFFSET].toInt() and CHANNEL_MASK,
+                inpainted[off + GREEN_BYTE_OFFSET].toInt() and CHANNEL_MASK,
+                inpainted[off + BLUE_BYTE_OFFSET].toInt() and CHANNEL_MASK,
             )
-            return Bitmap.createBitmap(img.width, img.height, Bitmap.Config.ARGB_8888).also {
-                Utils.matToBitmap(result, it)
-            }
-        } finally {
-            rgba.release()
-            rgb.release()
-            result.release()
-            selected.release()
+        }
+        return Bitmap.createBitmap(img.width, img.height, Bitmap.Config.ARGB_8888).apply {
+            setPixels(outPixels, 0, img.width, 0, 0, img.width, img.height)
         }
     }
 

@@ -137,3 +137,30 @@ test("content.js injects cosmetic CSS on http(s) top frame and skips fingerprint
     online.cleanup();
   }
 });
+
+test("content.js emits pageContentVisible via MutationObserver when visible DOM content appears", async () => {
+  const content = await loadContent({
+    url: "https://dynamic.example.org/",
+    html: `<!doctype html><html><body><div id="root"></div></body></html>`
+  });
+  try {
+    assert.equal(content.portMessages.some((m) => m.type === "pageContentVisible"), false);
+
+    Object.defineProperty(content.document.body, "innerText", {
+      configurable: true,
+      get() { return content.document.body.textContent; }
+    });
+    const root = content.document.getElementById("root");
+    const article = content.document.createElement("p");
+    article.textContent = "A ".repeat(20) + "Rendered article text beyond threshold.";
+    root.appendChild(article);
+
+    // Debounced MutationObserver fires at ~150 ms without 350 ms interval polling
+    await new Promise((resolve) => setTimeout(resolve, 260));
+    const evt = content.portMessages.find((m) => m.type === "pageContentVisible");
+    assert.ok(evt);
+    assert.equal(evt.documentUrl, "https://dynamic.example.org/");
+  } finally {
+    content.cleanup();
+  }
+});

@@ -198,8 +198,67 @@ class MBrowserRepository(
             ttsVoices = cleanVoices,
             aiFeatureRouting = cleanRouting,
             agentConversations = cleanConversations,
+            aiLogs = hydrateAiLogsMedia(profile.id, loaded.aiLogs),
             customization = loaded.customization.copy(searchEngines = mergedEngines),
         )
+    }
+
+    private fun aiLogMediaDir(profileId: String): File =
+        File(context.filesDir, "profiles/$profileId/ai_log_media")
+
+    private fun hydrateAiLogsMedia(
+        profileId: String,
+        logs: List<app.mbrowser.rust.AiRequestTelemetryDto>,
+    ): List<app.mbrowser.rust.AiRequestTelemetryDto> {
+        val dir = aiLogMediaDir(profileId)
+        if (!dir.isDirectory) return logs
+        fun resolveRef(img: app.mbrowser.rust.PromptImageRefDto): app.mbrowser.rust.PromptImageRefDto {
+            val hash = img.dataUrl.removePrefix(LOG_IMG_REF_PREFIX).takeIf {
+                img.dataUrl.startsWith(LOG_IMG_REF_PREFIX) && it.matches(HEX_SHA_REGEX)
+            } ?: return img
+            val file = File(dir, "$hash.txt")
+            return if (file.isFile) img.copy(dataUrl = file.readText(Charsets.UTF_8)) else img.copy(dataUrl = "")
+        }
+        return logs.map { log ->
+            if (log.promptImages.isEmpty() && log.responseImages.isEmpty()) log
+            else log.copy(
+                promptImages = log.promptImages.map(::resolveRef),
+                responseImages = log.responseImages.map(::resolveRef),
+            )
+        }
+    }
+
+    private fun externalizeAiLogsMedia(
+        profileId: String,
+        logs: List<app.mbrowser.rust.AiRequestTelemetryDto>,
+    ): List<app.mbrowser.rust.AiRequestTelemetryDto> {
+        val dir = aiLogMediaDir(profileId)
+        val liveFiles = hashSetOf<String>()
+        val md = java.security.MessageDigest.getInstance("SHA-256")
+        fun offload(img: app.mbrowser.rust.PromptImageRefDto): app.mbrowser.rust.PromptImageRefDto {
+            val raw = img.dataUrl
+            if (raw.length < LOG_IMG_EXTERNALIZE_MIN_CHARS || !raw.startsWith("data:")) return img
+            val hash = md.digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+            if (!dir.isDirectory) dir.mkdirs()
+            val fileName = "$hash.txt"
+            liveFiles += fileName
+            val out = File(dir, fileName)
+            if (!out.isFile) out.writeText(raw, Charsets.UTF_8)
+            return img.copy(dataUrl = "$LOG_IMG_REF_PREFIX$hash")
+        }
+        val mapped = logs.map { log ->
+            if (log.promptImages.isEmpty() && log.responseImages.isEmpty()) log
+            else log.copy(
+                promptImages = log.promptImages.map(::offload),
+                responseImages = log.responseImages.map(::offload),
+            )
+        }
+        if (dir.isDirectory) {
+            dir.listFiles()?.forEach { f ->
+                if (f.isFile && f.name !in liveFiles) f.delete()
+            }
+        }
+        return mapped
     }
 
     private fun sanitizeTtsModelVoices(
@@ -273,6 +332,7 @@ class MBrowserRepository(
             proxyProfiles = sanitizedProxies,
             ocrSettings = sanitizedOcr,
             aiApiKeys = sanitizedKeys,
+            aiLogs = externalizeAiLogsMedia(profileId, state.aiLogs),
             agentConversations = state.agentConversations.filterNot { it.isPrivate },
             agentMessages = emptyList(),
         )
@@ -517,6 +577,9 @@ class MBrowserRepository(
     private companion object {
         const val MIGRATED_TITLE_LEN = 56
         const val ATTACHMENT_NAME_LIMIT = 64
+        const val LOG_IMG_EXTERNALIZE_MIN_CHARS = 4_096
+        const val LOG_IMG_REF_PREFIX = "mb-log-img://"
+        val HEX_SHA_REGEX = Regex("^[0-9a-f]{64}$")
         val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp")
     }
 

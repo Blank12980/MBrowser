@@ -15,6 +15,10 @@ private val liveFieldDefaults = MBrowserUiState()
 internal fun MBrowserUiState.withoutLiveFields(): MBrowserUiState = copy(
     pageProgress = liveFieldDefaults.pageProgress,
     activePageLoads = liveFieldDefaults.activePageLoads,
+    downloads = liveFieldDefaults.downloads,
+    adBlockConfig = adBlockConfig.copy(totalBlockedCount = 0L),
+    translationProgress = liveFieldDefaults.translationProgress,
+    imageTranslationStatuses = liveFieldDefaults.imageTranslationStatuses,
     agentLiveReply = liveFieldDefaults.agentLiveReply,
     appLogs = liveFieldDefaults.appLogs,
     blockedEvents = liveFieldDefaults.blockedEvents,

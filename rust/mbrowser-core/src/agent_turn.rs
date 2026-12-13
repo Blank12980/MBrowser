@@ -459,16 +459,24 @@ async fn read_public_page(url_str: &str, proxy_uri: Option<&str>) -> Result<(Str
         .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("direct"));
     let (mut current_url, mut current_domain) = validate_public_https_url(url_str)?;
 
+    let proxy_client = if let Some(proxy) = effective_proxy {
+        Some(
+            Client::builder()
+                .proxy(Proxy::all(proxy).map_err(|e| e.without_url().to_string())?)
+                .timeout(Duration::from_secs(15))
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|e| e.without_url().to_string())?,
+        )
+    } else {
+        None
+    };
+
     let mut response = {
         let mut hops = 0u8;
         loop {
-            let client = if let Some(proxy) = effective_proxy {
-                Client::builder()
-                    .proxy(Proxy::all(proxy).map_err(|e| e.without_url().to_string())?)
-                    .timeout(Duration::from_secs(15))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .build()
-                    .map_err(|e| e.without_url().to_string())?
+            let client = if let Some(ref reused) = proxy_client {
+                reused.clone()
             } else {
                 let addresses: Vec<_> = tokio::net::lookup_host((current_domain.as_str(), 443))
                     .await
@@ -611,7 +619,9 @@ async fn agent_image(model: &AiModelEntry, prompt: &str, refs: &[&str]) -> Resul
             extract_image_ref_from_chat_json(&body).ok_or("Провайдер не вернул изображение")?;
         resolve_extracted_image_bytes(&client, &image).await?
     };
-    let compressed = compress_intermediate_image(&bytes, 2048, 92);
+    let compressed = tokio::task::spawn_blocking(move || compress_intermediate_image(&bytes, 2048, 92))
+        .await
+        .map_err(|_| "Не удалось обработать изображение".to_string())?;
     if compressed.width == 0 || compressed.height == 0 {
         return Err("Не удалось декодировать изображение".into());
     }

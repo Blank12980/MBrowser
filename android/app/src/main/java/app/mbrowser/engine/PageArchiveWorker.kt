@@ -73,28 +73,32 @@ class PageArchiveWorker(
     }
 
     private fun writeAtomicZip(outFile: File, payload: ArchiveWorkInput) {
+        val streamTmp = File(outFile.parentFile, "${outFile.name}.stream_tmp")
+        val streamedSize = if (RustBridge.isNativeLoaded) {
+            RustBridge.MediaOps.archivePageZipToFile(buildArchiveJsonPayload(payload), streamTmp.absolutePath)
+        } else {
+            -1L
+        }
+        if (streamedSize > 0L && streamTmp.isFile) {
+            if (outFile.exists()) outFile.delete()
+            if (!streamTmp.renameTo(outFile)) {
+                streamTmp.copyTo(outFile, overwrite = true)
+                streamTmp.delete()
+            }
+            return
+        }
+        streamTmp.delete()
         val archive = AtomicFile(outFile)
         val stream = archive.startWrite()
         runCatching {
-            val rustZipBytes = if (RustBridge.isNativeLoaded) {
-                RustBridge.archivePageZip(buildArchiveJsonPayload(payload))
-            } else {
-                ByteArray(0)
-            }
-            if (rustZipBytes.isNotEmpty()) {
-                stream.write(rustZipBytes)
-                archive.finishWrite(stream)
-                stream.close()
-            } else {
-                ZipOutputStream(stream).use { zip ->
-                    writeZipEntry(zip, "index.html", payload.htmlSnapshot.toByteArray())
-                    if (payload.inlineCss.isNotBlank()) {
-                        writeZipEntry(zip, "styles.css", payload.inlineCss.toByteArray())
-                    }
-                    writeZipEntry(zip, "state.json", payload.stateJson.toByteArray())
-                    zip.finish()
-                    archive.finishWrite(stream)
+            ZipOutputStream(stream).use { zip ->
+                writeZipEntry(zip, "index.html", payload.htmlSnapshot.toByteArray())
+                if (payload.inlineCss.isNotBlank()) {
+                    writeZipEntry(zip, "styles.css", payload.inlineCss.toByteArray())
                 }
+                writeZipEntry(zip, "state.json", payload.stateJson.toByteArray())
+                zip.finish()
+                archive.finishWrite(stream)
             }
         }.onFailure { err ->
             archive.failWrite(stream)

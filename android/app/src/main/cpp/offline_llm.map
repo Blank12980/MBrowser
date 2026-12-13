@@ -1,0 +1,6 @@
+{
+  global:
+    Java_app_mbrowser_engine_agent_OfflineAgentNative_*;
+  local:
+    *;
+};

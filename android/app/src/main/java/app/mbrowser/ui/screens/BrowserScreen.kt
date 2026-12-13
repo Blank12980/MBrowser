@@ -161,6 +161,7 @@ fun BrowserScreen(
                         isOffline = isOffline,
                         isLoading = loadStatus.isLoading,
                         pageProgress = viewModel.pageProgress,
+                        translationProgress = viewModel.translationProgress,
                         overlayKeyboard = overlayKeyboard,
                         onOpenAddressEditor = { viewModel.chrome.openAddressEditor() },
                         onOpenSiteInfo = onOpenSiteInfo,

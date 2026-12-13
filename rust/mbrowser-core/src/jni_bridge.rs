@@ -10,8 +10,8 @@ use crate::bookmarks_and_privacy::{
     FingerprintPolicy, NativeBookmark,
 };
 use crate::cache_and_archive::{
-    archive_page_to_zip, compress_intermediate_image, compress_intermediate_image_with_options,
-    PageArchiveInput,
+    archive_page_to_zip, archive_page_to_zip_file, compress_intermediate_image,
+    compress_intermediate_image_with_options, PageArchiveInput,
 };
 use crate::proxy_and_adblock::{
     clean_tracking_url, resolve_site_proxy_route, test_proxy_connectivity, SiteProxyRule,
@@ -22,9 +22,12 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use jni::objects::{JByteArray, JClass, JLongArray, JObject, JString, JValue};
 use jni::sys::{jbyteArray, jint, jintArray, jlong, jstring};
 use jni::JNIEnv;
+use lru::LruCache;
 use once_cell::sync::Lazy;
+use sentencepiece_rs::SentencePieceProcessor;
 use serde::Deserialize;
 use std::collections::HashMap;
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -36,6 +39,21 @@ static NEXT_HANDLE: Lazy<Mutex<jlong>> = Lazy::new(|| Mutex::new(1));
 static NEXT_TRANSLATION: AtomicI64 = AtomicI64::new(1);
 static TRANSLATIONS: Lazy<Mutex<HashMap<jlong, watch::Sender<bool>>>> =
     Lazy::new(|| Mutex::new(HashMap::new()));
+static SPM_CACHE: Lazy<Mutex<LruCache<String, Arc<SentencePieceProcessor>>>> =
+    Lazy::new(|| Mutex::new(LruCache::new(NonZeroUsize::new(8).expect("nonzero cache cap"))));
+
+fn load_spm_cached(path: &str) -> Option<Arc<SentencePieceProcessor>> {
+    if let Some(hit) = lock_or_recover(&SPM_CACHE).get(path).cloned() {
+        return Some(hit);
+    }
+    let loaded = Arc::new(SentencePieceProcessor::open(path).ok()?);
+    let mut guard = lock_or_recover(&SPM_CACHE);
+    if let Some(existing) = guard.get(path).cloned() {
+        return Some(existing);
+    }
+    guard.put(path.to_owned(), loaded.clone());
+    Some(loaded)
+}
 
 /// Паника внутри `extern "system"` функции аварийно завершает весь процесс приложения. Защита
 /// превращает её в значение по умолчанию: пустой результат Kotlin-сторона уже обрабатывает.
@@ -138,10 +156,9 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeSentencePiece(
     decode: jni::sys::jboolean,
 ) -> jstring {
     jni_guard!(std::ptr::null_mut(), {
-        use sentencepiece_rs::SentencePieceProcessor;
         let path = get_str(&mut env, path);
         let input = get_str(&mut env, input);
-        let result = SentencePieceProcessor::open(path).ok().and_then(|processor| {
+        let result = load_spm_cached(&path).and_then(|processor| {
             if decode == 0 {
                 serde_json::to_string(&processor.encode(&input).ok()?).ok()
             } else {
@@ -465,6 +482,61 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeArchivePageZip(
             Err(_) => Vec::new(),
         };
         to_jbytes(&mut env, &zip_bytes)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeArchivePageZipFile(
+    mut env: JNIEnv,
+    _class: JClass,
+    archive_json: JString,
+    out_path: JString,
+) -> jlong {
+    jni_guard!(-1, {
+        let raw = get_str(&mut env, archive_json);
+        let path_str = get_str(&mut env, out_path);
+        match serde_json::from_str::<PageArchiveInput>(&raw) {
+            Ok(input) => archive_page_to_zip_file(input, std::path::Path::new(&path_str))
+                .map(|len| len as jlong)
+                .unwrap_or(-1),
+            Err(_) => -1,
+        }
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeInpaintRgba(
+    mut env: JNIEnv,
+    _class: JClass,
+    rgba: JByteArray,
+    mask: JByteArray,
+    width: jint,
+    height: jint,
+    radius: jint,
+    navier_stokes: jni::sys::jboolean,
+) -> jbyteArray {
+    jni_guard!(std::ptr::null_mut(), {
+        let Ok(rgba_bytes) = env.convert_byte_array(&rgba) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(mask_bytes) = env.convert_byte_array(&mask) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(w) = usize::try_from(width) else {
+            return std::ptr::null_mut();
+        };
+        let Ok(h) = usize::try_from(height) else {
+            return std::ptr::null_mut();
+        };
+        let out = crate::inpaint::inpaint_rgba(
+            &rgba_bytes,
+            &mask_bytes,
+            w,
+            h,
+            radius.max(2) as usize,
+            navier_stokes != 0,
+        );
+        to_jbytes(&mut env, &out)
     })
 }
 

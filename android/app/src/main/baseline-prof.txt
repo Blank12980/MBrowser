@@ -1,19 +1,23 @@
 # Стартовый baseline-профиль MBrowser.
 # Правила с ** покрывают лямбды Compose, ComposableSingletons, сериализаторы kotlinx.serialization
 # и синтетические классы, которые не перечислить вручную. Профиль задаёт путь холодного старта:
-# активность, ViewModel, хранилище, мост Rust, тема и экран сайта. Тяжёлые редкие экраны
-# (фоторедактор, PDF, камера, OCR) намеренно не входят, чтобы не раздувать компиляцию при установке.
-# Когда появится модуль Macrobenchmark, замените файл сгенерированным профилем.
+# Application, Activity, ViewModel, хранилище, мост Rust, GeckoView, тема и экран сайта.
+# Тяжёлые редкие экраны (фоторедактор, PDF, камера, OCR) не входят.
+HSPLapp/mbrowser/MBrowserApplication**;->**(**)**
 HSPLapp/mbrowser/MainActivity**;->**(**)**
 HSPLapp/mbrowser/data/**;->**(**)**
 HSPLapp/mbrowser/rust/**;->**(**)**
 HSPLapp/mbrowser/viewmodel/**;->**(**)**
 HSPLapp/mbrowser/engine/MBrowserGeckoEngine**;->**(**)**
+HSPLapp/mbrowser/engine/Gecko**;->**(**)**
 HSPLapp/mbrowser/ui/MBrowserRootScreen**;->**(**)**
 HSPLapp/mbrowser/ui/theme/**;->**(**)**
+HSPLapp/mbrowser/ui/screens/BrowserStartup**;->**(**)**
 HSPLapp/mbrowser/ui/screens/BrowserScreen**;->**(**)**
 HSPLapp/mbrowser/ui/screens/BrowserBrand**;->**(**)**
+HSPLapp/mbrowser/ui/screens/NewTabHomeSurface**;->**(**)**
 HSPLapp/mbrowser/ui/screens/AddressEditorScreen**;->**(**)**
 HSPLapp/mbrowser/ui/screens/TabsScreen**;->**(**)**
 HSPLapp/mbrowser/ui/screens/SettingsHubScreen**;->**(**)**
-HSPLapp/mbrowser/ui/screens/SheetsAndDialogs**;->**(**)**
+HSPLorg/mozilla/gecko/**;->**(**)**
+HSPLorg/mozilla/geckoview/**;->**(**)**

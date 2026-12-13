@@ -1,0 +1,11 @@
+Lapp/mbrowser/MBrowserApplication;
+Lapp/mbrowser/MainActivity;
+Lapp/mbrowser/viewmodel/MBrowserViewModel;
+Lapp/mbrowser/viewmodel/MBrowserViewModelWiring;
+Lapp/mbrowser/data/MBrowserRepository;
+Lapp/mbrowser/data/SecureVault;
+Lapp/mbrowser/rust/RustBridge;
+Lapp/mbrowser/engine/MBrowserGeckoEngine;
+Lapp/mbrowser/engine/GeckoRuntimeSupport;
+Lapp/mbrowser/ui/screens/BrowserStartup;
+Lapp/mbrowser/ui/screens/NewTabHomeSurface;

@@ -26,6 +26,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.AgentAttachment
 import app.mbrowser.data.AgentChatMessage
 import app.mbrowser.data.AiRoutingFeature
@@ -215,6 +216,7 @@ fun AgentScreen(
     }
 
     pickerTab?.let { tab ->
+        val recentDownloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
         MBrowserAttachmentPickerSheet(
             title = when (tab) {
                 AttachmentPickerTab.CAMERA, AttachmentPickerTab.GALLERY -> "Прикрепить фото"
@@ -229,7 +231,7 @@ fun AgentScreen(
             allowCameraVideo = false,
             startInCamera = (tab == AttachmentPickerTab.CAMERA),
             mimeTypes = if (tab == AttachmentPickerTab.FILES) listOf("*/*") else listOf("image/*"),
-            recentDownloads = state.downloads,
+            recentDownloads = recentDownloads,
             cameraPrivacyConfig = state.cameraPrivacyConfig,
             isIncognitoSession = state.activeTab.incognito,
             onCameraPrivacyChange = { updated ->

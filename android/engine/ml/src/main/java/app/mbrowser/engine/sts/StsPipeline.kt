@@ -136,6 +136,7 @@ internal class SpeechModels(
     }
 
     fun prepare(): StsPipeline {
+        app.mbrowser.engine.translation.OfflineMlRuntimePool.tryEvictIdle()
         require(options.target in TARGETS)
         require(options.mode == StsMode.CLOUD || options.source in SOURCES)
         require((network == null) == (options.mode == StsMode.OFFLINE))

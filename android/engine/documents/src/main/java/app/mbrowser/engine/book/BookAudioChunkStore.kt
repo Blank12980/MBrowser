@@ -63,6 +63,14 @@ class BookAudioChunkStore(private val baseDir: File) {
         encodeDefaults = true
         prettyPrint = true
     }
+    private val manifestCache = HashMap<String, BookAudioManifest>()
+    private val markupManifestCache = HashMap<String, BookMarkupManifest>()
+
+    private fun safeKeySegment(value: String): String =
+        value.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+
+    private fun cacheCompositeKey(bookId: String, key: String): String =
+        "${safeKeySegment(bookId)}::${safeKeySegment(key)}"
 
     private fun profileDir(bookId: String, profileKey: String): File {
         val safeBook = bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
@@ -87,11 +95,18 @@ class BookAudioChunkStore(private val baseDir: File) {
 
     @Synchronized
     fun loadMarkupManifest(bookId: String, markupKey: String): BookMarkupManifest {
+        val cacheKey = cacheCompositeKey(bookId, markupKey)
+        markupManifestCache[cacheKey]?.let { return it }
         val file = markupManifestFile(bookId, markupKey)
-        if (!file.isFile) return BookMarkupManifest(bookId = bookId)
-        return runCatching {
-            json.decodeFromString<BookMarkupManifest>(file.readText(Charsets.UTF_8))
-        }.getOrElse { BookMarkupManifest(bookId = bookId) }
+        val loaded = if (!file.isFile) {
+            BookMarkupManifest(bookId = bookId)
+        } else {
+            runCatching {
+                json.decodeFromString<BookMarkupManifest>(file.readText(Charsets.UTF_8))
+            }.getOrElse { BookMarkupManifest(bookId = bookId) }
+        }
+        markupManifestCache[cacheKey] = loaded
+        return loaded
     }
 
     @Synchronized
@@ -105,6 +120,7 @@ class BookAudioChunkStore(private val baseDir: File) {
             file.writeText(content, Charsets.UTF_8)
             tmp.delete()
         }
+        markupManifestCache[cacheCompositeKey(bookId, markupKey)] = manifest
     }
 
     @Synchronized
@@ -162,11 +178,18 @@ class BookAudioChunkStore(private val baseDir: File) {
 
     @Synchronized
     fun loadManifest(bookId: String, profileKey: String): BookAudioManifest {
+        val cacheKey = cacheCompositeKey(bookId, profileKey)
+        manifestCache[cacheKey]?.let { return it }
         val file = manifestFile(bookId, profileKey)
-        if (!file.isFile) return BookAudioManifest(bookId = bookId)
-        return runCatching {
-            json.decodeFromString<BookAudioManifest>(file.readText(Charsets.UTF_8))
-        }.getOrElse { BookAudioManifest(bookId = bookId) }
+        val loaded = if (!file.isFile) {
+            BookAudioManifest(bookId = bookId)
+        } else {
+            runCatching {
+                json.decodeFromString<BookAudioManifest>(file.readText(Charsets.UTF_8))
+            }.getOrElse { BookAudioManifest(bookId = bookId) }
+        }
+        manifestCache[cacheKey] = loaded
+        return loaded
     }
 
     @Synchronized
@@ -180,6 +203,7 @@ class BookAudioChunkStore(private val baseDir: File) {
             file.writeText(content, Charsets.UTF_8)
             tmp.delete()
         }
+        manifestCache[cacheCompositeKey(bookId, profileKey)] = manifest
     }
 
     @Synchronized
@@ -295,7 +319,10 @@ class BookAudioChunkStore(private val baseDir: File) {
 
     @Synchronized
     fun clearBookCache(bookId: String) {
-        val safeBook = bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+        val safeBook = safeKeySegment(bookId)
+        val prefix = "$safeBook::"
+        manifestCache.keys.removeAll { it.startsWith(prefix) }
+        markupManifestCache.keys.removeAll { it.startsWith(prefix) }
         File(baseDir, safeBook).deleteRecursively()
     }
 

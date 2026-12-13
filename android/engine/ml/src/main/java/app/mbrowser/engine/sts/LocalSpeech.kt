@@ -3,6 +3,7 @@ package app.mbrowser.engine.sts
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import app.mbrowser.engine.translation.configureOrtSessionOptions
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
@@ -11,9 +12,7 @@ import java.nio.FloatBuffer
 internal class SpeechSession(file: File) : Closeable {
     private val env = OrtEnvironment.getEnvironment()
     private val session = OrtSession.SessionOptions().use {
-        val threads = 2
-        it.setIntraOpNumThreads(threads)
-        it.setInterOpNumThreads(1)
+        configureOrtSessionOptions(it, lowMemory = true)
         it.setMemoryPatternOptimization(false)
         env.createSession(file.absolutePath, it)
     }

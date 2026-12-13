@@ -1,6 +1,12 @@
 -keep class app.mbrowser.rust.RustBridge { *; }
 -keepclasseswithmembers class app.mbrowser.rust.RustBridge { native <methods>; }
--keep class kotlinx.serialization.** { *; }
+-keepattributes *Annotation*, InnerClasses
+-keepclassmembers class kotlinx.serialization.json.** {
+    *** Companion;
+}
+-keepclasseswithmembers class * {
+    kotlinx.serialization.KSerializer serializer(...);
+}
 -keep class com.tom_roush.pdfbox.** { *; }
 -keep class com.googlecode.tesseract.** { *; }
 -keep class com.googlecode.leptonica.** { *; }

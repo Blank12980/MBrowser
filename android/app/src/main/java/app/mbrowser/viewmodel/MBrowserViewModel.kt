@@ -21,11 +21,13 @@ import app.mbrowser.engine.WebPromptRequest
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.OcrModelStore
 import app.mbrowser.engine.secondaryDownloadNetwork
+import app.mbrowser.engine.translation.ImageTranslationStatus
 import app.mbrowser.engine.translation.ModelDownloads
 import app.mbrowser.engine.translation.OfflineMlRuntimePool
 import app.mbrowser.engine.translation.SeriesGlossaryCache
 import app.mbrowser.engine.translation.TranslationEngine
 import app.mbrowser.engine.translation.TranslationModelStore
+import app.mbrowser.engine.translation.TranslationProgressState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -78,6 +80,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     val pageLoadStatus: StateFlow<PageLoadStatus> = stateHolder.flow.mapState { it.pageLoadStatus() }
     val pageProgress: StateFlow<Int> = stateHolder.flow.mapState { it.pageProgress }
     val activePageLoad: StateFlow<PageLoadState?> = stateHolder.flow.mapState { it.activePageLoad }
+    val downloadsFlow: StateFlow<List<DownloadTaskEntry>> = stateHolder.flow.mapState { it.downloads }
+    val totalBlockedCount: StateFlow<Long> = stateHolder.flow.mapState { it.adBlockConfig.totalBlockedCount }
+    val translationProgress: StateFlow<TranslationProgressState> = stateHolder.flow.mapState { it.translationProgress }
+    val imageTranslationStatuses: StateFlow<Map<String, ImageTranslationStatus>> =
+        stateHolder.flow.mapState { it.imageTranslationStatuses }
     val agentLiveReply: StateFlow<AgentLiveReply?> = stateHolder.flow.mapState { it.agentLiveReply }
     val appLogs: StateFlow<List<AppLogEntry>> = stateHolder.flow.mapState { it.appLogs }
     val blockedEvents: StateFlow<List<BlockedTrackerEvent>> = stateHolder.flow.mapState { it.blockedEvents }

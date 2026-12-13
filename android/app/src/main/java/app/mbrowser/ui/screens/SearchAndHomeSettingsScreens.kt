@@ -40,6 +40,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.HomeBackgroundType
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -323,6 +324,7 @@ fun HomeSettingsSubScreen(
     }
 
     if (showBgPicker) {
+        val recentDownloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
         MBrowserAttachmentPickerSheet(
             title = "Фон стартовой страницы",
             allowMultiple = false,
@@ -332,7 +334,7 @@ fun HomeSettingsSubScreen(
             allowCameraPhoto = true,
             allowCameraVideo = false,
             mimeTypes = listOf("image/*"),
-            recentDownloads = state.downloads,
+            recentDownloads = recentDownloads,
             cameraPrivacyConfig = state.cameraPrivacyConfig,
             onCameraPrivacyChange = { updated -> viewModel.privacy.updateCameraPrivacy { updated } },
             onConfirmItems = { items ->

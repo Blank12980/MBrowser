@@ -48,6 +48,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -450,9 +451,10 @@ private fun HomeCardsBody(
                 .border(c.controlBorderWidth, c.divider, MBrowserTokens.ControlShape)
                 .padding(horizontal = 6.dp),
         ) {
+            val blockedCount by viewModel.totalBlockedCount.collectAsStateWithLifecycle()
             RuleListRow(
                 title = "Блокировка",
-                detail = "AdGuard и uBlock Origin · заблокировано ${state.adBlockConfig.totalBlockedCount}",
+                detail = "AdGuard и uBlock Origin · заблокировано $blockedCount",
                 leadingIcon = MBrowserIcons.Shield,
                 showBottomDivider = false,
                 onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.PRIVACY) },

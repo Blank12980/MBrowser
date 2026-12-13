@@ -10,7 +10,10 @@ import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOut
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import com.tom_roush.pdfbox.text.TextPosition
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.File
 import kotlin.math.max
 import kotlin.math.min
@@ -42,6 +45,54 @@ data class PdfPageTextLayer(
 }
 
 /**
+ * Reusable PDFBox text/outline session keeping a single open [PDDocument] across page hops and searches.
+ */
+class PdfTextSession internal constructor(
+    private val doc: PDDocument,
+) : Closeable {
+    private val docMutex = Mutex()
+    private val pageCache = HashMap<Int, PdfPageTextLayer>()
+    private var outlineCache: List<PdfOutlineEntry>? = null
+
+    @Volatile
+    private var closed = false
+
+    val pageCount: Int get() = doc.numberOfPages
+
+    suspend fun extractPage(pageIndex: Int): PdfPageTextLayer = withContext(Dispatchers.IO) {
+        docMutex.withLock {
+            if (closed) return@withLock PdfPageTextLayer(pageIndex, emptyList(), "")
+            pageCache.getOrPut(pageIndex) { PdfTextExtractor.extractPageFromDoc(doc, pageIndex) }
+        }
+    }
+
+    suspend fun extractAllPages(): Map<Int, PdfPageTextLayer> = withContext(Dispatchers.IO) {
+        docMutex.withLock {
+            if (closed) return@withLock emptyMap()
+            val result = LinkedHashMap<Int, PdfPageTextLayer>(doc.numberOfPages)
+            for (idx in 0 until doc.numberOfPages) {
+                result[idx] = pageCache.getOrPut(idx) { PdfTextExtractor.extractPageFromDoc(doc, idx) }
+            }
+            result
+        }
+    }
+
+    suspend fun extractOutline(): List<PdfOutlineEntry> = withContext(Dispatchers.IO) {
+        docMutex.withLock {
+            if (closed) return@withLock emptyList()
+            outlineCache ?: PdfTextExtractor.extractOutlineFromDoc(doc).also { outlineCache = it }
+        }
+    }
+
+    override fun close() {
+        closed = true
+        pageCache.clear()
+        outlineCache = null
+        runCatching { doc.close() }
+    }
+}
+
+/**
  * Extracts normalized word/line coordinates, outlines, full-text search hits,
  * and plain text from PDF documents using pdfbox-android.
  */
@@ -64,7 +115,7 @@ object PdfTextExtractor {
         ensureInit(context)
         val file = source.path?.let(::File)?.takeIf { it.isFile }
         if (file != null) {
-            return if (password != null) PDDocument.load(file, password) else PDDocument.load(file)
+            return openPdDocumentFromFile(context, file, password)
         }
         val bytes = when {
             source.bytes != null -> source.bytes
@@ -72,6 +123,27 @@ object PdfTextExtractor {
             else -> null
         } ?: error("Не удалось открыть PDF")
         return if (password != null) PDDocument.load(bytes, password) else PDDocument.load(bytes)
+    }
+
+    fun openPdDocumentFromFile(context: Context, file: File, password: String?): PDDocument {
+        ensureInit(context)
+        return if (password != null) PDDocument.load(file, password) else PDDocument.load(file)
+    }
+
+    suspend fun openSession(
+        context: Context,
+        source: LocalDocumentSource,
+        password: String? = null,
+    ): PdfTextSession = withContext(Dispatchers.IO) {
+        PdfTextSession(openPdDocument(context, source, password))
+    }
+
+    suspend fun openSessionFromFile(
+        context: Context,
+        file: File,
+        password: String? = null,
+    ): PdfTextSession = withContext(Dispatchers.IO) {
+        PdfTextSession(openPdDocumentFromFile(context, file, password))
     }
 
     suspend fun extractPageTextLayer(
@@ -104,30 +176,32 @@ object PdfTextExtractor {
         source: LocalDocumentSource,
         password: String? = null,
     ): List<PdfOutlineEntry> = withContext(Dispatchers.IO) {
-        openPdDocument(context, source, password).use { doc ->
-            val root = doc.documentCatalog?.documentOutline ?: return@withContext emptyList()
-            val items = mutableListOf<PdfOutlineEntry>()
-            val pageToIdx = HashMap<Any, Int>(doc.numberOfPages)
-            for (i in 0 until doc.numberOfPages) {
-                pageToIdx[doc.getPage(i)] = i
-            }
+        openPdDocument(context, source, password).use(::extractOutlineFromDoc)
+    }
 
-            fun walk(node: PDOutlineItem?, level: Int) {
-                var cur = node
-                while (cur != null) {
-                    val destPage = runCatching { cur.findDestinationPage(doc) }.getOrNull()
-                    val pageIdx = destPage?.let { pageToIdx[it] } ?: 0
-                    val title = cur.title?.trim().orEmpty()
-                    if (title.isNotBlank()) {
-                        items += PdfOutlineEntry(title = title, pageIndex = pageIdx, level = level)
-                    }
-                    walk(cur.firstChild, level + 1)
-                    cur = cur.nextSibling
-                }
-            }
-            walk(root.firstChild, 0)
-            items
+    internal fun extractOutlineFromDoc(doc: PDDocument): List<PdfOutlineEntry> {
+        val root = doc.documentCatalog?.documentOutline ?: return emptyList()
+        val items = mutableListOf<PdfOutlineEntry>()
+        val pageToIdx = HashMap<Any, Int>(doc.numberOfPages)
+        for (i in 0 until doc.numberOfPages) {
+            pageToIdx[doc.getPage(i)] = i
         }
+
+        fun walk(node: PDOutlineItem?, level: Int) {
+            var cur = node
+            while (cur != null) {
+                val destPage = runCatching { cur.findDestinationPage(doc) }.getOrNull()
+                val pageIdx = destPage?.let { pageToIdx[it] } ?: 0
+                val title = cur.title?.trim().orEmpty()
+                if (title.isNotBlank()) {
+                    items += PdfOutlineEntry(title = title, pageIndex = pageIdx, level = level)
+                }
+                walk(cur.firstChild, level + 1)
+                cur = cur.nextSibling
+            }
+        }
+        walk(root.firstChild, 0)
+        return items
     }
 
     suspend fun extractPlainText(

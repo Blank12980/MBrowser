@@ -264,6 +264,7 @@ private fun RootWebFileAndPermissionSheets(
 ) {
     val c = MBrowserColors
     state.pendingWebFilePrompt?.let { req ->
+        val recentDownloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
         val isImageOnly = req.mimeTypes.isNotEmpty() && req.mimeTypes.all { it.startsWith("image/", ignoreCase = true) }
         val isVideoOnly = req.mimeTypes.isNotEmpty() && req.mimeTypes.all { it.startsWith("video/", ignoreCase = true) }
         val acceptsImages = req.mimeTypes.isEmpty() || req.mimeTypes.any { it == "*/*" || it.startsWith("image/", ignoreCase = true) }
@@ -289,7 +290,7 @@ private fun RootWebFileAndPermissionSheets(
             startInCamera = wantsCamera,
             initialFrontCamera = wantsFront,
             mimeTypes = req.mimeTypes,
-            recentDownloads = state.downloads,
+            recentDownloads = recentDownloads,
             cameraPrivacyConfig = state.cameraPrivacyConfig,
             isIncognitoSession = state.activeTab.incognito,
             onCameraPrivacyChange = { updated ->
@@ -401,10 +402,10 @@ private fun BrowserMenuHost(
 @Composable
 internal fun RootBottomStatusOverlay(
     state: MBrowserUiState,
+    downloadsFlow: StateFlow<List<DownloadTaskEntry>>,
     archiveProgressFlow: StateFlow<Map<String, ArchiveProgress>>,
     modelDownloadFlow: StateFlow<Map<String, ModelTransferProgress>>,
     modelImportFlow: StateFlow<Map<String, ModelTransferProgress>>,
-    activeDownload: DownloadTaskEntry?,
     onOpenDownloads: () -> Unit,
     onOpenTranslationModels: () -> Unit,
     onUndo: () -> Unit,
@@ -412,6 +413,11 @@ internal fun RootBottomStatusOverlay(
     onDismissBanner: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val downloads by downloadsFlow.collectAsStateWithLifecycle()
+    val activeDownload = downloads.firstOrNull {
+        it.kind == "file" && !it.completed && !it.paused &&
+            it.failedMessage == null && (!it.notificationPrivate || state.activeTab.incognito)
+    }
     val isVisibleBrowser = state.activeScreen == MBrowserScreen.BROWSER && !state.chromeHidden
     val showDockOverlay = isVisibleBrowser && !state.activeTab.isOffline &&
         !state.activeTab.readerMode && state.missingOfflineEntry == null

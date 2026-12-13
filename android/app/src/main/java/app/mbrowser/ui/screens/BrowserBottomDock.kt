@@ -25,6 +25,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -34,8 +35,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.TranslationMode
+import app.mbrowser.engine.translation.TranslationProgressState
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
@@ -48,9 +51,36 @@ import app.mbrowser.viewmodel.MBrowserUiState
 import kotlinx.coroutines.flow.StateFlow
 
 @Composable
+internal fun TranslationBarStripHost(
+    tab: BrowserTabState,
+    state: MBrowserUiState,
+    translationProgress: StateFlow<TranslationProgressState>,
+    onToggleOriginal: () -> Unit,
+    onOpenTranslator: () -> Unit,
+    onAbortTranslation: () -> Unit,
+    onHide: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val prog by translationProgress.collectAsStateWithLifecycle()
+    val visible = tab.translationMode != TranslationMode.OFF || state.isTranslating || prog.active
+    if (!visible) return
+    TranslationBarStrip(
+        tab = tab,
+        state = state,
+        prog = prog,
+        onToggleOriginal = onToggleOriginal,
+        onOpenTranslator = onOpenTranslator,
+        onAbortTranslation = onAbortTranslation,
+        onHide = onHide,
+        modifier = modifier,
+    )
+}
+
+@Composable
 internal fun TranslationBarStrip(
     tab: BrowserTabState,
     state: MBrowserUiState,
+    prog: TranslationProgressState,
     onToggleOriginal: () -> Unit,
     onOpenTranslator: () -> Unit,
     onAbortTranslation: () -> Unit,
@@ -59,7 +89,6 @@ internal fun TranslationBarStrip(
 ) {
     val c = MBrowserColors
     val langLabel = translationLanguageLabel(tab.targetLanguage)
-    val prog = state.translationProgress
     val busy = state.isTranslating || prog.active
     val workers = prog.activeTextWorkers + prog.activeImageWorkers
 
@@ -153,6 +182,7 @@ internal fun BottomBrowserDock(
     isOffline: Boolean,
     isLoading: Boolean,
     pageProgress: StateFlow<Int>,
+    translationProgress: StateFlow<TranslationProgressState>,
     overlayKeyboard: Boolean,
     onOpenAddressEditor: () -> Unit,
     onOpenSiteInfo: () -> Unit,
@@ -170,9 +200,6 @@ internal fun BottomBrowserDock(
     val c = MBrowserColors
     val tab = state.activeTab
     val newTab = state.showNewTabHome
-    val showTranslationBar = !newTab &&
-        (tab.translationMode != TranslationMode.OFF || state.isTranslating || state.translationProgress.active) &&
-        !state.customization.translationBarHidden
 
     val hostLabel = remember(tab.url, newTab, isOffline) {
         when {
@@ -194,10 +221,11 @@ internal fun BottomBrowserDock(
     ) {
         HorizontalDivider(thickness = 1.dp, color = c.divider)
 
-        if (showTranslationBar) {
-            TranslationBarStrip(
+        if (!newTab && !state.customization.translationBarHidden) {
+            TranslationBarStripHost(
                 tab = tab,
                 state = state,
+                translationProgress = translationProgress,
                 onToggleOriginal = onToggleTranslationOriginal,
                 onOpenTranslator = onOpenTranslator,
                 onAbortTranslation = onAbortTranslation,

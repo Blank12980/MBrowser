@@ -14,7 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.HorizontalDivider
@@ -26,6 +26,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -55,6 +56,8 @@ import java.util.Locale
 
 private const val LOADER_REVEAL_MIN_PROGRESS = 20
 private const val LOADER_REVEAL_MIN_ELAPSED_MS = 3_000L
+private const val LOADER_ELAPSED_TICK_MS = 500L
+private const val LOADER_MILLIS_PER_SECOND = 1_000f
 
 /** Читает активную загрузку сам, чтобы её шаги не перекомпоновывали весь экран сайта. */
 @Composable
@@ -98,15 +101,6 @@ internal fun PageTransitionLoaderOverlay(
     onRevealPage: () -> Unit,
 ) {
     val c = MBrowserColors
-    var nowMs by remember(loadState.startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(loadState.startedAtMs) {
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            delay(100L)
-        }
-    }
-    val elapsedMs = (nowMs - loadState.startedAtMs).coerceAtLeast(0L)
-    val elapsedText = String.format(Locale.US, "%.1f с", elapsedMs / 1000f)
     val logListState = rememberLazyListState()
     LaunchedEffect(loadState.logs.size) {
         if (loadState.logs.isNotEmpty()) {
@@ -167,11 +161,7 @@ internal fun PageTransitionLoaderOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(text = loadState.stageLabel, style = MaterialTheme.typography.bodySmall, color = c.ink)
-                    Text(
-                        text = "${loadState.progress}% · $elapsedText",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = c.inkSecondary,
-                    )
+                    LoaderProgressElapsedText(progress = loadState.progress, startedAtMs = loadState.startedAtMs)
                 }
             }
 
@@ -185,7 +175,7 @@ internal fun PageTransitionLoaderOverlay(
                 )
             }
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LoaderMetricTile(label = "Время ожидания", value = elapsedText, modifier = Modifier.weight(1f))
+                LoaderElapsedMetricTile(startedAtMs = loadState.startedAtMs, modifier = Modifier.weight(1f))
                 LoaderMetricTile(
                     label = "Блокировки / редиректы",
                     value = "${loadState.blockedCount} / ${loadState.redirectedCount}",
@@ -218,7 +208,10 @@ internal fun PageTransitionLoaderOverlay(
                     modifier = Modifier.fillMaxSize(),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    items(loadState.logs) { entry ->
+                    itemsIndexed(
+                        items = loadState.logs,
+                        key = { idx, entry -> "$idx:${entry.elapsedMs}:${entry.stage}" },
+                    ) { _, entry ->
                         Text(
                             text = "[+${entry.elapsedMs} мс] ${entry.stage}: ${entry.message}",
                             style = MaterialTheme.typography.bodySmall.copy(
@@ -235,15 +228,69 @@ internal fun PageTransitionLoaderOverlay(
             MBrowserActionsRow {
                 MBrowserSecondaryButton(label = "Остановить", icon = MBrowserIcons.Stop, onClick = onStop)
                 MBrowserTextButton(label = "Повторить", icon = MBrowserIcons.Refresh, onClick = onRetry)
-                if (loadState.progress >= LOADER_REVEAL_MIN_PROGRESS || elapsedMs >= LOADER_REVEAL_MIN_ELAPSED_MS) {
-                    MBrowserTextButton(
-                        label = "Показать страницу",
-                        onClick = onRevealPage,
-                        modifier = Modifier.testTag(MBrowserTestTags.PAGE_LOADER_SHOW_NOW_BUTTON),
-                    )
-                }
+                LoaderRevealButton(
+                    progress = loadState.progress,
+                    startedAtMs = loadState.startedAtMs,
+                    onRevealPage = onRevealPage,
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun rememberLoaderElapsedText(startedAtMs: Long): String {
+    var nowMs by remember(startedAtMs) { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(startedAtMs) {
+        while (true) {
+            delay(LOADER_ELAPSED_TICK_MS)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+    val elapsedMs = (nowMs - startedAtMs).coerceAtLeast(0L)
+    return String.format(Locale.US, "%.1f с", elapsedMs / LOADER_MILLIS_PER_SECOND)
+}
+
+@Composable
+private fun LoaderProgressElapsedText(progress: Int, startedAtMs: Long) {
+    val c = MBrowserColors
+    val elapsedText = rememberLoaderElapsedText(startedAtMs)
+    Text(
+        text = "$progress% · $elapsedText",
+        style = MaterialTheme.typography.labelMedium,
+        color = c.inkSecondary,
+    )
+}
+
+@Composable
+private fun LoaderElapsedMetricTile(startedAtMs: Long, modifier: Modifier = Modifier) {
+    val elapsedText = rememberLoaderElapsedText(startedAtMs)
+    LoaderMetricTile(label = "Время ожидания", value = elapsedText, modifier = modifier)
+}
+
+@Composable
+private fun LoaderRevealButton(
+    progress: Int,
+    startedAtMs: Long,
+    onRevealPage: () -> Unit,
+) {
+    val progressReady = progress >= LOADER_REVEAL_MIN_PROGRESS
+    var elapsedReady by remember(startedAtMs) {
+        mutableStateOf(System.currentTimeMillis() - startedAtMs >= LOADER_REVEAL_MIN_ELAPSED_MS)
+    }
+    LaunchedEffect(startedAtMs, progressReady) {
+        if (!progressReady && !elapsedReady) {
+            val remaining = LOADER_REVEAL_MIN_ELAPSED_MS - (System.currentTimeMillis() - startedAtMs)
+            if (remaining > 0L) delay(remaining)
+            elapsedReady = true
+        }
+    }
+    if (progressReady || elapsedReady) {
+        MBrowserTextButton(
+            label = "Показать страницу",
+            onClick = onRevealPage,
+            modifier = Modifier.testTag(MBrowserTestTags.PAGE_LOADER_SHOW_NOW_BUTTON),
+        )
     }
 }
 

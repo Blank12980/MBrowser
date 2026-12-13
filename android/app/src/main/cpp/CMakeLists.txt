@@ -39,9 +39,28 @@ file(LOCK "${llama_dependency_dir}/source.lock" RELEASE)
 add_subdirectory("${llama_sources}" "${CMAKE_CURRENT_BINARY_DIR}/llama")
 
 foreach(target llama ggml-base ggml-cpu)
-    target_compile_options(${target} PRIVATE "$<$<CONFIG:Debug>:-O2>")
+    target_compile_options(${target} PRIVATE
+        "$<$<CONFIG:Debug>:-O2>"
+        "$<$<NOT:$<CONFIG:Debug>>:-O3>"
+        -ffunction-sections
+        -fdata-sections
+        -fvisibility=hidden
+        -fvisibility-inlines-hidden
+    )
 endforeach()
 add_library(mbrowser_offline_llm SHARED offline_llm.cpp)
 target_link_libraries(mbrowser_offline_llm PRIVATE llama)
-target_link_options(mbrowser_offline_llm PRIVATE -Wl,-z,max-page-size=16384)
+target_compile_options(mbrowser_offline_llm PRIVATE
+    "$<$<CONFIG:Debug>:-O2>"
+    "$<$<NOT:$<CONFIG:Debug>>:-O3>"
+    -ffunction-sections
+    -fdata-sections
+    -fvisibility=hidden
+    -fvisibility-inlines-hidden
+)
+target_link_options(mbrowser_offline_llm PRIVATE
+    -Wl,-z,max-page-size=16384
+    -Wl,--gc-sections
+    -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/offline_llm.map
+)
 target_compile_features(mbrowser_offline_llm PRIVATE cxx_std_17)

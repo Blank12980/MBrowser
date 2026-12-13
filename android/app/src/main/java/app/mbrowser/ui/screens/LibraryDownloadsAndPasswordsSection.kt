@@ -25,6 +25,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.engine.DocumentSection
@@ -62,6 +63,7 @@ internal fun DownloadsSection(
     var showNewDocument by remember { mutableStateOf(false) }
     var downloadUrl by remember { mutableStateOf("") }
     var selectedItem by remember { mutableStateOf<DownloadTaskEntry?>(null) }
+    val downloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
 
     val picker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenDocument(),
@@ -93,7 +95,7 @@ internal fun DownloadsSection(
                 )
             }
         }
-        if (state.downloads.isEmpty()) {
+        if (downloads.isEmpty()) {
             item {
                 EmptyStateView(
                     icon = MBrowserIcons.Download,
@@ -103,7 +105,7 @@ internal fun DownloadsSection(
             }
         } else {
             item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
-            items(state.downloads, key = { it.id }) { item ->
+            items(downloads, key = { it.id }) { item ->
                 RuleListRow(
                     title = item.filename,
                     detail = formatDownloadDetailLine(item),

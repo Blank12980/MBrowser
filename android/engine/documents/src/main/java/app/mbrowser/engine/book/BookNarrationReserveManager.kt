@@ -274,6 +274,9 @@ internal class BookNarrationReserveManager(
         refreshReserveMetrics()
         if (uncached.isEmpty()) {
             state.update { it.copy(isReserveSynthesizing = false) }
+            if (state.value.phase != BookNarrationPhase.PLAYING) {
+                return false
+            }
             delay(RESERVE_FULL_POLL_MS)
             return true
         }

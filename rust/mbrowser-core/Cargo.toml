@@ -10,8 +10,8 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 jni = "0.21"
-tokio = { version = "1.42", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "fs", "macros"] }
-reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "socks", "rustls-tls", "gzip", "brotli", "stream", "multipart"] }
+tokio = { version = "1.42", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "socks", "rustls-tls", "gzip", "stream", "multipart"] }
 adblock = { version = "0.13", default-features = false, features = ["full-regex-handling", "embedded-domain-resolver"] }
 image = { version = "0.25", default-features = false, features = ["webp", "jpeg", "png"] }
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
@@ -28,7 +28,7 @@ rar-reader = "0.1.0"
 once_cell = "1.20"
 
 [profile.release]
-opt-level = 3
+opt-level = "s"
 lto = true
 codegen-units = 1
 strip = true

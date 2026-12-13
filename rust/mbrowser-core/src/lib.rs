@@ -1,6 +1,7 @@
 pub mod ai_orchestrator;
 pub mod bookmarks_and_privacy;
 pub mod cache_and_archive;
+pub mod inpaint;
 pub mod jni_bridge;
 pub mod proxy_and_adblock;
 mod translation_core;

@@ -1,12 +1,17 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.data.AdBlockConfig
 import app.mbrowser.data.AgentChatMessage
 import app.mbrowser.data.AgentConversation
 import app.mbrowser.data.BrowserProfile
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.CustomizationConfig
+import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.data.PersistedProfileState
+import app.mbrowser.engine.translation.ImageTranslationStage
+import app.mbrowser.engine.translation.ImageTranslationStatus
+import app.mbrowser.engine.translation.TranslationProgressState
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -37,11 +42,22 @@ class UiProjectionsTest {
         val loading = base.copy(
             pageProgress = 45,
             activePageLoads = mapOf("tab-1" to load("https://a.example", 45)),
+            downloads = listOf(DownloadTaskEntry(id = "dl-1", filename = "a.zip", sourceUrl = "https://a.example/a.zip", localPath = "/tmp/a.zip", downloadedBytes = 512L)),
+            adBlockConfig = base.adBlockConfig.copy(totalBlockedCount = 42L),
+            translationProgress = TranslationProgressState(active = true, totalTextBlocks = 10, completedTextBlocks = 4),
+            imageTranslationStatuses = mapOf(
+                "img-1" to ImageTranslationStatus("img-1", "https://a.example/1.png", ImageTranslationStage.TRANSLATING, 50),
+            ),
             agentLiveReply = AgentLiveReply(conversationId = "c", text = "частичный ответ"),
             archiveProgress = mapOf("a" to ArchiveProgress("a", "tab-1", "p", "Страница", progress = 0.4f)),
         )
         assertNotEquals(base, loading)
         assertEquals(base.withoutLiveFields(), loading.withoutLiveFields())
+
+        val adBlockToggled = base.copy(adBlockConfig = AdBlockConfig(adGuardEnabled = false, totalBlockedCount = 9L))
+        assertNotEquals(base.withoutLiveFields(), adBlockToggled.withoutLiveFields())
+        assertFalse(adBlockToggled.withoutLiveFields().adBlockConfig.adGuardEnabled)
+        assertEquals(0L, adBlockToggled.withoutLiveFields().adBlockConfig.totalBlockedCount)
     }
 
     @Test

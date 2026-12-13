@@ -62,7 +62,6 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        app.mbrowser.engine.DataBackupEngine.applyPendingRestoreIfPresent(applicationContext)
         enableEdgeToEdge()
         configureAndroidPermissionCallback()
         handleIncomingIntent(intent)
@@ -200,7 +199,10 @@ class MainActivity : ComponentActivity() {
         // Never discard sessions on UI_HIDDEN (20) or normal BACKGROUND (40) transitions (e.g. switching to Telegram).
         if (level == ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN ||
             level == ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
-        ) return
+        ) {
+            viewModel.maintenance.handleBackgroundCacheTrim()
+            return
+        }
         if (level >= ComponentCallbacks2.TRIM_MEMORY_MODERATE || isRunningTrimLevel(level)) {
             val aggressive = level >= ComponentCallbacks2.TRIM_MEMORY_COMPLETE ||
                 level == ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL

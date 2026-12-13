@@ -3,6 +3,8 @@ package app.mbrowser.data
 import android.app.Application
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import app.mbrowser.rust.AiRequestTelemetryDto
+import app.mbrowser.rust.PromptImageRefDto
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -119,5 +121,44 @@ class MBrowserRepositoryTest {
         repo.deleteTtsSkillFile(savedSkillPath)
         assertFalse(File(savedSkillPath).exists())
         repo.deleteTtsSkillFile(imported.second)
+    }
+
+    @Test
+    fun aiLogMediaIsExternalizedHydratedAndGarbageCollected() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = MBrowserRepository(app)
+        val profile = BrowserProfile(id = "p-media-gc", name = "Media", initials = "M")
+        repo.deleteProfileFiles(profile.id)
+
+        val largeDataUrl = "data:image/png;base64," + "A".repeat(6_000)
+        val logEntry = AiRequestTelemetryDto(
+            id = "log-1",
+            timestampMs = 1_000L,
+            feature = "translate_image",
+            provider = "local",
+            modelName = "edit-1",
+            role = "image_generate",
+            status = "success",
+            proxyUsed = "direct",
+            promptImages = listOf(PromptImageRefDto(label = "in", dataUrl = largeDataUrl)),
+        )
+        repo.saveProfileState(profile.id, PersistedProfileState(aiLogs = listOf(logEntry)))
+
+        val mediaDir = File(app.filesDir, "profiles/${profile.id}/ai_log_media")
+        val sidecars = mediaDir.listFiles().orEmpty().toList()
+        assertEquals(1, sidecars.size)
+        val stateJson = File(app.filesDir, "profiles/${profile.id}/state.json").readText()
+        assertTrue(stateJson.contains("mb-log-img://"))
+        assertFalse(stateJson.contains("A".repeat(1_000)))
+
+        val hydrated = repo.loadProfileState(profile).aiLogs
+        assertEquals(1, hydrated.size)
+        assertEquals(largeDataUrl, hydrated.single().promptImages.single().dataUrl)
+
+        // Clearing aiLogs garbage-collects unreferenced sidecar files on save
+        repo.saveProfileState(profile.id, PersistedProfileState(aiLogs = emptyList()))
+        assertTrue(mediaDir.listFiles().orEmpty().isEmpty())
+
+        repo.deleteProfileFiles(profile.id)
     }
 }

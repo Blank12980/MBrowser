@@ -465,9 +465,8 @@ private class OrtDecoder(directory: File, private val vocab: Vocabulary, private
     }
 
     private fun open(name: String): OrtSession = OrtSession.SessionOptions().use {
-        it.setIntraOpNumThreads(2)
+        configureOrtSessionOptions(it, lowMemory = nllb)
         if (nllb) {
-            it.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
             it.setMemoryPatternOptimization(false)
             it.setCPUArenaAllocator(false)
             it.addConfigEntry("session.disable_prepacking", "1")

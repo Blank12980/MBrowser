@@ -22,6 +22,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.io.IOException
@@ -467,6 +468,7 @@ private object OfflineDualGearRunner {
                 host.onImageStage(job, ImageTranslationStage.DONE, PCT_DONE, "Готово (${trMap.size} бл.)", state.total)
                 host.onImageCompleted(detail = "Фото ${job.index + 1}/${state.total}")
             } else {
+                cleanCanvas?.spillToDisk()
                 state.workItems += PreparedImageWork(job, capture, bytesKey, urlKey, regions, cleanCanvas, trMap)
                 cleanCanvas = null
                 val msg = "Черновик готов · полировка Hy-MT2…"
@@ -497,21 +499,21 @@ private object OfflineDualGearRunner {
         state: OfflineRunState,
         fullBmp: Bitmap?,
         regions: List<ImageTextRegion>,
-    ): Pair<PreparedCleanCanvas?, MutableMap<String, String>> = coroutineScope {
+    ): Pair<PreparedCleanCanvas?, MutableMap<String, String>> {
         val host = state.host
         val effectiveRetouch = if (host.settings.retouch == TranslationRetouch.OVERLAY && host.composeImages) {
             TranslationRetouch.AUTO
         } else host.settings.retouch
-        val prepTask = async(Dispatchers.IO) {
+        val canvas = withContext(Dispatchers.IO) {
             fullBmp?.let { prepareCleanCanvas(it, regions, effectiveRetouch, state.lama, state.migan) }
         }
-        val draftTask = async(Dispatchers.IO) {
-            val s = host.settings.copy(
-                nativeEngine = state.draftKind,
-                imageEngine = state.draftKind,
-                modelId = state.packId,
-                offlineOnly = true,
-            )
+        val s = host.settings.copy(
+            nativeEngine = state.draftKind,
+            imageEngine = state.draftKind,
+            modelId = state.packId,
+            offlineOnly = true,
+        )
+        val trMap = withContext(Dispatchers.IO) {
             state.translateLock.withLock {
                 host.translationEngine.translate(
                     blocks = regions.map { it.block },
@@ -520,12 +522,10 @@ private object OfflineDualGearRunner {
                     settings = s,
                     scope = state.imgCache,
                     maxParallelRequests = 1,
-                )
+                ).blocks.associateTo(LinkedHashMap()) { it.id to it.translatedText }
             }
         }
-        val canvas = prepTask.await()
-        val trMap = draftTask.await().blocks.associateTo(LinkedHashMap()) { it.id to it.translatedText }
-        canvas to trMap
+        return canvas to trMap
     }
 
     private suspend fun runGear2ChapterPolish(state: OfflineRunState) {

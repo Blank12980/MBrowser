@@ -1,12 +1,83 @@
+use lru::LruCache;
+use once_cell::sync::Lazy;
 use rar_reader::{Archive, Limits};
 use serde::Serialize;
 use std::fs::File;
 use std::io::{BufReader, Read};
-use std::path::Path;
+use std::num::NonZeroUsize;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::time::UNIX_EPOCH;
 use zip::ZipArchive;
 
 const MAX_PAGES: usize = 4096;
 const MAX_PAGE: u64 = 32 * 1024 * 1024;
+const MAX_PAGE_CACHE_BYTES: usize = 24 * 1024 * 1024;
+
+#[derive(Clone, Eq, PartialEq, Hash)]
+struct ArchiveFingerprint {
+    path: PathBuf,
+    len: u64,
+    modified_ns: u128,
+}
+
+fn fingerprint_for(path: &Path) -> Option<ArchiveFingerprint> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified_ns = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(ArchiveFingerprint {
+        path: path.to_path_buf(),
+        len: meta.len(),
+        modified_ns,
+    })
+}
+
+struct CachedZipHandle {
+    fp: ArchiveFingerprint,
+    zip: ZipArchive<File>,
+}
+
+static ZIP_HANDLE_CACHE: Lazy<Mutex<Vec<CachedZipHandle>>> = Lazy::new(|| Mutex::new(Vec::new()));
+
+struct PageCache {
+    total_bytes: usize,
+    entries: LruCache<(ArchiveFingerprint, usize), Vec<u8>>,
+}
+
+static PAGE_CACHE: Lazy<Mutex<PageCache>> = Lazy::new(|| {
+    Mutex::new(PageCache {
+        total_bytes: 0,
+        entries: LruCache::new(NonZeroUsize::new(64).expect("nonzero page cache cap")),
+    })
+});
+
+fn cache_get_page(fp: &ArchiveFingerprint, index: usize) -> Option<Vec<u8>> {
+    let mut guard = PAGE_CACHE.lock().ok()?;
+    guard.entries.get(&(fp.clone(), index)).cloned()
+}
+
+fn cache_put_page(fp: ArchiveFingerprint, index: usize, bytes: &[u8]) {
+    if bytes.is_empty() || bytes.len() > MAX_PAGE_CACHE_BYTES / 2 {
+        return;
+    }
+    let Ok(mut guard) = PAGE_CACHE.lock() else {
+        return;
+    };
+    while guard.total_bytes.saturating_add(bytes.len()) > MAX_PAGE_CACHE_BYTES {
+        let Some((_, evicted)) = guard.entries.pop_lru() else {
+            break;
+        };
+        guard.total_bytes = guard.total_bytes.saturating_sub(evicted.len());
+    }
+    if let Some((_, old)) = guard.entries.push((fp, index), bytes.to_vec()) {
+        guard.total_bytes = guard.total_bytes.saturating_sub(old.len());
+    }
+    guard.total_bytes = guard.total_bytes.saturating_add(bytes.len());
+}
 
 #[derive(Serialize)]
 pub(crate) struct ComicPage {
@@ -58,19 +129,66 @@ pub(crate) fn list(path: &Path, cbr: bool) -> Result<Vec<ComicPage>, ArchiveErro
     Ok(pages)
 }
 
+fn read_zip_cached(path: &Path, fp: Option<&ArchiveFingerprint>, index: usize) -> Result<Vec<u8>, ArchiveError> {
+    let mut cache = ZIP_HANDLE_CACHE
+        .lock()
+        .map_err(|_| -> ArchiveError { "Comic zip cache poisoned".into() })?;
+    let mut handle = if let Some(target_fp) = fp {
+        if let Some(pos) = cache.iter().position(|c| &c.fp == target_fp) {
+            cache.swap_remove(pos)
+        } else {
+            CachedZipHandle {
+                fp: target_fp.clone(),
+                zip: ZipArchive::new(File::open(path)?)?,
+            }
+        }
+    } else {
+        CachedZipHandle {
+            fp: ArchiveFingerprint {
+                path: path.to_path_buf(),
+                len: 0,
+                modified_ns: 0,
+            },
+            zip: ZipArchive::new(File::open(path)?)?,
+        }
+    };
+    let res = {
+        let entry = handle.zip.by_index(index)?;
+        if entry.size() > MAX_PAGE || !entry.is_file() {
+            Err::<Vec<u8>, ArchiveError>("Некорректный размер страницы".into())
+        } else {
+            let mut bytes = Vec::with_capacity(entry.size() as usize);
+            entry.take(MAX_PAGE + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_PAGE {
+                Err("Страница превышает допустимый объём".into())
+            } else {
+                Ok(bytes)
+            }
+        }
+    };
+    if fp.is_some() {
+        if cache.len() >= 2 {
+            cache.remove(0);
+        }
+        cache.push(handle);
+    }
+    res
+}
+
 pub(crate) fn read(path: &Path, cbr: bool, index: usize) -> Result<Vec<u8>, ArchiveError> {
-    if cbr {
-        return Ok(rar(path)?.extract_to_vec(index)?);
+    let fp = fingerprint_for(path);
+    if let Some(ref cur_fp) = fp {
+        if let Some(cached) = cache_get_page(cur_fp, index) {
+            return Ok(cached);
+        }
     }
-    let mut zip = ZipArchive::new(File::open(path)?)?;
-    let entry = zip.by_index(index)?;
-    if entry.size() > MAX_PAGE || !entry.is_file() {
-        return Err("Некорректный размер страницы".into());
-    }
-    let mut bytes = Vec::with_capacity(entry.size() as usize);
-    entry.take(MAX_PAGE + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_PAGE {
-        return Err("Страница превышает допустимый объём".into());
+    let bytes = if cbr {
+        rar(path)?.extract_to_vec(index)?
+    } else {
+        read_zip_cached(path, fp.as_ref(), index)?
+    };
+    if let Some(cur_fp) = fp {
+        cache_put_page(cur_fp, index, &bytes);
     }
     Ok(bytes)
 }
@@ -149,5 +267,28 @@ mod tests {
         let missing_cbr = tmp.dir.join("missing.cbr");
         assert!(list(&missing_cbr, true).is_err());
         assert!(read(&missing_cbr, true, 0).is_err());
+    }
+
+    #[test]
+    fn sequential_cbz_reads_hit_cache_and_invalidate_on_file_rewrite() {
+        let tmp = TempArchive::new("cache_invalidation");
+        let cbz_path = tmp.dir.join("chapter.cbz");
+        let write_cbz = |payload: &[u8]| {
+            let file = File::create(&cbz_path).expect("create cbz");
+            let mut writer = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+            writer.start_file("001.png", opts).unwrap();
+            writer.write_all(payload).unwrap();
+            writer.finish().unwrap();
+        };
+
+        write_cbz(b"\x89PNG-v1");
+        assert_eq!(read(&cbz_path, false, 0).unwrap(), b"\x89PNG-v1");
+        // Second read uses handle + page cache
+        assert_eq!(read(&cbz_path, false, 0).unwrap(), b"\x89PNG-v1");
+
+        // Rewriting with different byte length changes fingerprint even on coarse filesystem timestamps
+        write_cbz(b"\x89PNG-v2-modified");
+        assert_eq!(read(&cbz_path, false, 0).unwrap(), b"\x89PNG-v2-modified");
     }
 }

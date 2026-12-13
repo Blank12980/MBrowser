@@ -826,10 +826,12 @@ pub(crate) fn model_http_client(
     translation: bool,
 ) -> Result<Client, reqwest::Error> {
     let proxy = model.proxy_uri.as_deref().map(str::trim);
-    let (Some(scope), Ok(url)) = (
-        model.connection_scope.as_deref().filter(|scope| !scope.is_empty()),
-        reqwest::Url::parse(model.base_url.trim()),
-    ) else {
+    let scope = model
+        .connection_scope
+        .as_deref()
+        .filter(|scope| !scope.is_empty())
+        .unwrap_or("default");
+    let Ok(url) = reqwest::Url::parse(model.base_url.trim()) else {
         return new_http_client(proxy, translation);
     };
     let key = HttpPoolKey {
@@ -1933,36 +1935,39 @@ pub fn translate_images_overlay_parallel_with_options(
 
             handles.push(tokio::spawn(async move {
                 let mut local_logs = Vec::new();
-                let raw_bytes = B64.decode(&item.data_base64).unwrap_or_default();
-                let comp_start = Instant::now();
-
-                let tiles = if let Ok(decoded) = image::load_from_memory(&raw_bytes) {
-                    let ratio = decoded.height() as f32 / decoded.width().max(1) as f32;
-                    if ratio > 2.2 && decoded.height() > 1600 {
-                        slice_tall_image_for_translation(&decoded, max_image_dim, webp_quality, &fmt_c)
+                let fmt_clone = Arc::clone(&fmt_c);
+                let (tile_inputs, comp_ms) = tokio::task::spawn_blocking(move || {
+                    let comp_start = Instant::now();
+                    let raw_bytes = B64.decode(&item.data_base64).unwrap_or_default();
+                    let tiles = if let Ok(decoded) = image::load_from_memory(&raw_bytes) {
+                        let ratio = decoded.height() as f32 / decoded.width().max(1) as f32;
+                        if ratio > 2.2 && decoded.height() > 1600 {
+                            slice_tall_image_for_translation(&decoded, max_image_dim, webp_quality, &fmt_clone)
+                        } else {
+                            Vec::new()
+                        }
                     } else {
                         Vec::new()
-                    }
-                } else {
-                    Vec::new()
-                };
-
-                let tile_inputs: Vec<(u32, u32, u32, Vec<u8>, String)> = if tiles.is_empty() {
-                    let compressed = compress_intermediate_image_with_options(
-                        &raw_bytes,
-                        max_image_dim,
-                        webp_quality,
-                        compression_enabled,
-                        &fmt_c,
-                    );
-                    vec![(0, compressed.height.max(1), compressed.height.max(1), compressed.bytes, compressed.mime_type)]
-                } else {
-                    tiles
-                        .into_iter()
-                        .map(|t| (t.y_start, t.height, t.full_height, t.bytes, t.mime_type))
-                        .collect()
-                };
-                let comp_ms = comp_start.elapsed().as_millis() as u64;
+                    };
+                    let inputs: Vec<(u32, u32, u32, Vec<u8>, String)> = if tiles.is_empty() {
+                        let compressed = compress_intermediate_image_with_options(
+                            &raw_bytes,
+                            max_image_dim,
+                            webp_quality,
+                            compression_enabled,
+                            &fmt_clone,
+                        );
+                        vec![(0, compressed.height.max(1), compressed.height.max(1), compressed.bytes, compressed.mime_type)]
+                    } else {
+                        tiles
+                            .into_iter()
+                            .map(|t| (t.y_start, t.height, t.full_height, t.bytes, t.mime_type))
+                            .collect()
+                    };
+                    (inputs, comp_start.elapsed().as_millis() as u64)
+                })
+                .await
+                .unwrap_or_else(|_| (Vec::new(), 0));
 
                 let sys = format!(
                     "Detect all visible text regions in the image and translate each into {lang}. \
@@ -2424,44 +2429,56 @@ pub fn translate_images_redraw_parallel_with_options(
                     );
                 }
 
-                let pre_start = Instant::now();
-                let sliced_tiles = if let Ok(decoded) = image::load_from_memory(&raw_bytes) {
-                    let ratio = decoded.height() as f32 / decoded.width().max(1) as f32;
-                    if ratio > 2.2 && decoded.height() > 1600 {
-                        slice_tall_image_for_translation(&decoded, max_image_dim, webp_quality, &fmt_c)
-                    } else {
-                        Vec::new()
-                    }
-                } else {
-                    Vec::new()
-                };
-
-                let is_sliced = sliced_tiles.len() > 1;
-                let (tile_inputs, full_w, full_h, first_pre_bytes, first_pre_mime) = if is_sliced {
-                    let fw = sliced_tiles[0].full_width;
-                    let fh = sliced_tiles[0].full_height;
-                    let fb = sliced_tiles[0].bytes.clone();
-                    let fm = sliced_tiles[0].mime_type.clone();
-                    let list: Vec<(u32, u32, Vec<u8>, String)> = sliced_tiles
-                        .into_iter()
-                        .map(|t| (t.y_start, t.height, t.bytes, t.mime_type))
-                        .collect();
-                    (list, fw, fh, fb, fm)
-                } else {
-                    let pre_comp = compress_intermediate_image_with_options(
-                        &raw_bytes,
-                        max_image_dim,
-                        webp_quality,
-                        compression_enabled,
-                        &fmt_c,
-                    );
-                    let fw = pre_comp.width;
-                    let fh = pre_comp.height;
-                    let fb = pre_comp.bytes.clone();
-                    let fm = pre_comp.mime_type.clone();
-                    (vec![(0, fh, pre_comp.bytes, pre_comp.mime_type)], fw, fh, fb, fm)
-                };
-                let pre_ms = pre_start.elapsed().as_millis() as u64;
+                let fmt_pre = Arc::clone(&fmt_c);
+                let (tile_inputs, full_w, full_h, first_pre_bytes, first_pre_mime, is_sliced, pre_ms) =
+                    tokio::task::spawn_blocking(move || {
+                        let pre_start = Instant::now();
+                        let sliced_tiles = if let Ok(decoded) = image::load_from_memory(&raw_bytes) {
+                            let ratio = decoded.height() as f32 / decoded.width().max(1) as f32;
+                            if ratio > 2.2 && decoded.height() > 1600 {
+                                slice_tall_image_for_translation(&decoded, max_image_dim, webp_quality, &fmt_pre)
+                            } else {
+                                Vec::new()
+                            }
+                        } else {
+                            Vec::new()
+                        };
+                        let sliced = sliced_tiles.len() > 1;
+                        if sliced {
+                            let fw = sliced_tiles[0].full_width;
+                            let fh = sliced_tiles[0].full_height;
+                            let fb = sliced_tiles[0].bytes.clone();
+                            let fm = sliced_tiles[0].mime_type.clone();
+                            let list: Vec<(u32, u32, Vec<u8>, String)> = sliced_tiles
+                                .into_iter()
+                                .map(|t| (t.y_start, t.height, t.bytes, t.mime_type))
+                                .collect();
+                            (list, fw, fh, fb, fm, true, pre_start.elapsed().as_millis() as u64)
+                        } else {
+                            let pre_comp = compress_intermediate_image_with_options(
+                                &raw_bytes,
+                                max_image_dim,
+                                webp_quality,
+                                compression_enabled,
+                                &fmt_pre,
+                            );
+                            let fw = pre_comp.width;
+                            let fh = pre_comp.height;
+                            let fb = pre_comp.bytes.clone();
+                            let fm = pre_comp.mime_type.clone();
+                            (
+                                vec![(0, fh, pre_comp.bytes, pre_comp.mime_type)],
+                                fw,
+                                fh,
+                                fb,
+                                fm,
+                                false,
+                                pre_start.elapsed().as_millis() as u64,
+                            )
+                        }
+                    })
+                    .await
+                    .unwrap_or_else(|_| (Vec::new(), 0, 0, Vec::new(), String::new(), false, 0));
                 let pre_data_url = format!("data:{first_pre_mime};base64,{}", B64.encode(&first_pre_bytes));
                 let pre_comp_len = first_pre_bytes.len() as u64;
 
@@ -2565,48 +2582,53 @@ pub fn translate_images_redraw_parallel_with_options(
                 let api_ms = req_start.elapsed().as_millis().max(1) as u64;
 
                 let post_start = Instant::now();
-                let combined_raw: Option<Vec<u8>> = if generated_tiles.is_empty() {
-                    None
-                } else if !is_sliced && generated_tiles.len() == 1 {
-                    Some(generated_tiles.remove(0).2)
-                } else if generated_tiles.len() > 1 || is_sliced {
-                    let decoded_tiles: Vec<(u32, u32, image::DynamicImage)> = generated_tiles
-                        .into_iter()
-                        .filter_map(|(ys, th, b)| image::load_from_memory(&b).ok().map(|img| (ys, th, img)))
-                        .collect();
-                    if decoded_tiles.is_empty() {
+                let fmt_post = Arc::clone(&fmt_c);
+                let err_for_post = err_msg.clone();
+                let (final_data_url, final_len, status, err_opt) = tokio::task::spawn_blocking(move || {
+                    let combined_raw = if generated_tiles.is_empty() {
                         None
-                    } else {
-                        let stitched = stitch_vertical_tiles(&decoded_tiles, full_w.max(1), full_h.max(1));
-                        let mut buf = std::io::Cursor::new(Vec::new());
-                        if stitched.write_to(&mut buf, image::ImageFormat::Png).is_ok() {
-                            Some(buf.into_inner())
-                        } else {
+                    } else if !is_sliced && generated_tiles.len() == 1 {
+                        Some(generated_tiles.remove(0).2)
+                    } else if generated_tiles.len() > 1 || is_sliced {
+                        let decoded_tiles: Vec<(u32, u32, image::DynamicImage)> = generated_tiles
+                            .into_iter()
+                            .filter_map(|(ys, th, b)| image::load_from_memory(&b).ok().map(|img| (ys, th, img)))
+                            .collect();
+                        if decoded_tiles.is_empty() {
                             None
+                        } else {
+                            let stitched = stitch_vertical_tiles(&decoded_tiles, full_w.max(1), full_h.max(1));
+                            let mut buf = std::io::Cursor::new(Vec::new());
+                            if stitched.write_to(&mut buf, image::ImageFormat::Png).is_ok() {
+                                Some(buf.into_inner())
+                            } else {
+                                None
+                            }
                         }
-                    }
-                } else {
-                    None
-                };
-
-                let (final_data_url, final_len, status, err_opt) = if let Some(gen_raw) = combined_raw {
-                    let post_comp = compress_intermediate_image_with_options(
-                        &gen_raw,
-                        max_image_dim,
-                        webp_quality,
-                        compression_enabled,
-                        &fmt_c,
-                    );
-                    if post_comp.width == 0 || post_comp.height == 0 {
-                        (String::new(), 0, "error".to_string(), Some("Провайдер вернул неподдерживаемое изображение".into()))
                     } else {
-                        let len = post_comp.bytes.len() as u64;
-                        let url = format!("data:{};base64,{}", post_comp.mime_type, B64.encode(&post_comp.bytes));
-                        (url, len, "success".to_string(), None)
+                        None
+                    };
+                    if let Some(gen_raw) = combined_raw {
+                        let post_comp = compress_intermediate_image_with_options(
+                            &gen_raw,
+                            max_image_dim,
+                            webp_quality,
+                            compression_enabled,
+                            &fmt_post,
+                        );
+                        if post_comp.width == 0 || post_comp.height == 0 {
+                            (String::new(), 0, "error".to_string(), Some("Провайдер вернул неподдерживаемое изображение".into()))
+                        } else {
+                            let len = post_comp.bytes.len() as u64;
+                            let url = format!("data:{};base64,{}", post_comp.mime_type, B64.encode(&post_comp.bytes));
+                            (url, len, "success".to_string(), None)
+                        }
+                    } else {
+                        (String::new(), 0u64, "error".to_string(), Some(err_for_post))
                     }
-                } else {
-                    (String::new(), 0u64, "error".to_string(), Some(err_msg.clone()))
-                };
+                })
+                .await
+                .unwrap_or_else(|_| (String::new(), 0u64, "error".to_string(), Some("Ошибка обработки изображения".into())));
                 let post_ms = post_start.elapsed().as_millis() as u64;
 
                 let log = AiRequestTelemetry {

@@ -88,14 +88,14 @@ fun PointImageDialog(
     val selectedLangLabel = TranslationLanguagePresets
         .firstOrNull { it.first.equals(contextState.targetLanguage, true) }?.second ?: "Другой код"
 
-    val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val imageStatuses by viewModel.imageTranslationStatuses.collectAsStateWithLifecycle()
     val liveImageStatus: ImageTranslationStatus? = remember(
-        uiState.imageTranslationStatuses,
+        imageStatuses,
         contextState.imageId,
         contextState.imageUrl,
     ) {
-        uiState.imageTranslationStatuses[contextState.imageId]
-            ?: uiState.imageTranslationStatuses.values.firstOrNull {
+        imageStatuses[contextState.imageId]
+            ?: imageStatuses.values.firstOrNull {
                 contextState.imageUrl.isNotBlank() && it.imageUrl == contextState.imageUrl
             }
     }

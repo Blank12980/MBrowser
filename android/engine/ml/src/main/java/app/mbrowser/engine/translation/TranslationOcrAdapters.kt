@@ -309,10 +309,20 @@ private fun decodeMangaTokens(tokens: List<String>): String {
     return out.toString().replace(Regex("\\s+"), " ").trim()
 }
 
+fun configureOrtSessionOptions(options: OrtSession.SessionOptions, lowMemory: Boolean = false) {
+    val threads = Runtime.getRuntime().availableProcessors().coerceIn(MIN_ORT_THREADS, MAX_ORT_THREADS)
+    options.setIntraOpNumThreads(threads)
+    options.setInterOpNumThreads(1)
+    options.setOptimizationLevel(
+        if (lowMemory) OrtSession.SessionOptions.OptLevel.BASIC_OPT else OrtSession.SessionOptions.OptLevel.ALL_OPT,
+    )
+    if (!lowMemory) {
+        runCatching { options.addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
+    }
+}
+
 fun ortSession(file: File): OrtSession = OrtSession.SessionOptions().use {
-    val threads = (Runtime.getRuntime().availableProcessors() / 2).coerceIn(MIN_ORT_THREADS, MAX_ORT_THREADS)
-    it.setIntraOpNumThreads(threads)
-    it.setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+    configureOrtSessionOptions(it, lowMemory = false)
     OrtEnvironment.getEnvironment().createSession(file.absolutePath, it)
 }
 

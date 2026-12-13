@@ -67,6 +67,15 @@ class AndroidDeviceActions internal constructor(
         cm.setPrimaryClip(clip)
     }
 
+    fun hasClipboardText(): Boolean {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return false
+        if (!cm.hasPrimaryClip()) return false
+        val desc = cm.primaryClipDescription ?: return false
+        return desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_PLAIN) ||
+            desc.hasMimeType(ClipDescription.MIMETYPE_TEXT_HTML) ||
+            desc.hasMimeType("text/*")
+    }
+
     fun readClipboardText(): String {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return ""
         val clip = cm.primaryClip ?: return ""

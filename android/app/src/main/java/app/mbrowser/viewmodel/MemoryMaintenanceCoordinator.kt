@@ -135,6 +135,13 @@ class MemoryMaintenanceCoordinator internal constructor(
         persistence.persistActiveProfile(immediate = true)
     }
 
+    fun handleBackgroundCacheTrim() {
+        OfflineMlRuntimePool.tryEvictIdle()
+        ocrManager.paddle.releaseSessions()
+        geckoEngine.storage.trimMemory(clearImageCache = true, aggressive = false)
+        clearDiscoveryCache()
+    }
+
     fun handleMemoryPressure(aggressive: Boolean) {
         val st = state.value
         val sleptCount = sleepBackgroundTabsForMemoryPressure(st, aggressive)
@@ -190,18 +197,8 @@ class MemoryMaintenanceCoordinator internal constructor(
         return !st.isTranslating && !st.isAgentBusy && idleTimeReached
     }
 
-    internal fun evaluateMemoryPressure(snapshot: MemorySnapshot): Pair<Boolean, Boolean> {
-        val lowAvail = snapshot.systemTotalBytes > 0L &&
-            snapshot.systemAvailableBytes < (snapshot.systemTotalBytes * LOW_AVAILABLE_RAM_RATIO).toLong()
-        val shouldTrim = snapshot.systemLowMemory ||
-            lowAvail ||
-            snapshot.engineBytes >= ENGINE_TRIM_THRESHOLD_BYTES ||
-            snapshot.javaHeapFraction >= JAVA_HEAP_TRIM_THRESHOLD
-        val aggressive = snapshot.systemLowMemory ||
-            (lowAvail && snapshot.engineBytes >= ENGINE_AGGRESSIVE_TRIM_BYTES) ||
-            snapshot.javaHeapFraction >= JAVA_HEAP_AGGRESSIVE_THRESHOLD
-        return shouldTrim to aggressive
-    }
+    internal fun evaluateMemoryPressure(snapshot: MemorySnapshot): Pair<Boolean, Boolean> =
+        evaluateMemoryPressureThresholds(snapshot)
 
     internal suspend fun runPeriodicMaintenanceTick() {
         maintenanceTickCount += 1
@@ -248,18 +245,35 @@ class MemoryMaintenanceCoordinator internal constructor(
         }
     }
 
-    private companion object {
-        const val MAINTENANCE_TICK_MS = 60_000L
-        const val MEMORY_CHECK_INTERVAL_TICKS = 3
-        const val IDLE_ML_EVICT_MS = 120_000L
-        const val MEMORY_PRESSURE_LOG_THROTTLE_MS = 30_000L
-        const val SESSION_SAVE_DEBOUNCE_MS = 350L
-        const val MILLIS_PER_MINUTE = 60_000L
-        const val KEEP_WARM_BG_TABS = 2
-        const val LOW_AVAILABLE_RAM_RATIO = 0.15
-        const val ENGINE_TRIM_THRESHOLD_BYTES = 550L * 1024L * 1024L
-        const val ENGINE_AGGRESSIVE_TRIM_BYTES = 800L * 1024L * 1024L
-        const val JAVA_HEAP_TRIM_THRESHOLD = 0.80f
-        const val JAVA_HEAP_AGGRESSIVE_THRESHOLD = 0.88f
+    internal companion object {
+        internal fun evaluateMemoryPressureThresholds(snapshot: MemorySnapshot): Pair<Boolean, Boolean> {
+            val lowAvail = snapshot.systemTotalBytes > 0L &&
+                snapshot.systemAvailableBytes < (snapshot.systemTotalBytes * LOW_AVAILABLE_RAM_RATIO).toLong()
+            val shouldTrim = snapshot.systemLowMemory ||
+                lowAvail ||
+                snapshot.engineBytes >= ENGINE_TRIM_THRESHOLD_BYTES ||
+                snapshot.appBytes >= APP_TRIM_THRESHOLD_BYTES ||
+                snapshot.javaHeapFraction >= JAVA_HEAP_TRIM_THRESHOLD
+            val aggressive = snapshot.systemLowMemory ||
+                (lowAvail && snapshot.engineBytes >= ENGINE_AGGRESSIVE_TRIM_BYTES) ||
+                snapshot.appBytes >= APP_AGGRESSIVE_TRIM_BYTES ||
+                snapshot.javaHeapFraction >= JAVA_HEAP_AGGRESSIVE_THRESHOLD
+            return shouldTrim to aggressive
+        }
+
+        private const val MAINTENANCE_TICK_MS = 60_000L
+        private const val MEMORY_CHECK_INTERVAL_TICKS = 3
+        private const val IDLE_ML_EVICT_MS = 120_000L
+        private const val MEMORY_PRESSURE_LOG_THROTTLE_MS = 30_000L
+        private const val SESSION_SAVE_DEBOUNCE_MS = 350L
+        private const val MILLIS_PER_MINUTE = 60_000L
+        private const val KEEP_WARM_BG_TABS = 2
+        private const val LOW_AVAILABLE_RAM_RATIO = 0.15
+        private const val ENGINE_TRIM_THRESHOLD_BYTES = 550L * 1024L * 1024L
+        private const val ENGINE_AGGRESSIVE_TRIM_BYTES = 800L * 1024L * 1024L
+        internal const val APP_TRIM_THRESHOLD_BYTES = 450L * 1024L * 1024L
+        internal const val APP_AGGRESSIVE_TRIM_BYTES = 650L * 1024L * 1024L
+        private const val JAVA_HEAP_TRIM_THRESHOLD = 0.80f
+        private const val JAVA_HEAP_AGGRESSIVE_THRESHOLD = 0.88f
     }
 }

@@ -8,6 +8,7 @@ import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 
 private const val SESSION_TAG = "MBrowserGecko"
+private const val MAX_LIVE_SESSIONS = 4
 
 /**
  * Coordinates [GeckoSession] creation, lifecycle, navigation, watchdogs, and crash recovery.
@@ -22,6 +23,7 @@ internal class GeckoSessionController(
     private val promptDelegate: GeckoPromptDelegate,
     private val onBumpNetworkEpoch: (String) -> Unit,
 ) {
+    private var touchClock = 0L
     private val delegates = GeckoSessionDelegates(
         engine = engine,
         state = state,
@@ -40,6 +42,7 @@ internal class GeckoSessionController(
                 return existing
             }
             state.sessions.remove(tab.id, existing)
+            state.sessionTouchOrder.remove(tab.id)
             runCatching { existing.close() }
             state.deadSessions.remove(tab.id)
         }
@@ -137,6 +140,7 @@ internal class GeckoSessionController(
         state.loadPhases.remove(tabId)
         state.pendingOnlineRetries.remove(tabId)
         extensionBridge.clearTabPorts(tabId)
+        state.sessionTouchOrder.remove(tabId)
         state.sessions.remove(tabId)?.let { session ->
             runCatching {
                 if (session.isOpen) session.setActive(false)
@@ -155,6 +159,7 @@ internal class GeckoSessionController(
         state.sessionLoadSeq.remove(tabId)
         state.sessionStartedSeq.remove(tabId)
         state.savedSessionStates.remove(tabId)
+        state.sessionTouchOrder.remove(tabId)
         state.sessions.remove(tabId)?.close()
         if (isIncognito) {
             offlineBridge.clearTab(tabId)
@@ -170,6 +175,7 @@ internal class GeckoSessionController(
             state.loadPhases.remove(id)
             state.pendingOnlineRetries.remove(id)
             extensionBridge.clearTabPorts(id)
+            state.sessionTouchOrder.remove(id)
             state.sessions.remove(id)?.let { s ->
                 runCatching {
                     if (s.isOpen) s.setActive(false)
@@ -224,6 +230,7 @@ internal class GeckoSessionController(
         state.deadSessions.remove(tab.id)
         state.lastKnownTabs[tab.id] = tab
         state.lastKnownFingerprint = fingerprint
+        evictOldestLiveSessionIfNeeded(excludingTabId = tab.id)
         val session = GeckoSession(buildSessionSettings(tab, fingerprint))
         var lastDocumentUrl = tab.url
         session.navigationDelegate = delegates.buildNavigationDelegate(tab, { lastDocumentUrl }) { lastDocumentUrl = it }
@@ -234,6 +241,7 @@ internal class GeckoSessionController(
         session.promptDelegate = promptDelegate.build(tab.id)
 
         state.sessions[tab.id] = session
+        state.sessionTouchOrder[tab.id] = ++touchClock
         extensionBridge.attachContentDelegateIfReady(tab.id, session)
         if (openImmediately) {
             session.open(runtimeProvider())
@@ -428,7 +436,25 @@ internal class GeckoSessionController(
         }
     }
 
+    private fun evictOldestLiveSessionIfNeeded(excludingTabId: String) {
+        if (state.sessions.size < MAX_LIVE_SESSIONS) return
+        val victimId = state.sessions.keys
+            .filter { id -> id != excludingTabId && id != state.visibleTabId && state.lastKnownTabs[id]?.pinned != true }
+            .minByOrNull { id -> state.sessionTouchOrder[id] ?: 0L }
+            ?: return
+        clearTabLoadTracking(victimId)
+        extensionBridge.clearTabPorts(victimId)
+        state.sessionTouchOrder.remove(victimId)
+        state.sessions.remove(victimId)?.let { victim ->
+            runCatching {
+                if (victim.isOpen) victim.setActive(false)
+                victim.close()
+            }
+        }
+    }
+
     private fun markVisible(tabId: String, session: GeckoSession) {
+        state.sessionTouchOrder[tabId] = ++touchClock
         if (session.isOpen) {
             runCatching { session.setPriorityHint(GeckoSession.PRIORITY_HIGH) }
         }
