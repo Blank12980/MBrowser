@@ -148,9 +148,17 @@ fun AppearanceSubScreen(
                         title = stringResource(R.string.appearance_keyboard_overlay),
                         subtitle = stringResource(R.string.appearance_keyboard_overlay_sub),
                         checked = cust.keyboardOverlaysContent,
-                        showBottomDivider = false,
                         onCheckedChange = { enabled ->
                             viewModel.profiles.updateCustomization { copy(keyboardOverlaysContent = enabled) }
+                        },
+                    )
+                    MBrowserToggleRow(
+                        title = stringResource(R.string.appearance_pull_to_refresh),
+                        subtitle = stringResource(R.string.appearance_pull_to_refresh_sub),
+                        checked = cust.pullToRefreshEnabled,
+                        showBottomDivider = false,
+                        onCheckedChange = { enabled ->
+                            viewModel.profiles.updateCustomization { copy(pullToRefreshEnabled = enabled) }
                         },
                     )
                 }

@@ -227,6 +227,7 @@ class MBrowserGeckoEngine(
         sharedState.savedSessionStates.clear()
         sharedState.lastPageBaseUrls.clear()
         sharedState.sessionScrollY.clear()
+        sharedState.sessionScrollChangedAtMs.clear()
         sharedState.fullscreenTabs.clear()
         mediaBridge.stop()
         sharedState.sessions.values.forEach { it.close() }

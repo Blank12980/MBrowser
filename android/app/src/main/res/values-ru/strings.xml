@@ -834,6 +834,8 @@
     <string name="appearance_keep_hidden_nav_sub">Удобно при чтении глав манги подряд</string>
     <string name="appearance_keyboard_overlay">Клавиатура поверх интерфейса</string>
     <string name="appearance_keyboard_overlay_sub">В выключенном режиме экран поднимается над клавиатурой</string>
+    <string name="appearance_pull_to_refresh">Обновление жестом</string>
+    <string name="appearance_pull_to_refresh_sub">Потяните страницу вниз с самого верха, чтобы перезагрузить её. Быстрые свайпы и жесты, начатые не с верха страницы, не обновляют её</string>
     <string name="appearance_cooldown_none">Без паузы</string>
     <string name="appearance_cooldown_0_5s">0,5 с</string>
     <string name="appearance_cooldown_0_75s">0,75 с</string>

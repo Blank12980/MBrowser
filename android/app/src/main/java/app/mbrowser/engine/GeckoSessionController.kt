@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import android.os.SystemClock
 import android.util.Log
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.FingerprintConfig
@@ -263,7 +264,9 @@ internal class GeckoSessionController(
         )
         session.scrollDelegate = object : GeckoSession.ScrollDelegate {
             override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
-                state.sessionScrollY[tab.id] = scrollY
+                if (state.sessionScrollY.put(tab.id, scrollY) != scrollY) {
+                    state.sessionScrollChangedAtMs[tab.id] = SystemClock.uptimeMillis()
+                }
             }
         }
 

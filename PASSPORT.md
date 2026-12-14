@@ -25,7 +25,7 @@
 | **WebExtension-тесты и линт** | Node.js `22`, ESLint `9` (`eslint ^9.18.0`), `node:test` + `jsdom ^25.0.1`, V8-покрытие (`node:inspector`: `background.js >= 75%`, `content.js >= 65%`) | [webextension/package.json](webextension/package.json), [test-coverage.mjs](webextension/test-coverage.mjs) |
 | **Утилиты моделей и SBOM** | Python 3 (`tools/translation/`: `export_marian.py`, `verify_marian.py`, `generate_catalog.py`; `tools/sbom/merge_sbom.py` для CycloneDX 1.5) + `pytest` (`tools/translation/tests`, `tools/sbom/tests`) | [tools/translation/export_marian.py](tools/translation/export_marian.py), [tools/sbom/merge_sbom.py](tools/sbom/merge_sbom.py) |
 
-Текущая версия приложения в коде: `versionCode = 15`, `versionName = "1.4.0"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
+Текущая версия приложения в коде: `versionCode = 16`, `versionName = "1.4.1"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
 
 ---
 

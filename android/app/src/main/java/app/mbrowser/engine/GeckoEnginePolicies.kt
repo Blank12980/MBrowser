@@ -350,6 +350,7 @@ internal class GeckoSharedRuntimeState(
     val savedSessionStates = ConcurrentHashMap<String, GeckoSession.SessionState>()
     val lastPageBaseUrls = ConcurrentHashMap<String, String>()
     val sessionScrollY = ConcurrentHashMap<String, Int>()
+    val sessionScrollChangedAtMs = ConcurrentHashMap<String, Long>()
     val fullscreenTabs = ConcurrentHashMap.newKeySet<String>()
 
     fun scrollYReset(tabId: String) {

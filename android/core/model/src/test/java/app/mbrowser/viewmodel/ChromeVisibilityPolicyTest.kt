@@ -250,5 +250,6 @@ class ChromeVisibilityPolicyTest {
         assertEquals(ChromeScrollSensitivity.MEDIUM, decoded.chromeScrollSensitivity)
         assertTrue(decoded.chromeHideOnSingleTap)
         assertTrue(decoded.keepChromeHiddenOnSameHostNavigation)
+        assertFalse(decoded.pullToRefreshEnabled)
     }
 }

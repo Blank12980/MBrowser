@@ -82,6 +82,8 @@ internal class GeckoViewportTouchHelper(
     private val revealModeProvider: () -> ChromeRevealMode,
     private val coveredProvider: () -> Boolean,
     private val isAtTopProvider: () -> Boolean = { false },
+    private val isSettledAtTopProvider: () -> Boolean = isAtTopProvider,
+    private val pullEnabledProvider: () -> Boolean = { false },
     private val onPullProgress: () -> ((Float) -> Unit) = { {} },
     private val onPullRefresh: () -> (() -> Unit) = { {} },
 ) {
@@ -90,9 +92,11 @@ internal class GeckoViewportTouchHelper(
     private var lastY = 0f
     private var accumDy = 0f
     private var pullDy = 0f
+    private var pullArmed = false
     private var trackingScroll = false
     private var triggeredDir = 0
     private var tapCandidate = false
+    private var pullDownTime = 0L
     private var tapDownTime = 0L
     private var tapDownX = 0f
     private var tapDownY = 0f
@@ -121,6 +125,10 @@ internal class GeckoViewportTouchHelper(
         lastY = event.y
         accumDy = 0f
         pullDy = 0f
+        // Pull-to-refresh is armed only when the touch starts on a page that is already
+        // resting at the very top. Gestures that merely reach the top mid-swipe never refresh.
+        pullArmed = pullEnabledProvider() && isSettledAtTopProvider()
+        pullDownTime = event.eventTime
         trackingScroll = true
         triggeredDir = 0
         tapCandidate = true
@@ -145,8 +153,11 @@ internal class GeckoViewportTouchHelper(
         val stepDy = event.y - lastY
         lastY = event.y
         val isVertical = abs(dyTotal) > touchSlop && abs(dyTotal) > abs(dx) * VERTICAL_AXIS_BIAS
-        if (!isVertical) return
-        updatePullToRefresh(dyTotal, stepDy)
+        if (!isVertical) {
+            if (abs(dx) > abs(dyTotal)) disarmPull()
+            return
+        }
+        updatePullToRefresh(dyTotal, event.eventTime)
         accumDy = if (accumDy != 0f && (accumDy > 0f) != (stepDy > 0f)) stepDy else accumDy + stepDy
         val sensitivity = sensitivityProvider()
         val hideThresholdPx = sensitivity.hideThresholdDp * density
@@ -166,12 +177,27 @@ internal class GeckoViewportTouchHelper(
         }
     }
 
-    private fun updatePullToRefresh(dyTotal: Float, stepDy: Float) {
-        if (dyTotal > touchSlop && isAtTopProvider()) {
-            pullDy = (pullDy + stepDy).coerceAtLeast(0f)
-            val progress = (pullDy / (PULL_REFRESH_THRESHOLD_DP * density)).coerceIn(0f, 1f)
-            onPullProgress()(progress)
-        } else if (pullDy > 0f) {
+    private fun updatePullToRefresh(dyTotal: Float, eventTime: Long) {
+        if (!pullArmed) return
+        // Any upward intent or leaving the top of the page cancels the pull for the whole gesture.
+        if (dyTotal < -touchSlop || !isAtTopProvider()) {
+            disarmPull()
+            return
+        }
+        pullDy = dyTotal.coerceAtLeast(0f)
+        val showAfterPx = PULL_INDICATOR_MIN_DP * density
+        val deliberate = eventTime - pullDownTime >= PULL_INDICATOR_DELAY_MS
+        val progress = if (pullDy >= showAfterPx && deliberate) {
+            (pullDy / (PULL_REFRESH_THRESHOLD_DP * density)).coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+        onPullProgress()(progress)
+    }
+
+    private fun disarmPull() {
+        pullArmed = false
+        if (pullDy > 0f) {
             pullDy = 0f
             onPullProgress()(0f)
         }
@@ -180,7 +206,10 @@ internal class GeckoViewportTouchHelper(
     private fun handleUp(event: MotionEvent) {
         trackingScroll = false
         val thresholdPx = PULL_REFRESH_THRESHOLD_DP * density
-        val triggeredPull = pullDy >= thresholdPx && isAtTopProvider()
+        // A fast swipe is a fling, not a deliberate pull: require a minimum gesture duration.
+        val deliberate = event.eventTime - pullDownTime >= PULL_MIN_DURATION_MS
+        val triggeredPull = pullArmed && deliberate && pullDy >= thresholdPx && isAtTopProvider()
+        pullArmed = false
         if (pullDy > 0f) {
             pullDy = 0f
             onPullProgress()(0f)
@@ -219,10 +248,7 @@ internal class GeckoViewportTouchHelper(
         trackingScroll = false
         tapCandidate = false
         tapCount = 0
-        if (pullDy > 0f) {
-            pullDy = 0f
-            onPullProgress()(0f)
-        }
+        disarmPull()
     }
 
     private companion object {
@@ -230,6 +256,9 @@ internal class GeckoViewportTouchHelper(
         const val MAX_INTER_TAP_GAP_MS = 420L
         const val MAX_TAP_RADIUS_DP = 48f
         const val PULL_REFRESH_THRESHOLD_DP = 112f
+        const val PULL_INDICATOR_MIN_DP = 32f
+        const val PULL_INDICATOR_DELAY_MS = 120L
+        const val PULL_MIN_DURATION_MS = 350L
         const val VERTICAL_AXIS_BIAS = 1.4f
         const val DOUBLE_TAP_COUNT = 2
         const val TRIPLE_TAP_COUNT = 3
@@ -248,6 +277,8 @@ internal fun GeckoViewport(
     onVerticalScroll: (scrollingDown: Boolean) -> Unit,
     onMultiTap: (tapCount: Int) -> Unit,
     isAtTopProvider: () -> Boolean = { false },
+    isSettledAtTopProvider: () -> Boolean = isAtTopProvider,
+    pullToRefreshEnabled: Boolean = false,
     onPullProgress: (Float) -> Unit = {},
     onPullRefresh: () -> Unit = {},
     onAttachView: (GeckoView?) -> Unit = {},
@@ -258,6 +289,8 @@ internal fun GeckoViewport(
     val currentRevealMode by rememberUpdatedState(revealMode)
     val covered by rememberUpdatedState(coveredByAddressEditor)
     val currentAtTop by rememberUpdatedState(isAtTopProvider)
+    val currentSettledAtTop by rememberUpdatedState(isSettledAtTopProvider)
+    val currentPullEnabled by rememberUpdatedState(pullToRefreshEnabled)
     val currentPullProgress by rememberUpdatedState(onPullProgress)
     val currentPullRefresh by rememberUpdatedState(onPullRefresh)
     val lastMaxHeightHolder = remember { intArrayOf(-1) }
@@ -276,6 +309,8 @@ internal fun GeckoViewport(
                 revealModeProvider = { currentRevealMode },
                 coveredProvider = { covered },
                 isAtTopProvider = { currentAtTop() },
+                isSettledAtTopProvider = { currentSettledAtTop() },
+                pullEnabledProvider = { currentPullEnabled },
                 onPullProgress = { currentPullProgress },
                 onPullRefresh = { currentPullRefresh },
             )

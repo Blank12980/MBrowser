@@ -837,6 +837,8 @@
     <string name="appearance_keep_hidden_nav_sub">Convenient when reading manga chapters in sequence</string>
     <string name="appearance_keyboard_overlay">Keyboard overlays UI</string>
     <string name="appearance_keyboard_overlay_sub">When off, the screen rises above the keyboard</string>
+    <string name="appearance_pull_to_refresh">Pull to refresh</string>
+    <string name="appearance_pull_to_refresh_sub">Pull the page down from its very top to reload it. Fast swipes and swipes that start mid-page never reload</string>
     <string name="appearance_cooldown_none">No delay</string>
     <string name="appearance_cooldown_0_5s">0.5 s</string>
     <string name="appearance_cooldown_0_75s">0.75 s</string>

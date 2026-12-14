@@ -325,6 +325,14 @@ private fun WebPageViewportLayer(
                         !activeTab.frozen &&
                         viewModel.geckoEngine.pageActions.isTabAtScrollTop(activeTab.id)
                 },
+                isSettledAtTopProvider = {
+                    !fullscreenState.isFullscreen &&
+                        !activeTab.isOffline &&
+                        !activeTab.readerMode &&
+                        !activeTab.frozen &&
+                        viewModel.geckoEngine.pageActions.isTabSettledAtScrollTop(activeTab.id)
+                },
+                pullToRefreshEnabled = state.customization.pullToRefreshEnabled,
                 onPullProgress = { progress -> pullProgress = progress },
                 onPullRefresh = viewModel.tabs::reloadActivePage,
                 onAttachView = viewModel.geckoEngine.pageActions::attachGeckoView,

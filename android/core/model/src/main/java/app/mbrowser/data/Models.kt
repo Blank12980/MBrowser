@@ -926,6 +926,7 @@ data class CustomizationConfig(
     val chromeHideOnSingleTap: Boolean = true,
     val keepChromeHiddenOnSameHostNavigation: Boolean = true,
     val keyboardOverlaysContent: Boolean = false,
+    val pullToRefreshEnabled: Boolean = false,
     val openHomepageUrlOnHomeButton: Boolean = false,
     val cacheSiteImagesByDefault: Boolean = false,
     val autoCheckUpdates: Boolean = true,

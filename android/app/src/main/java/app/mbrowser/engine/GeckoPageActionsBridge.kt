@@ -2,6 +2,7 @@ package app.mbrowser.engine
 
 import android.app.Activity
 import android.graphics.Bitmap
+import android.os.SystemClock
 import app.mbrowser.R
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
@@ -9,6 +10,7 @@ import java.io.File
 import java.lang.ref.WeakReference
 
 private const val PAGE_SCROLL_TOP_TOLERANCE_PX = 6
+private const val PAGE_SCROLL_SETTLE_MS = 250L
 
 /**
  * Exposes page-level host interactions (Find-in-Page, Fullscreen/PiP, Print/Save PDF,
@@ -37,6 +39,13 @@ class GeckoPageActionsBridge internal constructor(
 
     fun isTabAtScrollTop(tabId: String): Boolean =
         (sharedState.sessionScrollY[tabId] ?: 0) <= PAGE_SCROLL_TOP_TOLERANCE_PX
+
+    /** At the top and not scrolled (e.g. by a fling) during the last [PAGE_SCROLL_SETTLE_MS]. */
+    fun isTabSettledAtScrollTop(tabId: String): Boolean {
+        if (!isTabAtScrollTop(tabId)) return false
+        val changedAt = sharedState.sessionScrollChangedAtMs[tabId] ?: return true
+        return SystemClock.uptimeMillis() - changedAt >= PAGE_SCROLL_SETTLE_MS
+    }
 
     fun captureActiveTabPixels(onResult: (Bitmap?) -> Unit) = sharedState.runOnMain {
         val view = viewGetter()
