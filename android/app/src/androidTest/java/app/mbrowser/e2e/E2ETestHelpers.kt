@@ -89,9 +89,12 @@ fun ComposeTestRule.openSettingsHub() {
     waitForTag(MBrowserTestTags.SETTINGS_HUB_SCREEN)
 }
 
-fun ComposeTestRule.scrollAndClickSettingsRow(title: String) {
-    waitForTag(MBrowserTestTags.SETTINGS_HUB_SCREEN)
-    onNodeWithTag(MBrowserTestTags.SETTINGS_HUB_SCREEN, useUnmergedTree = true)
+fun ComposeTestRule.scrollAndClickSettingsRow(
+    title: String,
+    listTag: String = MBrowserTestTags.SETTINGS_HUB_SCREEN,
+) {
+    waitForTag(listTag)
+    onNodeWithTag(listTag, useUnmergedTree = true)
         .performScrollToNode(hasText(title))
     onNodeWithText(title, useUnmergedTree = true).performClick()
 }

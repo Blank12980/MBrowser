@@ -36,12 +36,12 @@ class AiAssistantAndModelsE2ETest {
         composeRule.scrollAndClickSettingsRow("ИИ и перевод")
         composeRule.waitForTag(MBrowserTestTags.AI_HUB_SCREEN)
 
-        composeRule.scrollAndClickSettingsRow("Модели ИИ")
+        composeRule.scrollAndClickSettingsRow("Модели ИИ", listTag = MBrowserTestTags.AI_HUB_SCREEN)
         composeRule.waitForTag(MBrowserTestTags.MODELS_SCREEN)
         composeRule.clickNavigateBack()
         composeRule.waitForTag(MBrowserTestTags.AI_HUB_SCREEN)
 
-        composeRule.scrollAndClickSettingsRow("Статистика и журнал ИИ")
+        composeRule.scrollAndClickSettingsRow("Статистика и журнал ИИ", listTag = MBrowserTestTags.AI_HUB_SCREEN)
         composeRule.waitForTag(MBrowserTestTags.AI_STATS_SCREEN)
         composeRule.onNodeWithTag(MBrowserTestTags.AI_STATS_SCREEN, useUnmergedTree = true).assertIsDisplayed()
         composeRule.clickNavigateBack()
