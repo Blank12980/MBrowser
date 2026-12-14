@@ -22,7 +22,7 @@ kotlinxCoroutines = "1.9.0"
 
 pdfbox = "2.0.27.0"
 tesseract4android = "4.9.0"
-onnxruntime = "1.21.1"
+onnxruntime = "1.32.0"
 mlkitTranslate = "17.0.3"
 mlkitLanguageId = "17.0.6"
 litert = "2.4.0"
