@@ -13,6 +13,6 @@
   "devDependencies": {
     "eslint": "^9.18.0",
     "globals": "^15.14.0",
-    "jsdom": "^25.0.1"
+    "jsdom": "^31.2.0"
   }
 }
