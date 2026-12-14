@@ -17,6 +17,8 @@ import android.os.IBinder
 import android.os.PowerManager
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 
 data class BookNarrationMediaSnapshot(
     val bookTitle: String,
@@ -290,27 +292,66 @@ class BookNarrationService : Service() {
         )
 
         val playIcon = if (snapshot.isPlaying) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
-        val playLabel = if (snapshot.isPlaying) "Пауза" else "Продолжить"
+        val playLabel = if (snapshot.isPlaying) {
+            docStr(R.string.doc_notif_pause, "Pause")
+        } else {
+            docStr(R.string.doc_notif_resume, "Resume")
+        }
         val mediaStyle = Notification.MediaStyle()
             .setShowActionsInCompactView(0, 1, 2)
         mediaSession?.sessionToken?.let { mediaStyle.setMediaSession(it) }
 
-        return Notification.Builder(this, CHANNEL_ID)
+        val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
-            .setContentTitle(snapshot.bookTitle.ifBlank { "Озвучка книги" })
+            .setContentTitle(snapshot.bookTitle.ifBlank { docStr(R.string.doc_notif_title, "Book narration") })
             .setContentText(formatNotificationContentText(snapshot))
             .setContentIntent(openAppIntent)
             .setOngoing(snapshot.isPlaying || snapshot.isBuffering)
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
-            .addAction(notificationAction(REQ_REWIND_15, ACTION_REWIND_15, android.R.drawable.ic_media_rew, "-15 с"))
-            .addAction(notificationAction(REQ_TOGGLE_PLAY, ACTION_TOGGLE_PLAY, playIcon, playLabel))
-            .addAction(notificationAction(REQ_FORWARD_15, ACTION_FORWARD_15, android.R.drawable.ic_media_ff, "+15 с"))
-            .addAction(notificationAction(REQ_NEXT, ACTION_NEXT, android.R.drawable.ic_media_next, "След."))
-            .addAction(notificationAction(REQ_STOP, ACTION_STOP, android.R.drawable.ic_menu_close_clear_cancel, "Стоп"))
+        return addPlaybackActions(builder, playIcon, playLabel)
             .setStyle(mediaStyle)
             .build()
     }
+
+    private fun addPlaybackActions(
+        builder: Notification.Builder,
+        playIcon: Int,
+        playLabel: String,
+    ): Notification.Builder = builder
+        .addAction(
+            notificationAction(
+                REQ_REWIND_15,
+                ACTION_REWIND_15,
+                android.R.drawable.ic_media_rew,
+                docStr(R.string.doc_notif_rw_15, "-15s"),
+            ),
+        )
+        .addAction(notificationAction(REQ_TOGGLE_PLAY, ACTION_TOGGLE_PLAY, playIcon, playLabel))
+        .addAction(
+            notificationAction(
+                REQ_FORWARD_15,
+                ACTION_FORWARD_15,
+                android.R.drawable.ic_media_ff,
+                docStr(R.string.doc_notif_ff_15, "+15s"),
+            ),
+        )
+        .addAction(
+            notificationAction(
+                REQ_NEXT,
+                ACTION_NEXT,
+                android.R.drawable.ic_media_next,
+                docStr(R.string.doc_notif_next, "Next"),
+            ),
+        )
+        .addAction(
+            notificationAction(
+                REQ_STOP,
+                ACTION_STOP,
+                android.R.drawable.ic_menu_close_clear_cancel,
+                docStr(R.string.doc_notif_stop, "Stop"),
+            ),
+        )
 
     private fun notificationAction(reqCode: Int, action: String, iconRes: Int, title: String): Notification.Action {
         val pendingIntent = PendingIntent.getService(
@@ -335,10 +376,13 @@ class BookNarrationService : Service() {
         if (nm.getNotificationChannel(CHANNEL_ID) != null) return
         val ch = NotificationChannel(
             CHANNEL_ID,
-            "Озвучка книг",
+            docStr(R.string.doc_notif_channel_name, "Book narration"),
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Воспроизведение и предзагрузка аудиокниг в фоне"
+            description = docStr(
+                R.string.doc_notif_channel_desc,
+                "Background audiobook playback and preloading",
+            )
             setShowBadge(false)
         }
         nm.createNotificationChannel(ch)

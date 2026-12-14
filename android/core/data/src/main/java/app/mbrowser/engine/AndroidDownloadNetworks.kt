@@ -3,6 +3,7 @@ package app.mbrowser.engine
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
+import app.mbrowser.core.data.R
 import java.net.HttpURLConnection
 import java.net.Proxy
 
@@ -22,7 +23,9 @@ fun ConnectivityManager.secondaryDownloadNetwork(): HttpFileTransfer.SecondaryNe
     var available = true
     return HttpFileTransfer.SecondaryNetwork(
         open = { url ->
-            if (!isAvailable()) throw java.io.IOException("Дополнительная сеть недоступна")
+            if (!isAvailable()) {
+                throw java.io.IOException(dataStr(R.string.net_secondary_unavailable, "Secondary network is unavailable"))
+            }
             mobile.openConnection(url, Proxy.NO_PROXY) as HttpURLConnection
         },
         available = {

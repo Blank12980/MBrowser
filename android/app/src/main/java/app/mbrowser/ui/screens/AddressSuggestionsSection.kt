@@ -5,6 +5,8 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserRuleList
 import app.mbrowser.ui.theme.MBrowserTestTags
@@ -23,7 +25,7 @@ internal fun AddressSuggestionsSection(
             .fillMaxWidth()
             .testTag(MBrowserTestTags.SEARCH_SUGGESTIONS_LIST),
     ) {
-        SubheadTitle("Подсказки · $engineName")
+        SubheadTitle(stringResource(R.string.addr_suggestions_header, engineName))
         MBrowserRuleList {
             suggestions.forEachIndexed { idx, suggestion ->
                 RuleListRow(

@@ -3,107 +3,110 @@ package app.mbrowser.data
 object DefaultData {
     const val TOR_ORBOT_PROXY_ID = "tor-orbot"
 
-    val defaultProfiles = listOf(
-        BrowserProfile(
-            id = "profile-personal",
-            name = "Личный",
-            initials = "ЛИ",
-            homepageUrl = "https://www.google.com",
-            themePreference = ThemePreference.SYSTEM,
-            defaultProxyId = "direct",
-        ),
-        BrowserProfile(
-            id = "profile-work",
-            name = "Работа",
-            initials = "РБ",
-            homepageUrl = "https://www.google.com",
-            themePreference = ThemePreference.LIGHT,
-            defaultProxyId = "socks-nl",
-        ),
-        BrowserProfile(
-            id = "profile-research",
-            name = "Исследования",
-            initials = "ИС",
-            homepageUrl = "https://www.google.com",
-            themePreference = ThemePreference.DARK,
-            defaultProxyId = "http-edge",
-        ),
-    )
+    val defaultProfiles: List<BrowserProfile>
+        get() = listOf(
+            BrowserProfile(
+                id = "profile-personal",
+                name = biStr("Personal", "Личный"),
+                initials = biStr("PE", "ЛИ"),
+                homepageUrl = "https://www.google.com",
+                themePreference = ThemePreference.SYSTEM,
+                defaultProxyId = "direct",
+            ),
+            BrowserProfile(
+                id = "profile-work",
+                name = biStr("Work", "Работа"),
+                initials = biStr("WK", "РБ"),
+                homepageUrl = "https://www.google.com",
+                themePreference = ThemePreference.LIGHT,
+                defaultProxyId = "socks-nl",
+            ),
+            BrowserProfile(
+                id = "profile-research",
+                name = biStr("Research", "Исследования"),
+                initials = biStr("RS", "ИС"),
+                homepageUrl = "https://www.google.com",
+                themePreference = ThemePreference.DARK,
+                defaultProxyId = "http-edge",
+            ),
+        )
 
-    val defaultSearchEngines = listOf(
-        SearchEngineEntry(
-            id = "duckduckgo",
-            name = "DuckDuckGo",
-            urlTemplate = "https://duckduckgo.com/?q={query}",
-            isBuiltIn = true,
-            suggestUrlTemplate = "https://duckduckgo.com/ac/?q={query}&type=list",
-        ),
-        SearchEngineEntry(
-            id = "yandex",
-            name = "Поиск Яндекса",
-            urlTemplate = "https://yandex.ru/search/?text={query}",
-            isBuiltIn = true,
-            suggestUrlTemplate = "https://suggest.yandex.ru/suggest-ff.cgi?part={query}",
-        ),
-        SearchEngineEntry(
-            id = "google",
-            name = "Google",
-            urlTemplate = "https://www.google.com/search?q={query}",
-            isBuiltIn = true,
-            suggestUrlTemplate = "https://suggestqueries.google.com/complete/search?client=firefox&q={query}",
-        ),
-        SearchEngineEntry(
-            id = "bing",
-            name = "Bing",
-            urlTemplate = "https://www.bing.com/search?q={query}",
-            isBuiltIn = true,
-            suggestUrlTemplate = "https://api.bing.com/osjson.aspx?query={query}",
-        ),
-    )
+    val defaultSearchEngines: List<SearchEngineEntry>
+        get() = listOf(
+            SearchEngineEntry(
+                id = "duckduckgo",
+                name = "DuckDuckGo",
+                urlTemplate = "https://duckduckgo.com/?q={query}",
+                isBuiltIn = true,
+                suggestUrlTemplate = "https://duckduckgo.com/ac/?q={query}&type=list",
+            ),
+            SearchEngineEntry(
+                id = "yandex",
+                name = biStr("Yandex Search", "Поиск Яндекса"),
+                urlTemplate = "https://yandex.ru/search/?text={query}",
+                isBuiltIn = true,
+                suggestUrlTemplate = "https://suggest.yandex.ru/suggest-ff.cgi?part={query}",
+            ),
+            SearchEngineEntry(
+                id = "google",
+                name = "Google",
+                urlTemplate = "https://www.google.com/search?q={query}",
+                isBuiltIn = true,
+                suggestUrlTemplate = "https://suggestqueries.google.com/complete/search?client=firefox&q={query}",
+            ),
+            SearchEngineEntry(
+                id = "bing",
+                name = "Bing",
+                urlTemplate = "https://www.bing.com/search?q={query}",
+                isBuiltIn = true,
+                suggestUrlTemplate = "https://api.bing.com/osjson.aspx?query={query}",
+            ),
+        )
 
     data class AccentColorPreset(val name: String, val hex: String)
 
-    val accentPresets = listOf(
-        AccentColorPreset("Морской", "#155B5D"),
-        AccentColorPreset("Кобальт", "#0A66C2"),
-        AccentColorPreset("Шалфей", "#365F3D"),
-        AccentColorPreset("Слива", "#54436E"),
-        AccentColorPreset("Охра", "#825313"),
-        AccentColorPreset("Терракота", "#922E2C"),
-    )
+    val accentPresets: List<AccentColorPreset>
+        get() = listOf(
+            AccentColorPreset(biStr("Teal", "Морской"), "#155B5D"),
+            AccentColorPreset(biStr("Cobalt", "Кобальт"), "#0A66C2"),
+            AccentColorPreset(biStr("Sage", "Шалфей"), "#365F3D"),
+            AccentColorPreset(biStr("Plum", "Слива"), "#54436E"),
+            AccentColorPreset(biStr("Ochre", "Охра"), "#825313"),
+            AccentColorPreset(biStr("Terracotta", "Терракота"), "#922E2C"),
+        )
 
     fun accentPresetsForTheme(isDark: Boolean, isHighContrast: Boolean): List<AccentColorPreset> = when {
         isDark && isHighContrast -> listOf(
-            AccentColorPreset("Морской", "#C4F4EC"),
-            AccentColorPreset("Кобальт", "#B8DEFF"),
-            AccentColorPreset("Шалфей", "#C4F0CA"),
-            AccentColorPreset("Слива", "#E8DCFF"),
-            AccentColorPreset("Охра", "#FFE09E"),
-            AccentColorPreset("Терракота", "#FFD0C9"),
+            AccentColorPreset(biStr("Teal", "Морской"), "#C4F4EC"),
+            AccentColorPreset(biStr("Cobalt", "Кобальт"), "#B8DEFF"),
+            AccentColorPreset(biStr("Sage", "Шалфей"), "#C4F0CA"),
+            AccentColorPreset(biStr("Plum", "Слива"), "#E8DCFF"),
+            AccentColorPreset(biStr("Ochre", "Охра"), "#FFE09E"),
+            AccentColorPreset(biStr("Terracotta", "Терракота"), "#FFD0C9"),
         )
         isDark -> listOf(
-            AccentColorPreset("Морской", "#A2DDD4"),
-            AccentColorPreset("Кобальт", "#99CFFF"),
-            AccentColorPreset("Шалфей", "#A8D8AE"),
-            AccentColorPreset("Слива", "#D4C0F9"),
-            AccentColorPreset("Охра", "#F2C678"),
-            AccentColorPreset("Терракота", "#FFB4AA"),
+            AccentColorPreset(biStr("Teal", "Морской"), "#A2DDD4"),
+            AccentColorPreset(biStr("Cobalt", "Кобальт"), "#99CFFF"),
+            AccentColorPreset(biStr("Sage", "Шалфей"), "#A8D8AE"),
+            AccentColorPreset(biStr("Plum", "Слива"), "#D4C0F9"),
+            AccentColorPreset(biStr("Ochre", "Охра"), "#F2C678"),
+            AccentColorPreset(biStr("Terracotta", "Терракота"), "#FFB4AA"),
         )
         isHighContrast -> listOf(
-            AccentColorPreset("Морской", "#0A4042"),
-            AccentColorPreset("Кобальт", "#003B7A"),
-            AccentColorPreset("Шалфей", "#1A4622"),
-            AccentColorPreset("Слива", "#372357"),
-            AccentColorPreset("Охра", "#5B3400"),
-            AccentColorPreset("Терракота", "#6E1413"),
+            AccentColorPreset(biStr("Teal", "Морской"), "#0A4042"),
+            AccentColorPreset(biStr("Cobalt", "Кобальт"), "#003B7A"),
+            AccentColorPreset(biStr("Sage", "Шалфей"), "#1A4622"),
+            AccentColorPreset(biStr("Plum", "Слива"), "#372357"),
+            AccentColorPreset(biStr("Ochre", "Охра"), "#5B3400"),
+            AccentColorPreset(biStr("Terracotta", "Терракота"), "#6E1413"),
         )
         else -> listOf(
-            AccentColorPreset("Морской", "#155B5D"),
-            AccentColorPreset("Кобальт", "#0A58B2"),
-            AccentColorPreset("Шалфей", "#365F3D"),
-            AccentColorPreset("Слива", "#54436E"),
-            AccentColorPreset("Охра", "#764B0F"),
-            AccentColorPreset("Терракота", "#922E2C"),
+            AccentColorPreset(biStr("Teal", "Морской"), "#155B5D"),
+            AccentColorPreset(biStr("Cobalt", "Кобальт"), "#0A58B2"),
+            AccentColorPreset(biStr("Sage", "Шалфей"), "#365F3D"),
+            AccentColorPreset(biStr("Plum", "Слива"), "#54436E"),
+            AccentColorPreset(biStr("Ochre", "Охра"), "#764B0F"),
+            AccentColorPreset(biStr("Terracotta", "Терракота"), "#922E2C"),
         )
     }
 
@@ -248,52 +251,53 @@ object DefaultData {
         "##.outbrain-widget",
     )
 
-    val defaultProxyProfiles = listOf(
-        ProxyProfile(
-            id = "direct",
-            name = "Прямой",
-            protocol = ProxyProtocol.DIRECT,
-            host = "—",
-            port = 0,
-            countryCode = "DIRECT",
-            latencyMs = 10,
-            reachable = true,
-            testStatus = "Прямой",
-        ),
-        ProxyProfile(
-            id = "socks-nl",
-            name = "Север",
-            protocol = ProxyProtocol.SOCKS5,
-            host = "127.0.0.1",
-            port = 1080,
-            countryCode = "SOCKS5",
-            latencyMs = 0,
-            reachable = false,
-            testStatus = "Настроен",
-        ),
-        ProxyProfile(
-            id = "http-edge",
-            name = "HTTP Edge",
-            protocol = ProxyProtocol.HTTP,
-            host = "127.0.0.1",
-            port = 8080,
-            countryCode = "HTTP",
-            latencyMs = 0,
-            reachable = false,
-            testStatus = "Настроен",
-        ),
-        ProxyProfile(
-            id = TOR_ORBOT_PROXY_ID,
-            name = "Tor (Orbot SOCKS5)",
-            protocol = ProxyProtocol.SOCKS5,
-            host = "127.0.0.1",
-            port = 9050,
-            countryCode = "TOR",
-            latencyMs = 0,
-            reachable = false,
-            testStatus = "Orbot 127.0.0.1:9050",
-        ),
-    )
+    val defaultProxyProfiles: List<ProxyProfile>
+        get() = listOf(
+            ProxyProfile(
+                id = "direct",
+                name = biStr("Direct", "Прямой"),
+                protocol = ProxyProtocol.DIRECT,
+                host = "—",
+                port = 0,
+                countryCode = "DIRECT",
+                latencyMs = 10,
+                reachable = true,
+                testStatus = biStr("Direct", "Прямой"),
+            ),
+            ProxyProfile(
+                id = "socks-nl",
+                name = biStr("North", "Север"),
+                protocol = ProxyProtocol.SOCKS5,
+                host = "127.0.0.1",
+                port = 1080,
+                countryCode = "SOCKS5",
+                latencyMs = 0,
+                reachable = false,
+                testStatus = biStr("Configured", "Настроен"),
+            ),
+            ProxyProfile(
+                id = "http-edge",
+                name = "HTTP Edge",
+                protocol = ProxyProtocol.HTTP,
+                host = "127.0.0.1",
+                port = 8080,
+                countryCode = "HTTP",
+                latencyMs = 0,
+                reachable = false,
+                testStatus = biStr("Configured", "Настроен"),
+            ),
+            ProxyProfile(
+                id = TOR_ORBOT_PROXY_ID,
+                name = "Tor (Orbot SOCKS5)",
+                protocol = ProxyProtocol.SOCKS5,
+                host = "127.0.0.1",
+                port = 9050,
+                countryCode = "TOR",
+                latencyMs = 0,
+                reachable = false,
+                testStatus = "Orbot 127.0.0.1:9050",
+            ),
+        )
 
     fun defaultAiProviders(): List<AiProvider> = emptyList()
     fun defaultAiApiKeys(): List<AiApiKey> = emptyList()
@@ -304,41 +308,41 @@ object DefaultData {
             id = "tab-home-${profile.id}",
             profileId = profile.id,
             url = profile.homepageUrl,
-            title = "Новая вкладка",
+            title = biStr("New tab", "Новая вкладка"),
             pinned = true,
         )
         return PersistedProfileState(
             tabs = listOf(tab1),
             activeTabId = tab1.id,
             tabGroups = listOf(
-                TabGroup(id = "grp-general", name = "Основное", colorKey = "blue"),
+                TabGroup(id = "grp-general", name = biStr("General", "Основное"), colorKey = "blue"),
             ),
             bookmarks = listOf(
                 BookmarkEntry(
                     id = "bm-ddg",
                     title = "DuckDuckGo",
                     url = "https://duckduckgo.com",
-                    folder = "Стартовые",
-                    tags = listOf("поиск"),
-                    note = "Приватный поиск по умолчанию",
+                    folder = biStr("Starter", "Стартовые"),
+                    tags = listOf(biStr("search", "поиск")),
+                    note = biStr("Private search by default", "Приватный поиск по умолчанию"),
                     pinnedOnNewTab = true,
                 ),
                 BookmarkEntry(
                     id = "bm-rust",
-                    title = "Документация Rust",
+                    title = biStr("Rust Documentation", "Документация Rust"),
                     url = "https://doc.rust-lang.org/",
-                    folder = "Разработка",
+                    folder = biStr("Dev", "Разработка"),
                     tags = listOf("rust", "docs"),
-                    note = "Справочник по языку Rust",
+                    note = biStr("Rust language reference", "Справочник по языку Rust"),
                     pinnedOnNewTab = true,
                 ),
                 BookmarkEntry(
                     id = "bm-gecko",
                     title = "GeckoView",
                     url = "https://mozilla.github.io/geckoview/",
-                    folder = "Разработка",
+                    folder = biStr("Dev", "Разработка"),
                     tags = listOf("mozilla", "engine"),
-                    note = "Документация движка GeckoView",
+                    note = biStr("GeckoView engine documentation", "Документация движка GeckoView"),
                     pinnedOnNewTab = true,
                 ),
             ),

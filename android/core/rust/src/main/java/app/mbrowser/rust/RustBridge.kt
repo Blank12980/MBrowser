@@ -166,7 +166,8 @@ data class AiRequestTelemetryDto(
     val redacted: Boolean = false,
 )
 
-const val PRIVATE_AI_PAYLOAD = "не сохранено в рамках безопасности"
+val PRIVATE_AI_PAYLOAD: String
+    get() = trRust("withheld for security", "не сохранено в рамках безопасности")
 
 /** Сколько base64-символов изображений журнал ИИ держит в памяти и в state.json (около 6 МБ картинок). */
 const val AI_LOG_IMAGE_BUDGET_CHARS = 8_000_000
@@ -196,10 +197,13 @@ fun List<AiRequestTelemetryDto>.withinImageBudget(
     return if (trimmed) result else this
 }
 
+private val PROXY_USERINFO_REGEX = Regex("""([a-zA-Z][a-zA-Z0-9+.-]*://)([^/@\s]+)@""")
+
 fun List<AiRequestTelemetryDto>.withoutPrivatePayload(incognito: Boolean): List<AiRequestTelemetryDto> {
     if (!incognito) return this
     return map { log ->
         log.copy(
+            proxyUsed = log.proxyUsed.replace(PROXY_USERINFO_REGEX) { "${it.groupValues[1]}" },
             promptTextBlocks = listOf(PRIVATE_AI_PAYLOAD),
             promptImages = emptyList(),
             providedTools = emptyList(),
@@ -331,6 +335,24 @@ data class AgentTurnResponseDto(
     val error: String? = null,
 )
 
+@Volatile
+private var rustUiLangTag: String = "en"
+
+@Volatile
+private var rustUiLangSetter: ((String) -> Unit)? = null
+
+/**
+ * Updates UI language for native Rust core without forcing synchronous library loading.
+ */
+fun setRustUiLanguage(lang: String) {
+    rustUiLangTag = lang
+    rustUiLangSetter?.invoke(lang)
+}
+
+private fun isRussianRustUi(): Boolean = rustUiLangTag.trim().lowercase().startsWith("ru")
+
+private fun trRust(en: String, ru: String): String = if (isRussianRustUi()) ru else en
+
 object RustBridge {
     val json = Json {
         ignoreUnknownKeys = true
@@ -342,6 +364,13 @@ object RustBridge {
         true
     } catch (_: UnsatisfiedLinkError) {
         false
+    }
+
+    init {
+        if (isNativeLoaded) {
+            rustUiLangSetter = { lang -> runCatching { nativeSetUiLanguage(lang) } }
+            runCatching { nativeSetUiLanguage(rustUiLangTag) }
+        }
     }
 
     @Volatile
@@ -653,10 +682,14 @@ object RustBridge {
         }
 
         fun runAgent(payloadJson: String, callback: AgentEventCallback): AgentTurnResponseDto {
-            if (!isNativeLoaded) return AgentTurnResponseDto(error = "Модуль ассистента недоступен")
+            if (!isNativeLoaded) {
+                return AgentTurnResponseDto(error = trRust("Assistant module is unavailable", "Модуль ассистента недоступен"))
+            }
             return runCatching {
                 json.decodeFromString<AgentTurnResponseDto>(nativeRunAgent(payloadJson, callback))
-            }.getOrElse { AgentTurnResponseDto(error = "Не удалось прочитать ответ ассистента") }
+            }.getOrElse {
+                AgentTurnResponseDto(error = trRust("Failed to parse assistant response", "Не удалось прочитать ответ ассистента"))
+            }
         }
 
         fun kotlinBenchmarkFallback(modelName: String, role: String): ModelBenchmarkDto {
@@ -683,7 +716,9 @@ object RustBridge {
     }
 
     suspend fun translateBatch(payloadJson: String): TextTranslationBatchResponseDto {
-        val unavailable = TextTranslationBatchResponseDto(error = "Ядро перевода недоступно")
+        val unavailable = TextTranslationBatchResponseDto(
+            error = trRust("Translation core is unavailable", "Ядро перевода недоступно"),
+        )
         if (!isNativeLoaded) return unavailable
         return suspendCancellableCoroutine { continuation ->
             val id = runCatching { nativeStartTranslation() }.getOrElse {
@@ -778,13 +813,18 @@ object RustBridge {
     private external fun nativeTranslateChunks(payloadJson: String): String
     private external fun nativeStartTranslation(): Long
     fun partitionTranslationWindow(costs: LongArray, budget: Long, maxItems: Int): IntArray =
-        checkNotNull(nativePartitionTranslationWindow(costs, budget, maxItems)) { "Некорректный размер батча перевода" }
+        checkNotNull(nativePartitionTranslationWindow(costs, budget, maxItems)) {
+            trRust("Invalid translation batch size", "Некорректный размер батча перевода")
+        }
 
     private external fun nativePartitionTranslationWindow(costs: LongArray, budget: Long, maxItems: Int): IntArray?
     fun planTranslationDocument(document: String, budget: Long, maxItems: Int): IntArray =
-        checkNotNull(nativePlanTranslationDocument(document, budget, maxItems)) { "Некорректная привязка блоков к источнику перевода" }
+        checkNotNull(nativePlanTranslationDocument(document, budget, maxItems)) {
+            trRust("Invalid source block mapping for translation", "Некорректная привязка блоков к источнику перевода")
+        }
 
     private external fun nativePlanTranslationDocument(document: String, budget: Long, maxItems: Int): IntArray?
+    private external fun nativeSetUiLanguage(lang: String)
     private external fun nativeStopTranslation(id: Long)
     private external fun nativeTranslateBatch(id: Long, payloadJson: String): String
     private external fun nativeSentencePiece(path: String, input: String, decode: Boolean): String

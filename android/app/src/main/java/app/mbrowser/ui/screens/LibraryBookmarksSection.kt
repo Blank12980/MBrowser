@@ -36,8 +36,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.BookmarkEntry
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.EmptyStateView
@@ -111,7 +113,7 @@ internal fun BookmarksSection(
                     .padding(horizontal = hPad),
                 contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
             ) {
-                item { SectionIntroHeader("Библиотека") }
+                item { SectionIntroHeader(stringResource(R.string.screen_library)) }
                 item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
                 item {
                     BookmarksFilterControls(
@@ -137,13 +139,11 @@ internal fun BookmarksSection(
                         val hasFilters = search.isNotEmpty() || selectedFolder != null || selectedTag != null
                         EmptyStateView(
                             icon = MBrowserIcons.Bookmark,
-                            title = if (state.bookmarks.isEmpty()) "Закладок пока нет" else "Совпадений нет",
-                            detail = if (state.bookmarks.isEmpty()) {
-                                "Добавьте ссылку, чтобы быстро открыть её позже."
-                            } else {
-                                "Попробуйте другое слово или сбросьте фильтры."
-                            },
-                            actionLabel = if (hasFilters) "Сбросить фильтры" else null,
+                            title = stringResource(if (state.bookmarks.isEmpty()) R.string.bm_empty_title else R.string.bm_no_matches),
+                            detail = stringResource(
+                                if (state.bookmarks.isEmpty()) R.string.bm_empty_sub else R.string.bm_filter_empty_sub,
+                            ),
+                            actionLabel = if (hasFilters) stringResource(R.string.bm_reset_filters) else null,
                             onAction = if (hasFilters) {
                                 { search = ""; selectedFolder = null; selectedTag = null }
                             } else null,
@@ -165,7 +165,7 @@ internal fun BookmarksSection(
                             trailing = {
                                 MBrowserIconButton(
                                     icon = MBrowserIcons.More,
-                                    contentDescription = "Редактировать «${bm.title}»",
+                                    contentDescription = stringResource(R.string.bm_edit_named_desc, bm.title),
                                     onClick = {
                                         editTarget = bm
                                         showAddEdit = true
@@ -180,10 +180,10 @@ internal fun BookmarksSection(
             if (isWide) {
                 VerticalDivider(thickness = 1.dp, color = c.divider)
                 Column(modifier = Modifier.width(260.dp).fillMaxHeight().padding(16.dp)) {
-                    SubheadTitle("Папки")
+                    SubheadTitle(stringResource(R.string.bm_folders_label))
                     MBrowserRuleList {
                         RuleListRow(
-                            title = "Все папки",
+                            title = stringResource(R.string.bm_all_folders),
                             detail = "${state.bookmarks.size}",
                             leadingIcon = MBrowserIcons.Bookmark,
                             active = selectedFolder == null,
@@ -206,20 +206,20 @@ internal fun BookmarksSection(
     }
 
     if (showBookmarksMenu) {
-        MBrowserBottomSheet(title = "Управление закладками", onDismiss = onDismissBookmarksMenu) {
+        MBrowserBottomSheet(title = stringResource(R.string.bm_manage), onDismiss = onDismissBookmarksMenu) {
             MBrowserRuleList {
                 RuleListRow(
-                    title = "Выбрать несколько",
+                    title = stringResource(R.string.bm_select_multiple),
                     leadingIcon = MBrowserIcons.Check,
                     onClick = { onDismissBookmarksMenu(); showMultiSelectSheet = true },
                 )
                 RuleListRow(
-                    title = "Импортировать HTML",
+                    title = stringResource(R.string.bm_import_html),
                     leadingIcon = MBrowserIcons.File,
                     onClick = { onDismissBookmarksMenu(); onImport() },
                 )
                 RuleListRow(
-                    title = "Экспортировать HTML",
+                    title = stringResource(R.string.bm_export_html),
                     leadingIcon = MBrowserIcons.Download,
                     showBottomDivider = false,
                     onClick = { onDismissBookmarksMenu(); onExport() },
@@ -264,10 +264,10 @@ private fun BookmarksFilterControls(
     val c = MBrowserColors
     Spacer(Modifier.height(12.dp))
     MBrowserTextField(
-        label = "Поиск по закладкам",
+        label = stringResource(R.string.bm_search_label),
         value = search,
         onValueChange = onSearchChange,
-        placeholder = "Название, адрес, тег или заметка",
+        placeholder = stringResource(R.string.bm_search_hint),
         textFieldModifier = Modifier.testTag(MBrowserTestTags.LIBRARY_SEARCH_FIELD),
     )
     if (!isWide && folders.isNotEmpty()) {
@@ -283,7 +283,7 @@ private fun BookmarksFilterControls(
                 modifier = Modifier.clip(MBrowserTokens.ControlShape).clickable { onSelectFolder(null) },
             ) {
                 Text(
-                    text = "Все (${state.bookmarks.size})",
+                    text = stringResource(R.string.lib_all_count, state.bookmarks.size),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (selectedFolder == null) c.accent else c.inkSecondary,
                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
@@ -337,7 +337,7 @@ private fun BookmarksFilterControls(
     }
     MBrowserActionsRow {
         MBrowserPrimaryButton(
-            label = "Новая закладка",
+            label = stringResource(R.string.bm_new_action),
             icon = MBrowserIcons.Plus,
             onClick = onNewBookmark,
         )
@@ -352,11 +352,19 @@ private fun BookmarksMultiSelectSheet(
     onDismiss: () -> Unit,
 ) {
     var selectedIds by remember { mutableStateOf(setOf<String>()) }
-    val folderChoices = (folders + listOf("Общее", "Маршруты", "Разработка", "Справочники")).distinct()
-    var targetFolder by remember { mutableStateOf(folderChoices.firstOrNull() ?: "Общее") }
+    val defaultFolderGeneral = stringResource(R.string.bm_folder_general)
+    val folderChoices = (
+        folders + listOf(
+            defaultFolderGeneral,
+            stringResource(R.string.bm_folder_routes),
+            stringResource(R.string.bm_folder_dev),
+            stringResource(R.string.bm_folder_refs),
+        )
+    ).distinct()
+    var targetFolder by remember(defaultFolderGeneral) { mutableStateOf(folderChoices.firstOrNull() ?: defaultFolderGeneral) }
     var customNewFolder by remember { mutableStateOf("") }
 
-    MBrowserBottomSheet(title = "Выбор закладок", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.bm_select_title), onDismiss = onDismiss) {
         bookmarks.forEach { bm ->
             val checked = bm.id in selectedIds
             RuleListRow(
@@ -373,21 +381,21 @@ private fun BookmarksMultiSelectSheet(
             )
         }
         MBrowserSelectField(
-            label = "Целевая папка",
+            label = stringResource(R.string.bm_target_folder),
             options = folderChoices,
             selected = targetFolder,
             onSelect = { targetFolder = it; customNewFolder = "" },
         )
         MBrowserTextField(
-            label = "Или новая папка",
+            label = stringResource(R.string.bm_or_new_folder),
             value = customNewFolder,
             onValueChange = { customNewFolder = it },
-            placeholder = "Название новой папки",
+            placeholder = stringResource(R.string.bm_new_folder_hint),
         )
         MBrowserActionsRow {
             val destFolder = customNewFolder.trim().ifBlank { targetFolder }
             MBrowserSecondaryButton(
-                label = "Переместить",
+                label = stringResource(R.string.bm_move_btn),
                 enabled = selectedIds.isNotEmpty() && destFolder.isNotBlank(),
                 onClick = {
                     viewModel.library.moveBookmarksToFolder(selectedIds, destFolder)
@@ -395,7 +403,7 @@ private fun BookmarksMultiSelectSheet(
                 },
             )
             MBrowserDangerButton(
-                label = "Удалить выбранные",
+                label = stringResource(R.string.bm_delete_selected),
                 enabled = selectedIds.isNotEmpty(),
                 onClick = {
                     viewModel.library.deleteBookmarks(selectedIds)
@@ -413,20 +421,21 @@ private fun BookmarkEditSheet(
     viewModel: MBrowserViewModel,
     onDismiss: () -> Unit,
 ) {
+    val defaultFolder = stringResource(R.string.bm_folder_general)
     var title by remember { mutableStateOf(editTarget?.title ?: state.activeTab.title) }
     var url by remember { mutableStateOf(editTarget?.url ?: state.activeTab.url) }
-    var folder by remember { mutableStateOf(editTarget?.folder ?: "Общее") }
+    var folder by remember(editTarget?.id, defaultFolder) { mutableStateOf(editTarget?.folder ?: defaultFolder) }
     var tags by remember { mutableStateOf(editTarget?.tags?.joinToString(", ") ?: "") }
     var note by remember { mutableStateOf(editTarget?.note ?: "") }
     var pinNewTab by remember { mutableStateOf(editTarget?.pinnedOnNewTab ?: false) }
 
-    MBrowserBottomSheet(title = "Редактор закладки", onDismiss = onDismiss) {
-        MBrowserTextField(label = "Название", value = title, onValueChange = { title = it })
-        MBrowserTextField(label = "Адрес", value = url, onValueChange = { url = it })
-        MBrowserTextField(label = "Папка", value = folder, onValueChange = { folder = it })
-        MBrowserTextField(label = "Теги через запятую", value = tags, onValueChange = { tags = it })
+    MBrowserBottomSheet(title = stringResource(R.string.bm_editor_title), onDismiss = onDismiss) {
+        MBrowserTextField(label = stringResource(R.string.search_name_label), value = title, onValueChange = { title = it })
+        MBrowserTextField(label = stringResource(R.string.bm_url_label), value = url, onValueChange = { url = it })
+        MBrowserTextField(label = stringResource(R.string.bm_folder_label), value = folder, onValueChange = { folder = it })
+        MBrowserTextField(label = stringResource(R.string.bm_tags_label), value = tags, onValueChange = { tags = it })
         MBrowserTextField(
-            label = "Заметка",
+            label = stringResource(R.string.bm_note_label),
             value = note,
             onValueChange = { note = it },
             singleLine = false,
@@ -434,14 +443,14 @@ private fun BookmarkEditSheet(
             maxLines = 4,
         )
         MBrowserToggleRow(
-            title = "Закрепить на стартовой",
+            title = stringResource(R.string.bm_pin_on_home),
             checked = pinNewTab,
             onCheckedChange = { pinNewTab = it },
             showBottomDivider = false,
         )
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Сохранить",
+                label = stringResource(R.string.common_save),
                 enabled = title.isNotBlank() && url.isNotBlank(),
                 onClick = {
                     viewModel.library.addOrUpdateBookmark(title, url, folder, tags, note, pinNewTab, editTarget?.id)
@@ -450,7 +459,7 @@ private fun BookmarkEditSheet(
             )
             editTarget?.let { bm ->
                 MBrowserDangerButton(
-                    label = "Удалить",
+                    label = stringResource(R.string.common_delete),
                     onClick = {
                         viewModel.library.deleteBookmarks(setOf(bm.id))
                         onDismiss()

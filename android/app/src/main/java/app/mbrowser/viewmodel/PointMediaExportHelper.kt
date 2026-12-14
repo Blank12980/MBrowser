@@ -9,10 +9,13 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Base64
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
 import app.mbrowser.data.DownloadTaskEntry
+import app.mbrowser.data.ImageExportFormat
 import app.mbrowser.data.ResolvedAiModelRuntime
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.ImageTranslationStage
 import app.mbrowser.engine.translation.ImageTranslationStatus
 import app.mbrowser.engine.translation.TranslationEngineKind
@@ -169,7 +172,8 @@ internal object PointMediaExportHelper {
         quality: Int,
         maxDimPx: Int,
     ): Pair<ByteArray, String> {
-        if (format == "Оригинал" && maxDimPx <= 0) {
+        val kind = ImageExportFormat.fromWireOrLegacy(format)
+        if (kind == ImageExportFormat.ORIGINAL && maxDimPx <= 0) {
             val origExt = when {
                 origMime?.contains("png", true) == true -> "png"
                 origMime?.contains("webp", true) == true -> "webp"
@@ -180,11 +184,7 @@ internal object PointMediaExportHelper {
         val bmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size) ?: return rawBytes to "bin"
         val scaled = scaleBitmapIfNeeded(bmp, maxDimPx)
         val compressFmt = resolveCompressFormat(format)
-        val targetExt = when (format) {
-            "PNG" -> "png"
-            "JPEG" -> "jpg"
-            else -> "webp"
-        }
+        val targetExt = kind.extension ?: "webp"
         val baos = ByteArrayOutputStream()
         scaled.compress(compressFmt, quality.coerceIn(MIN_IMG_QUALITY, FULL_PCT), baos)
         if (scaled !== bmp) scaled.recycle()
@@ -263,7 +263,7 @@ internal object PointMediaExportHelper {
         img{max-width:100%;max-height:85vh;object-fit:contain;border-radius:8px}
         </style></head>
         <body>
-        <header id="hdr">Создаём blob: URL...</header>
+        <header id="hdr">${appStr(R.string.blob_creating_url, "Creating blob: URL...")}</header>
         <main><img id="preview" alt="Blob preview"/></main>
         <script>
         const bin = atob("$b64");
@@ -344,14 +344,14 @@ internal object PointMediaExportHelper {
         id = "image-cache-${java.util.UUID.randomUUID()}",
         timestampMs = System.currentTimeMillis(),
         feature = "translate_image",
-        provider = "Кэш MBrowser",
+        provider = appStr(R.string.mbrowser_cache_provider, "MBrowser Cache"),
         modelName = "",
         role = app.mbrowser.data.AiModelRole.IMAGE_GENERATE.wire,
         status = "cached",
         proxyUsed = "local_cache",
         responseImages = listOf(
             app.mbrowser.rust.PromptImageRefDto(
-                label = "${imageId.ifBlank { "image" }} (из кэша)",
+                label = appStr(R.string.point_cache_label_suffix, "%1\$s (cached)", imageId.ifBlank { "image" }),
                 dataUrl = cachedUrl,
                 compressedKb = outputBytes.toDouble() / BYTES_PER_KB,
             ),
@@ -406,7 +406,7 @@ internal object PointMediaExportHelper {
         id = tabId,
         profileId = profileId,
         url = "archive://blob_${System.currentTimeMillis() % BLOB_URL_MOD}.html",
-        title = "Изображение (blob)",
+        title = appStr(R.string.blob_image_tab_title, "Image (blob)"),
         incognito = incognito,
     )
 
@@ -431,14 +431,13 @@ internal object PointMediaExportHelper {
             val updatedContext = buildUpdatedPointContext(
                 image, language, dataUrl, source, applied, outputBytes, error, originalPreview,
             )
-            ui.copy(
+            AiModelsCoordinator.appendLogsToState(ui, logs, tab.incognito).copy(
                 pointImageContext = updatedContext,
-                aiLogs = AiModelsCoordinator.prependAiLogs(logs, ui.aiLogs, tab.incognito),
                 statusBanner = when {
-                    error != null -> "Ошибка перевода фото: $error"
-                    cached -> "Перевод изображения из кэша"
-                    applied -> "Изображение переведено"
-                    else -> "Перевод готов в предпросмотре"
+                    error != null -> appStr(R.string.point_photo_translation_error, "Photo translation error: %1\$s", error)
+                    cached -> appStr(R.string.point_cached_translation_status, "Image translation from cache")
+                    applied -> appStr(R.string.point_image_translated, "Image translated")
+                    else -> appStr(R.string.point_preview_ready, "Translation ready in preview")
                 },
             )
         }
@@ -482,7 +481,7 @@ internal object PointMediaExportHelper {
         showNewTabHome = false,
         activeScreen = MBrowserScreen.BROWSER,
         pointImageContext = null,
-        statusBanner = "Изображение открыто в blob-вкладке",
+        statusBanner = appStr(R.string.point_opened_in_blob_tab, "Image opened in blob tab"),
     )
 
     suspend fun runNativeRasterTranslation(
@@ -497,23 +496,33 @@ internal object PointMediaExportHelper {
         computeDispatcher: kotlinx.coroutines.CoroutineDispatcher,
         onStage: (ImageTranslationStage, Int, String) -> Unit,
     ): Pair<String, Long> {
-        onStage(ImageTranslationStage.OCR, OCR_PCT, "Распознаём текст (${settings.effectiveOcr().label})…")
+        onStage(
+            ImageTranslationStage.OCR,
+            OCR_PCT,
+            appStr(R.string.tr_recognizing_text_engine, "Recognizing text (%1\$s)…", settings.effectiveOcr().label),
+        )
         val bitmap = checkNotNull(
             app.mbrowser.engine.translation.decodeOcrBitmap(source.bytes, cfg.maxImageDimensionPx),
-        ) { "Формат исходного изображения не поддерживается" }
+        ) { appStr(R.string.tr_image_format_unsupported, "Image format not supported") }
         val rendered = try {
-            onStage(ImageTranslationStage.TRANSLATING, TRANSLATE_PCT, "Переводим и отрисовываем (${engine.label})…")
+            onStage(
+                ImageTranslationStage.TRANSLATING,
+                TRANSLATE_PCT,
+                appStr(R.string.point_translating_rendering_model, "Translating & rendering (%1\$s)…", engine.label),
+            )
             bridge.translateRasterWithEngine(
                 bitmap, tab, language, engine, settings, allowNoText = false, useCache = !forceRegenerate,
             )
         } finally {
             bitmap.recycle()
         }
-        onStage(ImageTranslationStage.COMPOSING, COMPOSE_PCT, "Кодируем итоговое изображение…")
+        onStage(ImageTranslationStage.COMPOSING, COMPOSE_PCT, appStr(R.string.point_encoding_image, "Encoding final image…"))
         val encoded = try {
             kotlinx.coroutines.withContext(computeDispatcher) {
                 ByteArrayOutputStream().use {
-                    check(rendered.compress(Bitmap.CompressFormat.PNG, FULL_PCT, it)) { "Не удалось собрать изображение" }
+                    check(rendered.compress(Bitmap.CompressFormat.PNG, FULL_PCT, it)) {
+                        appStr(R.string.point_assemble_image_failed, "Could not assemble image")
+                    }
                     it.toByteArray()
                 }
             }

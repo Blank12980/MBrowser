@@ -16,8 +16,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import app.mbrowser.R
 import app.mbrowser.engine.LocalDocument
 import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.BookNarrationController
 import app.mbrowser.engine.book.BookNarrationState
 import app.mbrowser.engine.book.BookReadingMode
@@ -55,7 +57,7 @@ internal fun LocalDocumentSpecializedDialog(
                             viewModel.docs.syncLibraryBookProgress(
                                 source = source,
                                 progressFraction = frac,
-                                locationLabel = "Стр. ${curPage + 1} / $totalPages",
+                                locationLabel = appStr(R.string.doc_page_of_total, "Page %1\$d / %2\$d", curPage + 1, totalPages),
                             )
                         }
                     },
@@ -124,7 +126,7 @@ internal fun LocalDocumentSpecializedDialog(
                             viewModel.docs.syncLibraryBookProgress(
                                 source = source,
                                 progressFraction = frac,
-                                locationLabel = "Стр. ${curPage + 1} / $totalPages",
+                                locationLabel = appStr(R.string.doc_page_of_total, "Page %1\$d / %2\$d", curPage + 1, totalPages),
                             )
                         }
                     },

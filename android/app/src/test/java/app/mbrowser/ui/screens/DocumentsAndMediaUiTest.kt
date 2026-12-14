@@ -1,5 +1,6 @@
 package app.mbrowser.ui.screens
 
+import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
@@ -15,6 +16,8 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.text.font.FontFamily
+import androidx.test.core.app.ApplicationProvider
+import app.mbrowser.R
 import app.mbrowser.data.ThemePreference
 import app.mbrowser.engine.BookMetadata
 import app.mbrowser.engine.BookParagraph
@@ -141,9 +144,10 @@ class DocumentsAndMediaUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Разрешить камеру").performScrollTo().performClick()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        composeRule.onNodeWithText(ctx.getString(R.string.cam_allow_btn)).performScrollTo().performClick()
         assertTrue(permissionRequested)
-        composeRule.onNodeWithText("Видео").performScrollTo().performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.cam_video)).performScrollTo().performClick()
         assertEquals(CameraCaptureMode.VIDEO, selectedMode)
         assertEquals(0, shutterClicks)
         activeSheet = "save"
@@ -154,8 +158,9 @@ class DocumentsAndMediaUiTest {
 
     @Test
     fun localDocumentBookPdfAndNarrationWidgetsRenderStates() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
         assertEquals("1:05", formatAudioMs(65_000L))
-        assertEquals("512 Б", formatBytesCompact(512L))
+        assertEquals("512 B", formatBytesCompact(512L))
 
         val doc = LocalDocument(
             sections = listOf(
@@ -273,7 +278,7 @@ class DocumentsAndMediaUiTest {
                         onTapFootnote = {},
                     )
                     OfficeChip(label = "Лист 1", active = true, onClick = {})
-                    SkipPillButton(label = "-15с", onClick = { skipClicks += 1 })
+                    SkipPillButton(label = "-15s", onClick = { skipClicks += 1 })
                     SelectableChip(label = "1.5x", active = true, onClick = {})
                     OcrSelectionActionBar(
                         selectedText = "Распознанный фрагмент",
@@ -329,13 +334,13 @@ class DocumentsAndMediaUiTest {
         }
 
         composeRule.onNodeWithText("Тестовая книга").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("Неверный пароль").performScrollTo().assertIsDisplayed()
-        composeRule.onNodeWithText("-15с").performScrollTo().performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.pdf_wrong_password)).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.nar_rewind_15s)).performScrollTo().performClick()
         assertEquals(1, skipClicks)
         activeSheet = "pdfMenu"
-        composeRule.onNodeWithText("Меню файла").assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.pdf_file_menu)).assertIsDisplayed()
         activeSheet = "filter"
-        composeRule.onNodeWithText(ReaderColorFilter.SEPIA.label).performClick()
+        composeRule.onNodeWithText(ctx.getString(ReaderColorFilter.SEPIA.labelRes)).performClick()
         assertEquals(ReaderColorFilter.SEPIA, pickedFilter)
     }
 }

@@ -70,7 +70,7 @@ pub fn export_netscape_bookmarks(bookmarks: &[NativeBookmark]) -> String {
         std::collections::BTreeMap::new();
     for bm in bookmarks {
         let folder = if bm.folder.trim().is_empty() {
-            "Общее".to_string()
+            crate::i18n::tr("General", "Общее").to_string()
         } else {
             bm.folder.clone()
         };
@@ -114,10 +114,26 @@ pub fn export_netscape_bookmarks(bookmarks: &[NativeBookmark]) -> String {
     out
 }
 
+fn is_safe_bookmark_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.len() <= 4096
+        && (trimmed.starts_with("https://")
+            || trimmed.starts_with("http://")
+            || trimmed.to_ascii_lowercase().starts_with("https://")
+            || trimmed.to_ascii_lowercase().starts_with("http://"))
+}
+
+fn js_string_literal(value: &str) -> String {
+    serde_json::to_string(value)
+        .unwrap_or_else(|_| "\"\"".to_string())
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+}
+
 /// Netscape HTML bookmark importer restoring folders, titles, tags, and DD notes.
 pub fn import_netscape_bookmarks(html: &str) -> Vec<NativeBookmark> {
     let mut results: Vec<NativeBookmark> = Vec::new();
-    let mut current_folder = "Импорт".to_string();
+    let mut current_folder = crate::i18n::tr("Imported", "Импорт").to_string();
 
     for line in html.lines() {
         let trimmed = line.trim();
@@ -125,9 +141,12 @@ pub fn import_netscape_bookmarks(html: &str) -> Vec<NativeBookmark> {
 
         if let (Some(h3_start), Some(h3_end)) = (upper.find("<H3"), upper.find("</H3>")) {
             if let Some(gt) = trimmed[h3_start..].find('>') {
-                let name = &trimmed[h3_start + gt + 1..h3_end];
-                if !name.trim().is_empty() {
-                    current_folder = unescape_html(name.trim());
+                let body_start = h3_start + gt + 1;
+                if body_start <= h3_end {
+                    let name = &trimmed[body_start..h3_end];
+                    if !name.trim().is_empty() {
+                        current_folder = unescape_html(name.trim());
+                    }
                 }
             }
             continue;
@@ -138,6 +157,9 @@ pub fn import_netscape_bookmarks(html: &str) -> Vec<NativeBookmark> {
                 let url_start = a_idx + href_idx + 6;
                 if let Some(url_end_rel) = trimmed[url_start..].find('"') {
                     let url = unescape_html(&trimmed[url_start..url_start + url_end_rel]);
+                    if !is_safe_bookmark_url(&url) {
+                        continue;
+                    }
                     let mut tags = Vec::new();
                     if let Some(tags_idx) = upper[a_idx..].find("TAGS=\"") {
                         let t_start = a_idx + tags_idx + 6;
@@ -152,7 +174,12 @@ pub fn import_netscape_bookmarks(html: &str) -> Vec<NativeBookmark> {
                     let title = if let (Some(gt), Some(close_a)) =
                         (trimmed[a_idx..].find('>'), upper.find("</A>"))
                     {
-                        unescape_html(trimmed[a_idx + gt + 1..close_a].trim())
+                        let body_start = a_idx + gt + 1;
+                        if body_start <= close_a {
+                            unescape_html(trimmed[body_start..close_a].trim())
+                        } else {
+                            url.clone()
+                        }
                     } else {
                         url.clone()
                     };
@@ -209,8 +236,8 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
     } else {
         policy.device_memory_gb.clamp(2, 32)
     };
-    let vendor = policy.webgl_vendor.replace('\'', "\\'");
-    let lang = policy
+    let vendor = js_string_literal(&policy.webgl_vendor);
+    let lang_raw = policy
         .accept_language
         .split(',')
         .next()
@@ -218,27 +245,31 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
         .split(';')
         .next()
         .unwrap_or("ru-RU")
-        .replace('\'', "");
-    let ua = if policy.desktop_mode {
+        .trim();
+    let lang = js_string_literal(if lang_raw.is_empty() { "ru-RU" } else { lang_raw });
+    let ua_raw = if policy.desktop_mode {
         String::new()
     } else {
-        policy.custom_user_agent.replace('\'', "\\'")
+        policy.custom_user_agent.clone()
     };
-    let platform = if !policy.platform_override.trim().is_empty() {
-        policy.platform_override.trim().replace('\'', "\\'")
+    let ua = js_string_literal(&ua_raw);
+    let platform_raw = if !policy.platform_override.trim().is_empty() {
+        policy.platform_override.trim().to_string()
     } else if policy.desktop_mode {
         "Win32".into()
     } else {
         String::new()
     };
-    let tz = if !policy.timezone_override.trim().is_empty() {
-        policy.timezone_override.trim().replace('\'', "\\'")
+    let platform = js_string_literal(&platform_raw);
+    let tz_raw = if !policy.timezone_override.trim().is_empty() {
+        policy.timezone_override.trim().to_string()
     } else if is_incognito {
         "UTC".into()
     } else {
         String::new()
     };
-    let tz_offset = timezone_offset_minutes(&tz);
+    let tz = js_string_literal(&tz_raw);
+    let tz_offset = timezone_offset_minutes(&tz_raw);
     let sw = policy.screen_width_override;
     let sh = policy.screen_height_override;
     let dpr = if policy.device_pixel_ratio_override > 0.0 {
@@ -269,15 +300,15 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
     Object.defineProperty(navigator, 'webdriver', {{ get: () => false }});
     Object.defineProperty(navigator, 'hardwareConcurrency', {{ get: () => {hw} }});
     Object.defineProperty(navigator, 'deviceMemory', {{ get: () => {mem} }});
-    Object.defineProperty(navigator, 'language', {{ get: () => '{lang}' }});
-    Object.defineProperty(navigator, 'languages', {{ get: () => ['{lang}'] }});
+    Object.defineProperty(navigator, 'language', {{ get: () => {lang} }});
+    Object.defineProperty(navigator, 'languages', {{ get: () => [{lang}] }});
     Object.defineProperty(navigator, 'doNotTrack', {{ get: () => {dnt} }});
     Object.defineProperty(navigator, 'globalPrivacyControl', {{ get: () => {gpc} }});
-    if ('{ua}') {{
-      Object.defineProperty(navigator, 'userAgent', {{ get: () => '{ua}' }});
+    if ({ua}) {{
+      Object.defineProperty(navigator, 'userAgent', {{ get: () => {ua} }});
     }}
-    if ('{platform}') {{
-      Object.defineProperty(navigator, 'platform', {{ get: () => '{platform}' }});
+    if ({platform}) {{
+      Object.defineProperty(navigator, 'platform', {{ get: () => {platform} }});
     }}
     if ({harden_surfaces}) {{
       Object.defineProperty(navigator, 'plugins', {{ get: () => [] }});
@@ -337,24 +368,24 @@ pub fn build_anti_fingerprint_script(policy: &FingerprintPolicy, is_incognito: b
     try {{
       const origGetParam = WebGLRenderingContext.prototype.getParameter;
       WebGLRenderingContext.prototype.getParameter = function(p) {{
-        if (p === 37445 || p === 37446) return '{vendor}';
+        if (p === 37445 || p === 37446) return {vendor};
         return origGetParam.apply(this, arguments);
       }};
       if ({webgl2} && typeof WebGL2RenderingContext !== 'undefined') {{
         const origGetParam2 = WebGL2RenderingContext.prototype.getParameter;
         WebGL2RenderingContext.prototype.getParameter = function(p) {{
-          if (p === 37445 || p === 37446) return '{vendor}';
+          if (p === 37445 || p === 37446) return {vendor};
           return origGetParam2.apply(this, arguments);
         }};
       }}
     }} catch (e) {{}}
   }}
-  if ('{tz}') {{
+  if ({tz}) {{
     try {{
       const origResolved = Intl.DateTimeFormat.prototype.resolvedOptions;
       Intl.DateTimeFormat.prototype.resolvedOptions = function() {{
         const opts = origResolved.apply(this, arguments);
-        opts.timeZone = '{tz}';
+        opts.timeZone = {tz};
         return opts;
       }};
       Date.prototype.getTimezoneOffset = function() {{ return {tz_offset}; }};
@@ -455,6 +486,8 @@ mod tests {
             },
         ];
 
+        let _guard = crate::i18n::lock_ui_lang_for_test();
+        crate::i18n::set_ui_language("en");
         let html = export_netscape_bookmarks(&input);
         assert!(html.contains("NETSCAPE-Bookmark-file-1"));
         assert!(html.contains("Docs &amp; Specs &lt;v1&gt;"));
@@ -462,18 +495,20 @@ mod tests {
 
         let parsed = import_netscape_bookmarks(&html);
         assert_eq!(parsed.len(), 2);
-        assert_eq!(parsed[0].title, "Docs & Specs <v1>");
-        assert_eq!(parsed[0].url, "https://example.org/docs?a=1&b=2");
-        assert_eq!(parsed[0].folder, "Work & R&D");
-        assert_eq!(parsed[0].tags, vec!["rust", "android"]);
-        assert_eq!(parsed[0].note, "Line1 \"quoted\" & safe");
-        assert!(parsed[0].created_at_ms > 0);
-        assert_eq!(parsed[1].url, "https://example.net/home");
-        assert_eq!(parsed[1].folder, "Общее");
+        let docs = parsed.iter().find(|b| b.url == "https://example.org/docs?a=1&b=2").unwrap();
+        let home = parsed.iter().find(|b| b.url == "https://example.net/home").unwrap();
+        assert_eq!(docs.title, "Docs & Specs <v1>");
+        assert_eq!(docs.folder, "Work & R&D");
+        assert_eq!(docs.tags, vec!["rust", "android"]);
+        assert_eq!(docs.note, "Line1 \"quoted\" & safe");
+        assert!(docs.created_at_ms > 0);
+        assert_eq!(home.folder, "General");
     }
 
     #[test]
     fn import_skips_malformed_anchors_and_assigns_default_folder() {
+        let _guard = crate::i18n::lock_ui_lang_for_test();
+        crate::i18n::set_ui_language("en");
         let html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
         <DL>
           <DT><A HREF="unclosed>Broken</A>
@@ -484,7 +519,10 @@ mod tests {
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].url, "https://valid.example.org/page");
         assert_eq!(parsed[0].title, "Valid Page");
-        assert_eq!(parsed[0].folder, "Импорт");
+        assert_eq!(parsed[0].folder, "Imported");
+        crate::i18n::set_ui_language("ru");
+        assert_eq!(import_netscape_bookmarks(html)[0].folder, "Импорт");
+        crate::i18n::set_ui_language("en");
     }
 
     #[test]

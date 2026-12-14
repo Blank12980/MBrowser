@@ -1,5 +1,6 @@
 package app.mbrowser.ui.screens
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
@@ -16,7 +17,9 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.EmptyStateView
 import app.mbrowser.ui.theme.MBrowserColors
@@ -26,128 +29,42 @@ import app.mbrowser.ui.theme.MBrowserSectionScaffold
 import app.mbrowser.ui.theme.MBrowserTextField
 import app.mbrowser.ui.theme.SectionIntroHeader
 
+private enum class HelpCategory(@StringRes val labelRes: Int) {
+    TABS(R.string.screen_tabs),
+    OFFLINE(R.string.lib_tab_offline),
+    PRIVACY(R.string.screen_privacy),
+    AI(R.string.help_cat_ai),
+    DATA(R.string.help_cat_data),
+    UPDATES(R.string.updates_category),
+    TRANSFER(R.string.screen_backup),
+}
+
 private data class FaqEntry(
-    val category: String,
-    val question: String,
-    val answer: String,
+    val category: HelpCategory,
+    @StringRes val questionRes: Int,
+    @StringRes val answerRes: Int,
 )
 
 private val faqEntries = listOf(
-    FaqEntry(
-        category = "Вкладки",
-        question = "Как открыть приватную вкладку?",
-        answer = "Откройте счётчик вкладок, выберите «Инкогнито» и нажмите «Новая вкладка». " +
-            "Приватный режим обозначен текстом в панели.",
-    ),
-    FaqEntry(
-        category = "Вкладки",
-        question = "Можно ли вернуть закрытую вкладку?",
-        answer = "Нажмите «Вернуть» после закрытия обычной вкладки. " +
-            "Недавно закрытые обычные вкладки доступны в списке вкладок.",
-    ),
-    FaqEntry(
-        category = "Вкладки",
-        question = "Как перенести вкладку в группу?",
-        answer = "Откройте меню строки вкладки и выберите группу. " +
-            "Создать группу можно из списка вкладок.",
-    ),
-    FaqEntry(
-        category = "Вкладки",
-        question = "Где поменять поисковик?",
-        answer = "Откройте «Настройки», затем «Поисковые системы». " +
-            "Для адресной строки и стартовой можно выбрать разные поисковики.",
-    ),
-    FaqEntry(
-        category = "Офлайн",
-        question = "Как сохранить страницу без интернета?",
-        answer = "Пока страница доступна, откройте меню и нажмите «Сохранить офлайн». " +
-            "Дождитесь готовности копии в библиотеке.",
-    ),
-    FaqEntry(
-        category = "Офлайн",
-        question = "Где искать сохранённую копию?",
-        answer = "Откройте «Библиотека → Офлайн». " +
-            "У копии показаны источник, время сохранения, размер и состояние файла.",
-    ),
-    FaqEntry(
-        category = "Офлайн",
-        question = "Почему копия не открывается?",
-        answer = "Локальный файл мог быть перемещён или удалён. " +
-            "Откройте оригинал и сохраните копию ещё раз.",
-    ),
-    FaqEntry(
-        category = "Приватность",
-        question = "Как узнать, какой прокси выбран для сайта?",
-        answer = "Нажмите значок «О сайте» в адресной строке. " +
-            "В сведениях о странице отображается применённое правило и его состояние.",
-    ),
-    FaqEntry(
-        category = "Приватность",
-        question = "Где проверить прокси?",
-        answer = "Откройте «Настройки → Приватность → Прокси», выберите профиль и нажмите «Проверить».",
-    ),
-    FaqEntry(
-        category = "Приватность",
-        question = "Как сбросить разрешение сайта?",
-        answer = "В разделе «Разрешения сайтов» выберите нужный сайт и измените параметры доступа.",
-    ),
-    FaqEntry(
-        category = "ИИ",
-        question = "Что получит поставщик перевода?",
-        answer = "Перед запуском проверьте источник и режим. Режим «Текст и изображения» " +
-            "добавляет изображения к данным, которые отправляются провайдеру.",
-    ),
-    FaqEntry(
-        category = "ИИ",
-        question = "Как убрать цитату из запроса?",
-        answer = "В листе ассистента нажмите «Убрать» у цитаты. " +
-            "Перед отправкой можно проверить остальные вложения.",
-    ),
-    FaqEntry(
-        category = "ИИ",
-        question = "Как показать оригинал после перевода?",
-        answer = "Нажмите «Оригинал» в нижней панели на переведённой странице. " +
-            "Кнопка «Перевод» вернёт готовый текст.",
-    ),
-    FaqEntry(
-        category = "Данные",
-        question = "Сколько места и памяти занимает браузер?",
-        answer = "Откройте «Настройки → Данные и память». Раздел показывает размер каждой " +
-            "категории данных, память приложения и вкладок в памяти. Значения измеряются " +
-            "при открытии, кнопка «Обновить» повторяет замер.",
-    ),
-    FaqEntry(
-        category = "Данные",
-        question = "Как освободить память, не закрывая вкладки?",
-        answer = "В разделе «Данные и память» нажмите «Выгрузить фоновые вкладки». Активная, " +
-            "закреплённые, замороженные и приватные вкладки остаются. Выгруженные страницы " +
-            "загрузятся заново, когда вы их откроете.",
-    ),
-    FaqEntry(
-        category = "Данные",
-        question = "Что удалит очистка кэша?",
-        answer = "Кэш сайтов, кэш переводов и кэш страниц движка. " +
-            "Вход на сайты, закладки, история и загрузки остаются.",
-    ),
-    FaqEntry(
-        category = "ИИ",
-        question = "Где посмотреть расход токенов?",
-        answer = "Откройте «Настройки → ИИ и перевод → Статистика и журнал ИИ». " +
-            "Детали выбранного события показывают токены, длительность и оценку стоимости.",
-    ),
-    FaqEntry(
-        category = "Обновления",
-        question = "Как обновлять MBrowser?",
-        answer = "Откройте «Настройки → Центр обновлений». Приложение проверяет официальные релизы на GitHub, " +
-            "подбирает APK под архитектуру устройства, сверяет SHA-256 и запускает установку.",
-    ),
-    FaqEntry(
-        category = "Данные и перенос",
-        question = "Как перенести данные в другую сборку или на другой телефон?",
-        answer = "Откройте «Настройки → Резервная копия и перенос», задайте пароль для шифрования vault " +
-            "и выберите папку Android для экспорта. Затем выберите ту же папку при импорте в целевой сборке " +
-            "и перезапустите браузер.",
-    ),
+    FaqEntry(HelpCategory.TABS, R.string.help_q_private_tab, R.string.help_a_private_tab),
+    FaqEntry(HelpCategory.TABS, R.string.help_q_reopen_tab, R.string.help_a_reopen_tab),
+    FaqEntry(HelpCategory.TABS, R.string.help_q_group_tab, R.string.help_a_group_tab),
+    FaqEntry(HelpCategory.TABS, R.string.help_q_search_engine, R.string.help_a_search_engine),
+    FaqEntry(HelpCategory.OFFLINE, R.string.help_q_save_offline, R.string.help_a_save_offline),
+    FaqEntry(HelpCategory.OFFLINE, R.string.help_q_find_offline, R.string.help_a_find_offline),
+    FaqEntry(HelpCategory.OFFLINE, R.string.help_q_offline_missing, R.string.help_a_offline_missing),
+    FaqEntry(HelpCategory.PRIVACY, R.string.help_q_site_proxy, R.string.help_a_site_proxy),
+    FaqEntry(HelpCategory.PRIVACY, R.string.help_q_test_proxy, R.string.help_a_test_proxy),
+    FaqEntry(HelpCategory.PRIVACY, R.string.help_q_reset_perm, R.string.help_a_reset_perm),
+    FaqEntry(HelpCategory.AI, R.string.help_q_tr_data, R.string.help_a_tr_data),
+    FaqEntry(HelpCategory.AI, R.string.help_q_remove_quote, R.string.help_a_remove_quote),
+    FaqEntry(HelpCategory.AI, R.string.help_q_show_orig, R.string.help_a_show_orig),
+    FaqEntry(HelpCategory.DATA, R.string.help_q_storage_mem, R.string.help_a_storage_mem),
+    FaqEntry(HelpCategory.DATA, R.string.help_q_free_ram, R.string.help_a_free_ram),
+    FaqEntry(HelpCategory.DATA, R.string.help_q_clear_cache, R.string.help_a_clear_cache),
+    FaqEntry(HelpCategory.AI, R.string.help_q_tokens, R.string.help_a_tokens),
+    FaqEntry(HelpCategory.UPDATES, R.string.help_q_updates, R.string.help_a_updates),
+    FaqEntry(HelpCategory.TRANSFER, R.string.help_q_backup, R.string.help_a_backup),
 )
 
 @Composable
@@ -157,15 +74,17 @@ fun HelpScreen(onBack: () -> Unit) {
     var selectedCategoryIdx by remember { mutableIntStateOf(0) }
     var expandedIdx by remember { mutableStateOf<Int?>(0) }
 
-    val categories = remember { listOf("Все") + faqEntries.map { it.category }.distinct() }
-    val selectedCategory = categories.getOrElse(selectedCategoryIdx) { "Все" }
-    val filtered = remember(query, selectedCategory) {
-        val q = query.trim().lowercase()
-        faqEntries.filter { entry ->
-            val catOk = selectedCategory == "Все" || entry.category == selectedCategory
-            val qOk = q.isEmpty() || entry.question.lowercase().contains(q) || entry.answer.lowercase().contains(q)
-            catOk && qOk
-        }
+    val categories: List<HelpCategory?> = listOf(null) + faqEntries.map { it.category }.distinct()
+    val categoryLabels = categories.map { cat ->
+        if (cat == null) stringResource(R.string.common_all) else stringResource(cat.labelRes)
+    }
+    val selectedCategory = categories.getOrNull(selectedCategoryIdx)
+    val resolvedEntries = faqEntries.map { Triple(it, stringResource(it.questionRes), stringResource(it.answerRes)) }
+    val q = query.trim().lowercase()
+    val filtered = resolvedEntries.filter { (entry, question, answer) ->
+        val catOk = selectedCategory == null || entry.category == selectedCategory
+        val qOk = q.isEmpty() || question.lowercase().contains(q) || answer.lowercase().contains(q)
+        catOk && qOk
     }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
@@ -176,18 +95,18 @@ fun HelpScreen(onBack: () -> Unit) {
             contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            item { SectionIntroHeader("Справка") }
+            item { SectionIntroHeader(stringResource(R.string.screen_help_faq)) }
             item {
                 MBrowserTextField(
-                    label = "Поиск по вопросам и ответам",
+                    label = stringResource(R.string.help_search_label),
                     value = query,
                     onValueChange = { query = it },
-                    placeholder = "Например, прокси, вкладка или перевод",
+                    placeholder = stringResource(R.string.help_search_hint),
                 )
             }
             item {
                 ActionTabRow(
-                    tabs = categories,
+                    tabs = categoryLabels,
                     selectedIndex = selectedCategoryIdx,
                     onSelect = { selectedCategoryIdx = it; expandedIdx = null },
                 )
@@ -197,22 +116,22 @@ fun HelpScreen(onBack: () -> Unit) {
                 item {
                     EmptyStateView(
                         icon = MBrowserIcons.Help,
-                        title = "Совпадений нет",
-                        detail = "Измените запрос или выберите «Все».",
-                        actionLabel = "Сбросить фильтр",
+                        title = stringResource(R.string.bm_no_matches),
+                        detail = stringResource(R.string.help_no_matches_sub),
+                        actionLabel = stringResource(R.string.help_reset_filter),
                         onAction = { query = ""; selectedCategoryIdx = 0 },
                     )
                 }
             } else {
                 item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
-                itemsIndexed(filtered) { idx, entry ->
+                itemsIndexed(filtered) { idx, (_, question, answer) ->
                     MBrowserControlledDisclosure(
-                        title = entry.question,
+                        title = question,
                         expanded = expandedIdx == idx,
                         onToggle = { expandedIdx = if (expandedIdx == idx) null else idx },
                     ) {
                         Text(
-                            text = entry.answer,
+                            text = answer,
                             style = MaterialTheme.typography.bodySmall,
                             color = c.inkSecondary,
                         )

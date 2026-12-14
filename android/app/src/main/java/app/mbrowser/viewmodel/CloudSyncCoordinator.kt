@@ -1,6 +1,8 @@
 package app.mbrowser.viewmodel
 
 import android.os.Build
+import app.mbrowser.BuildConfig
+import app.mbrowser.R
 import app.mbrowser.data.CloudSyncConfig
 import app.mbrowser.data.CloudSyncPayload
 import app.mbrowser.data.LibraryBookEntry
@@ -13,6 +15,7 @@ import app.mbrowser.engine.CloudSyncPushResult
 import app.mbrowser.engine.CloudSyncRequest
 import app.mbrowser.engine.E2eeSyncEngine
 import app.mbrowser.engine.HttpProxyCredentials
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.proxyEndpointHost
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -25,7 +28,7 @@ import kotlinx.coroutines.launch
 import java.net.InetSocketAddress
 import java.net.Proxy
 
-private const val PASSPHRASE_MIN_CHARS = 4
+private const val PASSPHRASE_MIN_CHARS = 12
 
 data class CloudSyncUiState(
     val isBusy: Boolean = false,
@@ -48,6 +51,7 @@ class CloudSyncCoordinator internal constructor(
     private val saveMergedPasswords: (String, List<PasswordVaultEntry>) -> Unit,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val isPasswordsUnlocked: () -> Boolean = { true },
 ) {
     private val _syncState = MutableStateFlow(CloudSyncUiState())
     val syncState: StateFlow<CloudSyncUiState> = _syncState.asStateFlow()
@@ -74,7 +78,13 @@ class CloudSyncCoordinator internal constructor(
         val cleanToken = bearerToken.trim()
         if (passphrase.isNotEmpty() && passphrase.length < PASSPHRASE_MIN_CHARS) {
             _syncState.update {
-                it.copy(errorMessage = "Ключ шифрования E2EE должен быть не короче $PASSPHRASE_MIN_CHARS символов.")
+                it.copy(
+                    errorMessage = appStr(
+                        R.string.sync_key_min_length,
+                        "E2EE encryption key must be at least %1\$d characters.",
+                        PASSPHRASE_MIN_CHARS,
+                    ),
+                )
             }
             return
         }
@@ -86,7 +96,10 @@ class CloudSyncCoordinator internal constructor(
                     hasSavedToken = cleanToken.isNotBlank(),
                     hasSavedPassphrase = passphrase.length >= PASSPHRASE_MIN_CHARS,
                     errorMessage = null,
-                    lastStatus = "Токен и E2EE-ключ сохранены в SecureVault",
+                    lastStatus = appStr(
+                        R.string.sync_secrets_saved,
+                        "Token and E2EE key saved in SecureVault",
+                    ),
                 )
             }
         }
@@ -101,7 +114,7 @@ class CloudSyncCoordinator internal constructor(
                     hasSavedToken = false,
                     hasSavedPassphrase = false,
                     errorMessage = null,
-                    lastStatus = "Секреты синхронизации удалены из SecureVault",
+                    lastStatus = appStr(R.string.sync_secrets_cleared, "Sync secrets removed from SecureVault"),
                 )
             }
         }
@@ -112,9 +125,11 @@ class CloudSyncCoordinator internal constructor(
         val endpoint = snapshot.cloudSyncConfig.endpointUrl
         _syncState.update { it.copy(isBusy = true, errorMessage = null, healthSummary = null) }
         scope.launch(ioDispatcher) {
-            val result = E2eeSyncEngine.checkHealth(endpoint) { targetUrl ->
-                resolveJavaProxy(targetUrl, snapshot)
-            }
+            val result = E2eeSyncEngine.checkHealth(
+                endpointUrl = endpoint,
+                resolveProxy = { targetUrl -> resolveJavaProxy(targetUrl, snapshot) },
+                allowLoopbackHttp = BuildConfig.DEBUG,
+            )
             result.fold(
                 onSuccess = { msg ->
                     _syncState.update { it.copy(isBusy = false, healthSummary = msg, errorMessage = null) }
@@ -124,7 +139,10 @@ class CloudSyncCoordinator internal constructor(
                         it.copy(
                             isBusy = false,
                             healthSummary = null,
-                            errorMessage = err.message ?: "Не удалось подключиться к Sync Worker",
+                            errorMessage = err.message ?: appStr(
+                                R.string.sync_worker_connect_failed,
+                                "Could not connect to Sync Worker",
+                            ),
                         )
                     }
                 },
@@ -153,9 +171,17 @@ class CloudSyncCoordinator internal constructor(
             when (res.status) {
                 CloudSyncPushResult.PushStatus.UPLOADED -> {
                     updateSyncStamp(res.revision)
-                    SyncOperationResult(statusMessage = "Отправлено в слот (${res.sizeBytes} Б)")
+                    SyncOperationResult(
+                        statusMessage = appStr(
+                            R.string.sync_pushed_slot_bytes,
+                            "Uploaded to slot (%1\$d B)",
+                            res.sizeBytes,
+                        ),
+                    )
                 }
-                else -> SyncOperationResult(errorMessage = res.errorMessage ?: "Ошибка отправки")
+                else -> SyncOperationResult(
+                    errorMessage = res.errorMessage ?: appStr(R.string.sync_push_error, "Upload error"),
+                )
             }
         }
     }
@@ -165,14 +191,20 @@ class CloudSyncCoordinator internal constructor(
             val res = E2eeSyncEngine.pull(req.copy(expectedRevision = "")) { url -> resolveJavaProxy(url, st) }
             when (res.status) {
                 CloudSyncPullResult.PullStatus.FOUND -> {
-                    val remote = res.payload ?: return@launchSyncOperation SyncOperationResult(errorMessage = "Пустой снимок")
+                    val remote = res.payload ?: return@launchSyncOperation SyncOperationResult(
+                        errorMessage = appStr(R.string.sync_empty_snapshot, "Empty snapshot"),
+                    )
                     val merged = E2eeSyncEngine.mergePayloads(localPayload, remote)
                     applyMergedPayload(st.activeProfileId, st.cloudSyncConfig, merged, res.revision)
-                    SyncOperationResult(statusMessage = "Загружено и объединено с облачным слотом")
+                    SyncOperationResult(
+                        statusMessage = appStr(R.string.sync_pulled_merged, "Downloaded and merged with cloud slot"),
+                    )
                 }
                 CloudSyncPullResult.PullStatus.NOT_FOUND ->
-                    SyncOperationResult(errorMessage = "Слот на сервере пока пуст (404)")
-                else -> SyncOperationResult(errorMessage = res.errorMessage ?: "Ошибка загрузки")
+                    SyncOperationResult(errorMessage = appStr(R.string.sync_slot_empty_404, "Server slot is still empty (404)"))
+                else -> SyncOperationResult(
+                    errorMessage = res.errorMessage ?: appStr(R.string.sync_pull_error, "Download error"),
+                )
             }
         }
     }
@@ -187,6 +219,17 @@ class CloudSyncCoordinator internal constructor(
     ) {
         if (_syncState.value.isBusy) return
         val snapshot = state.value
+        if (snapshot.cloudSyncConfig.includePasswords && !isPasswordsUnlocked()) {
+            _syncState.update {
+                it.copy(
+                    errorMessage = appStr(
+                        R.string.sync_unlock_passwords_first,
+                        "Unlock passwords with biometrics before syncing passwords.",
+                    ),
+                )
+            }
+            return
+        }
         _syncState.update { it.copy(isBusy = true, errorMessage = null, lastStatus = null) }
         scope.launch(ioDispatcher) {
             val (token, passphrase) = persistence.loadCloudSyncSecrets(snapshot.activeProfileId)
@@ -194,7 +237,11 @@ class CloudSyncCoordinator internal constructor(
                 _syncState.update {
                     it.copy(
                         isBusy = false,
-                        errorMessage = "Сначала сохраните Bearer-токен и E2EE-ключ (мин. $PASSPHRASE_MIN_CHARS симв.).",
+                        errorMessage = appStr(
+                            R.string.sync_save_token_and_key_first,
+                            "Save the Bearer token and E2EE key first (min. %1\$d chars).",
+                            PASSPHRASE_MIN_CHARS,
+                        ),
                     )
                 }
                 return@launch
@@ -206,6 +253,7 @@ class CloudSyncCoordinator internal constructor(
                 bearerToken = token,
                 passphrase = passphrase,
                 expectedRevision = cfg.lastRevision,
+                allowLoopbackHttp = BuildConfig.DEBUG,
             )
             val localPayload = buildLocalPayload(snapshot)
             val result = block(snapshot, request, localPayload)
@@ -262,7 +310,7 @@ class CloudSyncCoordinator internal constructor(
                 } else st.libraryBooks,
                 passwords = if (cfg.includePasswords) merged.passwords else st.passwords,
                 cloudSyncConfig = st.cloudSyncConfig.copy(lastRevision = revision, lastSyncedAtMs = nowMs),
-                statusBanner = "E2EE-синхронизация выполнена",
+                statusBanner = appStr(R.string.sync_e2ee_completed, "E2EE sync complete"),
             )
         }
         syncEngineConfig()

@@ -17,9 +17,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.OfflineWordDictionary
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -62,22 +65,22 @@ internal fun BookWordDictionarySheet(
                 val res = withContext(Dispatchers.IO) {
                     runCatching {
                         val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                            ?: error("Не удалось прочитать файл")
+                            ?: error(appStr(R.string.dict_read_file_failed, "Could not read file"))
                         val name = uri.lastPathSegment.orEmpty().ifBlank { "dictionary.tsv" }
                         OfflineWordDictionary.importDictionaryBytes(context.filesDir, name, bytes)
                     }
                 }
                 res.onSuccess { count ->
                     dictVersion++
-                    importStatus = "Импортировано статей: $count"
+                    importStatus = appStr(R.string.dict_imported_count, "Imported entries: %1\$d", count)
                 }.onFailure { err ->
-                    importStatus = err.message ?: "Ошибка импорта словаря"
+                    importStatus = err.message ?: appStr(R.string.dict_import_failed, "Dictionary import failed")
                 }
             }
         }
     }
 
-    MBrowserBottomSheet(title = "Словарь: $word", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.dict_title_word, word), onDismiss = onDismiss) {
         if (offlineHit != null) {
             StatusBox(
                 title = "${offlineHit.matchedLemma} · ${offlineHit.sourceLabel}",
@@ -86,8 +89,8 @@ internal fun BookWordDictionarySheet(
             )
         } else {
             StatusBox(
-                title = "Слово не найдено в офлайн-словаре",
-                detail = "Используйте переводчик или импортируйте свой словарь (.tsv, .txt, .dsl).",
+                title = stringResource(R.string.dict_not_found_title),
+                detail = stringResource(R.string.dict_not_found_sub),
                 tone = SemanticTone.WARNING,
             )
         }
@@ -96,7 +99,7 @@ internal fun BookWordDictionarySheet(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = c.accent)
         }
         onlineTranslation?.let { tr ->
-            StatusBox(title = "Перевод", detail = tr, tone = SemanticTone.NEUTRAL)
+            StatusBox(title = stringResource(R.string.tr_sheet_title), detail = tr, tone = SemanticTone.NEUTRAL)
         }
         importStatus?.let { msg ->
             Text(msg, style = MaterialTheme.typography.bodySmall, color = c.accent, fontWeight = FontWeight.Medium)
@@ -106,14 +109,16 @@ internal fun BookWordDictionarySheet(
             MBrowserRuleList {
                 if (onTranslateSnippet != null) {
                     RuleListRow(
-                        title = "Перевести через переводчик",
+                        title = stringResource(R.string.dict_translate_btn),
                         leadingIcon = MBrowserIcons.Lang,
                         onClick = {
                             translating = true
                             scope.launch {
                                 onTranslateSnippet(word)
                                     .onSuccess { onlineTranslation = it }
-                                    .onFailure { importStatus = it.message ?: "Ошибка перевода" }
+                                    .onFailure {
+                                        importStatus = it.message ?: appStr(R.string.pt_translation_error, "Translation error")
+                                    }
                                 translating = false
                             }
                         },
@@ -121,17 +126,27 @@ internal fun BookWordDictionarySheet(
                 }
                 if (onAskAi != null) {
                     RuleListRow(
-                        title = "Спросить ИИ о слове",
+                        title = stringResource(R.string.dict_ask_ai_word),
                         leadingIcon = MBrowserIcons.Agent,
                         onClick = {
                             onDismiss()
-                            onAskAi("Объясни значение слова «$word» и его контекст")
+                            onAskAi(
+                                appStr(
+                                    R.string.dict_ask_ai_prompt,
+                                    "Explain the meaning of the word \"%1\$s\" and its context",
+                                    word,
+                                ),
+                            )
                         },
                     )
                 }
                 RuleListRow(
-                    title = "Импортировать словарь (.tsv / .txt / .dsl)",
-                    detail = if (customCount > 0) "Загружено статей: $customCount" else "Личный словарь пуст",
+                    title = stringResource(R.string.dict_import_btn),
+                    detail = if (customCount > 0) {
+                        stringResource(R.string.dict_loaded_count, customCount)
+                    } else {
+                        stringResource(R.string.dict_empty_personal)
+                    },
                     leadingIcon = MBrowserIcons.Book,
                     showBottomDivider = false,
                     onClick = { importDictLauncher.launch(arrayOf("*/*")) },
@@ -139,12 +154,12 @@ internal fun BookWordDictionarySheet(
             }
 
             MBrowserActionsRow {
-                MBrowserSecondaryButton("Копировать", onClick = {
+                MBrowserSecondaryButton(stringResource(R.string.common_copy), onClick = {
                     val copyText = offlineHit?.let { "$word — ${it.definition}" } ?: onlineTranslation ?: word
                     onCopyWord(AnnotatedString(copyText))
                     onDismiss()
                 })
-                MBrowserPrimaryButton("Закрыть", onClick = onDismiss)
+                MBrowserPrimaryButton(stringResource(R.string.common_close), onClick = onDismiss)
             }
         }
     }

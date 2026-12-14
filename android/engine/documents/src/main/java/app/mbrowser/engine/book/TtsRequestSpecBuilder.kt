@@ -1,5 +1,7 @@
 package app.mbrowser.engine.book
 
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.AiToolSpecDto
 import app.mbrowser.rust.StageTimingDto
@@ -374,9 +376,19 @@ internal object TtsRequestSpecBuilder {
             status = if (errorMessage == null) "success" else "error",
             proxyUsed = config.proxyLabel,
             promptTextBlocks = listOf(requestMetaLine, text.take(TELEMETRY_TEXT_LIMIT)),
-            providedTools = listOf(AiToolSpecDto("synthesize_tts", "Синтез аудио для фрагмента книги")),
+            providedTools = listOf(
+                AiToolSpecDto(
+                    "synthesize_tts",
+                    docStr(R.string.doc_tts_tool_label, "Audio synthesis for book fragment"),
+                ),
+            ),
             responsePreview = if (errorMessage == null) {
-                "Синтезировано ${audioBytesCount / BYTES_PER_KIB} КБ аудио (TTFT ${ttftMs} мс)"
+                docStr(
+                    R.string.doc_tts_synth_preview,
+                    "Synthesized %1\$d KB audio (TTFT %2\$d ms)",
+                    audioBytesCount / BYTES_PER_KIB,
+                    ttftMs,
+                )
             } else {
                 errorMessage
             },

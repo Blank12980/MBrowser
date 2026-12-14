@@ -19,11 +19,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.CameraLocationMode
 import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.engine.CameraMetadataEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -64,14 +67,14 @@ fun CameraPrivacyEditorContent(
     ) {
         StatusBox(
             title = if (config.locationMode == CameraLocationMode.NONE && config.stripDeviceMetadata) {
-                "Анонимный режим камеры"
+                stringResource(R.string.cam_anon_mode)
             } else {
                 CameraMetadataEngine.summarizeCameraPrivacy(config)
             },
             detail = buildString {
                 append(CameraMetadataEngine.describeMetadataEffect(config))
                 if (isIncognitoSession) {
-                    append("\nИзменение действует только для текущей приватной сессии.")
+                    append(stringResource(R.string.cam_session_note))
                 }
             },
             tone = if (isIncognitoSession) {
@@ -100,17 +103,13 @@ fun CameraPrivacyEditorContent(
             CameraLocationMode.PRESET -> {
                 val presets = CameraMetadataEngine.CAMERA_LOCATION_PRESETS
                 val selectedPreset = CameraMetadataEngine.findPreset(config.presetId)
-                val optionTitle = { p: app.mbrowser.engine.CameraLocationPreset -> "${p.name}, ${p.country}" }
-                val subtitles = presets.associate {
-                    optionTitle(it) to CameraMetadataEngine.formatCoordinates(it.latitude, it.longitude)
-                }
                 MBrowserSelectField(
-                    label = "Место в метаданных",
-                    options = presets.map(optionTitle),
-                    selected = optionTitle(selectedPreset),
-                    optionSubtitles = subtitles,
-                    onSelect = { chosenLabel ->
-                        val matched = presets.firstOrNull { optionTitle(it) == chosenLabel } ?: return@MBrowserSelectField
+                    label = stringResource(R.string.cam_metadata_location),
+                    options = presets,
+                    selected = selectedPreset,
+                    optionLabel = { "${it.name}, ${it.country}" },
+                    optionSubtitle = { CameraMetadataEngine.formatCoordinates(it.latitude, it.longitude) },
+                    onSelect = { matched ->
                         onConfigChange(config.copy(presetId = matched.id))
                     },
                 )
@@ -118,16 +117,16 @@ fun CameraPrivacyEditorContent(
 
             CameraLocationMode.CUSTOM -> {
                 MBrowserTextField(
-                    label = "Название места (необязательно)",
+                    label = stringResource(R.string.cam_place_name_opt),
                     value = placeLabelDraft,
                     onValueChange = { raw ->
                         placeLabelDraft = raw
                         onConfigChange(config.copy(customPlaceLabel = raw))
                     },
-                    placeholder = "Например, Офис или Амстердам",
+                    placeholder = stringResource(R.string.cam_place_hint),
                 )
                 Text(
-                    text = "Только для отображения в интерфейсе",
+                    text = stringResource(R.string.cam_ui_only_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
@@ -138,7 +137,7 @@ fun CameraPrivacyEditorContent(
                 ) {
                     Box(Modifier.weight(1f)) {
                         MBrowserTextField(
-                            label = "Широта (-90…90)",
+                            label = stringResource(R.string.cam_lat_label),
                             value = latDraft,
                             onValueChange = { raw ->
                                 latDraft = raw
@@ -163,7 +162,7 @@ fun CameraPrivacyEditorContent(
                     }
                     Box(Modifier.weight(1f)) {
                         MBrowserTextField(
-                            label = "Долгота (-180…180)",
+                            label = stringResource(R.string.cam_lon_label),
                             value = lonDraft,
                             onValueChange = { raw ->
                                 lonDraft = raw
@@ -190,13 +189,13 @@ fun CameraPrivacyEditorContent(
 
                 MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                     MBrowserPrimaryButton(
-                        label = "Применить координаты",
+                        label = stringResource(R.string.cam_apply_coords),
                         icon = MBrowserIcons.Check,
                         onClick = {
                             val parsedLat = CameraMetadataEngine.parseCoordinate(latDraft, -90.0, 90.0)
                             val parsedLon = CameraMetadataEngine.parseCoordinate(lonDraft, -180.0, 180.0)
-                            latError = if (parsedLat == null) "От -90 до 90" else null
-                            lonError = if (parsedLon == null) "От -180 до 180" else null
+                            latError = if (parsedLat == null) appStr(R.string.cam_lat_err, "From -90 to 90") else null
+                            lonError = if (parsedLon == null) appStr(R.string.cam_lon_err, "From -180 to 180") else null
                             if (parsedLat != null && parsedLon != null) {
                                 onConfigChange(
                                     config.copy(
@@ -216,8 +215,8 @@ fun CameraPrivacyEditorContent(
         HorizontalDivider(thickness = 1.dp, color = c.divider)
 
         MBrowserToggleRow(
-            title = "Скрывать данные устройства",
-            subtitle = "Удалять модель, производителя, ПО и служебные теги из видео и фото",
+            title = stringResource(R.string.cam_strip_meta_title),
+            subtitle = stringResource(R.string.cam_strip_meta_sub),
             checked = config.stripDeviceMetadata,
             showBottomDivider = false,
             onCheckedChange = { strip ->
@@ -237,7 +236,7 @@ fun CameraPrivacyPickerSheet(
     var draft by remember(config) { mutableStateOf(config) }
 
     MBrowserBottomSheet(
-        title = "Место в метаданных камеры",
+        title = stringResource(R.string.cam_meta_sheet_title),
         onDismiss = onDismiss,
         footer = {
             Row(
@@ -247,12 +246,12 @@ fun CameraPrivacyPickerSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MBrowserSecondaryButton(
-                    label = "Отмена",
+                    label = stringResource(R.string.common_cancel),
                     modifier = Modifier.weight(1f),
                     onClick = onDismiss,
                 )
                 MBrowserPrimaryButton(
-                    label = "Готово",
+                    label = stringResource(R.string.common_done),
                     modifier = Modifier.weight(1f),
                     onClick = { onApply(draft) },
                 )

@@ -19,10 +19,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mbrowser.R
 import app.mbrowser.data.ReaderTheme
 import app.mbrowser.ui.theme.MBrowserCompactTopBar
 import app.mbrowser.ui.theme.MBrowserTestTags
@@ -66,12 +68,12 @@ internal fun ReaderModeSurface(
             .background(bg),
     ) {
         MBrowserCompactTopBar(
-            title = "Режим чтения",
+            title = stringResource(R.string.reader_mode_title),
             onBack = onExitReader,
             backgroundColor = bg,
             contentColor = fg,
             trailing = {
-                MBrowserTextButton(label = "Шрифт и фон", onClick = onOpenSettings, tint = fg)
+                MBrowserTextButton(label = stringResource(R.string.reader_font_and_bg), onClick = onOpenSettings, tint = fg)
             },
         )
         Column(
@@ -106,7 +108,7 @@ internal fun ReaderModeSurface(
 
                 if (blocks.isEmpty()) {
                     Text(
-                        text = "Текст статьи не найден на текущей странице. Откройте страницу со статьёй или сохранённую офлайн-копию.",
+                        text = stringResource(R.string.reader_no_article),
                         fontFamily = font,
                         fontSize = fontSize.sp,
                         lineHeight = (fontSize * 1.55f).sp,

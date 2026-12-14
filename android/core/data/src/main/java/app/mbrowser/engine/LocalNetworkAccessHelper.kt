@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.ContextCompat
+import app.mbrowser.core.data.R
 import java.util.Locale
 
 private const val RFC1918_172_MIN = 16
@@ -37,9 +38,16 @@ object LocalNetworkAccessHelper {
     }
 
     fun statusSummary(context: Context): String = when {
-        !requiresRuntimePermission() -> "Android ${Build.VERSION.RELEASE} (разрешение не требуется)"
-        isGranted(context) -> "Доступ к локальной сети (LAN) разрешён"
-        else -> "Требуется разрешение ACCESS_LOCAL_NETWORK для LAN-прокси и OPDS"
+        !requiresRuntimePermission() -> dataStr(
+            R.string.lan_android_no_perm,
+            "Android %1\$s (permission not required)",
+            Build.VERSION.RELEASE,
+        )
+        isGranted(context) -> dataStr(R.string.lan_allowed, "Local network (LAN) access granted")
+        else -> dataStr(
+            R.string.lan_required,
+            "ACCESS_LOCAL_NETWORK permission required for LAN proxies and OPDS",
+        )
     }
 
     fun isPrivateLanHost(rawHost: String): Boolean {

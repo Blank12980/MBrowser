@@ -1,9 +1,12 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.R
+import app.mbrowser.engine.AddonPermissionPrompt
 import app.mbrowser.engine.AmoAddonEntry
 import app.mbrowser.engine.AmoCatalogClient
 import app.mbrowser.engine.GeckoAddonsController
 import app.mbrowser.engine.InstalledWebExtensionInfo
+import app.mbrowser.engine.appStr
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -22,6 +25,7 @@ data class ExtensionsUiState(
     val isRefreshingInstalled: Boolean = false,
     val isSearchingAmo: Boolean = false,
     val installingSlug: String? = null,
+    val pendingPermissionPrompt: AddonPermissionPrompt? = null,
     val statusMessage: String? = null,
     val errorMessage: String? = null,
 )
@@ -40,6 +44,22 @@ class ExtensionsCoordinator internal constructor(
     private val _extensionsState = MutableStateFlow(ExtensionsUiState())
     val extensionsState: StateFlow<ExtensionsUiState> = _extensionsState.asStateFlow()
 
+    init {
+        addonsController.onAddonPermissionRequest = { prompt ->
+            val previous = _extensionsState.value.pendingPermissionPrompt
+            if (previous != null && previous.id != prompt.id) {
+                previous.onDecision(false, false)
+            }
+            _extensionsState.update { it.copy(pendingPermissionPrompt = prompt) }
+        }
+    }
+
+    fun respondToPermissionPrompt(allowed: Boolean, allowPrivate: Boolean? = null) {
+        val prompt = _extensionsState.value.pendingPermissionPrompt ?: return
+        _extensionsState.update { it.copy(pendingPermissionPrompt = null) }
+        prompt.onDecision(allowed, allowPrivate ?: prompt.defaultAllowPrivate)
+    }
+
     fun refreshInstalled() {
         _extensionsState.update { it.copy(isRefreshingInstalled = true, errorMessage = null) }
         scope.launch(ioDispatcher) {
@@ -53,7 +73,10 @@ class ExtensionsCoordinator internal constructor(
                     _extensionsState.update {
                         it.copy(
                             isRefreshingInstalled = false,
-                            errorMessage = err.message ?: "Не удалось загрузить список расширений",
+                            errorMessage = err.message ?: appStr(
+                                R.string.ext_load_list_failed,
+                                "Could not load extensions list",
+                            ),
                         )
                     }
                 },
@@ -83,7 +106,7 @@ class ExtensionsCoordinator internal constructor(
                         _extensionsState.update {
                             it.copy(
                                 isSearchingAmo = false,
-                                errorMessage = "AMO вернул код HTTP ${resp.statusCode}",
+                                errorMessage = appStr(R.string.ext_amo_http_code, "AMO returned HTTP %1\$d", resp.statusCode),
                             )
                         }
                         return@launch
@@ -101,7 +124,10 @@ class ExtensionsCoordinator internal constructor(
                     _extensionsState.update {
                         it.copy(
                             isSearchingAmo = false,
-                            errorMessage = err.message ?: "Ошибка поиска в каталоге Mozilla Add-ons",
+                            errorMessage = err.message ?: appStr(
+                                R.string.ext_amo_search_error,
+                                "Mozilla Add-ons search error",
+                            ),
                         )
                     }
                 },
@@ -117,24 +143,32 @@ class ExtensionsCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             val xpiUrl = resolveAmoDownloadUrl(entry).getOrElse { err ->
                 _extensionsState.update {
-                    it.copy(installingSlug = null, errorMessage = err.message ?: "Не найден файл .xpi на AMO")
+                    it.copy(
+                        installingSlug = null,
+                        errorMessage = err.message ?: appStr(R.string.ext_amo_no_xpi, "No .xpi package found on AMO"),
+                    )
                 }
                 return@launch
             }
             if (!AmoCatalogClient.isTrustedAmoXpiUrl(xpiUrl)) {
                 _extensionsState.update {
-                    it.copy(installingSlug = null, errorMessage = "Недоверенный адрес пакета .xpi: $xpiUrl")
+                    it.copy(
+                        installingSlug = null,
+                        errorMessage = appStr(R.string.ext_untrusted_xpi_url, "Untrusted .xpi package URL: %1\$s", xpiUrl),
+                    )
                 }
                 return@launch
             }
-            installAndReport(xpiUrl, label, allowPrivate)
+            installAndReport(xpiUrl, label, allowPrivate, expectedExtensionId = entry.guid.takeIf { it.isNotBlank() })
         }
     }
 
     fun installCustomXpi(url: String, allowPrivate: Boolean = false) {
         val cleanUrl = url.trim()
         if (!AmoCatalogClient.isAllowedCustomXpiUrl(cleanUrl)) {
-            _extensionsState.update { it.copy(errorMessage = "Укажите корректный HTTPS URL файла .xpi") }
+            _extensionsState.update {
+                it.copy(errorMessage = appStr(R.string.addons_invalid_xpi_url, "Enter a valid HTTPS URL for the .xpi file"))
+            }
             return
         }
         _extensionsState.update { it.copy(installingSlug = cleanUrl, errorMessage = null, statusMessage = null) }
@@ -147,10 +181,17 @@ class ExtensionsCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             addonsController.setEnabled(extensionId, enabled).fold(
                 onSuccess = {
-                    refreshInstalledAfterMutation(if (enabled) "Расширение включено" else "Расширение отключено")
+                    val banner = if (enabled) {
+                        appStr(R.string.ext_enabled_status, "Extension enabled")
+                    } else {
+                        appStr(R.string.ext_disabled_status, "Extension disabled")
+                    }
+                    refreshInstalledAfterMutation(banner)
                 },
                 onFailure = { err ->
-                    _extensionsState.update { it.copy(errorMessage = err.message ?: "Не удалось изменить состояние") }
+                    _extensionsState.update {
+                        it.copy(errorMessage = err.message ?: appStr(R.string.ext_toggle_failed, "Could not update extension state"))
+                    }
                 },
             )
         }
@@ -160,10 +201,12 @@ class ExtensionsCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             addonsController.setAllowedInPrivateBrowsing(extensionId, allowed).fold(
                 onSuccess = {
-                    refreshInstalledAfterMutation("Доступ в инкогнито обновлён")
+                    refreshInstalledAfterMutation(appStr(R.string.ext_incognito_updated, "Incognito access updated"))
                 },
                 onFailure = { err ->
-                    _extensionsState.update { it.copy(errorMessage = err.message ?: "Не удалось обновить режим инкогнито") }
+                    _extensionsState.update {
+                        it.copy(errorMessage = err.message ?: appStr(R.string.ext_incognito_failed, "Could not update Incognito access"))
+                    }
                 },
             )
         }
@@ -172,9 +215,11 @@ class ExtensionsCoordinator internal constructor(
     fun uninstall(extensionId: String) {
         scope.launch(ioDispatcher) {
             addonsController.uninstall(extensionId).fold(
-                onSuccess = { refreshInstalledAfterMutation("Расширение удалено") },
+                onSuccess = { refreshInstalledAfterMutation(appStr(R.string.ext_uninstalled_status, "Extension removed")) },
                 onFailure = { err ->
-                    _extensionsState.update { it.copy(errorMessage = err.message ?: "Не удалось удалить расширение") }
+                    _extensionsState.update {
+                        it.copy(errorMessage = err.message ?: appStr(R.string.ext_uninstall_failed, "Could not remove extension"))
+                    }
                 },
             )
         }
@@ -188,32 +233,47 @@ class ExtensionsCoordinator internal constructor(
 
     private fun resolveAmoDownloadUrl(entry: AmoAddonEntry): Result<String> {
         if (entry.downloadUrl.isNotBlank()) return Result.success(entry.downloadUrl)
-        val slug = entry.slug.ifBlank { return Result.failure(IllegalArgumentException("Пустой slug дополнения AMO")) }
+        val slug = entry.slug.ifBlank {
+            return Result.failure(IllegalArgumentException(appStr(R.string.ext_empty_amo_slug, "Empty AMO add-on slug")))
+        }
         return runCatching {
             val resp = proxyPort.fetchHttpGetWithProxy(
                 url = AmoCatalogClient.buildAddonDetailUrl(slug),
                 headers = mapOf("Accept" to "application/json"),
                 incognito = state.value.activeTab.incognito,
             )
-            check(resp.statusCode == HTTP_OK) { "AMO API вернул HTTP ${resp.statusCode}" }
+            check(resp.statusCode == HTTP_OK) {
+                appStr(R.string.ext_amo_api_http_code, "AMO API returned HTTP %1\$d", resp.statusCode)
+            }
             val detail = AmoCatalogClient.parseAddonDetailJson(resp.bodyBytes.decodeToString())
-                ?: throw IllegalStateException("Не удалось разобрать ответ AMO для $slug")
+                ?: throw IllegalStateException(
+                    appStr(R.string.ext_amo_parse_failed, "Could not parse AMO response for %1\$s", slug),
+                )
             detail.downloadUrl.takeIf { it.isNotBlank() }
-                ?: throw IllegalStateException("Для $slug не найдена совместимая версия для Android")
+                ?: throw IllegalStateException(
+                    appStr(R.string.ext_amo_no_android_version, "No Android-compatible version found for %1\$s", slug),
+                )
         }
     }
 
-    private suspend fun installAndReport(xpiUrl: String, label: String, allowPrivate: Boolean) {
-        addonsController.installFromUri(xpiUrl, allowPrivate).fold(
+    private suspend fun installAndReport(
+        xpiUrl: String,
+        label: String,
+        allowPrivate: Boolean,
+        expectedExtensionId: String? = null,
+    ) {
+        addonsController.installFromUri(xpiUrl, allowPrivate, expectedExtensionId).fold(
             onSuccess = { info ->
                 _extensionsState.update { it.copy(installingSlug = null) }
-                refreshInstalledAfterMutation("Установлено: ${info.name.ifBlank { label }}")
+                refreshInstalledAfterMutation(
+                    appStr(R.string.ext_installed_named, "Installed: %1\$s", info.name.ifBlank { label }),
+                )
             },
             onFailure = { err ->
                 _extensionsState.update {
                     it.copy(
                         installingSlug = null,
-                        errorMessage = err.message ?: "Не удалось установить расширение",
+                        errorMessage = err.message ?: appStr(R.string.ext_install_failed, "Could not install extension"),
                     )
                 }
             },

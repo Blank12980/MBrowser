@@ -23,9 +23,11 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.BookParagraph
 import app.mbrowser.engine.BookParagraphKind
 import app.mbrowser.engine.DocumentImage
@@ -164,7 +166,8 @@ internal fun RichBookContinuousFeed(
                 is BookFeedItem.ParagraphItem -> {
                     val secIdx = item.sectionIndex
                     val pIdx = item.paragraphIndex
-                    val secTitle = document.sections.getOrNull(secIdx)?.title?.ifBlank { "Глава ${secIdx + 1}" } ?: "Глава ${secIdx + 1}"
+                    val fallbackSecTitle = stringResource(R.string.nar_chapter_n, secIdx + 1)
+                    val secTitle = document.sections.getOrNull(secIdx)?.title?.ifBlank { fallbackSecTitle } ?: fallbackSecTitle
                     val isSpokenChapter = activeNarrationSectionIdx == secIdx && activeNarrationParagraphs != null
                     val isSpoken = isSpokenChapter && pIdx in requireNotNull(activeNarrationParagraphs)
                     RenderBookParagraphItem(
@@ -288,7 +291,8 @@ internal fun RichBookChapterSection(
             }
     }
 
-    val secTitle = activeSection.title.ifBlank { "Глава ${safeIdx + 1}" }
+    val fallbackSecTitle = stringResource(R.string.nar_chapter_n, safeIdx + 1)
+    val secTitle = activeSection.title.ifBlank { fallbackSecTitle }
     val hasFootnotes = meta?.footnotes?.isNotEmpty() == true
     val listContent: @Composable () -> Unit = {
         LazyColumn(

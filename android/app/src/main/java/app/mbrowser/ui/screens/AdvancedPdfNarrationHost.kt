@@ -9,10 +9,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.engine.LocalDocument
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.PdfNarrationAdapter
 import app.mbrowser.engine.PdfViewerSession
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.BookAudioChunkStore
 import app.mbrowser.engine.book.BookNarrationController
 import app.mbrowser.engine.book.BookNarrationPhase
@@ -48,10 +50,10 @@ internal fun AdvancedPdfNarrationHost(
             }.onSuccess { doc ->
                 narrationDoc = doc
                 if (doc.sections.isEmpty()) {
-                    onNotify("В PDF не обнаружен текстовый слой. Запустите OCR для распознавания страниц.")
+                    onNotify(appStr(R.string.pdf_no_text_layer, "No text layer detected in PDF. Run OCR to recognize pages."))
                 }
             }.onFailure { err ->
-                onNotify(err.message ?: "Не удалось извлечь текст PDF для озвучки")
+                onNotify(err.message ?: appStr(R.string.pdf_narration_extract_failed, "Failed to extract PDF text for narration"))
             }
             preparing = false
         }
@@ -69,7 +71,7 @@ internal fun AdvancedPdfNarrationHost(
         BookNarrationController(
             context = context,
             bookId = pdfId,
-            bookTitle = source.name.ifBlank { "PDF документ" },
+            bookTitle = source.name.ifBlank { appStr(R.string.pdf_document_title, "PDF document") },
             sections = safeDoc.sections,
             chunkStore = audioStore,
             resolvePipeline = deps.resolvePipeline,

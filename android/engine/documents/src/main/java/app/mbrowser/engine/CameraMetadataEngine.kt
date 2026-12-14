@@ -2,6 +2,7 @@ package app.mbrowser.engine
 
 import app.mbrowser.data.CameraLocationMode
 import app.mbrowser.data.CameraPrivacyConfig
+import app.mbrowser.engine.documents.R
 import java.io.File
 import java.util.Locale
 
@@ -25,24 +26,121 @@ data class EffectiveCameraLocation(
  */
 object CameraMetadataEngine {
 
-    val CAMERA_LOCATION_PRESETS: List<CameraLocationPreset> = listOf(
-        CameraLocationPreset("amsterdam", "Амстердам", "Нидерланды", 52.3676, 4.9041),
-        CameraLocationPreset("london", "Лондон", "Великобритания", 51.5074, -0.1278),
-        CameraLocationPreset("berlin", "Берлин", "Германия", 52.5200, 13.4050),
-        CameraLocationPreset("paris", "Париж", "Франция", 48.8566, 2.3522),
-        CameraLocationPreset("zurich", "Цюрих", "Швейцария", 47.3769, 8.5417),
-        CameraLocationPreset("reykjavik", "Рейкьявик", "Исландия", 64.1466, -21.9426),
-        CameraLocationPreset("tokyo", "Токио", "Япония", 35.6762, 139.6503),
-        CameraLocationPreset("singapore", "Сингапур", "Сингапур", 1.3521, 103.8198),
-        CameraLocationPreset("new_york", "Нью-Йорк", "США", 40.7128, -74.0060),
-        CameraLocationPreset("san_francisco", "Сан-Франциско", "США", 37.7749, -122.4194),
-        CameraLocationPreset("toronto", "Торонто", "Канада", 43.6532, -79.3832),
-        CameraLocationPreset("sydney", "Сидней", "Австралия", -33.8688, 151.2093),
-        CameraLocationPreset("dubai", "Дубай", "ОАЭ", 25.2048, 55.2708),
-        CameraLocationPreset("istanbul", "Стамбул", "Турция", 41.0082, 28.9784),
-        CameraLocationPreset("moscow", "Москва", "Россия", 55.7558, 37.6173),
-        CameraLocationPreset("null_island", "Нулевой остров", "Атлантика", 0.0, 0.0),
-    )
+    val CAMERA_LOCATION_PRESETS: List<CameraLocationPreset>
+        get() = listOf(
+            CameraLocationPreset(
+                "amsterdam",
+                docStr(R.string.doc_city_amsterdam, "Amsterdam"),
+                docStr(R.string.doc_country_nl, "Netherlands"),
+                52.3676,
+                4.9041,
+            ),
+            CameraLocationPreset(
+                "london",
+                docStr(R.string.doc_city_london, "London"),
+                docStr(R.string.doc_country_uk, "United Kingdom"),
+                51.5074,
+                -0.1278,
+            ),
+            CameraLocationPreset(
+                "berlin",
+                docStr(R.string.doc_city_berlin, "Berlin"),
+                docStr(R.string.doc_country_de, "Germany"),
+                52.5200,
+                13.4050,
+            ),
+            CameraLocationPreset(
+                "paris",
+                docStr(R.string.doc_city_paris, "Paris"),
+                docStr(R.string.doc_country_fr, "France"),
+                48.8566,
+                2.3522,
+            ),
+            CameraLocationPreset(
+                "zurich",
+                docStr(R.string.doc_city_zurich, "Zurich"),
+                docStr(R.string.doc_country_ch, "Switzerland"),
+                47.3769,
+                8.5417,
+            ),
+            CameraLocationPreset(
+                "reykjavik",
+                docStr(R.string.doc_city_reykjavik, "Reykjavik"),
+                docStr(R.string.doc_country_is, "Iceland"),
+                64.1466,
+                -21.9426,
+            ),
+            CameraLocationPreset(
+                "tokyo",
+                docStr(R.string.doc_city_tokyo, "Tokyo"),
+                docStr(R.string.doc_country_jp, "Japan"),
+                35.6762,
+                139.6503,
+            ),
+            CameraLocationPreset(
+                "singapore",
+                docStr(R.string.doc_city_singapore, "Singapore"),
+                docStr(R.string.doc_country_sg, "Singapore"),
+                1.3521,
+                103.8198,
+            ),
+            CameraLocationPreset(
+                "new_york",
+                docStr(R.string.doc_city_new_york, "New York"),
+                docStr(R.string.doc_country_us, "USA"),
+                40.7128,
+                -74.0060,
+            ),
+            CameraLocationPreset(
+                "san_francisco",
+                docStr(R.string.doc_city_san_francisco, "San Francisco"),
+                docStr(R.string.doc_country_us, "USA"),
+                37.7749,
+                -122.4194,
+            ),
+            CameraLocationPreset(
+                "toronto",
+                docStr(R.string.doc_city_toronto, "Toronto"),
+                docStr(R.string.doc_country_ca, "Canada"),
+                43.6532,
+                -79.3832,
+            ),
+            CameraLocationPreset(
+                "sydney",
+                docStr(R.string.doc_city_sydney, "Sydney"),
+                docStr(R.string.doc_country_au, "Australia"),
+                -33.8688,
+                151.2093,
+            ),
+            CameraLocationPreset(
+                "dubai",
+                docStr(R.string.doc_city_dubai, "Dubai"),
+                docStr(R.string.doc_country_ae, "UAE"),
+                25.2048,
+                55.2708,
+            ),
+            CameraLocationPreset(
+                "istanbul",
+                docStr(R.string.doc_city_istanbul, "Istanbul"),
+                docStr(R.string.doc_country_tr, "Turkey"),
+                41.0082,
+                28.9784,
+            ),
+            CameraLocationPreset(
+                "moscow",
+                docStr(R.string.doc_city_moscow, "Moscow"),
+                docStr(R.string.doc_country_ru, "Russia"),
+                55.7558,
+                37.6173,
+            ),
+            CameraLocationPreset(
+                "null_island",
+                docStr(R.string.doc_city_null_island, "Null Island"),
+                docStr(R.string.doc_country_atlantic, "Atlantic"),
+                0.0,
+                0.0,
+            ),
+        )
 
     fun findPreset(id: String): CameraLocationPreset =
         CAMERA_LOCATION_PRESETS.firstOrNull { it.id == id } ?: CAMERA_LOCATION_PRESETS.first()
@@ -93,22 +191,37 @@ object CameraMetadataEngine {
 
     fun summarizeCameraPrivacy(config: CameraPrivacyConfig): String =
         when (config.locationMode) {
-            CameraLocationMode.NONE -> "Без геоданных"
+            CameraLocationMode.NONE -> docStr(R.string.doc_cam_no_geodata, "No geodata")
             CameraLocationMode.PRESET -> findPreset(config.presetId).name
-            CameraLocationMode.CUSTOM -> resolveEffectiveLocation(config)?.label ?: "Без геоданных"
+            CameraLocationMode.CUSTOM -> resolveEffectiveLocation(config)?.label
+                ?: docStr(R.string.doc_cam_no_geodata, "No geodata")
         }
 
     fun describeMetadataEffect(config: CameraPrivacyConfig): String {
         val loc = resolveEffectiveLocation(config)
         val locationText = if (loc == null) {
-            "Геолокация в метаданные видео и фото не записывается."
+            docStr(
+                R.string.doc_cam_meta_no_geo,
+                "Location is not written to video or photo metadata.",
+            )
         } else {
-            "В метаданные запишется место: ${loc.label} (${formatCoordinates(loc.latitude, loc.longitude)})."
+            docStr(
+                R.string.doc_cam_meta_geo_place,
+                "Metadata will record location: %1\$s (%2\$s).",
+                loc.label,
+                formatCoordinates(loc.latitude, loc.longitude),
+            )
         }
         val deviceText = if (config.stripDeviceMetadata) {
-            "Модель, производитель и служебные теги устройства удаляются."
+            docStr(
+                R.string.doc_cam_meta_strip_dev,
+                "Device model, manufacturer, and service tags are removed.",
+            )
         } else {
-            "Технические теги камеры сохраняются, меняется только геолокация."
+            docStr(
+                R.string.doc_cam_meta_keep_dev,
+                "Technical camera tags are kept; only geolocation changes.",
+            )
         }
         return "$locationText $deviceText"
     }
@@ -134,6 +247,9 @@ object CameraMetadataEngine {
 
     fun sanitizeJpegBytes(jpegBytes: ByteArray, config: CameraPrivacyConfig): ByteArray =
         JpegExifMetadataCodec.sanitizeJpegBytes(jpegBytes, config)
+
+    fun sanitizeJpegBytesOrNull(jpegBytes: ByteArray, config: CameraPrivacyConfig): ByteArray? =
+        JpegExifMetadataCodec.sanitizeJpegBytesOrNull(jpegBytes, config)
 
     fun applyPhotoMetadataToFile(file: File, config: CameraPrivacyConfig): Boolean =
         JpegExifMetadataCodec.applyPhotoMetadataToFile(file, config)

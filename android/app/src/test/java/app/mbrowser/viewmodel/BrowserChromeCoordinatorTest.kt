@@ -9,18 +9,36 @@ import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.LibraryBookEntry
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
+import app.mbrowser.engine.AppLocaleManager
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import java.util.Locale
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class BrowserChromeCoordinatorTest {
+    private lateinit var prevLocale: Locale
+
+    @Before
+    fun setUpLocale() {
+        prevLocale = Locale.getDefault()
+        AppLocaleManager.resetForTests()
+        Locale.setDefault(Locale.US)
+    }
+
+    @After
+    fun tearDownLocale() {
+        Locale.setDefault(prevLocale)
+        AppLocaleManager.resetForTests()
+    }
 
     private class FakePersistence : ProfilePersistencePort {
         override var suppressPersistenceForPendingRestart: Boolean = false
@@ -147,7 +165,7 @@ class BrowserChromeCoordinatorTest {
         chrome.hideBrowserChrome()
         assertTrue(state.value.chromeHidden)
         assertTrue(state.value.chromeManualHidden)
-        assertTrue(state.value.statusBanner.orEmpty().contains("двойное касание"))
+        assertTrue(state.value.statusBanner.orEmpty().contains("double tap"))
 
         now += 5_000L
         chrome.onBrowserPageMultiTap(2)

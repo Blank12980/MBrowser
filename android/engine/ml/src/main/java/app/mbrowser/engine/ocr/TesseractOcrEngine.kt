@@ -1,6 +1,8 @@
 package app.mbrowser.engine.ocr
 
 import android.graphics.Bitmap
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import com.googlecode.tesseract.android.TessBaseAPI
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -17,14 +19,16 @@ class TesseractOcrEngine(
     ): Result<OcrResult> = withContext(Dispatchers.IO) {
         runCatching {
             val langSpec = store.resolveTesseractLanguageSpec(preferredLanguages)
-            check(langSpec.isNotBlank()) { "Не установлены языковые пакеты Tesseract 5" }
+            check(langSpec.isNotBlank()) {
+                mlStr(R.string.ml_ocr_tess_missing, "No Tesseract 5 language packs installed")
+            }
             val started = System.currentTimeMillis()
             val w = bitmap.width.coerceAtLeast(1)
             val h = bitmap.height.coerceAtLeast(1)
             val tess = TessBaseAPI()
             try {
                 val ok = tess.init(store.tesseractRootDir.absolutePath, langSpec)
-                check(ok) { "Не удалось инициализировать Tesseract ($langSpec)" }
+                check(ok) { mlStr(R.string.ml_ocr_tess_init, "Failed to initialize Tesseract (%1\$s)", langSpec) }
                 tess.setPageSegMode(TessBaseAPI.PageSegMode.PSM_AUTO)
                 tess.setImage(bitmap)
                 val fullFallback = tess.utF8Text.orEmpty()

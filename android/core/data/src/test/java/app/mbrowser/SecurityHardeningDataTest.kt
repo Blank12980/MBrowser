@@ -204,4 +204,32 @@ class SecurityHardeningDataTest {
         assertEquals("new-data", File(fakeFiles, "profiles/default/new.txt").readText())
         assertNotNull(fakeFiles.listFiles())
     }
+
+    @Test
+    fun backupVaultCryptoEnforcesAadContextVersionMagicAndPassphrasePolicy() {
+        assertTrue(runCatching { BackupVaultCrypto.validateNewPassphrase("short") }.isFailure)
+        assertTrue(runCatching { BackupVaultCrypto.validateNewPassphrase("12345678901") }.isFailure)
+        assertTrue(runCatching { BackupVaultCrypto.validateNewPassphrase("correct-horse-12") }.isSuccess)
+
+        val encrypted = BackupVaultCrypto.encryptBytes(
+            plaintext = "secret-vault-state".encodeToByteArray(),
+            passphrase = "correct-horse-12",
+            aadContext = "backup-v2",
+        )
+        assertEquals(
+            "secret-vault-state",
+            BackupVaultCrypto.decryptBytes(encrypted, "correct-horse-12", aadContext = "backup-v2").decodeToString(),
+        )
+
+        val aadMismatch = runCatching {
+            BackupVaultCrypto.decryptBytes(encrypted, "correct-horse-12", aadContext = "wrong-context")
+        }
+        assertTrue(aadMismatch.exceptionOrNull() is java.security.GeneralSecurityException)
+
+        val badMagic = encrypted.copyOf().apply { this[0] = 'X'.code.toByte() }
+        assertTrue(runCatching { BackupVaultCrypto.decryptBytes(badMagic, "correct-horse-12", "backup-v2") }.isFailure)
+
+        val badVersion = encrypted.copyOf().apply { this[4] = 99 }
+        assertTrue(runCatching { BackupVaultCrypto.decryptBytes(badVersion, "correct-horse-12", "backup-v2") }.isFailure)
+    }
 }

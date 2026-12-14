@@ -227,14 +227,7 @@ internal class GeckoExtensionMessageHandler(
     private fun handleTabStateMessage(type: String, json: JSONObject, tabId: String?) {
         if (tabId == null) return
         when (type) {
-            "credentialsSubmitted" -> {
-                val host = json.optString("host").trim().lowercase()
-                val username = json.optString("username").trim()
-                val password = json.optString("password")
-                if (host.isNotBlank() && password.isNotEmpty()) {
-                    engine.onCredentialsSubmitted?.invoke(host, username, password)
-                }
-            }
+            "credentialsSubmitted" -> handleCredentialsSubmitted(tabId, json)
             "offlineScroll" -> engine.onOfflineScroll?.invoke(
                 tabId,
                 json.optInt("scrollPct", 0).coerceIn(0, MAX_SCROLL_PCT),
@@ -250,6 +243,20 @@ internal class GeckoExtensionMessageHandler(
                 engine.onPageScrollDirection?.invoke(tabId, json.optString("direction"), json.optInt("scrollY", 0))
             }
             "pageContentVisible" -> handlePageContentVisible(tabId, json)
+        }
+    }
+
+    private fun handleCredentialsSubmitted(tabId: String, json: JSONObject) {
+        val knownTab = state.lastKnownTabs[tabId]
+        if (knownTab?.incognito == true) return
+        val pageUrl = json.optString("documentUrl").trim()
+            .ifBlank { state.lastPageBaseUrls[tabId] ?: knownTab?.url.orEmpty() }
+        if (!pageUrl.startsWith("https://", ignoreCase = true)) return
+        val host = json.optString("host").trim().lowercase()
+        val username = json.optString("username").trim()
+        val password = json.optString("password")
+        if (host.isNotBlank() && password.isNotEmpty()) {
+            engine.onCredentialsSubmitted?.invoke(tabId, pageUrl, host, username, password)
         }
     }
 

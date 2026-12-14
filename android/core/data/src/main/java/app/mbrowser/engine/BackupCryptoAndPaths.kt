@@ -1,6 +1,7 @@
 package app.mbrowser.engine
 
 import android.content.Context
+import app.mbrowser.core.data.R
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -52,7 +53,8 @@ data class BackupPrefsPayload(
 /** Encrypts and decrypts exported SecureVault secrets with PBKDF2-HMAC-SHA256 + AES-256-GCM. */
 object BackupVaultCrypto {
     private val magic = byteArrayOf('M'.code.toByte(), 'B'.code.toByte(), 'V'.code.toByte(), 'K'.code.toByte())
-    private const val FORMAT_VERSION: Byte = 1
+    private const val FORMAT_VERSION_V1: Byte = 1
+    private const val FORMAT_VERSION_V2: Byte = 2
     private const val HEADER_BYTES = 37
     internal const val SALT_BYTES = 16
     internal const val IV_BYTES = 12
@@ -62,8 +64,19 @@ object BackupVaultCrypto {
     internal const val MIN_ITERATIONS = 10_000
     internal const val MAX_ITERATIONS = 1_000_000
     internal const val PASSPHRASE_MIN_CHARS = 4
+    const val NEW_PASSPHRASE_MIN_CHARS = 12
     private const val KDF_ALGORITHM = "PBKDF2WithHmacSHA256"
     internal const val CIPHER_ALGORITHM = "AES/GCM/NoPadding"
+
+    fun validateNewPassphrase(passphrase: String) {
+        require(passphrase.length >= NEW_PASSPHRASE_MIN_CHARS) {
+            dataStr(
+                R.string.backup_err_new_passphrase_min,
+                "Set an encryption passphrase of at least %1\$d characters.",
+                NEW_PASSPHRASE_MIN_CHARS,
+            )
+        }
+    }
 
     fun encryptEntries(entries: Map<String, String>, passphrase: String): ByteArray =
         encryptBytes(Json.encodeToString(entries).encodeToByteArray(), passphrase)
@@ -71,46 +84,76 @@ object BackupVaultCrypto {
     fun decryptEntries(payload: ByteArray, passphrase: String): Map<String, String> =
         Json.decodeFromString<Map<String, String>>(decryptBytes(payload, passphrase).decodeToString())
 
-    fun encryptBytes(plaintext: ByteArray, passphrase: String): ByteArray {
+    fun encryptBytes(plaintext: ByteArray, passphrase: String, aadContext: String = ""): ByteArray {
         require(passphrase.length >= PASSPHRASE_MIN_CHARS) {
-            "Пароль резервной копии должен содержать не менее $PASSPHRASE_MIN_CHARS символов."
+            dataStr(
+                R.string.backup_err_passphrase_min,
+                "Backup passphrase must be at least %1\$d characters.",
+                PASSPHRASE_MIN_CHARS,
+            )
         }
         val rng = SecureRandom()
         val salt = ByteArray(SALT_BYTES).also(rng::nextBytes)
         val iv = ByteArray(IV_BYTES).also(rng::nextBytes)
         val key = deriveAesKey(passphrase, salt, PBKDF2_ITERATIONS)
-        val cipher = Cipher.getInstance(CIPHER_ALGORITHM)
-        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
-        val ciphertext = cipher.doFinal(plaintext)
-        return ByteBuffer.allocate(HEADER_BYTES + ciphertext.size).apply {
+        val header = ByteBuffer.allocate(HEADER_BYTES).apply {
             put(magic)
-            put(FORMAT_VERSION)
+            put(FORMAT_VERSION_V2)
             putInt(PBKDF2_ITERATIONS)
             put(salt)
             put(iv)
+        }.array()
+        val cipher = Cipher.getInstance(CIPHER_ALGORITHM)
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+        cipher.updateAAD(buildV2Aad(header, aadContext))
+        val ciphertext = cipher.doFinal(plaintext)
+        return ByteBuffer.allocate(HEADER_BYTES + ciphertext.size).apply {
+            put(header)
             put(ciphertext)
         }.array()
     }
 
-    fun decryptBytes(payload: ByteArray, passphrase: String): ByteArray {
-        require(passphrase.isNotEmpty()) { "Введите пароль для расшифровки резервной копии." }
-        require(payload.size > HEADER_BYTES + TAG_BITS / Byte.SIZE_BITS) {
-            "Повреждённый зашифрованный файл резервной копии."
+    fun decryptBytes(payload: ByteArray, passphrase: String, aadContext: String = ""): ByteArray {
+        require(passphrase.isNotEmpty()) {
+            dataStr(R.string.backup_err_passphrase_required, "Enter the passphrase to decrypt the backup.")
         }
+        require(payload.size > HEADER_BYTES + TAG_BITS / Byte.SIZE_BITS) {
+            dataStr(R.string.backup_err_corrupt_enc_file, "Corrupted encrypted backup file.")
+        }
+        val header = payload.copyOfRange(0, HEADER_BYTES)
         val buf = ByteBuffer.wrap(payload)
         val fileMagic = ByteArray(magic.size).also(buf::get)
-        require(fileMagic.contentEquals(magic)) { "Неизвестный формат зашифрованного хранилища." }
+        require(fileMagic.contentEquals(magic)) {
+            dataStr(R.string.backup_err_unknown_vault_fmt, "Unknown encrypted vault format.")
+        }
         val version = buf.get()
-        require(version == FORMAT_VERSION) { "Неподдерживаемая версия формата шифрования: $version." }
+        require(version == FORMAT_VERSION_V1 || version == FORMAT_VERSION_V2) {
+            dataStr(
+                R.string.backup_err_unsupported_enc_ver,
+                "Unsupported encryption format version: %1\$d.",
+                version.toInt(),
+            )
+        }
         val iterations = buf.getInt()
-        require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) { "Некорректные параметры KDF в резервной копии." }
+        require(iterations in MIN_ITERATIONS..MAX_ITERATIONS) {
+            dataStr(R.string.backup_err_kdf, "Invalid KDF parameters in backup.")
+        }
         val salt = ByteArray(SALT_BYTES).also(buf::get)
         val iv = ByteArray(IV_BYTES).also(buf::get)
         val ciphertext = ByteArray(buf.remaining()).also(buf::get)
         val key = deriveAesKey(passphrase, salt, iterations)
         val cipher = Cipher.getInstance(CIPHER_ALGORITHM)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(TAG_BITS, iv))
+        if (version == FORMAT_VERSION_V2) {
+            cipher.updateAAD(buildV2Aad(header, aadContext))
+        }
         return cipher.doFinal(ciphertext)
+    }
+
+    private fun buildV2Aad(header: ByteArray, aadContext: String): ByteArray {
+        if (aadContext.isEmpty()) return header
+        val ctx = aadContext.encodeToByteArray()
+        return ByteBuffer.allocate(header.size + ctx.size).put(header).put(ctx).array()
     }
 
     internal fun deriveAesKey(passphrase: String, salt: ByteArray, iterations: Int): SecretKeySpec {
@@ -190,18 +233,18 @@ object BackupPathRewriter {
     fun sanitizeRelativePath(raw: String): String {
         val normalized = raw.replace('\\', '/')
         require(normalized.isNotBlank() && !normalized.startsWith("/")) {
-            "Некорректный относительный путь в архиве: $raw"
+            dataStr(R.string.backup_err_bad_rel_path, "Invalid relative archive path: %1\$s", raw)
         }
         val segments = normalized.split('/')
         require(segments.none { it.isEmpty() || it == "." || it == ".." }) {
-            "Запрещённый путь в резервной копии: $raw"
+            dataStr(R.string.backup_err_forbidden_path, "Forbidden backup path: %1\$s", raw)
         }
         return segments.joinToString("/")
     }
 }
 
 object BackupPrefsCodec {
-    private val corePrefs = listOf("mbrowser_book_prefs", "mbrowser_reader_prefs")
+    private val corePrefs = listOf("mbrowser_book_prefs", "mbrowser_reader_prefs", "mbrowser_app_prefs")
     private const val MLKIT_DOWNLOAD_PREFS = "com.google.mlkit.translate.download_manager"
     private val allowedPrefNames = (corePrefs + MLKIT_DOWNLOAD_PREFS).toSet()
 

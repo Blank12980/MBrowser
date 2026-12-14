@@ -43,8 +43,10 @@ import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.graphics.PathParser
+import app.mbrowser.R
 import app.mbrowser.ui.theme.LocalReducedMotion
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.viewmodel.StartupPhase
@@ -139,7 +141,11 @@ fun BrowserStartup(phase: StartupPhase, modifier: Modifier = Modifier) {
         StartupPhase.ENGINE -> 1
         StartupPhase.SESSION, StartupPhase.READY -> 2
     }
-    val stepTitles = listOf("Профиль", "Движок", "Вкладки")
+    val stepTitles = listOf(
+        stringResource(R.string.brand_profile),
+        stringResource(R.string.brand_engine),
+        stringResource(R.string.screen_tabs),
+    )
 
     Box(modifier.fillMaxSize().background(c.canvas), contentAlignment = Alignment.Center) {
         Column(

@@ -13,8 +13,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.DownloadTaskEntry
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.downloadProgress
 import app.mbrowser.engine.downloadEta
 import app.mbrowser.engine.formatTransferTime
@@ -41,38 +44,39 @@ private const val DECIMAL_ROUNDING_THRESHOLD = 100L
  * e.g. `98 Байта`, `120 КБ`, `9,8 МБ`, `1,3 ГБ`.
  */
 internal fun formatFileSizeRu(bytes: Long): String {
-    if (bytes <= 0L) return "0 Байт"
+    if (bytes <= 0L) return appStr(R.string.unit_byte_zero, "0 B")
     if (bytes < BYTES_PER_UNIT_LONG) {
         val mod100 = bytes % 100L
         val mod10 = bytes % 10L
         val unit = when {
-            mod100 in 11L..14L -> "Байт"
-            mod10 == 1L -> "Байт"
-            mod10 in 2L..4L -> "Байта"
-            else -> "Байт"
+            mod100 in 11L..14L -> appStr(R.string.unit_byte, "B")
+            mod10 == 1L -> appStr(R.string.unit_byte, "B")
+            mod10 in 2L..4L -> appStr(R.string.unit_byte_paucal, "B")
+            else -> appStr(R.string.unit_byte, "B")
         }
         return "$bytes $unit"
     }
     val kb = bytes / BYTES_PER_UNIT_DOUBLE
     if (kb < BYTES_PER_UNIT_DOUBLE) {
-        return "${formatCompactRuDecimal(kb)} КБ"
+        return "${formatCompactRuDecimal(kb)} ${appStr(R.string.unit_kb, "KB")}"
     }
     val mb = kb / BYTES_PER_UNIT_DOUBLE
     if (mb < BYTES_PER_UNIT_DOUBLE) {
-        return "${formatCompactRuDecimal(mb)} МБ"
+        return "${formatCompactRuDecimal(mb)} ${appStr(R.string.unit_mb, "MB")}"
     }
     val gb = mb / BYTES_PER_UNIT_DOUBLE
-    return "${formatCompactRuDecimal(gb)} ГБ"
+    return "${formatCompactRuDecimal(gb)} ${appStr(R.string.unit_gb, "GB")}"
 }
 
 private fun formatCompactRuDecimal(value: Double): String {
     val tenths = (value * 10.0).roundToLong()
     val whole = tenths / 10L
     val frac = tenths % 10L
+    val sep = if (Locale.getDefault().language == "ru") ',' else '.'
     return if (whole >= DECIMAL_ROUNDING_THRESHOLD || frac == 0L) {
         whole.toString()
     } else {
-        "$whole,$frac"
+        "$whole$sep$frac"
     }
 }
 
@@ -140,7 +144,7 @@ internal fun formatDownloadDetailLine(item: DownloadTaskEntry): String {
     ).joinToString(" · ")
     return listOfNotNull(
         item.failedMessage?.takeIf { it.isNotBlank() },
-        if (item.paused && !item.completed && item.failedMessage == null) "Пауза" else null,
+        if (item.paused && !item.completed && item.failedMessage == null) appStr(R.string.common_pause, "Pause") else null,
         sizeWithExt.takeIf { it.isNotBlank() },
         downloadEta(item)?.let { "~${formatTransferTime(it)}" },
     ).joinToString(" · ")
@@ -160,7 +164,7 @@ internal fun DownloadStatusIndicator(
             ) {
                 Icon(
                     imageVector = MBrowserIcons.ExclamationCircle,
-                    contentDescription = "Ошибка скачивания",
+                    contentDescription = stringResource(R.string.download_notif_failed),
                     tint = c.error,
                     modifier = Modifier.size(22.dp),
                 )
@@ -173,7 +177,7 @@ internal fun DownloadStatusIndicator(
             ) {
                 Icon(
                     imageVector = MBrowserIcons.Check,
-                    contentDescription = "Скачано",
+                    contentDescription = stringResource(R.string.dl_downloaded),
                     tint = c.positive,
                     modifier = Modifier.size(22.dp),
                 )
@@ -200,7 +204,7 @@ internal fun DownloadStatusIndicator(
                 }
                 Icon(
                     imageVector = MBrowserIcons.Refresh,
-                    contentDescription = "Продолжить скачивание",
+                    contentDescription = stringResource(R.string.dl_resume_desc),
                     tint = c.accent,
                     modifier = Modifier.size(16.dp),
                 )
@@ -235,7 +239,7 @@ internal fun DownloadStatusIndicator(
                 }
                 Icon(
                     imageVector = MBrowserIcons.Close,
-                    contentDescription = "Остановить скачивание",
+                    contentDescription = stringResource(R.string.dl_stop_desc),
                     tint = c.ink,
                     modifier = Modifier.size(15.dp),
                 )

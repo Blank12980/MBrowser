@@ -30,11 +30,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.DocumentFormat
 import app.mbrowser.engine.LocalDocument
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.BookNote
 import app.mbrowser.engine.book.BookNoteColor
 import app.mbrowser.engine.book.BookReadingMode
@@ -77,7 +80,9 @@ internal fun shareBookNotesMarkdown(
         type = "text/markdown"
         putExtra(Intent.EXTRA_TEXT, md)
     }
-    context.startActivity(Intent.createChooser(intent, "Поделиться заметками").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    context.startActivity(
+        Intent.createChooser(intent, appStr(R.string.doc_share_notes, "Share notes")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+    )
 }
 
 @Composable
@@ -105,21 +110,22 @@ internal fun LocalBookNavigationSheet(
     val bookmarks = bookState?.bookmarks.orEmpty()
     val notes = bookState?.notes.orEmpty()
 
-    MBrowserBottomSheet(title = "Навигация по книге", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.doc_book_nav_title), onDismiss = onDismiss) {
+        val chaptersLine = stringResource(R.string.doc_progress_chapters, pct, doc.sections.size)
         val headerSummary = buildString {
             if (meta != null && meta.title.isNotBlank()) append(meta.title) else append(sourceName)
             if (meta != null && meta.authors.isNotEmpty()) {
                 append(" · ")
                 append(meta.authors.joinToString(", "))
             }
-            append("\nПрочитано: $pct% · Глав: ${doc.sections.size}")
+            append(chaptersLine)
         }
         Text(headerSummary, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
         ActionTabRow(
             tabs = listOf(
-                "Оглавление (${doc.sections.size})",
-                "Закладки (${bookmarks.size})",
-                "Заметки (${notes.size})",
+                stringResource(R.string.doc_tab_toc_count, doc.sections.size),
+                stringResource(R.string.pdf_tab_bookmarks_count, bookmarks.size),
+                stringResource(R.string.doc_tab_notes_count, notes.size),
             ),
             selectedIndex = navTab,
             onSelect = { navTab = it },
@@ -127,9 +133,10 @@ internal fun LocalBookNavigationSheet(
         when (navTab) {
             0 -> {
                 if (count > 1) {
-                    val activeSecLabel = doc.sections.getOrNull(index)?.title?.ifBlank { "Глава ${index + 1}" }.orEmpty()
+                    val activeSecLabel = doc.sections.getOrNull(index)?.title
+                        ?.ifBlank { stringResource(R.string.nar_chapter_n, index + 1) }.orEmpty()
                     Text(
-                        text = "Быстрый переход: $activeSecLabel",
+                        text = stringResource(R.string.doc_quick_jump, activeSecLabel),
                         style = MaterialTheme.typography.labelSmall,
                         color = c.inkSecondary,
                         maxLines = 1,
@@ -152,27 +159,31 @@ internal fun LocalBookNavigationSheet(
                     )
                 }
                 MBrowserTextField(
-                    label = "Найти главу",
+                    label = stringResource(R.string.doc_find_chapter),
                     value = tocFilter,
                     onValueChange = { tocFilter = it },
-                    placeholder = "Название главы…",
+                    placeholder = stringResource(R.string.doc_chapter_name_hint),
                 )
                 val filtered = remember(doc.sections, tocFilter) {
                     val q = tocFilter.trim()
                     doc.sections.mapIndexedNotNull { idx, sec ->
-                        val t = sec.title.ifBlank { "Глава ${idx + 1}" }
+                        val t = sec.title.ifBlank { appStr(R.string.nar_chapter_n, "Chapter %1\$d", idx + 1) }
                         if (q.isBlank() || t.contains(q, ignoreCase = true)) idx to sec else null
                     }
                 }
                 if (filtered.isEmpty()) {
-                    Text("Главы не найдены.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                    Text(stringResource(R.string.doc_no_chapters_found), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
                 } else {
                     filtered.forEach { (idx, sec) ->
                         val mins = (sec.charCount / BOOK_CHARS_PER_MIN).coerceAtLeast(1)
-                        val detailStr = if (sec.text.isBlank()) "Раздел" else "~$mins мин · ${sec.charCount} симв."
+                        val detailStr = if (sec.text.isBlank()) {
+                            stringResource(R.string.doc_section_label)
+                        } else {
+                            stringResource(R.string.doc_section_stats, mins, sec.charCount)
+                        }
                         Box(modifier = Modifier.padding(start = (sec.level.coerceIn(0, TOC_INDENT_MAX_LEVEL) * TOC_INDENT_DP_STEP).dp)) {
                             RuleListRow(
-                                title = sec.title.ifBlank { "Глава ${idx + 1}" },
+                                title = sec.title.ifBlank { stringResource(R.string.nar_chapter_n, idx + 1) },
                                 detail = detailStr,
                                 active = idx == currentPage,
                                 onClick = {
@@ -185,26 +196,27 @@ internal fun LocalBookNavigationSheet(
                 }
             }
             1 -> {
-                val activeSecTitle = doc.sections.getOrNull(index)?.title?.ifBlank { "Глава ${index + 1}" }.orEmpty()
+                val activeSecTitle = doc.sections.getOrNull(index)?.title
+                    ?.ifBlank { stringResource(R.string.nar_chapter_n, index + 1) }.orEmpty()
                 val curParaText = doc.sections.getOrNull(index)?.paragraphs?.getOrNull(visibleBookPara)?.text
                     ?: doc.sections.getOrNull(index)?.text?.take(BOOK_EXCERPT_LIMIT).orEmpty()
                 MBrowserActionsRow {
                     MBrowserPrimaryButton(
-                        label = "Добавить текущую позицию",
+                        label = stringResource(R.string.doc_add_current_pos),
                         icon = MBrowserIcons.Bookmark,
                         onClick = { onToggleBookmarkAt(index, activeSecTitle, visibleBookPara, curParaText.take(BOOK_EXCERPT_LIMIT)) },
                     )
                 }
                 if (bookmarks.isEmpty()) {
                     Text(
-                        text = "Закладок пока нет. Удерживайте абзац или нажмите кнопку выше, чтобы сохранить позицию.",
+                        text = stringResource(R.string.doc_no_bookmarks_book),
                         style = MaterialTheme.typography.bodySmall,
                         color = c.inkSecondary,
                     )
                 } else {
                     bookmarks.sortedByDescending { it.createdAtMs }.forEach { bm ->
                         RuleListRow(
-                            title = bm.sectionTitle.ifBlank { "Глава ${bm.sectionIndex + 1}" },
+                            title = bm.sectionTitle.ifBlank { stringResource(R.string.nar_chapter_n, bm.sectionIndex + 1) },
                             detail = bm.excerpt,
                             leadingIcon = MBrowserIcons.Bookmark,
                             onClick = {
@@ -215,7 +227,7 @@ internal fun LocalBookNavigationSheet(
                             trailing = {
                                 MBrowserIconButton(
                                     icon = MBrowserIcons.Close,
-                                    contentDescription = "Удалить закладку",
+                                    contentDescription = stringResource(R.string.pdf_delete_bookmark),
                                     onClick = { onDeleteBookmark(bm.id) },
                                 )
                             },
@@ -226,21 +238,23 @@ internal fun LocalBookNavigationSheet(
             else -> {
                 if (notes.isEmpty()) {
                     Text(
-                        text = "Заметок пока нет. Удерживайте любой абзац в книге, чтобы добавить заметку.",
+                        text = stringResource(R.string.doc_no_notes_book),
                         style = MaterialTheme.typography.bodySmall,
                         color = c.inkSecondary,
                     )
                 } else {
                     MBrowserActionsRow {
                         MBrowserSecondaryButton(
-                            label = "Поделиться заметками (.md)",
+                            label = stringResource(R.string.doc_share_notes_md),
                             icon = MBrowserIcons.Share,
                             onClick = { onShareNotes(notes) },
                         )
                     }
                     notes.sortedWith(compareBy<BookNote> { it.sectionIndex }.thenBy { it.paragraphIndex }).forEach { note ->
                         val dotColor = noteTagColor(note.colorTag, c)
-                        val noteSec = note.sectionTitle.ifBlank { "Глава ${note.sectionIndex + 1}" }
+                        val noteSec = note.sectionTitle.ifBlank {
+                            stringResource(R.string.nar_chapter_n, note.sectionIndex + 1)
+                        }
                         val tagLabel = BookNoteColor.fromWire(note.colorTag).label
                         RuleListRow(
                             title = "$noteSec · $tagLabel",
@@ -263,7 +277,7 @@ internal fun LocalBookNavigationSheet(
                                     Box(modifier = Modifier.size(10.dp).clip(RoundedCornerShape(50)).background(dotColor))
                                     MBrowserIconButton(
                                         icon = MBrowserIcons.Close,
-                                        contentDescription = "Удалить заметку",
+                                        contentDescription = stringResource(R.string.doc_delete_note),
                                         onClick = { onDeleteNote(note.id) },
                                     )
                                 }
@@ -285,11 +299,11 @@ internal fun LocalDocumentTocSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
-    MBrowserBottomSheet(title = "Содержание и разделы", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.doc_contents_sections), onDismiss = onDismiss) {
         if (doc.format == DocumentFormat.MARKDOWN) {
             val mdHeadings = remember(draftText) { parseMarkdownBlocks(draftText).filterIsInstance<MdBlock.Heading>() }
             if (mdHeadings.isEmpty()) {
-                Text("Заголовки Markdown не найдены.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                Text(stringResource(R.string.doc_no_md_headings), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
             } else {
                 mdHeadings.forEach { h ->
                     RuleListRow(title = "${"#".repeat(h.level)} ${h.text}", onClick = onDismiss)
@@ -298,7 +312,7 @@ internal fun LocalDocumentTocSheet(
         } else {
             doc.sections.forEachIndexed { idx, item ->
                 RuleListRow(
-                    title = item.title.ifBlank { "Раздел ${idx + 1}" },
+                    title = item.title.ifBlank { stringResource(R.string.doc_section_n, idx + 1) },
                     active = idx == currentPage,
                     onClick = {
                         onSelectPage(idx)
@@ -339,15 +353,16 @@ internal fun LocalBookReaderSettingsSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
-    val activeSecTitle = doc.sections.getOrNull(index)?.title?.ifBlank { "Глава ${index + 1}" }.orEmpty()
+    val activeSecTitle = doc.sections.getOrNull(index)?.title
+        ?.ifBlank { stringResource(R.string.nar_chapter_n, index + 1) }.orEmpty()
     val curParaText = doc.sections.getOrNull(index)?.paragraphs?.getOrNull(visibleBookPara)?.text
         ?: doc.sections.getOrNull(index)?.text?.take(BOOK_EXCERPT_LIMIT).orEmpty()
     val isBookmarkedHere = bookState?.bookmarks?.any {
         it.sectionIndex == index && it.paragraphIndex == visibleBookPara
     } == true
 
-    MBrowserBottomSheet(title = "Настройки чтения", onDismiss = onDismiss) {
-        Text("Режим чтения", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+    MBrowserBottomSheet(title = stringResource(R.string.doc_reading_settings), onDismiss = onDismiss) {
+        Text(stringResource(R.string.doc_reading_mode), style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -372,7 +387,7 @@ internal fun LocalBookReaderSettingsSheet(
             }
         }
 
-        Text("Оформление", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+        Text(stringResource(R.string.doc_appearance), style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -395,7 +410,7 @@ internal fun LocalBookReaderSettingsSheet(
             }
         }
 
-        Text("Типографика", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+        Text(stringResource(R.string.doc_typography), style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -414,7 +429,7 @@ internal fun LocalBookReaderSettingsSheet(
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) {
                 Text(
-                    text = if (bookSerifFont) "Шрифт: Serif" else "Шрифт: Sans",
+                    text = stringResource(if (bookSerifFont) R.string.doc_font_serif else R.string.doc_font_sans),
                     style = MaterialTheme.typography.labelMedium,
                     color = if (bookSerifFont) c.onAccent else c.ink,
                 )
@@ -439,8 +454,8 @@ internal fun LocalBookReaderSettingsSheet(
 
         MBrowserRuleList {
             RuleListRow(
-                title = "Словарь по тапу на слово",
-                detail = if (bookDictTapMode) "Вкл · тап по слову открывает перевод" else "Выкл · тап скрывает панель",
+                title = stringResource(R.string.doc_tap_dict_title),
+                detail = stringResource(if (bookDictTapMode) R.string.doc_tap_dict_on else R.string.doc_tap_dict_off),
                 leadingIcon = MBrowserIcons.Lang,
                 active = bookDictTapMode,
                 onClick = {
@@ -450,7 +465,7 @@ internal fun LocalBookReaderSettingsSheet(
                 },
             )
             RuleListRow(
-                title = if (inLibrary) "В библиотеке" else "Добавить в библиотеку",
+                title = stringResource(if (inLibrary) R.string.doc_in_library else R.string.doc_add_to_library),
                 leadingIcon = MBrowserIcons.Book,
                 active = inLibrary,
                 onClick = {
@@ -459,7 +474,7 @@ internal fun LocalBookReaderSettingsSheet(
                 },
             )
             RuleListRow(
-                title = if (showSearch) "Скрыть поиск" else "Поиск по книге",
+                title = stringResource(if (showSearch) R.string.doc_hide_search else R.string.doc_search_book),
                 leadingIcon = MBrowserIcons.Search,
                 onClick = {
                     onToggleSearch()
@@ -467,7 +482,7 @@ internal fun LocalBookReaderSettingsSheet(
                 },
             )
             RuleListRow(
-                title = if (isBookmarkedHere) "Убрать закладку" else "Поставить закладку",
+                title = stringResource(if (isBookmarkedHere) R.string.pdf_remove_bookmark else R.string.doc_add_bookmark),
                 leadingIcon = MBrowserIcons.Bookmark,
                 active = isBookmarkedHere,
                 onClick = {
@@ -476,7 +491,7 @@ internal fun LocalBookReaderSettingsSheet(
                 },
             )
             RuleListRow(
-                title = "Фильтр чтения",
+                title = stringResource(R.string.doc_reading_filter),
                 detail = colorFilter.label,
                 leadingIcon = MBrowserIcons.Filter,
                 onClick = {
@@ -485,7 +500,7 @@ internal fun LocalBookReaderSettingsSheet(
                 },
             )
             RuleListRow(
-                title = "На весь экран",
+                title = stringResource(R.string.pdf_fullscreen_short),
                 leadingIcon = MBrowserIcons.Fullscreen,
                 onClick = {
                     onDismiss()
@@ -493,7 +508,7 @@ internal fun LocalBookReaderSettingsSheet(
                 },
             )
             RuleListRow(
-                title = "Поделиться файлом",
+                title = stringResource(R.string.book_share_file),
                 leadingIcon = MBrowserIcons.Share,
                 showBottomDivider = false,
                 onClick = {
@@ -503,7 +518,7 @@ internal fun LocalBookReaderSettingsSheet(
             )
         }
         Text(
-            text = "Удерживайте любой абзац, чтобы добавить заметку, закладку или начать озвучку с этого места.",
+            text = stringResource(R.string.doc_long_press_hint),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )

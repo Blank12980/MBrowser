@@ -3,6 +3,8 @@ package app.mbrowser.engine.ocr
 import android.content.Context
 import android.net.Uri
 import app.mbrowser.engine.HttpFileTransfer
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -57,14 +59,14 @@ class OcrModelStore(
     )
 
     fun availableTesseractLanguages(): List<OcrLanguagePackInfo> = listOf(
-        langInfo("rus", "Русский", "1.3 МБ"),
-        langInfo("eng", "English", "4.1 МБ"),
-        langInfo("jpn", "Японский (манга)", "2.5 МБ"),
-        langInfo("chi_sim", "Китайский (упр.)", "2.4 МБ"),
-        langInfo("kor", "Корейский", "1.7 МБ"),
-        langInfo("deu", "Немецкий", "1.5 МБ"),
-        langInfo("fra", "Французский", "1.1 МБ"),
-        langInfo("ukr", "Украинский", "1.3 МБ"),
+        langInfo("rus", mlStr(R.string.ml_lang_ru, "Russian"), mlStr(R.string.ml_size_mb, "%1\$s MB", "1.3")),
+        langInfo("eng", mlStr(R.string.ml_lang_en, "English"), mlStr(R.string.ml_size_mb, "%1\$s MB", "4.1")),
+        langInfo("jpn", mlStr(R.string.ml_ocr_pack_ja, "Japanese (manga)"), mlStr(R.string.ml_size_mb, "%1\$s MB", "2.5")),
+        langInfo("chi_sim", mlStr(R.string.ml_ocr_pack_zh_simp, "Chinese (Simpl.)"), mlStr(R.string.ml_size_mb, "%1\$s MB", "2.4")),
+        langInfo("kor", mlStr(R.string.ml_lang_ko, "Korean"), mlStr(R.string.ml_size_mb, "%1\$s MB", "1.7")),
+        langInfo("deu", mlStr(R.string.ml_lang_de, "German"), mlStr(R.string.ml_size_mb, "%1\$s MB", "1.5")),
+        langInfo("fra", mlStr(R.string.ml_lang_fr, "French"), mlStr(R.string.ml_size_mb, "%1\$s MB", "1.1")),
+        langInfo("ukr", mlStr(R.string.ml_lang_uk, "Ukrainian"), mlStr(R.string.ml_size_mb, "%1\$s MB", "1.3")),
     )
 
     private fun langInfo(code: String, label: String, sizeMb: String): OcrLanguagePackInfo =
@@ -103,7 +105,9 @@ class OcrModelStore(
         onProgress: (Float) -> Unit = {},
     ): Result<File> = withContext(Dispatchers.IO) {
         val info = availableTesseractLanguages().firstOrNull { it.code == code }
-            ?: return@withContext Result.failure(IllegalArgumentException("Неизвестный языковой пакет: $code"))
+            ?: return@withContext Result.failure(
+                IllegalArgumentException(mlStr(R.string.ml_ocr_unknown_pack, "Unknown language pack: %1\$s", code)),
+            )
         val dest = File(tessdataDir, "$code.traineddata")
         downloads.withLock { downloadAtomically(info.tesseractUrl, dest, proxy, onProgress = onProgress) }
     }
@@ -122,7 +126,9 @@ class OcrModelStore(
             }
             val staging = File(paddleDir, ".download-$language")
             if (!staging.isDirectory && !staging.mkdir()) {
-                return@withLock Result.failure(IllegalStateException("Не удалось подготовить загрузку PaddleOCR"))
+                return@withLock Result.failure(
+                    IllegalStateException(mlStr(R.string.ml_ocr_paddle_prep_err, "Failed to prepare PaddleOCR download")),
+                )
             }
             suspend fun downloadStage(path: String, destination: File, label: String, from: Float, weight: Float): Result<File> {
                 val staged = File(staging, destination.name)
@@ -132,11 +138,14 @@ class OcrModelStore(
                     onProgress(label, from + it * weight)
                 }
             }
-            val det = downloadStage("detection/v5/det.onnx", paddleDetFile, "Детектор текста (det.onnx)", 0f, 0.45f)
+            val detLabel = mlStr(R.string.ml_ocr_step_det, "Text detector (det.onnx)")
+            val det = downloadStage("detection/v5/det.onnx", paddleDetFile, detLabel, 0f, 0.45f)
                 .getOrElse { return@withLock Result.failure(it) }
-            val rec = downloadStage("languages/$language/rec.onnx", paddleRecFile, "Распознавание (rec.onnx)", 0.45f, 0.45f)
+            val recLabel = mlStr(R.string.ml_ocr_step_rec, "Recognizer (rec.onnx)")
+            val rec = downloadStage("languages/$language/rec.onnx", paddleRecFile, recLabel, 0.45f, 0.45f)
                 .getOrElse { return@withLock Result.failure(it) }
-            val dict = downloadStage("languages/$language/dict.txt", paddleDictFile, "Словарь символов (dict.txt)", 0.9f, 0.1f)
+            val dictLabel = mlStr(R.string.ml_ocr_step_dict, "Character dictionary (dict.txt)")
+            val dict = downloadStage("languages/$language/dict.txt", paddleDictFile, dictLabel, 0.9f, 0.1f)
                 .getOrElse { return@withLock Result.failure(it) }
 
             runCatching {
@@ -152,28 +161,64 @@ class OcrModelStore(
 
     suspend fun importModelFile(uri: Uri, targetRole: String): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            require(!targetRole.contains("..") && '/' !in targetRole && '\\' !in targetRole) {
+                mlStr(R.string.ml_ocr_bad_role, "Invalid model role name")
+            }
             val dest = when (targetRole) {
                 "paddle_det" -> paddleDetFile
                 "paddle_rec" -> paddleRecFile
                 "paddle_dict" -> paddleDictFile
                 else -> {
-                    val clean = targetRole.replace(Regex("[^a-zA-Z0-9_.-]"), "_").ifBlank { "custom" }
-                    val filename = if (clean.endsWith(".traineddata", true)) clean else "$clean.traineddata"
-                    File(tessdataDir, filename)
+                    val clean = targetRole.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "custom" }
+                    val filename = if (clean.endsWith("_traineddata", true)) {
+                        clean.removeSuffix("_traineddata") + ".traineddata"
+                    } else {
+                        "$clean.traineddata"
+                    }
+                    File(tessdataDir, filename).also { target ->
+                        require(target.canonicalFile.parentFile == tessdataDir.canonicalFile) {
+                            mlStr(R.string.ml_ocr_tess_escape, "Path escapes tessdata directory")
+                        }
+                    }
                 }
             }
             val tmp = File(dest.parentFile, "${dest.name}.part")
-            checkNotNull(context.contentResolver.openInputStream(uri)) { "Не удалось открыть файл" }.use { input ->
-                tmp.outputStream().use { output -> input.copyTo(output) }
+            var saved = false
+            try {
+                checkNotNull(context.contentResolver.openInputStream(uri)) {
+                    mlStr(R.string.ml_ocr_open_err, "Failed to open file")
+                }.use { input ->
+                    copyBounded(input, tmp, MAX_IMPORTED_MODEL_BYTES)
+                }
+                check(tmp.length() > MIN_IMPORTED_MODEL_BYTES) {
+                    mlStr(R.string.ml_ocr_empty_file, "Selected model file is empty")
+                }
+                if (dest.exists()) dest.delete()
+                check(tmp.renameTo(dest)) { mlStr(R.string.ml_ocr_save_err, "Failed to save model") }
+                saved = true
+                dest
+            } finally {
+                if (!saved) tmp.delete()
             }
-            check(tmp.length() > MIN_IMPORTED_MODEL_BYTES) { "Выбран пустой файл модели" }
-            if (dest.exists()) dest.delete()
-            check(tmp.renameTo(dest)) { "Не удалось сохранить модель" }
-            dest
+        }
+    }
+
+    private fun copyBounded(input: java.io.InputStream, dest: File, maxBytes: Long) {
+        val buf = ByteArray(IMPORT_COPY_BUF_BYTES)
+        var total = 0L
+        dest.outputStream().use { output ->
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                check(total <= maxBytes) { mlStr(R.string.ml_ocr_size_128mb, "Imported model exceeds 128 MB limit") }
+                output.write(buf, 0, read)
+            }
         }
     }
 
     fun deleteTesseractLanguage(code: String) {
+        if (!SAFE_OCR_CODE_REGEX.matches(code)) return
         File(tessdataDir, "$code.traineddata").delete()
     }
 
@@ -185,7 +230,7 @@ class OcrModelStore(
     }
 
     fun validateModelUrl(url: String): Boolean =
-        url.startsWith("https://", ignoreCase = true) || url.startsWith("http://", ignoreCase = true)
+        url.trim().startsWith("https://", ignoreCase = true)
 
     private suspend fun downloadAtomically(
         url: String,
@@ -194,7 +239,7 @@ class OcrModelStore(
         scratch: File? = null,
         onProgress: (Float) -> Unit,
     ): Result<File> = runCatching {
-        check(validateModelUrl(url)) { "Недопустимый URL модели" }
+        check(validateModelUrl(url)) { mlStr(R.string.ml_ocr_bad_url, "Invalid model URL") }
         val tmp = File(scratch ?: dest.parentFile, ".${dest.name}.download")
         if (scratch != null || !tmp.isFile) {
             transfer.download(url, tmp, transferOptions(url, proxy)) { progress ->
@@ -203,7 +248,7 @@ class OcrModelStore(
         }
         if (tmp.length() <= MIN_IMPORTED_MODEL_BYTES) {
             tmp.delete()
-            error("Загружен пустой файл ${dest.name}")
+            error(mlStr(R.string.ml_ocr_empty_dl, "Downloaded file %1\$s is empty", dest.name))
         }
         Files.move(tmp.toPath(), dest.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
         onProgress(1f)
@@ -215,6 +260,9 @@ class OcrModelStore(
     companion object {
         private const val MIN_TESSDATA_BYTES = 10_000L
         private const val MIN_IMPORTED_MODEL_BYTES = 32L
+        private const val MAX_IMPORTED_MODEL_BYTES = 128L * 1024L * 1024L
+        private const val IMPORT_COPY_BUF_BYTES = 16 * 1024
+        private val SAFE_OCR_CODE_REGEX = Regex("^[a-zA-Z0-9_-]{2,24}$")
 
         fun buildJavaProxy(protocol: String, host: String, port: Int): Proxy =
             when {

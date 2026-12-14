@@ -13,13 +13,20 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.AiModelRouteResolution
 import app.mbrowser.data.AiRoutingFeature
+import app.mbrowser.data.LocalLlmEntry
 import app.mbrowser.data.resolveFeatureModelConfigs
 import app.mbrowser.data.selectableModelsForFeature
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.EmptyStateView
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -51,28 +58,36 @@ private fun routingFeatureSummary(
     feature: AiRoutingFeature,
     resolution: AiModelRouteResolution,
     enableFallbackModel: Boolean,
+    localOverrideName: String? = null,
 ): String {
+    if (localOverrideName != null) {
+        return appStr(R.string.mod_route_local_llm, "Local LLM: %1\$s", localOverrideName)
+    }
     val primary = resolution.primary
     val fallback = resolution.fallback
     val primaryText = when {
         resolution.configuredModelDisabled ->
-            "Назначенная модель отключена · авто: ${primary?.displayName ?: "не задана"}"
+            appStr(
+                R.string.mod_route_disabled_auto,
+                "Assigned model disabled · auto: %1\$s",
+                primary?.displayName ?: appStr(R.string.tr_sum_unset, "not set"),
+            )
         resolution.usingExplicitRoute && primary != null ->
-            "Назначена: ${primary.displayName}"
+            appStr(R.string.mod_route_assigned, "Assigned: %1\$s", primary.displayName)
         primary != null ->
-            "Автовыбор: ${primary.displayName}"
+            appStr(R.string.mod_route_auto, "Auto: %1\$s", primary.displayName)
         feature == AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION ->
-            "Нет включённой LLM с Vision"
+            appStr(R.string.mod_no_vision_llm, "No enabled LLM with Vision")
         feature == AiRoutingFeature.DECISION_GATE ->
-            "Не задана · быстрая эвристика"
+            appStr(R.string.mod_not_set_heuristic, "Unset · fast heuristic")
         else ->
-            "Нет модели (${feature.defaultRole.label})"
+            appStr(R.string.mod_no_model_role, "No model (%1\$s)", feature.defaultRole.label)
     }
     if (!feature.supportsFallback || primary == null) return primaryText
     val fallbackText = when {
-        !enableFallbackModel -> "резерв отключён"
-        fallback != null -> "резерв: ${fallback.displayName}"
-        else -> "резерв не задан"
+        !enableFallbackModel -> appStr(R.string.mod_fallback_off_chip, "fallback disabled")
+        fallback != null -> appStr(R.string.mod_fallback_chip, "fallback: %1\$s", fallback.displayName)
+        else -> appStr(R.string.mod_fallback_unset_chip, "no fallback set")
     }
     return "$primaryText · $fallbackText"
 }
@@ -84,13 +99,17 @@ internal fun LazyListScope.routingTabItems(
     onSwitchToModels: () -> Unit,
     onEditRoute: (AiRoutingFeature) -> Unit,
 ) {
-    if (state.aiModels.isEmpty()) {
+    val hasLocalLlms = viewModel.translation.localLlms.installedModels().isNotEmpty()
+    if (state.aiModels.isEmpty() && !hasLocalLlms) {
         item {
             EmptyStateView(
                 icon = MBrowserIcons.Route,
-                title = "Модели не добавлены",
-                detail = "Добавьте модели во вкладке «Модели», чтобы назначать их для перевода, ассистента и речи.",
-                actionLabel = "Перейти к моделям",
+                title = appStr(R.string.mod_none_added_title, "No models added"),
+                detail = appStr(
+                    R.string.mod_none_added_routing_sub,
+                    "Add cloud or local models to assign them to translation and the assistant.",
+                ),
+                actionLabel = appStr(R.string.mod_go_to_models, "Go to models"),
                 onAction = onSwitchToModels,
             )
         }
@@ -104,12 +123,12 @@ internal fun LazyListScope.routingTabItems(
 }
 
 private fun routingGroups(): List<Pair<String, List<AiRoutingFeature>>> = listOf(
-    "Перевод" to listOf(
+    appStr(R.string.dock_translate, "Translation") to listOf(
         AiRoutingFeature.TEXT_TRANSLATION,
         AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION,
         AiRoutingFeature.IMAGE_GENERATION,
     ),
-    "Ассистент и речь" to listOf(
+    appStr(R.string.mod_group_assistant_speech, "Assistant & speech") to listOf(
         AiRoutingFeature.AGENT,
         AiRoutingFeature.DECISION_GATE,
         AiRoutingFeature.ASR,
@@ -123,15 +142,13 @@ private fun RoutingFallbackStatusHeader(enableFallbackModel: Boolean) {
     Spacer(Modifier.height(12.dp))
     if (!enableFallbackModel) {
         StatusBox(
-            title = "Резервная модель отключена",
-            detail = "При сбое основной модели автоматический переход на резервную модель " +
-                "не выполнится. Включить можно в разделе «Лимиты и потоки».",
+            title = stringResource(R.string.mod_fallback_disabled_title),
+            detail = stringResource(R.string.mod_fallback_disabled_sub),
             tone = SemanticTone.WARNING,
         )
     } else {
         Text(
-            text = "Назначьте модель для отдельной функции или оставьте автовыбор по приоритету. " +
-                "Резервный переход (fallback) сохраняется.",
+            text = stringResource(R.string.mod_routing_lead),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
@@ -151,6 +168,10 @@ private fun LazyListScope.routingGroupItems(
         HorizontalDivider(thickness = 1.dp, color = c.divider)
     }
     items(features, key = { it.wire }) { feature ->
+        val routeId = state.aiFeatureRouting[feature.wire]
+        val localName = if (feature == AiRoutingFeature.AGENT && LocalLlmEntry.isLocalRoutingId(routeId)) {
+            viewModel.translation.localLlms.resolveModel(routeId)?.displayName ?: LocalLlmEntry.stripRoutingPrefix(routeId.orEmpty())
+        } else null
         val resolution = resolveFeatureModelConfigs(
             feature = feature,
             models = state.aiModels,
@@ -163,9 +184,10 @@ private fun LazyListScope.routingGroupItems(
                 feature = feature,
                 resolution = resolution,
                 enableFallbackModel = state.concurrencySettings.enableFallbackModel,
+                localOverrideName = localName,
             ),
             leadingIcon = routingFeatureIcon(feature),
-            active = resolution.usingExplicitRoute,
+            active = resolution.usingExplicitRoute || localName != null,
             onClick = { onEditRoute(feature) },
         )
     }
@@ -179,16 +201,16 @@ private fun LazyListScope.routingFooterActionsItem(
         MBrowserActionsRow {
             if (state.aiFeatureRouting.isNotEmpty()) {
                 MBrowserTextButton(
-                    label = "Сбросить всё",
+                    label = stringResource(R.string.mod_reset_all),
                     onClick = { viewModel.aiModels.clearAllAiFeatureRoutes() },
                 )
             }
             MBrowserTextButton(
-                label = "Настройки резерва",
+                label = stringResource(R.string.mod_fallback_settings),
                 onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.STORAGE) },
             )
             MBrowserTextButton(
-                label = "Статистика",
+                label = stringResource(R.string.screen_ai_stats),
                 onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
             )
         }
@@ -204,6 +226,13 @@ internal fun RoutingFeaturePickerSheet(
     onOpenModelsTab: () -> Unit,
 ) {
     val c = MBrowserColors
+    val catalogRev by viewModel.translation.modelCatalogRevision.collectAsStateWithLifecycle()
+    val localRev by viewModel.translation.localLlms.revision.collectAsStateWithLifecycle()
+    val localModels = remember(feature, catalogRev, localRev) {
+        if (feature == AiRoutingFeature.AGENT) {
+            viewModel.translation.localLlms.installedModels().filter { it.enabled }
+        } else emptyList()
+    }
     val selectable = selectableModelsForFeature(
         feature = feature,
         models = state.aiModels,
@@ -224,16 +253,17 @@ internal fun RoutingFeaturePickerSheet(
     val autoPrimary = autoResolution.primary
     val autoSubtitle = when {
         feature == AiRoutingFeature.DECISION_GATE && autoPrimary == null ->
-            "Сейчас: быстрая эвристика без запроса к модели"
+            stringResource(R.string.mod_auto_heuristic_now)
         autoPrimary != null ->
-            "Сейчас: ${autoPrimary.displayName} (${autoPrimary.modelId})"
+            stringResource(R.string.mod_auto_model_now, autoPrimary.displayName, autoPrimary.modelId)
         else ->
-            "По приоритету роли «${feature.defaultRole.label}»"
+            stringResource(R.string.mod_by_role_priority, feature.defaultRole.label)
     }
+    val selectedDesc = stringResource(R.string.prompt_selected)
     val checkTrailing: @Composable () -> Unit = {
         Icon(
             imageVector = MBrowserIcons.Check,
-            contentDescription = "Выбрано",
+            contentDescription = selectedDesc,
             tint = c.accent,
             modifier = Modifier.size(20.dp),
         )
@@ -243,17 +273,17 @@ internal fun RoutingFeaturePickerSheet(
         Text(text = feature.description, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
         if (disabledConfigured != null) {
             StatusBox(
-                title = "Назначенная модель отключена",
-                detail = "Модель «${disabledConfigured.displayName}» выключена или недоступна, поэтому используется автовыбор.",
+                title = stringResource(R.string.mod_disabled_banner_title),
+                detail = stringResource(R.string.mod_disabled_banner_sub, disabledConfigured.displayName),
                 tone = SemanticTone.WARNING,
             )
         }
         MBrowserRuleList {
             RuleListRow(
-                title = "Автовыбор (по умолчанию)",
+                title = stringResource(R.string.mod_auto_default),
                 detail = autoSubtitle,
                 active = configuredId == null,
-                showBottomDivider = selectable.isNotEmpty(),
+                showBottomDivider = selectable.isNotEmpty() || localModels.isNotEmpty(),
                 showChevron = false,
                 onClick = {
                     viewModel.aiModels.setAiFeatureRoute(feature, null)
@@ -261,13 +291,29 @@ internal fun RoutingFeaturePickerSheet(
                 },
                 trailing = if (configuredId == null) checkTrailing else null,
             )
+            localModels.forEachIndexed { idx, local ->
+                val isSelected = configuredId == local.routingId || configuredId == local.id
+                RuleListRow(
+                    title = local.displayName,
+                    detail = stringResource(R.string.mod_local_spec, formatFileSizeRu(local.sizeBytes), local.config.ctxSize),
+                    active = isSelected,
+                    showBottomDivider = selectable.isNotEmpty() || idx < localModels.lastIndex,
+                    showChevron = false,
+                    onClick = {
+                        viewModel.aiModels.setAiFeatureRoute(feature, local.routingId, local.displayName)
+                        onDismiss()
+                    },
+                    trailing = if (isSelected) checkTrailing else null,
+                )
+            }
             selectable.forEachIndexed { idx, m ->
                 val isSelected = configuredId == m.id
                 val provName = viewModel.aiModels.resolveModelRuntime(m)?.provider?.name
+                val roleWord = stringResource(if (m.priority == 1) R.string.ai_role_primary_lower else R.string.ai_role_fallback_lower)
                 val modelDetail = buildString {
                     append(m.modelId)
                     append(" · ")
-                    append(if (m.priority == 1) "основная" else "резервная")
+                    append(roleWord)
                     if (feature == AiRoutingFeature.DECISION_GATE) {
                         append(" · ")
                         append(m.role.label)
@@ -294,26 +340,24 @@ internal fun RoutingFeaturePickerSheet(
                 )
             }
         }
-        if (selectable.isEmpty()) {
+        if (selectable.isEmpty() && localModels.isEmpty()) {
             Text(
                 text = when (feature) {
-                    AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> "Нет включённых LLM-моделей с поддержкой Vision."
-                    AiRoutingFeature.DECISION_GATE -> "Нет включённых моделей Decision Model или LLM."
-                    else -> "Нет включённых моделей с ролью «${feature.defaultRole.label}»."
+                    AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> stringResource(R.string.mod_no_vision_llms_detail)
+                    AiRoutingFeature.DECISION_GATE -> stringResource(R.string.mod_no_decision_llms_detail)
+                    else -> stringResource(R.string.mod_no_role_models_detail, feature.defaultRole.label)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
             MBrowserActionsRow {
-                MBrowserSecondaryButton(label = "Открыть модели", onClick = onOpenModelsTab)
+                MBrowserSecondaryButton(label = stringResource(R.string.mod_open_models), onClick = onOpenModelsTab)
             }
         } else if (feature.supportsFallback) {
             Text(
-                text = if (state.concurrencySettings.enableFallbackModel) {
-                    "Резервный переход (fallback) сохраняется и при ошибке выберет другую доступную модель."
-                } else {
-                    "Резервная модель отключена в разделе «Лимиты и потоки»."
-                },
+                text = stringResource(
+                    if (state.concurrencySettings.enableFallbackModel) R.string.mod_fallback_kept_note else R.string.mod_fallback_off_note,
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )

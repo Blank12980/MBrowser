@@ -1,5 +1,6 @@
 package app.mbrowser.ui.screens
 
+import android.app.Application
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -10,6 +11,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import app.mbrowser.R
 import app.mbrowser.data.AiApiKey
 import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.AiModelRole
@@ -47,10 +50,11 @@ class DubbingFormTest {
                 }
             }
         }
-        compose.onNodeWithText("Офлайн").assertExists()
-        compose.onNodeWithText("Добавить оригинальную дорожку").performScrollTo().performClick()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        compose.onNodeWithText(ctx.getString(app.mbrowser.engine.ml.R.string.ml_sts_mode_offline)).assertExists()
+        compose.onNodeWithText(ctx.getString(R.string.dub_keep_original_track)).performScrollTo().performClick()
         assertNull(chosen)
-        compose.onNodeWithText("Перевести файл").performScrollTo().assertIsEnabled().performClick()
+        compose.onNodeWithText(ctx.getString(R.string.dub_translate_file_btn)).performScrollTo().assertIsEnabled().performClick()
         assertEquals(StsMode.OFFLINE, chosen?.mode)
         assertEquals(true, chosen?.keepOriginal)
         assertEquals("dmitri", chosen?.voice)
@@ -65,7 +69,8 @@ class DubbingFormTest {
                 }
             }
         }
-        compose.onNodeWithText("Перевести на странице").performScrollTo().assertIsNotEnabled()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        compose.onNodeWithText(ctx.getString(R.string.dub_translate_page_btn)).performScrollTo().assertIsNotEnabled()
     }
 
     @Test
@@ -92,8 +97,9 @@ class DubbingFormTest {
                 }
             }
         }
-        compose.onNodeWithText("Гибридный").assertExists()
-        compose.onNodeWithText("Перевести файл").performScrollTo().assertIsEnabled().performClick()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        compose.onNodeWithText(ctx.getString(app.mbrowser.engine.ml.R.string.ml_sts_mode_hybrid)).assertExists()
+        compose.onNodeWithText(ctx.getString(R.string.dub_translate_file_btn)).performScrollTo().assertIsEnabled().performClick()
         assertEquals(StsMode.HYBRID, chosen?.mode)
         assertEquals("ja", chosen?.source)
         assertEquals("en", chosen?.target)
@@ -117,8 +123,9 @@ class DubbingFormTest {
                 }
             }
         }
-        compose.onNodeWithText("Транскрибация").assertExists()
-        compose.onNodeWithText("Транскрибировать файл").performScrollTo().assertIsEnabled().performClick()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        compose.onNodeWithText(ctx.getString(app.mbrowser.engine.ml.R.string.ml_sts_mode_transcribe)).assertExists()
+        compose.onNodeWithText(ctx.getString(R.string.dub_transcribe_file_btn)).performScrollTo().assertIsEnabled().performClick()
         assertEquals(StsMode.TRANSCRIBE_ONLY, chosen?.mode)
         assertEquals("auto", chosen?.source)
     }

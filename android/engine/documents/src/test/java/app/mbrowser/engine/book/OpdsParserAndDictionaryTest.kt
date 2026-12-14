@@ -138,7 +138,7 @@ class OpdsParserAndDictionaryTest {
         assertEquals(2, OfflineWordDictionary.customEntryCount(dir))
 
         val overrideHit = OfflineWordDictionary.lookup(dir, "book")
-        assertEquals("Личный словарь", overrideHit?.sourceLabel)
+        assertEquals("Personal dictionary", overrideHit?.sourceLabel)
         assertEquals("пользовательский перевод книги", overrideHit?.definition)
         assertEquals("звездолёт", OfflineWordDictionary.lookup(dir, "starship")?.definition)
 

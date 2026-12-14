@@ -43,6 +43,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.core.designsystem.R
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
@@ -356,6 +358,29 @@ fun MBrowserSelectField(
     enabled: Boolean = true,
     optionSubtitles: Map<String, String> = emptyMap(),
 ) {
+    MBrowserSelectField(
+        label = label,
+        options = options,
+        selected = selected,
+        optionLabel = { it },
+        onSelect = onSelect,
+        modifier = modifier,
+        enabled = enabled,
+        optionSubtitle = { optionSubtitles[it] },
+    )
+}
+
+@Composable
+fun <T> MBrowserSelectField(
+    label: String,
+    options: List<T>,
+    selected: T,
+    optionLabel: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    optionSubtitle: (T) -> String? = { null },
+) {
     val c = MBrowserColors
     var showPicker by remember { mutableStateOf(false) }
 
@@ -381,7 +406,7 @@ fun MBrowserSelectField(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = selected,
+                text = optionLabel(selected),
                 style = MaterialTheme.typography.bodyLarge,
                 color = if (enabled) c.ink else c.inkSecondary,
                 maxLines = 2,
@@ -391,7 +416,7 @@ fun MBrowserSelectField(
             Spacer(Modifier.width(8.dp))
             Icon(
                 imageVector = MBrowserIcons.Collapse,
-                contentDescription = "Выбрать «$label»",
+                contentDescription = stringResource(R.string.select_field_choose, label),
                 tint = c.inkSecondary,
                 modifier = Modifier.size(18.dp),
             )
@@ -407,8 +432,8 @@ fun MBrowserSelectField(
                 options.forEachIndexed { idx, opt ->
                     val isSelected = opt == selected
                     RuleListRow(
-                        title = opt,
-                        detail = optionSubtitles[opt],
+                        title = optionLabel(opt),
+                        detail = optionSubtitle(opt),
                         active = isSelected,
                         showBottomDivider = idx < options.lastIndex,
                         showChevron = false,
@@ -420,7 +445,7 @@ fun MBrowserSelectField(
                             {
                                 Icon(
                                     imageVector = MBrowserIcons.Check,
-                                    contentDescription = "Выбрано",
+                                    contentDescription = stringResource(R.string.select_field_selected),
                                     tint = c.accent,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -442,7 +467,7 @@ fun NumericParamFieldWithWarning(
     riskWarning: String,
     onValueCommit: (Int) -> Unit,
     modifier: Modifier = Modifier,
-    recommendationNote: String = "Рекомендуется: $recommendedLabel",
+    recommendationNote: String = stringResource(R.string.numeric_recommended, recommendedLabel),
 ) {
     var text by remember(value) { mutableStateOf(value.toString()) }
     val parsed = text.toIntOrNull()
@@ -468,8 +493,12 @@ fun NumericParamFieldWithWarning(
         )
         if (showWarning) {
             StatusBox(
-                title = if (parsed == null) "Введите положительное целое число" else "Вне рекомендуемого диапазона",
-                detail = if (parsed == null) "Значение сохранится после ввода числа." else riskWarning,
+                title = if (parsed == null) {
+                    stringResource(R.string.numeric_invalid_int)
+                } else {
+                    stringResource(R.string.numeric_out_of_range)
+                },
+                detail = if (parsed == null) stringResource(R.string.numeric_saved_after_input) else riskWarning,
                 tone = SemanticTone.WARNING,
             )
         }

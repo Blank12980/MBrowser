@@ -1,5 +1,7 @@
 package app.mbrowser.engine.translation
 
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.common.model.DownloadConditions
 import com.google.mlkit.common.model.RemoteModelManager
@@ -42,11 +44,18 @@ object MlKitTranslation {
             return blocks.map { block ->
                 currentCoroutineContext().ensureActive()
                 val tag = if (block.sourceLanguage == "und") identifier.identifyLanguage(block.text).await() else block.sourceLanguage
-                check(tag != "und") { "Не удалось определить исходный язык. Выберите его в настройках перевода." }
+                check(tag != "und") {
+                    mlStr(
+                        R.string.ml_mlkit_und,
+                        "Could not detect source language. Select it in translation settings.",
+                    )
+                }
                 val source = languageTag(tag)
                 if (source == destination) return@map block.text
                 val missing = setOf(source, destination) - available
-                check(missing.isEmpty()) { "Загрузите языковые пакеты ML Kit: ${missing.joinToString()}" }
+                check(missing.isEmpty()) {
+                    mlStr(R.string.ml_mlkit_missing_packs, "Download ML Kit language packs: %1\$s", missing.joinToString())
+                }
                 val translator = translators.getOrPut(source) {
                     Translation.getClient(TranslatorOptions.Builder().setSourceLanguage(source)
                         .setTargetLanguage(destination).build())
@@ -60,7 +69,8 @@ object MlKitTranslation {
     }
 
     private fun languageTag(language: String): String =
-        TranslateLanguage.fromLanguageTag(language) ?: error("Язык ${language} недоступен в ML Kit")
+        TranslateLanguage.fromLanguageTag(language)
+            ?: error(mlStr(R.string.ml_mlkit_lang_unavail, "Language %1\$s is unavailable in ML Kit", language))
 }
 
 suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { continuation ->
@@ -68,7 +78,9 @@ suspend fun <T> Task<T>.await(): T = suspendCancellableCoroutine { continuation 
         when {
             it.isCanceled -> continuation.cancel()
             it.isSuccessful -> continuation.resume(it.result)
-            else -> continuation.resumeWithException(it.exception ?: IllegalStateException("Операция ML Kit завершилась ошибкой"))
+            else -> continuation.resumeWithException(
+                it.exception ?: IllegalStateException(mlStr(R.string.ml_mlkit_op_failed, "ML Kit operation failed")),
+            )
         }
     }
 }

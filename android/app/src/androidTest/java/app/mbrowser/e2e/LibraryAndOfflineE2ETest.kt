@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.test.filters.LargeTest
 import app.mbrowser.MainActivity
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserTestTags
 import org.junit.After
 import org.junit.Before
@@ -41,7 +42,7 @@ class LibraryAndOfflineE2ETest {
         composeRule.navigateToUrl("${server.baseUrl}/article")
 
         composeRule.openBrowserMenu()
-        composeRule.onNodeWithText("Другие действия со страницей", useUnmergedTree = true)
+        composeRule.onNodeWithText(e2eString(R.string.menu_more_page_actions), useUnmergedTree = true)
             .performScrollTo()
             .performClick()
         composeRule.waitForTag(MBrowserTestTags.MENU_BOOKMARK_TILE)
@@ -49,13 +50,13 @@ class LibraryAndOfflineE2ETest {
         composeRule.waitForTag(MBrowserTestTags.BOTTOM_DOCK)
 
         composeRule.openBrowserMenu()
-        composeRule.onNodeWithText("Сохранить офлайн", useUnmergedTree = true)
+        composeRule.onNodeWithText(e2eString(R.string.menu_save_offline), useUnmergedTree = true)
             .performScrollTo()
             .performClick()
         composeRule.waitForTag(MBrowserTestTags.BOTTOM_DOCK)
 
         composeRule.openBrowserMenu()
-        composeRule.onNodeWithText("Библиотека", useUnmergedTree = true)
+        composeRule.onNodeWithText(e2eString(R.string.screen_library), useUnmergedTree = true)
             .performScrollTo()
             .performClick()
         composeRule.waitForTag(MBrowserTestTags.LIBRARY_SCREEN)

@@ -8,6 +8,7 @@ import app.mbrowser.data.MemorySnapshot
 import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
+import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.rust.CacheStatsDto
 import app.mbrowser.rust.SiteStorageUsageDto
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -15,15 +16,32 @@ import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import java.util.Locale
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class DataMemoryDiagnosticsCoordinatorTest {
+    private lateinit var prevLocale: Locale
+
+    @Before
+    fun setUpLocale() {
+        prevLocale = Locale.getDefault()
+        AppLocaleManager.resetForTests()
+        Locale.setDefault(Locale.US)
+    }
+
+    @After
+    fun tearDownLocale() {
+        Locale.setDefault(prevLocale)
+        AppLocaleManager.resetForTests()
+    }
 
     private class FakePersistence : ProfilePersistencePort {
         override var suppressPersistenceForPendingRestart: Boolean = false
@@ -116,7 +134,7 @@ class DataMemoryDiagnosticsCoordinatorTest {
 
         coord.clearAppLogs()
         assertTrue(state.value.appLogs.isEmpty())
-        assertTrue(state.value.statusBanner.orEmpty().contains("очищен"))
+        assertTrue(state.value.statusBanner.orEmpty().contains("cleared"))
     }
 
     @Test

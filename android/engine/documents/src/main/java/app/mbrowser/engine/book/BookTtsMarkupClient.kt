@@ -2,6 +2,8 @@ package app.mbrowser.engine.book
 
 import app.mbrowser.engine.HttpProxyCredentials
 import app.mbrowser.engine.ProxyHttpExecutor
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.AiToolCallRecordDto
 import app.mbrowser.rust.AiToolSpecDto
@@ -57,8 +59,10 @@ object BookTtsMarkupClient {
     private val json = Json { ignoreUnknownKeys = true }
 
     private const val TOOL_NAME = "synthesize_tts_chunk"
-    private const val TOOL_DESC =
-        "Озвучить подготовленный и размеченный по скиллу фрагмент книги через модель TTS."
+    private fun toolDesc(): String = docStr(
+        R.string.doc_markup_tool_desc,
+        "Narrate the prepared and skill-marked book fragment via the TTS model.",
+    )
     private const val HTTP_OK_START = 200
     private const val HTTP_OK_END = 299
     private const val CONNECT_TIMEOUT_MS = 20_000
@@ -87,7 +91,11 @@ object BookTtsMarkupClient {
             userPrompt = userPrompt,
             parsed = parsed,
             elapsedMs = llmElapsed,
-            toolResultSummary = "Разметка готова (${parsed.markedText.length} симв.)",
+            toolResultSummary = docStr(
+                R.string.doc_markup_ready,
+                "Markup ready (%1\$d chars)",
+                parsed.markedText.length,
+            ),
             errorMessage = null,
         )
         PreparedMarkupResult(
@@ -100,31 +108,55 @@ object BookTtsMarkupClient {
     }
 
     private fun buildSystemPrompt(skillMarkdown: String): String = buildString {
-        appendLine("Ты — профессиональный режиссёр озвучивания аудиокниг.")
-        appendLine("Тебе передан СКИЛЛ (правила разметки для целевой TTS-модели) и очередной фрагмент текста книги.")
-        appendLine("Обязательные требования:")
-        appendLine("1. Строго соблюдай правила, теги и формат из СКИЛЛА.")
-        append(
-            "2. НИКОГДА не удаляй, не сокращай и не переписывай слова исходного текста — " +
-                "сохраняй весь текст дословно, добавляя только разметку/теги согласно скиллу.\n",
+        appendLine(docStr(R.string.doc_markup_sys_role, "You are a professional audiobook voice director."))
+        appendLine(
+            docStr(
+                R.string.doc_markup_sys_intro,
+                "You are given a SKILL (markup rules for the target TTS model) and the next fragment of a book.",
+            ),
         )
-        appendLine("3. Всегда вызывай инструмент `$TOOL_NAME` с полным размеченным текстом в параметре `marked_text`.")
-        append(
-            "4. Если передан контекст предыдущего чанка, используй его только для понимания интонации " +
-                "и НЕ включай его в `marked_text`.\n",
+        appendLine(docStr(R.string.doc_markup_sys_reqs, "Mandatory requirements:"))
+        appendLine(
+            docStr(
+                R.string.doc_markup_sys_r1,
+                "1. Strictly follow the rules, tags, and formatting from the SKILL.",
+            ),
+        )
+        appendLine(
+            docStr(
+                R.string.doc_markup_sys_r2,
+                "2. NEVER delete, shorten, or rewrite words from the source text — " +
+                    "keep the full text verbatim, adding only markup/tags per the skill.",
+            ),
+        )
+        appendLine(
+            docStr(
+                R.string.doc_markup_sys_r3,
+                "3. Always invoke tool `%1\$s` with the full marked text in parameter `marked_text`.",
+                TOOL_NAME,
+            ),
+        )
+        appendLine(
+            docStr(
+                R.string.doc_markup_sys_r4,
+                "4. If previous chunk context is provided, use it only to understand intonation " +
+                    "and DO NOT include it in `marked_text`.",
+            ),
         )
         appendLine()
-        appendLine("=== СКИЛЛ РАЗМЕТКИ ===")
+        appendLine(docStr(R.string.doc_markup_sys_skill_hdr, "=== MARKUP SKILL ==="))
         append(skillMarkdown.trim())
     }
 
     private fun buildUserPrompt(cleanRaw: String, previousContext: String): String = buildString {
         if (previousContext.isNotBlank()) {
-            appendLine("[КОНТЕКСТ ПРЕДЫДУЩЕГО ЧАНКА — НЕ ОЗВУЧИВАТЬ]")
+            appendLine(
+                docStr(R.string.doc_markup_usr_prev_hdr, "[PREVIOUS CHUNK CONTEXT — DO NOT NARRATE]"),
+            )
             appendLine(previousContext.trim())
             appendLine()
         }
-        appendLine("[ТЕКСТ ДЛЯ ОЗВУЧКИ]")
+        appendLine(docStr(R.string.doc_markup_usr_text_hdr, "[TEXT TO NARRATE]"))
         append(cleanRaw)
     }
 
@@ -150,13 +182,21 @@ object BookTtsMarkupClient {
                         userPrompt = userPrompt,
                         parsed = parsed,
                         elapsedMs = llmElapsed,
-                        toolResultSummary = "Ошибка TTS: ${err.message}",
+                        toolResultSummary = docStr(
+                            R.string.doc_markup_tts_err,
+                            "TTS error: %1\$s",
+                            err.message.orEmpty(),
+                        ),
                         errorMessage = err.message,
                     )
                 )
                 if (err is TtsSynthesisException) add(err.telemetryLog)
             }
-            throw TtsMarkupException(err.message ?: "Ошибка озвучки", logs, err)
+            throw TtsMarkupException(
+                err.message ?: docStr(R.string.doc_markup_narration_err, "Narration error"),
+                logs,
+                err,
+            )
         }
 
         val llmLog = buildLlmTelemetry(
@@ -164,7 +204,12 @@ object BookTtsMarkupClient {
             userPrompt = userPrompt,
             parsed = parsed,
             elapsedMs = llmElapsed,
-            toolResultSummary = "Синтезировано ${ttsResult.audioBytes.size / BYTES_PER_KIB} КБ (${ttsResult.fileExtension})",
+            toolResultSummary = docStr(
+                R.string.doc_markup_synth_summary,
+                "Synthesized %1\$d KB (%2\$s)",
+                ttsResult.audioBytes.size / BYTES_PER_KIB,
+                ttsResult.fileExtension,
+            ),
             errorMessage = null,
         )
 
@@ -185,10 +230,10 @@ object BookTtsMarkupClient {
         llmConfig: LlmEndpointConfig,
     ): Triple<String, ParsedLlmOutcome, Long> {
         val cleanRaw = rawText.trim()
-        check(cleanRaw.isNotEmpty()) { "Пустой фрагмент для разметки" }
-        check(skillMarkdown.isNotBlank()) { "Скилл разметки пуст" }
+        check(cleanRaw.isNotEmpty()) { docStr(R.string.doc_markup_err_empty_raw, "Empty fragment for markup") }
+        check(skillMarkdown.isNotBlank()) { docStr(R.string.doc_markup_err_empty_skill, "Markup skill is empty") }
         check(llmConfig.baseUrl.isNotBlank() && llmConfig.apiKey.isNotBlank()) {
-            "Не настроена текстовая модель (LLM) для разметки"
+            docStr(R.string.doc_markup_err_no_llm, "Text model (LLM) for markup is not configured")
         }
 
         val llmStarted = System.currentTimeMillis()
@@ -199,11 +244,12 @@ object BookTtsMarkupClient {
         }.getOrElse { err ->
             if (err is kotlinx.coroutines.CancellationException) throw err
             val llmElapsed = (System.currentTimeMillis() - llmStarted).coerceAtLeast(1L)
-            val errMsg = err.message ?: "Ошибка LLM разметки"
+            val errMsg = err.message ?: docStr(R.string.doc_markup_err_llm, "LLM markup error")
+            val failedSummary = docStr(R.string.doc_markup_err_failed, "Markup error")
             val failedLog = buildLlmTelemetry(
                 llmConfig = llmConfig,
                 userPrompt = userPrompt,
-                parsed = ParsedLlmOutcome(cleanRaw, null, "Ошибка разметки", false, "{}", "", 0, 0, 0, 0),
+                parsed = ParsedLlmOutcome(cleanRaw, null, failedSummary, false, "{}", "", 0, 0, 0, 0),
                 elapsedMs = llmElapsed,
                 toolResultSummary = "",
                 errorMessage = errMsg,
@@ -266,65 +312,79 @@ object BookTtsMarkupClient {
         systemPrompt: String,
         userPrompt: String,
         forceToolChoice: Boolean,
-    ): String {
-        val toolDef = buildJsonObject {
-            put("type", "function")
-            put("function", buildJsonObject {
-                put("name", TOOL_NAME)
-                put("description", TOOL_DESC)
-                put("parameters", buildJsonObject {
-                    put("type", "object")
-                    put("properties", buildJsonObject {
-                        put("marked_text", buildJsonObject {
-                            put("type", "string")
-                            put("description", "Полный текст фрагмента книги с расставленными тегами и разметкой согласно скиллу.")
-                        })
-                        put("voice_id", buildJsonObject {
-                            put("type", "string")
-                            put("description", "Опциональный ID голоса/спикера, если скилл предписывает выбор голоса.")
-                        })
-                        put("emotion_summary", buildJsonObject {
-                            put("type", "string")
-                            put("description", "Краткое описание выбранной интонации и тегов на русском (2–5 слов).")
-                        })
-                    })
-                    put("required", buildJsonArray { add(JsonPrimitive("marked_text")) })
-                })
+    ): String = buildJsonObject {
+        put("model", llmConfig.modelId)
+        put("temperature", MARKUP_TEMPERATURE)
+        put("messages", buildJsonArray {
+            add(buildJsonObject {
+                put("role", "system")
+                put("content", systemPrompt)
             })
+            add(buildJsonObject {
+                put("role", "user")
+                put("content", userPrompt)
+            })
+        })
+        put("tools", buildJsonArray { add(buildMarkupToolDef()) })
+        if (forceToolChoice) {
+            put("tool_choice", buildJsonObject {
+                put("type", "function")
+                put("function", buildJsonObject { put("name", TOOL_NAME) })
+            })
+        } else {
+            put("tool_choice", "auto")
         }
-        return buildJsonObject {
-            put("model", llmConfig.modelId)
-            put("temperature", MARKUP_TEMPERATURE)
-            put("messages", buildJsonArray {
-                add(buildJsonObject {
-                    put("role", "system")
-                    put("content", systemPrompt)
+        llmConfig.preferredSubProvider?.trim()?.takeIf { it.isNotEmpty() }?.let { sub ->
+            put("provider", buildJsonObject { put("order", buildJsonArray { add(JsonPrimitive(sub)) }) })
+        }
+        val effort = llmConfig.reasoningEffort.trim()
+        if (effort.isNotEmpty() && effort != "auto" && effort != "none") {
+            put("reasoning", buildJsonObject { put("effort", effort) })
+        }
+    }.toString()
+
+    private fun buildMarkupToolDef(): JsonObject = buildJsonObject {
+        put("type", "function")
+        put("function", buildJsonObject {
+            put("name", TOOL_NAME)
+            put("description", toolDesc())
+            put("parameters", buildJsonObject {
+                put("type", "object")
+                put("properties", buildJsonObject {
+                    put("marked_text", buildJsonObject {
+                        put("type", "string")
+                        put(
+                            "description",
+                            docStr(
+                                R.string.doc_markup_param_text,
+                                "Full book fragment text with tags and markup added according to the skill.",
+                            ),
+                        )
+                    })
+                    put("voice_id", buildJsonObject {
+                        put("type", "string")
+                        put(
+                            "description",
+                            docStr(
+                                R.string.doc_markup_param_voice,
+                                "Optional voice/speaker ID if the skill specifies voice selection.",
+                            ),
+                        )
+                    })
+                    put("emotion_summary", buildJsonObject {
+                        put("type", "string")
+                        put(
+                            "description",
+                            docStr(
+                                R.string.doc_markup_param_emotion,
+                                "Brief description of chosen intonation and tags (2–5 words).",
+                            ),
+                        )
+                    })
                 })
-                add(buildJsonObject {
-                    put("role", "user")
-                    put("content", userPrompt)
-                })
+                put("required", buildJsonArray { add(JsonPrimitive("marked_text")) })
             })
-            put("tools", buildJsonArray { add(toolDef) })
-            if (forceToolChoice) {
-                put("tool_choice", buildJsonObject {
-                    put("type", "function")
-                    put("function", buildJsonObject { put("name", TOOL_NAME) })
-                })
-            } else {
-                put("tool_choice", "auto")
-            }
-            val sub = llmConfig.preferredSubProvider?.trim()?.takeIf { it.isNotEmpty() }
-            if (sub != null) {
-                put("provider", buildJsonObject {
-                    put("order", buildJsonArray { add(JsonPrimitive(sub)) })
-                })
-            }
-            val effort = llmConfig.reasoningEffort.trim()
-            if (effort.isNotEmpty() && effort != "auto" && effort != "none") {
-                put("reasoning", buildJsonObject { put("effort", effort) })
-            }
-        }.toString()
+        })
     }
 
     private data class ParsedLlmOutcome(
@@ -342,7 +402,18 @@ object BookTtsMarkupClient {
 
     private fun parseToolCallResponse(rawJson: String, fallbackRawText: String): ParsedLlmOutcome {
         val root = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
-            ?: return ParsedLlmOutcome(fallbackRawText, null, "Без разметки", false, "{}", "", 0, 0, 0, 0)
+            ?: return ParsedLlmOutcome(
+                fallbackRawText,
+                null,
+                docStr(R.string.doc_markup_none, "No markup"),
+                false,
+                "{}",
+                "",
+                0,
+                0,
+                0,
+                0,
+            )
 
         val usage = root["usage"] as? JsonObject
         val inputTokens = usage?.get("prompt_tokens")?.jsonPrimitive?.intOrNull ?: 0
@@ -364,7 +435,11 @@ object BookTtsMarkupClient {
             val textContent = extractMessageContent(message)
                 .removePrefix("```markdown").removePrefix("```").removeSuffix("```").trim()
             val safeMarked = sanitizeMarkedText(textContent, fallbackRawText)
-            val summary = if (safeMarked != fallbackRawText) "Текстовый фоллбэк разметки" else "Исходный текст"
+            val summary = if (safeMarked != fallbackRawText) {
+                docStr(R.string.doc_markup_text_fallback, "Text fallback markup")
+            } else {
+                docStr(R.string.doc_markup_source_text, "Source text")
+            }
             ToolCallPayload(safeMarked, null, summary, usedToolCall = false, rawArgumentsJson = "{}")
         }
         return ParsedLlmOutcome(
@@ -408,7 +483,7 @@ object BookTtsMarkupClient {
                     candidateVoice.lowercase() !in setOf("default", "none", "null", "auto", "unknown", "n/a", "-")
             }
         val summary = argsObj?.get("emotion_summary")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            .ifBlank { "Разметка по скиллу" }
+            .ifBlank { docStr(R.string.doc_markup_by_skill, "Skill markup") }
         return ToolCallPayload(
             markedText = sanitizeMarkedText(candidate, fallbackRawText),
             voiceOverride = voice,
@@ -452,7 +527,7 @@ object BookTtsMarkupClient {
             listOf(
                 AiToolCallRecordDto(
                     name = TOOL_NAME,
-                    description = TOOL_DESC,
+                    description = toolDesc(),
                     argumentsJson = parsed.rawArgumentsJson.take(TELEMETRY_TEXT_LIMIT),
                     resultSummary = toolResultSummary,
                 )
@@ -471,7 +546,7 @@ object BookTtsMarkupClient {
             status = if (errorMessage == null) "success" else "error",
             proxyUsed = llmConfig.proxyLabel,
             promptTextBlocks = listOf(userPrompt.take(TELEMETRY_TEXT_LIMIT)),
-            providedTools = listOf(AiToolSpecDto(TOOL_NAME, TOOL_DESC)),
+            providedTools = listOf(AiToolSpecDto(TOOL_NAME, toolDesc())),
             reasoningBlock = parsed.reasoning.take(TELEMETRY_TEXT_LIMIT),
             calledTools = called,
             responsePreview = parsed.markedText.take(TELEMETRY_TEXT_LIMIT),

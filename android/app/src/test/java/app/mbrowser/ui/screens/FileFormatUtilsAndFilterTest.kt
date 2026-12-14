@@ -1,5 +1,6 @@
 package app.mbrowser.ui.screens
 
+import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.ui.theme.DefaultDarkExtended
 import app.mbrowser.ui.theme.DefaultLightExtended
 import app.mbrowser.ui.theme.MBrowserIcons
@@ -9,17 +10,29 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.Locale
 
 class FileFormatUtilsAndFilterTest {
     @Test
-    fun formatFileSizeRuFormatsOptimalRussianUnits() {
-        assertEquals("0 Байт", formatFileSizeRu(0L))
-        assertEquals("1 Байт", formatFileSizeRu(1L))
-        assertEquals("2 Байта", formatFileSizeRu(2L))
-        assertEquals("98 Байт", formatFileSizeRu(98L))
-        assertEquals("120 КБ", formatFileSizeRu(120L * 1024L))
-        assertEquals("9,8 МБ", formatFileSizeRu((9.8 * 1024.0 * 1024.0).toLong()))
-        assertEquals("1,3 ГБ", formatFileSizeRu((1.3 * 1024.0 * 1024.0 * 1024.0).toLong()))
+    fun formatFileSizeRuFormatsOptimalUnitsInDefaultAndRussianLocales() {
+        val prevLocale = Locale.getDefault()
+        AppLocaleManager.resetForTests()
+        try {
+            Locale.setDefault(Locale.US)
+            assertEquals("0 B", formatFileSizeRu(0L))
+            assertEquals("1 B", formatFileSizeRu(1L))
+            assertEquals("2 B", formatFileSizeRu(2L))
+            assertEquals("98 B", formatFileSizeRu(98L))
+            assertEquals("120 KB", formatFileSizeRu(120L * 1024L))
+            assertEquals("9.8 MB", formatFileSizeRu((9.8 * 1024.0 * 1024.0).toLong()))
+            assertEquals("1.3 GB", formatFileSizeRu((1.3 * 1024.0 * 1024.0 * 1024.0).toLong()))
+
+            Locale.setDefault(Locale.forLanguageTag("ru"))
+            assertEquals("9,8 MB", formatFileSizeRu((9.8 * 1024.0 * 1024.0).toLong()))
+        } finally {
+            Locale.setDefault(prevLocale)
+            AppLocaleManager.resetForTests()
+        }
     }
 
     @Test

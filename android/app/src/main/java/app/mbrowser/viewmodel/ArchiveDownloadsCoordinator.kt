@@ -1,5 +1,6 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.R
 import app.mbrowser.engine.ProxyRouteBlocked
 import android.content.Context
 import android.graphics.BitmapFactory
@@ -20,6 +21,7 @@ import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.OfflinePageFiles
 import app.mbrowser.engine.PageArchiveWorker
 import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.isSupportedImageFilename
 import app.mbrowser.engine.supportsLocalDocument
 import app.mbrowser.rust.RustBridge
@@ -107,13 +109,14 @@ class ArchiveDownloadsCoordinator internal constructor(
         val progress = beginArchive(tab)
         val safeTitle = tab.title.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").take(MAX_TITLE_CHARS).ifBlank { "page" }
         val filename = "${safeTitle}_${System.currentTimeMillis()}.zip"
-        val pending = retry?.copy(failedMessage = null, paused = false, summary = "Архивация страницы в фоне…") ?: DownloadTaskEntry(
+        val archivingMsg = appStr(R.string.archive_bg_phase, "Archiving page in background…")
+        val pending = retry?.copy(failedMessage = null, paused = false, summary = archivingMsg) ?: DownloadTaskEntry(
             id = "arch-${UUID.randomUUID()}",
             filename = filename,
             sourceUrl = tab.offlineSourceUrl ?: tab.url,
             localPath = File(repo.archivesDirectory(), filename).absolutePath,
             kind = "archive",
-            summary = "Архивация страницы в фоне…",
+            summary = archivingMsg,
         )
         state.update { it.copy(downloads = listOf(pending) + it.downloads.filterNot { entry -> entry.id == pending.id }) }
         persistence.persistActiveProfile()
@@ -124,7 +127,7 @@ class ArchiveDownloadsCoordinator internal constructor(
     private suspend fun runArchiveJob(tab: BrowserTabState, progress: ArchiveProgress, pending: DownloadTaskEntry) {
         try {
             val snapshot = captureOfflinePage(tab, progress.id, extractImagesSeparately = true)
-            updateArchive(progress, "Сжатие и запись ZIP", ARCHIVE_ZIP_PROGRESS)
+            updateArchive(progress, appStr(R.string.archive_compressing_zip, "Compressing and writing ZIP"), ARCHIVE_ZIP_PROGRESS)
             val imagesStr = snapshot.optJSONArray("images")?.toString() ?: "[]"
             val workId = PageArchiveWorker.enqueue(
                 appContext,
@@ -140,10 +143,10 @@ class ArchiveDownloadsCoordinator internal constructor(
             val info = awaitArchiveWork(workId, progress)
             val size = File(pending.localPath).length()
             check(info?.state == WorkInfo.State.SUCCEEDED && size > 0) {
-                info?.outputData?.getString("error") ?: "Не удалось записать ZIP-архив"
+                info?.outputData?.getString("error") ?: appStr(R.string.archive_write_zip_failed, "Could not write ZIP archive")
             }
             publishCompletedArchive(tab, pending, size, snapshot.optInt("skippedResources"))
-            updateArchive(progress, "Готово", 1f)
+            updateArchive(progress, appStr(R.string.common_done, "Done"), 1f)
             delay(ARCHIVE_DONE_DELAY_MS)
         } catch (e: CancellationException) {
             throw e
@@ -162,7 +165,7 @@ class ArchiveDownloadsCoordinator internal constructor(
         WorkManager.getInstance(appContext).getWorkInfoByIdFlow(workId)
             .onEach { wi ->
                 if (wi?.progress?.getInt(PageArchiveWorker.KEY_PHASE, 0) == 1) {
-                    updateArchive(progress, "Запись ZIP", ARCHIVE_WRITE_PROGRESS)
+                    updateArchive(progress, appStr(R.string.archive_writing_zip, "Writing ZIP"), ARCHIVE_WRITE_PROGRESS)
                 }
             }
             .first { it?.state?.isFinished == true }
@@ -180,18 +183,27 @@ class ArchiveDownloadsCoordinator internal constructor(
                     downloadedBytes = size,
                     totalBytes = size,
                     completed = true,
-                    summary = if (missed == 0) "Офлайн-страница · HTML и ресурсы"
-                    else "Офлайн-страница · пропущено ресурсов: $missed",
+                    summary = if (missed == 0) {
+                        appStr(R.string.archive_offline_subtitle, "Offline page · HTML & resources")
+                    } else {
+                        appStr(R.string.archive_offline_subtitle_missed, "Offline page · skipped resources: %1\$d", missed)
+                    },
                 ),
             )
-            state.setStatus(if (missed == 0) "Архив сохранён" else "Архив сохранён · пропущено ресурсов: $missed")
+            state.setStatus(
+                if (missed == 0) {
+                    appStr(R.string.archive_saved, "Archive saved")
+                } else {
+                    appStr(R.string.archive_saved_missed, "Archive saved · skipped resources: %1\$d", missed)
+                },
+            )
         }
     }
 
     private suspend fun failArchive(tab: BrowserTabState, pending: DownloadTaskEntry, error: String?) {
         withContext(mainDispatcher) {
             if (state.value.activeProfileId == tab.profileId) {
-                val message = error ?: "Не удалось создать ZIP-архив"
+                val message = error ?: appStr(R.string.archive_create_zip_failed, "Could not create ZIP archive")
                 upsertDownload(pending.copy(failedMessage = message))
                 state.setStatus(message)
             }
@@ -211,7 +223,7 @@ class ArchiveDownloadsCoordinator internal constructor(
         check(
             snapshot != null && snapshot.optString("htmlSnapshot").isNotBlank() &&
                 Uri.parse(snapshot.optString("url")).let { (it.scheme == "file" && tab.isOffline) || it.toString() == tab.url },
-        ) { "Не удалось сохранить страницу. Дождитесь загрузки и повторите попытку." }
+        ) { appStr(R.string.archive_wait_load_retry, "Could not save page. Wait for loading to finish and retry.") }
 
         val pending = snapshot.optJSONArray("pendingAssets")
         if (pending != null && pending.length() > 0) {
@@ -319,40 +331,26 @@ class ArchiveDownloadsCoordinator internal constructor(
             try {
                 val (item, skipped) = withContext(ioDispatcher) {
                     val snapshot = captureOfflinePage(tab, progress.id)
-                    updateArchive(progress, "Запись офлайн-копии", READING_WRITE_PROGRESS)
-                    val id = "rl-${UUID.randomUUID()}"
-                    val file = OfflinePageFiles.write(
-                        File(repo.archivesDirectory(), "snapshot-$id.html"),
-                        snapshot.getString("htmlSnapshot"),
-                    )
-                    val plain = snapshot.optString("excerpt")
-                    ReadingListEntry(
-                        id = id,
-                        url = tab.offlineSourceUrl ?: tab.url,
-                        title = snapshot.optString("title").ifBlank { tab.title },
-                        excerpt = plain.take(EXCERPT_LIMIT),
-                        offlineHtmlPath = file.absolutePath,
-                        offlineText = plain,
-                        offlineSizeKb = (file.length() / BYTES_PER_KB).toInt().coerceAtLeast(1),
-                    ) to snapshot.optInt("skippedResources")
+                    updateArchive(progress, appStr(R.string.archive_writing_offline_copy, "Writing offline copy"), READING_WRITE_PROGRESS)
+                    buildReadingListEntry(snapshot, tab, repo.archivesDirectory())
                 }
                 if (state.value.activeProfileId != tab.profileId) return@launch
-                state.update {
-                    it.copy(
-                        readingList = listOf(item) + it.readingList,
-                        statusBanner = if (skipped == 0) "Сохранено в «Офлайн»"
-                        else "Копия сохранена · пропущено ресурсов: $skipped",
-                    )
-                }
+                val msg = if (skipped == 0) appStr(R.string.archive_saved_to_offline, "Saved to Offline")
+                else appStr(R.string.archive_saved_to_offline_missed, "Copy saved · skipped resources: %1\$d", skipped)
+                state.update { it.copy(readingList = listOf(item) + it.readingList, statusBanner = msg) }
                 persistence.persistActiveProfile()
-                updateArchive(progress, "Готово", 1f)
+                updateArchive(progress, appStr(R.string.common_done, "Done"), 1f)
                 delay(ARCHIVE_DONE_DELAY_MS)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IllegalStateException) {
-                if (state.value.activeProfileId == tab.profileId) state.setStatus(e.message ?: "Не удалось сохранить страницу")
+                if (state.value.activeProfileId == tab.profileId) {
+                    state.setStatus(e.message ?: appStr(R.string.archive_save_page_failed, "Could not save page"))
+                }
             } catch (e: java.io.IOException) {
-                if (state.value.activeProfileId == tab.profileId) state.setStatus(e.message ?: "Не удалось сохранить страницу")
+                if (state.value.activeProfileId == tab.profileId) {
+                    state.setStatus(e.message ?: appStr(R.string.archive_save_page_failed, "Could not save page"))
+                }
             } finally {
                 finishArchive(progress)
             }
@@ -367,7 +365,7 @@ class ArchiveDownloadsCoordinator internal constructor(
             val isHtml = item.filename.endsWith(".html", true) || item.filename.endsWith(".htm", true)
             val isZip = item.kind == "archive" || item.filename.endsWith(".zip", true)
             when {
-                !source.isFile -> state.setStatus("Файл не найден: ${item.filename}")
+                !source.isFile -> state.setStatus(appStr(R.string.file_not_found_named, "File not found: %1\$s", item.filename))
                 isSupportedImageFilename(item.filename) -> state.update {
                     it.copy(localMedia = app.mbrowser.engine.LocalMediaSource(title = item.filename, path = source.absolutePath))
                 }
@@ -380,8 +378,13 @@ class ArchiveDownloadsCoordinator internal constructor(
                         runCatching { OfflinePageFiles.prepare(source, offlineViewerFile(item.id), zipped = isZip && !isHtml) }.getOrNull()
                     }
                     if (state.value.activeProfileId != profileId || offlineOrigin() != origin) return@launch
-                    if (file == null) state.setStatus("Не удалось открыть архив: ${item.filename}")
-                    else showOfflinePage(file, item.filename, item.sourceUrl, origin)
+                    if (file == null) {
+                        state.setStatus(
+                            appStr(R.string.archive_open_failed_named, "Could not open archive: %1\$s", item.filename),
+                        )
+                    } else {
+                        showOfflinePage(file, item.filename, item.sourceUrl, origin)
+                    }
                 }
             }
         }
@@ -406,7 +409,7 @@ class ArchiveDownloadsCoordinator internal constructor(
                         showNewTabHome = false,
                         activeScreen = MBrowserScreen.BROWSER,
                         backStack = origin.stack + origin.screen,
-                        statusBanner = "Локальный файл офлайн-копии недоступен",
+                        statusBanner = appStr(R.string.archive_local_copy_unavailable, "Local offline copy file is unavailable"),
                     )
                 }
             } else {
@@ -526,7 +529,7 @@ class ArchiveDownloadsCoordinator internal constructor(
         val uri = Uri.parse(url)
         if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || uri.host.isNullOrBlank()) {
             runCatching { responseBody?.close() }
-            state.setStatus("Укажите HTTP- или HTTPS-адрес файла")
+            state.setStatus(appStr(R.string.download_enter_http_url, "Enter an HTTP or HTTPS file URL"))
             return
         }
         val fallbackName = "download_${System.currentTimeMillis()}.bin"
@@ -566,7 +569,7 @@ class ArchiveDownloadsCoordinator internal constructor(
                 archivePage(active, item)
             } else {
                 navigateToInput(item.sourceUrl)
-                state.setStatus("После загрузки страницы повторите сохранение архива")
+                state.setStatus(appStr(R.string.archive_retry_after_load, "Retry saving archive after the page finishes loading"))
             }
             return
         }
@@ -621,21 +624,7 @@ class ArchiveDownloadsCoordinator internal constructor(
     }
 
     private fun deleteDownloadFilesOnDisk(id: String, localPath: String) {
-        runCatching {
-            val downloadsRoot = repo.downloadsDirectory().canonicalFile
-            val target = File(localPath).canonicalFile
-            if (!target.path.startsWith(downloadsRoot.path + File.separator)) return
-            if (target.isFile) target.delete()
-            val part = File("${target.path}.mbrowser-part")
-            if (part.isFile) part.delete()
-            val ranges = File("${target.path}.ranges")
-            if (ranges.isFile) ranges.delete()
-            val parent = target.parentFile
-            val isOwnedDownloadDir = parent != null && parent != downloadsRoot && parent.name == id
-            if (isOwnedDownloadDir && parent.listFiles()?.isEmpty() == true) {
-                parent.delete()
-            }
-        }
+        deleteOwnedDownloadFiles(repo.downloadsDirectory(), id, localPath)
     }
 
     fun toggleDownloadPause(item: DownloadTaskEntry) {
@@ -646,7 +635,7 @@ class ArchiveDownloadsCoordinator internal constructor(
     fun shareDownloadedFile(item: DownloadTaskEntry) {
         val file = File(item.localPath)
         if (!file.isFile) {
-            state.setStatus("Файл не найден: ${item.filename}")
+            state.setStatus(appStr(R.string.file_not_found_named, "File not found: %1\$s", item.filename))
             return
         }
         geckoEngine.actions.shareLocalFile(file, mimeTypeForFilename(item.filename), item.filename)
@@ -701,5 +690,41 @@ class ArchiveDownloadsCoordinator internal constructor(
         const val MAX_PCT = 100
         const val MAX_FILENAME_CHARS = 150
         const val CHECKPOINT_INTERVAL_MS = 15_000L
+    }
+}
+
+private const val READING_EXCERPT_LIMIT = 220
+private const val READING_BYTES_PER_KB = 1024
+
+private fun buildReadingListEntry(
+    snapshot: JSONObject,
+    tab: BrowserTabState,
+    archivesDirectory: File,
+): Pair<ReadingListEntry, Int> {
+    val id = "rl-${UUID.randomUUID()}"
+    val file = OfflinePageFiles.write(File(archivesDirectory, "snapshot-$id.html"), snapshot.getString("htmlSnapshot"))
+    val plain = snapshot.optString("excerpt")
+    return ReadingListEntry(
+        id = id,
+        url = tab.offlineSourceUrl ?: tab.url,
+        title = snapshot.optString("title").ifBlank { tab.title },
+        excerpt = plain.take(READING_EXCERPT_LIMIT),
+        offlineHtmlPath = file.absolutePath,
+        offlineText = plain,
+        offlineSizeKb = (file.length() / READING_BYTES_PER_KB).toInt().coerceAtLeast(1),
+    ) to snapshot.optInt("skippedResources")
+}
+
+private fun deleteOwnedDownloadFiles(downloadsDir: File, id: String, localPath: String) {
+    runCatching {
+        val downloadsRoot = downloadsDir.canonicalFile
+        val target = File(localPath).canonicalFile
+        if (!target.path.startsWith(downloadsRoot.path + File.separator)) return
+        if (target.isFile) target.delete()
+        File("${target.path}.mbrowser-part").takeIf { it.isFile }?.delete()
+        File("${target.path}.ranges").takeIf { it.isFile }?.delete()
+        val parent = target.parentFile
+        val isOwnedDownloadDir = parent != null && parent != downloadsRoot && parent.name == id
+        if (isOwnedDownloadDir && parent.listFiles()?.isEmpty() == true) parent.delete()
     }
 }

@@ -29,6 +29,7 @@ export interface SyncEnv {
 }
 
 const DEFAULT_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+const MAX_ALLOWED_PAYLOAD_BYTES = 10 * 1024 * 1024;
 const SLOT_ID_REGEX = /^[a-zA-Z0-9_-]{3,64}$/;
 const MBVK_MAGIC = new Uint8Array([0x4d, 0x42, 0x56, 0x4b]);
 const encoder = new TextEncoder();
@@ -57,9 +58,39 @@ function jsonResponse(
 function resolveMaxPayloadBytes(env: SyncEnv): number {
   const parsed = Number.parseInt(env.MAX_PAYLOAD_BYTES ?? "", 10);
   if (Number.isFinite(parsed) && parsed >= 1024) {
-    return parsed;
+    return Math.min(parsed, MAX_ALLOWED_PAYLOAD_BYTES);
   }
   return DEFAULT_MAX_PAYLOAD_BYTES;
+}
+
+async function readRequestBodyBounded(request: Request, maxBytes: number): Promise<Uint8Array | null> {
+  if (!request.body) return new Uint8Array(0);
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value && value.byteLength > 0) {
+        total += value.byteLength;
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => undefined);
+          return null;
+        }
+        chunks.push(value);
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return combined;
 }
 
 async function timingSafeTokenEqual(provided: string, expected: string): Promise<boolean> {
@@ -156,11 +187,10 @@ async function handlePutSlot(
       return jsonResponse({ error: `Payload exceeds ${maxBytes} bytes` }, 413);
     }
   }
-  const rawBuffer = await request.arrayBuffer();
-  if (rawBuffer.byteLength > maxBytes) {
+  const bytes = await readRequestBodyBounded(request, maxBytes);
+  if (bytes === null || bytes.byteLength > maxBytes) {
     return jsonResponse({ error: `Payload exceeds ${maxBytes} bytes` }, 413);
   }
-  const bytes = new Uint8Array(rawBuffer);
   if (!hasMbvkMagic(bytes)) {
     return jsonResponse(
       { error: "Ciphertext must use MBrowser E2EE MBVK envelope" },
@@ -203,7 +233,19 @@ async function handlePutSlot(
   );
 }
 
-async function handleDeleteSlot(env: SyncEnv, key: string): Promise<Response> {
+async function handleDeleteSlot(request: Request, env: SyncEnv, key: string): Promise<Response> {
+  const ifMatch = normalizeEtagHeader(request.headers.get("If-Match"));
+  if (ifMatch) {
+    const existing = await env.SYNC_VAULT.getWithMetadata<SlotMetadata>(key, { type: "arrayBuffer" });
+    const currentRev = existing.metadata?.revision ?? "";
+    if (!currentRev || currentRev !== ifMatch) {
+      return jsonResponse(
+        { error: "Revision conflict", currentRevision: currentRev },
+        412,
+        currentRev ? { "x-sync-revision": currentRev, ETag: `"${currentRev}"` } : {},
+      );
+    }
+  }
   await env.SYNC_VAULT.delete(key);
   return new Response(null, {
     status: 204,
@@ -238,7 +280,7 @@ const worker = {
       return handlePutSlot(request, env, slotId, key);
     }
     if (request.method === "DELETE") {
-      return handleDeleteSlot(env, key);
+      return handleDeleteSlot(request, env, key);
     }
     return jsonResponse({ error: "Method not allowed" }, 405, { Allow: "GET, PUT, DELETE" });
   },

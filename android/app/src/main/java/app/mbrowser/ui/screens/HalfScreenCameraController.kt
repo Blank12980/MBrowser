@@ -22,8 +22,10 @@ import android.os.Looper
 import android.view.Surface
 import android.view.TextureView
 import androidx.core.content.ContextCompat
+import app.mbrowser.R
 import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.engine.CameraMetadataEngine
+import app.mbrowser.engine.appStr
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -111,11 +113,11 @@ internal class HalfScreenCameraController(
         val myGen = generation.get()
         openedFront = isFront
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
-            ?: return postCameraError("Камера недоступна на этом устройстве")
+            ?: return postCameraError(appStr(R.string.cam_unavailable, "Camera unavailable"))
         val spec = runCatching { chooseCameraSpec(manager, isFront, textureView.width, textureView.height) }.getOrNull()
         val surfaceTexture = textureView.surfaceTexture
         if (spec == null) {
-            postCameraError("Не найден модуль камеры")
+            postCameraError(appStr(R.string.cam_not_found, "Camera module not found"))
         } else if (surfaceTexture != null) {
             activeSpec = spec
             notifyCameraCapabilities(manager, textureView, spec)
@@ -173,17 +175,17 @@ internal class HalfScreenCameraController(
                 mainHandler,
             )
         } catch (t: CameraAccessException) {
-            handleOpenCameraFailure("Не удалось запустить камеру", t.message)
+            handleOpenCameraFailure(appStr(R.string.cam_start_failed, "Failed to start camera"), t.message)
         } catch (t: SecurityException) {
-            handleOpenCameraFailure("Нет доступа к камере", t.message)
+            handleOpenCameraFailure(appStr(R.string.cam_no_permission, "No camera permission"), t.message)
         } catch (t: IllegalArgumentException) {
-            handleOpenCameraFailure("Некорректные параметры камеры", t.message)
+            handleOpenCameraFailure(appStr(R.string.cam_invalid_params, "Invalid camera parameters"), t.message)
         }
     }
 
     private fun handleOpenCameraFailure(prefix: String, detail: String?) {
         closeCameraOnly()
-        postCameraError("$prefix: ${detail ?: "ошибка"}")
+        postCameraError("$prefix: ${detail ?: appStr(R.string.common_error, "Error")}")
     }
 
     private fun buildCameraStateCallback(myGen: Int, pSurface: Surface, stillSurface: Surface) =
@@ -201,7 +203,7 @@ internal class HalfScreenCameraController(
                 camera.close()
                 if (myGen == generation.get()) {
                     closeCameraOnly()
-                    onStateError("Камера отключилась")
+                    onStateError(appStr(R.string.cam_disconnected, "Camera disconnected"))
                 }
             }
 
@@ -209,7 +211,7 @@ internal class HalfScreenCameraController(
                 camera.close()
                 if (myGen == generation.get()) {
                     closeCameraOnly()
-                    onStateError("Ошибка открытия камеры ($error)")
+                    onStateError(appStr(R.string.cam_open_error_code, "Camera open error (%1\$d)", error))
                 }
             }
         }
@@ -236,7 +238,7 @@ internal class HalfScreenCameraController(
                         session.close()
                         if (myGen == generation.get()) {
                             closeCameraOnly()
-                            onStateError("Не удалось настроить предпросмотр камеры")
+                            onStateError(appStr(R.string.cam_preview_config_failed, "Failed to configure preview"))
                         }
                     }
                 },
@@ -244,7 +246,7 @@ internal class HalfScreenCameraController(
             )
         } catch (_: Exception) {
             closeCameraOnly()
-            onStateError("Ошибка настройки сессии камеры")
+            onStateError(appStr(R.string.cam_session_config_failed, "Camera session failed"))
         }
     }
 
@@ -279,7 +281,7 @@ internal class HalfScreenCameraController(
             true
         } catch (_: Exception) {
             closeCameraOnly()
-            onStateError("Не удалось запустить предпросмотр камеры")
+            onStateError(appStr(R.string.cam_preview_start_failed, "Failed to start preview"))
             false
         }
     }
@@ -335,7 +337,7 @@ internal class HalfScreenCameraController(
             val timeout = Runnable {
                 if (session === captureSession) {
                     closeCameraOnly()
-                    onStateError("Камера не вернула снимок")
+                    onStateError(appStr(R.string.cam_no_image_returned, "Camera did not return image"))
                 }
             }
             captureTimeout = timeout
@@ -345,7 +347,7 @@ internal class HalfScreenCameraController(
                 object : CameraCaptureSession.CaptureCallback() {
                     override fun onCaptureFailed(s: CameraCaptureSession, r: CaptureRequest, f: CaptureFailure) {
                         if (s !== captureSession) return
-                        onStateError("Не удалось сделать фото")
+                        onStateError(appStr(R.string.cam_capture_photo_failed, "Failed to capture photo"))
                         finishCapture()
                     }
                 },
@@ -353,7 +355,7 @@ internal class HalfScreenCameraController(
             )
         } catch (_: Throwable) {
             mainHandler.post {
-                onStateError("Не удалось сделать фото")
+                onStateError(appStr(R.string.cam_capture_photo_failed, "Failed to capture photo"))
                 finishCapture()
             }
         }
@@ -397,7 +399,7 @@ internal class HalfScreenCameraController(
             )
         } catch (_: Exception) {
             cleanupRecorderObjects(recorder, recSurface, outFile)
-            postCameraError("Ошибка запуска записи видео")
+            postCameraError(appStr(R.string.cam_video_start_error, "Failed to start recording"))
             restoreStillSession(myGen)
         }
     }
@@ -417,7 +419,7 @@ internal class HalfScreenCameraController(
             captureSession = session
             if (!updateRepeatingRecord()) {
                 cleanupRecorderObjects(recorder, recSurface, outFile)
-                onStateError("Не удалось запустить видеопоток")
+                onStateError(appStr(R.string.cam_video_stream_failed, "Failed to start video stream"))
                 restoreStillSession(myGen)
                 return
             }
@@ -432,7 +434,7 @@ internal class HalfScreenCameraController(
                 onRecordingChanged(true)
             } else {
                 cleanupRecorderObjects(recorder, recSurface, outFile)
-                onStateError("Не удалось начать запись видео")
+                onStateError(appStr(R.string.cam_video_start_error, "Failed to start recording"))
                 restoreStillSession(myGen)
             }
         }
@@ -441,7 +443,7 @@ internal class HalfScreenCameraController(
             session.close()
             if (myGen == generation.get()) {
                 cleanupRecorderObjects(recorder, recSurface, outFile)
-                onStateError("Камера не поддерживает этот режим видео")
+                onStateError(appStr(R.string.cam_video_mode_unsupported, "Unsupported video mode"))
                 restoreStillSession(myGen)
             }
         }
@@ -508,7 +510,17 @@ internal class HalfScreenCameraController(
 
         val hasRecordedFile = vidFile != null && vidFile.isFile && vidFile.length() > 0L
         if (!discard && stopOk && hasRecordedFile) {
-            CameraMetadataEngine.applyVideoMetadata(vidFile, vidPrivacy)
+            val metaOk = CameraMetadataEngine.applyVideoMetadata(vidFile, vidPrivacy)
+            if (!metaOk) {
+                vidFile.delete()
+                mainHandler.post {
+                    isStoppingVideo = false
+                    onRecordingChanged(false)
+                    onStateError(appStr(R.string.cam_strip_video_meta_failed, "Failed to strip metadata"))
+                    if (myGen == generation.get()) restoreStillSession(myGen)
+                }
+                return
+            }
             mainHandler.post {
                 isStoppingVideo = false
                 onRecordingChanged(false)
@@ -524,7 +536,10 @@ internal class HalfScreenCameraController(
                 isStoppingVideo = false
                 onRecordingChanged(false)
                 if (!discard && !stopOk) {
-                    onStateError(if (elapsedMs < CAMERA_MIN_VIDEO_MS) "Запись слишком короткая" else "Не удалось сохранить видео")
+                    val err = if (elapsedMs < CAMERA_MIN_VIDEO_MS) {
+                        appStr(R.string.cam_video_too_short, "Recording is too short")
+                    } else appStr(R.string.cam_save_video_failed, "Failed to save video")
+                    onStateError(err)
                 }
                 if (myGen == generation.get()) restoreStillSession(myGen)
             }

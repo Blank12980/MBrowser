@@ -3,6 +3,9 @@ package app.mbrowser.engine.book
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import androidx.annotation.StringRes
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
@@ -22,11 +25,18 @@ private const val EXPORT_JPEG_QUALITY = 88
 private const val EXPORT_WEBP_QUALITY = 85
 private const val EXPORT_PNG_QUALITY = 100
 
-enum class ComicReadingMode(val wire: String, val label: String) {
-    SINGLE_LTR("ltr", "Страницы (слева направо)"),
-    MANGA_RTL("rtl", "Манга (справа налево)"),
-    WEBTOON("webtoon", "Вебтун (лента)"),
+enum class ComicReadingMode(
+    val wire: String,
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    SINGLE_LTR("ltr", R.string.doc_comic_ltr, "Pages (left to right)"),
+    MANGA_RTL("rtl", R.string.doc_comic_rtl, "Manga (right to left)"),
+    WEBTOON("webtoon", R.string.doc_comic_webtoon, "Webtoon (scroll)"),
     ;
+
+    val label: String
+        get() = docStr(labelRes, fallbackLabel)
 
     companion object {
         fun fromWire(raw: String?): ComicReadingMode =
@@ -34,11 +44,20 @@ enum class ComicReadingMode(val wire: String, val label: String) {
     }
 }
 
-enum class ComicExportFormat(val wire: String, val label: String, val ext: String, val quality: Int) {
-    JPEG("jpeg", "JPEG (компактный)", "jpg", EXPORT_JPEG_QUALITY),
-    WEBP("webp", "WebP (минимальный размер)", "webp", EXPORT_WEBP_QUALITY),
-    PNG("png", "PNG (без потерь)", "png", EXPORT_PNG_QUALITY),
+enum class ComicExportFormat(
+    val wire: String,
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+    val ext: String,
+    val quality: Int,
+) {
+    JPEG("jpeg", R.string.doc_comic_exp_jpeg, "JPEG (compact)", "jpg", EXPORT_JPEG_QUALITY),
+    WEBP("webp", R.string.doc_comic_exp_webp, "WebP (smallest size)", "webp", EXPORT_WEBP_QUALITY),
+    PNG("png", R.string.doc_comic_exp_png, "PNG (lossless)", "png", EXPORT_PNG_QUALITY),
     ;
+
+    val label: String
+        get() = docStr(labelRes, fallbackLabel)
 
     internal fun compressFormat(): Bitmap.CompressFormat = when (this) {
         JPEG -> Bitmap.CompressFormat.JPEG
@@ -80,9 +99,13 @@ class ComicStateStore(private val baseDir: File) {
     }
 
     private fun fileFor(comicId: String): File {
-        val safeId = comicId.replace(Regex("""[^a-zA-Z0-9._-]"""), "_").ifBlank { "default" }
+        val safeId = comicId.replace(Regex("""[^a-zA-Z0-9_-]"""), "_").ifBlank { "default" }
         if (!baseDir.exists()) baseDir.mkdirs()
-        return File(baseDir, "$safeId.json")
+        return File(baseDir, "$safeId.json").also { target ->
+            require(target.canonicalFile.parentFile == baseDir.canonicalFile) {
+                docStr(R.string.doc_comic_err_state_dir, "Path escapes comic state directory")
+            }
+        }
     }
 
     @Synchronized
@@ -119,8 +142,12 @@ class ComicTranslatedPageCache(
     private val lock = Any()
 
     private fun dirFor(comicId: String): File {
-        val safeId = comicId.replace(Regex("""[^a-zA-Z0-9._-]"""), "_").ifBlank { "default" }
-        return File(baseDir, safeId)
+        val safeId = comicId.replace(Regex("""[^a-zA-Z0-9_-]"""), "_").ifBlank { "default" }
+        return File(baseDir, safeId).also { target ->
+            require(target.canonicalFile.parentFile == baseDir.canonicalFile) {
+                docStr(R.string.doc_comic_err_cache_dir, "Path escapes comic page cache directory")
+            }
+        }
     }
 
     private fun pageFile(comicId: String, pageIndex: Int): File =
@@ -197,7 +224,7 @@ object ComicCbzExporter {
                 try {
                     zip.putNextEntry(ZipEntry(String.format(Locale.ROOT, "%04d.%s", idx + 1, format.ext)))
                     check(bitmap.compress(compressFmt, format.quality, zip)) {
-                        "Не удалось сжать страницу ${idx + 1}"
+                        docStr(R.string.doc_comic_err_compress, "Failed to compress page %1\$d", idx + 1)
                     }
                     zip.closeEntry()
                 } finally {

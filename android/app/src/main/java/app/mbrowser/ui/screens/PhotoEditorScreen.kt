@@ -57,12 +57,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import app.mbrowser.R
 import app.mbrowser.data.OcrSettings
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.LocalMediaSource
 import app.mbrowser.engine.PhotoEditHistory
 import app.mbrowser.engine.PhotoEditState
@@ -165,7 +168,7 @@ internal fun PhotoEditorScreen(
             sourceBitmap = bmp
             previewBitmap = bmp
         }.onFailure { err ->
-            decodeError = err.message ?: "Не удалось загрузить изображение"
+            decodeError = err.message ?: appStr(R.string.pe_load_image_failed, "Failed to load image")
         }
     }
 
@@ -196,7 +199,9 @@ internal fun PhotoEditorScreen(
             ).onSuccess { res ->
                 ocrLines = res.lines
                 ocrEngineTag = res.engine.label
-            }.onFailure { err -> onNotify(err.message ?: "Ошибка распознавания текста") }
+            }.onFailure { err ->
+                onNotify(err.message ?: appStr(R.string.pdf_ocr_failed, "Text recognition failed"))
+            }
             ocrBusy = false
         }
     }
@@ -236,10 +241,12 @@ internal fun PhotoEditorScreen(
                     liveTextActive = true
                     ocrLines = res.lines
                     ocrEngineTag = res.engine.label
-                    if (res.lines.isEmpty()) onNotify("Текст на изображении не найден")
-                    else onNotify("Найдено строк: ${res.lines.size} (${res.engine.label})")
+                    if (res.lines.isEmpty()) onNotify(appStr(R.string.pe_no_text_found, "No text found in image"))
+                    else onNotify(
+                        appStr(R.string.pe_ocr_lines_count, "Lines found: %1\$d (%2\$s)", res.lines.size, res.engine.label),
+                    )
                 }
-            }.onFailure { err -> onNotify(err.message ?: "Ошибка OCR") }
+            }.onFailure { err -> onNotify(err.message ?: appStr(R.string.pe_ocr_error_title, "OCR error")) }
             ocrBusy = false
         }
     }
@@ -254,7 +261,10 @@ internal fun PhotoEditorScreen(
             val res = onTranslateSnippet(clean)
             translationBusy = false
             res.onSuccess { translationSheetResult = it }
-                .onFailure { translationSheetResult = "Ошибка: ${it.message ?: "не удалось перевести"}" }
+                .onFailure {
+                    val reason = it.message ?: appStr(R.string.para_translate_failed, "Failed to translate")
+                    translationSheetResult = appStr(R.string.err_prefixed, "Error: %1\$s", reason)
+                }
         }
     }
 
@@ -274,7 +284,10 @@ internal fun PhotoEditorScreen(
                 withContext(Dispatchers.IO) { checkNotNull(context.contentResolver.openOutputStream(uri)).use { it.write(bytes) } }
             }
             savingNow = false
-            onNotify(if (res.isSuccess) "Копия сохранена" else (res.exceptionOrNull()?.message ?: "Ошибка сохранения"))
+            onNotify(
+                if (res.isSuccess) appStr(R.string.doc_copy_saved, "Copy saved")
+                else (res.exceptionOrNull()?.message ?: appStr(R.string.pe_save_error, "Save error")),
+            )
             if (res.isSuccess) showSaveSheet = false
         }
     }
@@ -300,8 +313,9 @@ internal fun PhotoEditorScreen(
         Column(modifier = Modifier.fillMaxSize().background(Color(0xFF0E1014)).statusBarsPadding().navigationBarsPadding()) {
             val hasChanges = remember(historyTick) { editState.isModified }
             PhotoEditorTopBar(
-                title = source.title.ifBlank { "Фото" },
-                resolutionLabel = displayedBitmap?.let { "${it.width} × ${it.height}" } ?: "Загрузка...",
+                title = source.title.ifBlank { stringResource(R.string.pe_photo_title) },
+                resolutionLabel = displayedBitmap?.let { "${it.width} × ${it.height}" }
+                    ?: stringResource(R.string.common_loading),
                 ocrSuffix = ocrEngineTag?.takeIf { liveTextActive }?.let { " · $it" }.orEmpty(),
                 activeTab = activeTab,
                 canUndo = history.canUndo,
@@ -358,7 +372,7 @@ internal fun PhotoEditorScreen(
                                 onClose()
                             } else {
                                 savingNow = false
-                                onNotify("Не удалось сохранить изображение")
+                                onNotify(appStr(R.string.pe_image_save_failed, "Failed to save image"))
                             }
                         }
                     } else {
@@ -368,13 +382,15 @@ internal fun PhotoEditorScreen(
             )
 
             if (activeTab == PhotoEditorTab.VIEW_OCR && previewBitmap != null) {
-                val label = when {
-                    imageTranslationJob != null -> "Остановить перевод"
-                    showImageTranslation -> "Оригинал"
-                    translatedImage != null -> "Перевод"
-                    translationUsesGoogle -> "Перевести с помощью Google"
-                    else -> "Перевести изображение"
-                }
+                val label = stringResource(
+                    when {
+                        imageTranslationJob != null -> R.string.tr_stop_translation
+                        showImageTranslation -> R.string.dock_original
+                        translatedImage != null -> R.string.tr_sheet_title
+                        translationUsesGoogle -> R.string.tr_translate_with_google
+                        else -> R.string.pt_translate_image
+                    },
+                )
                 MBrowserTextButton(label, onClick = {
                     if (imageTranslationJob != null) imageTranslationJob?.cancel()
                     else if (translatedImage != null) showImageTranslation = !showImageTranslation
@@ -386,7 +402,9 @@ internal fun PhotoEditorScreen(
                                     translatedImage = result
                                     showImageTranslation = true
                                     liveTextActive = false
-                                }.onFailure { onNotify(it.message ?: "Не удалось перевести изображение") }
+                                }.onFailure {
+                                    onNotify(it.message ?: appStr(R.string.pe_translate_image_failed, "Failed to translate image"))
+                                }
                             } finally {
                                 input.recycle()
                                 imageTranslationJob = null
@@ -402,7 +420,11 @@ internal fun PhotoEditorScreen(
                 contentAlignment = Alignment.Center,
             ) {
                 when {
-                    decodeError != null -> StatusBox("Не удалось открыть фото", decodeError.orEmpty(), SemanticTone.ERROR)
+                    decodeError != null -> StatusBox(
+                        stringResource(R.string.pe_open_photo_failed),
+                        decodeError.orEmpty(),
+                        SemanticTone.ERROR,
+                    )
                     displayedBitmap == null -> CircularProgressIndicator(color = c.accent)
                     else -> PhotoEditorViewportStage(
                         bmp = displayedBitmap,
@@ -511,14 +533,14 @@ internal fun PhotoEditorScreen(
                     }.getOrNull()
                     if (bytes == null) {
                         savingNow = false
-                        onNotify("Ошибка кодирования изображения")
+                        onNotify(appStr(R.string.pe_encode_error, "Image encoding error"))
                         return@launch
                     }
                     val base = source.title.substringBeforeLast('.').ifBlank { "photo" }
                     val filename = "${base}_${System.currentTimeMillis() % EXPORT_SUFFIX_MOD}.${exportFormat.ext}"
                     onSaveToGalleryAndDownloads(filename, bytes, exportFormat.mime)
                         .onSuccess { onNotify(it) }
-                        .onFailure { onNotify(it.message ?: "Ошибка сохранения") }
+                        .onFailure { onNotify(it.message ?: appStr(R.string.pe_save_error, "Save error")) }
                     savingNow = false
                     showSaveSheet = false
                 }
@@ -545,7 +567,7 @@ internal fun PhotoEditorScreen(
             onCopy = { copyPhotoTextToClipboard(context, md, onNotify) },
             onAskAi = {
                 markdownSheetBody = null
-                onAskAi("Помоги с этим текстом с изображения:\n$md")
+                onAskAi(appStr(R.string.pe_ask_ai_md_prompt, "Help me with this text from an image:\n%1\$s", md))
             },
             onDismiss = { markdownSheetBody = null },
         )
@@ -558,7 +580,13 @@ internal fun PhotoEditorScreen(
             onCopyTranslation = { copyPhotoTextToClipboard(context, translationSheetResult.orEmpty(), onNotify) },
             onAskAi = {
                 translationSheetSource = null
-                onAskAi("Переведи и объясни текст с фото:\n$srcText")
+                onAskAi(
+                    appStr(
+                        R.string.pe_ask_ai_translate_prompt,
+                        "Translate and explain the text from the photo:\n%1\$s",
+                        srcText,
+                    ),
+                )
             },
             onDismiss = { translationSheetSource = null },
         )

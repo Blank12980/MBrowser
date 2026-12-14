@@ -12,11 +12,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.resolveFeatureModelConfigs
 import app.mbrowser.data.selectableModelsForFeature
 import app.mbrowser.data.voicesForTtsModel
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.sts.StsMode
 import app.mbrowser.engine.sts.StsOptions
 import app.mbrowser.ui.theme.MBrowserActionsRow
@@ -46,7 +49,7 @@ internal fun DubbingSheet(
     val coordinator = viewModel.dubbing
     val ui by coordinator.ui.collectAsStateWithLifecycle()
     if (!ui.visible || suppressed) return
-    MBrowserBottomSheet(title = "Перевод и транскрибация речи", onDismiss = coordinator::dismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.dub_title), onDismiss = coordinator::dismiss) {
         DubbingPanelContent(
             state = state,
             viewModel = viewModel,
@@ -77,9 +80,11 @@ internal fun DubbingPanelContent(
     val markdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) {
         if (it != null) coordinator.save(it, ExportKind.MARKDOWN)
     }
-    val source = ui.file?.lastPathSegment?.substringAfterLast('/') ?: ui.selected?.title ?: "Плеер на открытой странице"
+    val source = ui.file?.lastPathSegment?.substringAfterLast('/')
+        ?: ui.selected?.title
+        ?: stringResource(R.string.dub_page_player)
     Text(source, style = MaterialTheme.typography.titleMedium, color = MBrowserColors.ink, maxLines = 2)
-    if (ui.error.isNotBlank()) StatusBox("Не удалось завершить операцию", ui.error, SemanticTone.ERROR)
+    if (ui.error.isNotBlank()) StatusBox(stringResource(R.string.dub_op_failed), ui.error, SemanticTone.ERROR)
     when {
         ui.running -> DubbingProgressContent(
             ui = ui,
@@ -91,20 +96,27 @@ internal fun DubbingPanelContent(
         )
         ui.done -> DubbingDoneContent(
             ui = ui,
-            onSaveMovie = { movie.launch("Перевод.mp4") },
-            onSaveSrt = { subtitles.launch("Расшифровка.srt") },
-            onSaveMd = { markdown.launch("Расшифровка.md") },
+            onSaveMovie = { movie.launch(appStr(R.string.dub_file_mp4, "Translation.mp4")) },
+            onSaveSrt = { subtitles.launch(appStr(R.string.dub_file_srt, "Transcript.srt")) },
+            onSaveMd = { markdown.launch(appStr(R.string.dub_file_md, "Transcript.md")) },
             onSummarize = {
                 val snippet = ui.transcriptText.take(SUMMARY_MAX_CHARS)
                 coordinator.stop()
                 if (inlineMode) onDismissHost()
-                viewModel.pointText.openAgentWithSnippet("Сделай краткую структурированную сводку этой расшифровки:\n\n$snippet")
+                viewModel.pointText.openAgentWithSnippet(
+                    appStr(R.string.dub_ai_summary_prompt, "Make a concise structured summary of this transcript:\n\n%1\$s", snippet),
+                )
             },
         )
         else -> {
             MBrowserActionsRow {
-                MBrowserSecondaryButton("Выбрать файл", onClick = { picker.launch(arrayOf("audio/*", "video/*")) })
-                if (ui.file != null) MBrowserTextButton("На странице", onClick = { coordinator.chooseFile(null) })
+                MBrowserSecondaryButton(
+                    stringResource(R.string.dub_choose_file),
+                    onClick = { picker.launch(arrayOf("audio/*", "video/*")) },
+                )
+                if (ui.file != null) {
+                    MBrowserTextButton(stringResource(R.string.dub_on_page), onClick = { coordinator.chooseFile(null) })
+                }
             }
             DubbingForm(
                 state = state,
@@ -128,7 +140,7 @@ private fun DubbingDoneContent(
     onSaveMd: () -> Unit,
     onSummarize: () -> Unit,
 ) {
-    StatusBox(ui.message, "Сохраните нужные файлы до закрытия этого окна", SemanticTone.POSITIVE)
+    StatusBox(ui.message, stringResource(R.string.dub_save_before_close), SemanticTone.POSITIVE)
     if (ui.transcriptMode && ui.transcriptText.isNotBlank()) {
         Text(
             text = ui.transcriptText.take(400),
@@ -139,12 +151,16 @@ private fun DubbingDoneContent(
     }
     MBrowserActionsRow {
         if (ui.transcriptMode) {
-            MBrowserPrimaryButton("Сводка ИИ", enabled = ui.transcriptText.isNotBlank(), onClick = onSummarize)
+            MBrowserPrimaryButton(
+                stringResource(R.string.dub_ai_summary_btn),
+                enabled = ui.transcriptText.isNotBlank(),
+                onClick = onSummarize,
+            )
             MBrowserSecondaryButton("Markdown", enabled = !ui.saving, onClick = onSaveMd)
-            MBrowserSecondaryButton("Субтитры SRT", enabled = !ui.saving, onClick = onSaveSrt)
+            MBrowserSecondaryButton(stringResource(R.string.dub_srt_btn), enabled = !ui.saving, onClick = onSaveSrt)
         } else {
-            MBrowserPrimaryButton("Сохранить MP4", enabled = !ui.saving, onClick = onSaveMovie)
-            MBrowserSecondaryButton("Субтитры SRT", enabled = !ui.saving, onClick = onSaveSrt)
+            MBrowserPrimaryButton(stringResource(R.string.dub_save_mp4_btn), enabled = !ui.saving, onClick = onSaveMovie)
+            MBrowserSecondaryButton(stringResource(R.string.dub_srt_btn), enabled = !ui.saving, onClick = onSaveSrt)
         }
     }
 }
@@ -161,12 +177,11 @@ private fun DubbingProgressContent(
     if (ui.transcriptMode && ui.transcriptText.isNotBlank()) {
         Text(ui.transcriptText, style = MaterialTheme.typography.bodySmall, color = MBrowserColors.inkSecondary, maxLines = 4)
     }
-    val detail = if (ui.file == null) "Для прослушивания нажмите «Воспроизвести» на странице."
-    else "Во время обработки можно свернуть окно. Оставьте браузер открытым."
-    StatusBox("Меню → Перевод → Речь", detail)
+    val detail = stringResource(if (ui.file == null) R.string.dub_press_play_hint else R.string.dub_minimize_hint)
+    StatusBox(stringResource(R.string.dub_menu_hint), detail)
     MBrowserActionsRow {
-        MBrowserPrimaryButton("Свернуть", onClick = onHide)
-        MBrowserSecondaryButton("Остановить", onClick = onStop)
+        MBrowserPrimaryButton(stringResource(R.string.dub_minimize_btn), onClick = onHide)
+        MBrowserSecondaryButton(stringResource(R.string.common_stop), onClick = onStop)
     }
 }
 
@@ -200,9 +215,10 @@ internal fun DubbingForm(
     val needsCloud = config.mode == StsMode.CLOUD || config.mode == StsMode.HYBRID
     val isTranscript = config.mode == StsMode.TRANSCRIBE_ONLY
     val autoCapable = config.mode == StsMode.HYBRID || isTranscript
+    val autoLabel = stringResource(R.string.fp_auto)
     val baseSources = TranslationLanguagePresets.filter { it.first in listOf("en", "ja", "ko", "zh") }
-    val sourceLanguages = if (autoCapable) listOf("auto" to "Авто") + baseSources else baseSources
-    MBrowserSelectField("Режим", modes.map { it.label }, config.mode.label, { choice ->
+    val sourceLanguages = if (autoCapable) listOf("auto" to autoLabel) + baseSources else baseSources
+    MBrowserSelectField(stringResource(R.string.dub_mode_label), modes.map { it.label }, config.mode.label, { choice ->
         val mode = modes.first { it.label == choice }
         val voice = when {
             mode == config.mode -> config.voice
@@ -215,45 +231,62 @@ internal fun DubbingForm(
         config = config.copy(mode = mode, voice = voice, target = target, source = src)
     })
     if (config.mode != StsMode.CLOUD) {
-        SpeechSelect("Язык записи", sourceLanguages, config.source) { config = config.copy(source = it) }
+        SpeechSelect(stringResource(R.string.dub_audio_lang), sourceLanguages, config.source) { config = config.copy(source = it) }
     }
     if (needsCloud) {
-        SpeechSelect("Язык перевода", TranslationLanguagePresets, config.target) { config = config.copy(target = it) }
-        SpeechSelect("Переводчик", llms.map { it.id to it.displayName.ifBlank { it.modelId } }, llm) { llm = it }
+        SpeechSelect(stringResource(R.string.dub_target_lang), TranslationLanguagePresets, config.target) {
+            config = config.copy(target = it)
+        }
+        SpeechSelect(stringResource(R.string.dub_translator_label), llms.map { it.id to it.displayName.ifBlank { it.modelId } }, llm) {
+            llm = it
+        }
         val voices = voicesForTtsModel(state.ttsVoices, tts?.id.orEmpty()).map { it.id to it.name }
-        SpeechSelect("Голос · ${tts?.displayName ?: "Нет TTS"}", listOf("" to "Из настроек TTS") + voices, config.voice) {
+        val noTts = stringResource(R.string.mod_no_tts_models_title)
+        SpeechSelect(
+            stringResource(R.string.dub_voice_named, tts?.displayName ?: noTts),
+            listOf("" to stringResource(R.string.dub_voice_from_tts)) + voices,
+            config.voice,
+        ) {
             config = config.copy(voice = it)
         }
     } else if (!isTranscript) {
-        SpeechSelect("Русский голос", listOf("dmitri" to "Дмитрий", "irina" to "Ирина"), config.voice) {
+        SpeechSelect(
+            stringResource(R.string.dub_ru_voice_label),
+            listOf(
+                "dmitri" to stringResource(R.string.dub_voice_dmitri),
+                "irina" to stringResource(R.string.dub_voice_irina),
+            ),
+            config.voice,
+        ) {
             config = config.copy(voice = it)
         }
     }
     if (file && !isTranscript) {
-        MBrowserToggleRow("Ослабить центральный канал", "Для стерео с речью в центре", config.reduceCenter) {
+        MBrowserToggleRow(stringResource(R.string.dub_duck_center), stringResource(R.string.dub_duck_center_sub), config.reduceCenter) {
             config = config.copy(reduceCenter = it)
         }
-        MBrowserToggleRow("Добавить оригинальную дорожку", checked = config.keepOriginal) {
+        MBrowserToggleRow(stringResource(R.string.dub_keep_original_track), checked = config.keepOriginal) {
             config = config.copy(keepOriginal = it)
         }
     }
     val ready = !needsCloud || (llms.any { it.id == llm } && tts != null)
-    if (!ready) StatusBox("Добавьте LLM и TTS в настройках «Модели ИИ»", tone = SemanticTone.WARNING)
+    if (!ready) StatusBox(stringResource(R.string.dub_need_llm_tts_hint), tone = SemanticTone.WARNING)
     val detail = when (config.mode) {
-        StsMode.CLOUD -> "Аудио получит выбранная LLM с поддержкой звука. Перевод получит TTS. Возможна плата за оба запроса."
-        StsMode.HYBRID -> "SenseVoice распознаёт речь на устройстве. LLM и TTS получат только текст. Возможна плата за запросы."
-        StsMode.OFFLINE -> "Для перевода на устройстве установите SenseVoice, MarianMT (${config.source} → ru) и выбранный голос Piper."
-        StsMode.TRANSCRIBE_ONLY ->
-            "Распознавание речи офлайн (SenseVoice + Silero VAD) в субтитры SRT, Markdown и ИИ-сводку."
+        StsMode.CLOUD -> stringResource(R.string.dub_direct_ai_note)
+        StsMode.HYBRID -> stringResource(R.string.dub_hybrid_note)
+        StsMode.OFFLINE -> stringResource(R.string.dub_local_note, config.source, config.target)
+        StsMode.TRANSCRIBE_ONLY -> stringResource(R.string.dub_transcribe_note)
     }
     Text(detail, style = MaterialTheme.typography.bodyMedium, color = MBrowserColors.inkSecondary)
-    if (config.mode != StsMode.CLOUD) MBrowserTextButton("Каталог моделей", onClick = onCatalog)
-    val startLabel = when {
-        isTranscript && file -> "Транскрибировать файл"
-        isTranscript -> "Субтитры на странице"
-        file -> "Перевести файл"
-        else -> "Перевести на странице"
-    }
+    if (config.mode != StsMode.CLOUD) MBrowserTextButton(stringResource(R.string.dub_model_catalog_btn), onClick = onCatalog)
+    val startLabel = stringResource(
+        when {
+            isTranscript && file -> R.string.dub_transcribe_file_btn
+            isTranscript -> R.string.dub_subtitles_page_btn
+            file -> R.string.dub_translate_file_btn
+            else -> R.string.dub_translate_page_btn
+        },
+    )
     MBrowserPrimaryButton(
         startLabel,
         enabled = ready && (file || !state.showNewTabHome),
@@ -266,7 +299,7 @@ private fun SpeechSelect(label: String, items: List<Pair<String, String>>, id: S
     val values = items.mapIndexed { index, entry ->
         if (items.count { it.second == entry.second } > 1) "${entry.second} · ${index + 1}" else entry.second
     }
-    val selected = values.getOrNull(items.indexOfFirst { it.first == id }) ?: "Не выбрано"
+    val selected = values.getOrNull(items.indexOfFirst { it.first == id }) ?: stringResource(R.string.dub_not_selected)
     MBrowserSelectField(label, values, selected, { picked ->
         items.getOrNull(values.indexOf(picked))?.first?.let(onPick)
     })

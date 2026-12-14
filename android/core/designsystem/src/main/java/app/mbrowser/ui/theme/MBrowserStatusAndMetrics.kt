@@ -38,6 +38,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.core.designsystem.R
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -105,7 +107,9 @@ fun MBrowserControlledDisclosure(
             }
             Icon(
                 imageVector = if (expanded) MBrowserIcons.Expand else MBrowserIcons.Collapse,
-                contentDescription = if (expanded) "Свернуть" else "Развернуть",
+                contentDescription = stringResource(
+                    if (expanded) R.string.disclosure_collapse else R.string.disclosure_expand,
+                ),
                 tint = c.inkSecondary,
                 modifier = Modifier.size(18.dp),
             )
@@ -161,7 +165,7 @@ fun MBrowserBanner(
         } else {
             MBrowserIconButton(
                 icon = MBrowserIcons.Close,
-                contentDescription = "Закрыть уведомление",
+                contentDescription = stringResource(R.string.banner_dismiss),
                 onClick = onDismiss,
                 tint = c.ink,
             )

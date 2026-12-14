@@ -35,10 +35,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.TtsVoice
 import app.mbrowser.engine.book.BookNarrationController
@@ -79,17 +81,16 @@ internal fun BookNarrationSheet(
     val c = MBrowserColors
     var confirmClearCache by remember { mutableStateOf(false) }
 
-    MBrowserBottomSheet(title = "Озвучка книги", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.nar_sheet_title), onDismiss = onDismiss) {
         if (ttsModels.isEmpty() || activePipeline == null) {
             StatusBox(
-                title = "TTS-модель не настроена",
-                detail = "Добавьте модель с ролью «TTS (Текст в речь)» (например Fish Audio или OpenAI TTS) " +
-                    "в разделе «Модели ИИ», либо установите бесплатный офлайн-голос Piper (Дмитрий / Ирина).",
+                title = stringResource(R.string.nar_no_tts_title),
+                detail = stringResource(R.string.nar_no_tts_sub),
                 tone = SemanticTone.WARNING,
             )
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Открыть Модели ИИ",
+                    label = stringResource(R.string.nar_open_ai_models),
                     onClick = {
                         onDismiss()
                         onOpenModelsSettings()
@@ -97,7 +98,7 @@ internal fun BookNarrationSheet(
                 )
                 if (onOpenModelCatalog != null) {
                     MBrowserSecondaryButton(
-                        label = "Установить голос Piper",
+                        label = stringResource(R.string.nar_install_piper),
                         onClick = {
                             onDismiss()
                             onOpenModelCatalog()
@@ -111,8 +112,8 @@ internal fun BookNarrationSheet(
         val totalChunks = narrationState.totalChunksInSection.coerceAtLeast(1)
         if (narrationState.phase == BookNarrationPhase.ERROR) {
             StatusBox(
-                title = "Ошибка озвучки",
-                detail = narrationState.errorMessage ?: "Не удалось озвучить фрагмент",
+                title = stringResource(R.string.nar_error_title),
+                detail = narrationState.errorMessage ?: stringResource(R.string.nar_chunk_failed),
                 tone = SemanticTone.ERROR,
             )
         }
@@ -162,7 +163,7 @@ private fun NarrationNowPlayingCard(
     val isPlaying = narrationState.phase == BookNarrationPhase.PLAYING
     val isBusy = narrationState.phase == BookNarrationPhase.PREPARING_MARKUP ||
         narrationState.phase == BookNarrationPhase.SYNTHESIZING
-    val spokenChapterLabel = sectionTitle.ifBlank { "Глава ${narrationState.sectionIndex + 1}" }
+    val spokenChapterLabel = sectionTitle.ifBlank { stringResource(R.string.nar_chapter_n, narrationState.sectionIndex + 1) }
 
     Column(
         modifier = Modifier
@@ -187,7 +188,7 @@ private fun NarrationNowPlayingCard(
                     overflow = TextOverflow.Ellipsis,
                 )
                 val posSubtitle = buildString {
-                    append("Чанк ${narrationState.chunkIndex + 1} из $totalChunks")
+                    append(stringResource(R.string.nar_chunk_of, narrationState.chunkIndex + 1, totalChunks))
                     if (narrationState.currentChunkEmotion.isNotBlank()) {
                         append(" · ")
                         append(narrationState.currentChunkEmotion)
@@ -201,15 +202,17 @@ private fun NarrationNowPlayingCard(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            val phaseBadgeText = when {
-                narrationState.isBuffering -> "Буферизация…"
-                narrationState.phase == BookNarrationPhase.PREPARING_MARKUP -> "Разметка…"
-                narrationState.phase == BookNarrationPhase.SYNTHESIZING -> "Синтез…"
-                narrationState.phase == BookNarrationPhase.PLAYING -> "Играет"
-                narrationState.phase == BookNarrationPhase.PAUSED -> "Пауза"
-                narrationState.hasSavedPosition -> "Сохранено"
-                else -> "Готово"
-            }
+            val phaseBadgeText = stringResource(
+                when {
+                    narrationState.isBuffering -> R.string.nar_status_buffering
+                    narrationState.phase == BookNarrationPhase.PREPARING_MARKUP -> R.string.nar_status_tagging
+                    narrationState.phase == BookNarrationPhase.SYNTHESIZING -> R.string.nar_status_synthesizing
+                    narrationState.phase == BookNarrationPhase.PLAYING -> R.string.nar_status_playing
+                    narrationState.phase == BookNarrationPhase.PAUSED -> R.string.common_pause
+                    narrationState.hasSavedPosition -> R.string.nar_status_saved
+                    else -> R.string.common_done
+                },
+            )
             val badgeTone = when {
                 narrationState.phase == BookNarrationPhase.PLAYING && !narrationState.isBuffering -> SemanticTone.POSITIVE
                 isBusy || narrationState.isBuffering -> SemanticTone.WARNING
@@ -259,19 +262,19 @@ private fun NarrationNowPlayingCard(
         ) {
             MBrowserIconButton(
                 icon = MBrowserIcons.SkipPrev,
-                contentDescription = "Предыдущий чанк",
+                contentDescription = stringResource(R.string.nar_prev_chunk),
                 onClick = { controller.previousChunk() },
             )
-            SkipPillButton(label = "-15с", onClick = { controller.skipByMs(-15_000L) })
+            SkipPillButton(label = stringResource(R.string.nar_rewind_15s), onClick = { controller.skipByMs(-15_000L) })
 
             val primaryLabel = when {
-                isBusy -> "Стоп"
-                isPlaying -> "Пауза"
-                narrationState.phase == BookNarrationPhase.PAUSED -> "Продолжить"
+                isBusy -> stringResource(R.string.common_stop)
+                isPlaying -> stringResource(R.string.common_pause)
+                narrationState.phase == BookNarrationPhase.PAUSED -> stringResource(R.string.common_resume)
                 narrationState.hasSavedPosition && narrationState.positionMs > 0L ->
-                    "Продолжить · ${formatAudioMs(narrationState.positionMs)}"
-                narrationState.hasSavedPosition -> "Продолжить"
-                else -> "Слушать"
+                    stringResource(R.string.nar_resume_with_pos, formatAudioMs(narrationState.positionMs))
+                narrationState.hasSavedPosition -> stringResource(R.string.common_resume)
+                else -> stringResource(R.string.nar_listen_btn)
             }
             Row(
                 modifier = Modifier
@@ -317,10 +320,10 @@ private fun NarrationNowPlayingCard(
                 )
             }
 
-            SkipPillButton(label = "+15с", onClick = { controller.skipByMs(15_000L) })
+            SkipPillButton(label = stringResource(R.string.nar_forward_15s), onClick = { controller.skipByMs(15_000L) })
             MBrowserIconButton(
                 icon = MBrowserIcons.SkipNext,
-                contentDescription = "Следующий чанк",
+                contentDescription = stringResource(R.string.nar_next_chunk),
                 onClick = { controller.nextChunk() },
             )
         }
@@ -328,9 +331,11 @@ private fun NarrationNowPlayingCard(
         if (narrationState.hasSavedPosition &&
             (narrationState.phase == BookNarrationPhase.IDLE || narrationState.sectionIndex != currentSectionIndex)
         ) {
-            val targetChapterName = currentSectionTitle.ifBlank { "Глава ${currentSectionIndex + 1}" }
+            val targetChapterName = currentSectionTitle.ifBlank {
+                stringResource(R.string.nar_chapter_n, currentSectionIndex + 1)
+            }
             MBrowserTextButton(
-                label = "Слушать с открытого места ($targetChapterName)",
+                label = stringResource(R.string.nar_listen_from_here, targetChapterName),
                 icon = MBrowserIcons.Play,
                 onClick = { controller.startFrom(currentSectionIndex, currentParagraphIndex) },
             )
@@ -353,14 +358,11 @@ private fun NarrationPipelineAndCacheSection(
     val c = MBrowserColors
     if (ttsModels.size > 1) {
         MBrowserSelectField(
-            label = "Модель озвучки",
-            options = ttsModels.map { it.displayName },
-            selected = activePipeline.ttsModel.displayName,
-            onSelect = { chosen ->
-                ttsModels.firstOrNull { it.displayName == chosen }?.let {
-                    controller.setSelectedTtsModelId(it.id)
-                }
-            },
+            label = stringResource(R.string.nar_tts_model_label),
+            options = ttsModels,
+            selected = activePipeline.ttsModel,
+            optionLabel = { it.displayName },
+            onSelect = { controller.setSelectedTtsModelId(it.id) },
         )
     }
 
@@ -371,7 +373,6 @@ private fun NarrationPipelineAndCacheSection(
             v.id to label
         }
         val voiceSubtitles = availableVoices.associate { v ->
-            val label = voiceLabels.getValue(v.id)
             val sub = buildString {
                 append("ID: ")
                 append(v.voiceId)
@@ -380,20 +381,16 @@ private fun NarrationPipelineAndCacheSection(
                     append(v.description)
                 }
             }
-            label to sub
+            v.id to sub
         }
-        val selectedVoiceLabel = activePipeline.voice?.id?.let { voiceLabels[it] }
-            ?: voiceLabels.getValue(availableVoices.first().id)
+        val selectedVoice = activePipeline.voice ?: availableVoices.first()
         MBrowserSelectField(
-            label = "Голос",
-            options = availableVoices.map { voiceLabels.getValue(it.id) },
-            selected = selectedVoiceLabel,
-            optionSubtitles = voiceSubtitles,
-            onSelect = { chosen ->
-                availableVoices.firstOrNull { voiceLabels[it.id] == chosen }?.let {
-                    controller.setSelectedVoiceId(it.id)
-                }
-            },
+            label = stringResource(R.string.nar_voice_label),
+            options = availableVoices,
+            selected = selectedVoice,
+            optionLabel = { voiceLabels.getValue(it.id) },
+            optionSubtitle = { voiceSubtitles[it.id] },
+            onSelect = { controller.setSelectedVoiceId(it.id) },
         )
         activePipeline.voice?.description?.takeIf { it.isNotBlank() }?.let { desc ->
             Text(
@@ -405,24 +402,24 @@ private fun NarrationPipelineAndCacheSection(
     }
 
     val pipelineSummary = buildString {
-        append("Модель: ${activePipeline.ttsModel.displayName}")
+        append(stringResource(R.string.nar_pipeline_model, activePipeline.ttsModel.displayName))
         if (activePipeline.effectiveVoiceLabel.isNotBlank()) {
-            append(" · Голос: ${activePipeline.effectiveVoiceLabel}")
+            append(stringResource(R.string.nar_pipeline_voice, activePipeline.effectiveVoiceLabel))
         }
         if (activePipeline.skillName.isNotBlank()) {
-            append("\nСкилл: ${activePipeline.skillName}")
+            append(stringResource(R.string.nar_pipeline_skill, activePipeline.skillName))
             val llmEp = activePipeline.llmEndpoint
             if (llmEp != null) {
-                append(" · Разметка: ${llmEp.modelId}")
+                append(stringResource(R.string.nar_pipeline_markup, llmEp.modelId))
             } else {
-                append(" · Нет доступной LLM-модели для разметки")
+                append(stringResource(R.string.nar_pipeline_no_llm))
             }
         } else {
-            append("\nСкилл *.md не прикреплён — текст синтезируется напрямую")
+            append(stringResource(R.string.nar_pipeline_no_skill))
         }
     }
     StatusBox(
-        title = "Активный конвейер озвучки",
+        title = stringResource(R.string.nar_active_pipeline),
         detail = pipelineSummary,
         tone = SemanticTone.NEUTRAL,
     )
@@ -430,14 +427,20 @@ private fun NarrationPipelineAndCacheSection(
     if (activePipeline.skillContent.isNotBlank()) {
         if (activePipeline.llmEndpoint != null) {
             MBrowserToggleRow(
-                title = "Разметка скиллом (LLM → инструмент TTS)",
-                subtitle = "Текстовая модель расставит теги по ${activePipeline.skillName.ifBlank { "скиллу" }}",
+                title = stringResource(R.string.nar_skill_toggle_title),
+                subtitle = stringResource(
+                    R.string.nar_skill_toggle_sub,
+                    activePipeline.skillName.ifBlank { "*.md" },
+                ),
                 checked = narrationState.useSkillMarkup,
                 onCheckedChange = { controller.setUseSkillMarkup(it) },
             )
         } else {
             Text(
-                text = "Для работы скилла ${activePipeline.skillName.ifBlank { "*.md" }} добавьте включённую текстовую модель (LLM).",
+                text = stringResource(
+                    R.string.nar_skill_missing_llm_note,
+                    activePipeline.skillName.ifBlank { "*.md" },
+                ),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.warning,
             )
@@ -445,16 +448,17 @@ private fun NarrationPipelineAndCacheSection(
     }
 
     MBrowserToggleRow(
-        title = "Автопрокрутка к читаемому абзацу",
+        title = stringResource(R.string.nar_autoscroll_title),
         checked = narrationState.autoScrollText,
         onCheckedChange = { controller.setAutoScroll(it) },
         showBottomDivider = false,
     )
 
     if (narrationState.currentChunkMarkedText.isNotBlank()) {
+        val markupHeading = stringResource(R.string.nar_chunk_markup_title)
         MBrowserDisclosure(
             title = buildString {
-                append("Разметка чанка")
+                append(markupHeading)
                 if (narrationState.currentChunkEmotion.isNotBlank()) {
                     append(" · ")
                     append(narrationState.currentChunkEmotion)
@@ -468,7 +472,7 @@ private fun NarrationPipelineAndCacheSection(
             )
             Spacer(Modifier.height(8.dp))
             MBrowserTextButton(
-                label = "Переозвучить чанк",
+                label = stringResource(R.string.nar_renarrate_chunk),
                 icon = MBrowserIcons.Refresh,
                 onClick = { controller.regenerateCurrentChunk() },
             )
@@ -477,8 +481,13 @@ private fun NarrationPipelineAndCacheSection(
 
     val cachedInSec = narrationState.cachedChunkIndices.size
     val cachedBytesLabel = formatBytesCompact(narrationState.totalBookCachedBytes)
-    val cacheDetail = "В главе сохранено $cachedInSec из $totalChunks · " +
-        "всего по книге ${narrationState.totalBookCachedChunks} чанков ($cachedBytesLabel)"
+    val cacheDetail = stringResource(
+        R.string.nar_chapter_cache_stats,
+        cachedInSec,
+        totalChunks,
+        narrationState.totalBookCachedChunks,
+        cachedBytesLabel,
+    )
     Text(
         text = cacheDetail,
         style = MaterialTheme.typography.bodySmall,
@@ -494,25 +503,27 @@ private fun NarrationPipelineAndCacheSection(
             trackColor = c.surfaceQuiet,
         )
         Text(
-            text = "Фоновая озвучка главы: $done / $total",
+            text = stringResource(R.string.nar_batch_progress, done, total),
             style = MaterialTheme.typography.labelSmall,
             color = c.accent,
         )
     }
     MBrowserActionsRow {
         MBrowserSecondaryButton(
-            label = if (narrationState.chapterPregenActive) "Остановить фоновую озвучку" else "Озвучить всю главу",
+            label = stringResource(
+                if (narrationState.chapterPregenActive) R.string.nar_stop_batch else R.string.nar_narrate_chapter,
+            ),
             onClick = { controller.pregenerateCurrentChapter() },
         )
         if (narrationState.totalBookCachedChunks > 0) {
             if (!confirmClearCache) {
                 MBrowserTextButton(
-                    label = "Очистить кэш",
+                    label = stringResource(R.string.nar_clear_cache),
                     onClick = { onConfirmClearCacheChange(true) },
                 )
             } else {
                 MBrowserDangerButton(
-                    label = "Подтвердить очистку",
+                    label = stringResource(R.string.nar_confirm_clear),
                     onClick = {
                         onConfirmClearCacheChange(false)
                         controller.clearBookAudioCache()
@@ -521,7 +532,7 @@ private fun NarrationPipelineAndCacheSection(
             }
         }
         MBrowserTextButton(
-            label = "Настроить TTS",
+            label = stringResource(R.string.nar_configure_tts),
             onClick = onOpenModelsSettings,
         )
     }

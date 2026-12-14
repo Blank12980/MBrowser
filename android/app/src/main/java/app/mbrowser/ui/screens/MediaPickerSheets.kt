@@ -31,10 +31,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import app.mbrowser.R
 import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.data.DownloadTaskEntry
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserPrimaryButton
@@ -98,7 +101,7 @@ fun MBrowserAttachmentPickerSheet(
     var capturedPhotos by remember { mutableStateOf<List<GalleryPhotoItem>>(emptyList()) }
     var uncompressedUris by remember { mutableStateOf<Set<Uri>>(emptySet()) }
     var contextMenuPhotoUri by remember { mutableStateOf<Uri?>(null) }
-    var selectedAlbum by remember { mutableStateOf("Все фото") }
+    var selectedAlbum by remember { mutableStateOf(ALL_ALBUMS_SENTINEL) }
     var pickerWarning by remember { mutableStateOf<String?>(null) }
     var isPreparing by remember { mutableStateOf(false) }
 
@@ -108,9 +111,9 @@ fun MBrowserAttachmentPickerSheet(
         } else emptyList()
     }
     val allPhotos = remember(capturedPhotos, galleryPhotos) { capturedPhotos + galleryPhotos }
-    val albums = remember(allPhotos) { listOf("Все фото") + allPhotos.map { it.bucketName }.distinct() }
+    val albums = remember(allPhotos) { listOf(ALL_ALBUMS_SENTINEL) + allPhotos.map { it.bucketName }.distinct() }
     val visiblePhotos = remember(allPhotos, selectedAlbum) {
-        if (selectedAlbum == "Все фото") allPhotos else allPhotos.filter { it.bucketName == selectedAlbum }
+        if (selectedAlbum == ALL_ALBUMS_SENTINEL) allPhotos else allPhotos.filter { it.bucketName == selectedAlbum }
     }
 
     fun submitSelection(uris: List<Uri>, treatAllAsImages: Boolean = false) {
@@ -140,7 +143,7 @@ fun MBrowserAttachmentPickerSheet(
             )
             isPreparing = false
             if (prepared.isEmpty()) {
-                pickerWarning = "Не удалось подготовить выбранные файлы."
+                pickerWarning = appStr(R.string.media_prepare_failed, "Could not prepare selected files.")
                 return@launch
             }
             if (onConfirmItems != null) onConfirmItems(prepared) else onConfirmUris(prepared.map { it.uri })
@@ -186,7 +189,12 @@ fun MBrowserAttachmentPickerSheet(
         } catch (_: ActivityNotFoundException) {
             runCatching {
                 if (allowMultiple) getContentMulti.launch(fallbackMime) else getContentSingle.launch(fallbackMime)
-            }.onFailure { pickerWarning = "На устройстве не найден системный выбор медиафайлов." }
+            }.onFailure {
+                pickerWarning = appStr(
+                    R.string.media_no_system_picker,
+                    "No system media picker found on this device.",
+                )
+            }
         }
     }
 
@@ -199,7 +207,9 @@ fun MBrowserAttachmentPickerSheet(
             val fallbackMime = mimeTypes.firstOrNull() ?: "*/*"
             runCatching {
                 if (allowMultiple) getContentMulti.launch(fallbackMime) else getContentSingle.launch(fallbackMime)
-            }.onFailure { pickerWarning = "На устройстве не найден файловый менеджер." }
+            }.onFailure {
+                pickerWarning = appStr(R.string.media_no_file_manager, "No file manager found on this device.")
+            }
         }
     }
 
@@ -243,8 +253,8 @@ fun MBrowserAttachmentPickerSheet(
                 val newItem = GalleryPhotoItem(
                     id = -(System.currentTimeMillis() + capturedPhotos.size),
                     uri = uri,
-                    displayName = uri.lastPathSegment ?: "Снимок",
-                    bucketName = "Камера",
+                    displayName = uri.lastPathSegment ?: appStr(R.string.media_photo_capture_name, "Photo"),
+                    bucketName = appStr(R.string.media_camera_short, "Camera"),
                     dateModifiedSec = System.currentTimeMillis() / 1000L,
                     isVideo = false,
                 )
@@ -256,8 +266,8 @@ fun MBrowserAttachmentPickerSheet(
                 val newItem = GalleryPhotoItem(
                     id = -(System.currentTimeMillis() + capturedPhotos.size),
                     uri = uri,
-                    displayName = uri.lastPathSegment ?: "Видео",
-                    bucketName = "Камера",
+                    displayName = uri.lastPathSegment ?: appStr(R.string.media_video_label, "Video"),
+                    bucketName = appStr(R.string.media_camera_short, "Camera"),
                     dateModifiedSec = System.currentTimeMillis() / 1000L,
                     isVideo = true,
                 )
@@ -313,7 +323,7 @@ fun MBrowserAttachmentPickerSheet(
             ) {
                 if (allowGallery && allowFiles) {
                     ActionTabRow(
-                        tabs = listOf("Галерея", "Файлы"),
+                        tabs = listOf(stringResource(R.string.media_tab_gallery), stringResource(R.string.media_tab_files)),
                         selectedIndex = if (activeTab == AttachmentPickerTab.GALLERY) 0 else 1,
                         onSelect = { idx ->
                             activeTab = if (idx == 0) AttachmentPickerTab.GALLERY else AttachmentPickerTab.FILES
@@ -321,7 +331,7 @@ fun MBrowserAttachmentPickerSheet(
                     )
                 }
                 pickerWarning?.let { msg ->
-                    StatusBox(title = "Не удалось открыть выбор", detail = msg, tone = SemanticTone.WARNING)
+                    StatusBox(title = stringResource(R.string.media_open_picker_failed), detail = msg, tone = SemanticTone.WARNING)
                 }
                 if (activeTab == AttachmentPickerTab.GALLERY && allowGallery) {
                     MediaPickerGalleryTabContent(
@@ -351,8 +361,8 @@ fun MBrowserAttachmentPickerSheet(
                                     val editedItem = GalleryPhotoItem(
                                         id = -(System.currentTimeMillis() + capturedPhotos.size),
                                         uri = newUri,
-                                        displayName = "Фото (ред.)",
-                                        bucketName = "Редактор",
+                                        displayName = appStr(R.string.media_edited_photo_name, "Photo (edited)"),
+                                        bucketName = appStr(R.string.media_editor_source, "Editor"),
                                         dateModifiedSec = System.currentTimeMillis() / 1000L,
                                     )
                                     capturedPhotos = listOf(editedItem) + capturedPhotos
@@ -384,15 +394,16 @@ fun MBrowserAttachmentPickerSheet(
             ) {
                 MBrowserPrimaryButton(
                     label = when {
-                        isPreparing -> "Подготовка…"
-                        selectedUris.isNotEmpty() && allowMultiple -> "Прикрепить (${selectedUris.size})"
-                        else -> "Прикрепить"
+                        isPreparing -> stringResource(R.string.media_preparing)
+                        selectedUris.isNotEmpty() && allowMultiple ->
+                            stringResource(R.string.media_attach_count, selectedUris.size)
+                        else -> stringResource(R.string.common_attach_file)
                     },
                     enabled = selectedUris.isNotEmpty() && !isPreparing,
                     modifier = Modifier.weight(1f),
                     onClick = { submitSelection(selectedUris) },
                 )
-                MBrowserTextButton(label = "Отмена", onClick = onDismiss)
+                MBrowserTextButton(label = stringResource(R.string.common_cancel), onClick = onDismiss)
             }
         }
     }

@@ -7,11 +7,15 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
+import androidx.annotation.StringRes
+import app.mbrowser.data.BookShelves
 import app.mbrowser.data.LibraryBookEntry
 import app.mbrowser.engine.DocumentFormat
 import app.mbrowser.engine.Fb2Parser
 import app.mbrowser.engine.LocalDocument
 import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import app.mbrowser.engine.readLocalDocument
 import java.io.File
 import java.io.RandomAccessFile
@@ -19,15 +23,25 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
 
-enum class BookLibrarySort(val label: String) {
-    RECENT("Недавние"),
-    TITLE("По названию"),
-    AUTHOR("По автору"),
-    PROGRESS("По прогрессу"),
-    ADDED("По дате добавления"),
+enum class BookLibrarySort(
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    RECENT(R.string.doc_sort_recent, "Recent"),
+    TITLE(R.string.doc_sort_title, "By title"),
+    AUTHOR(R.string.doc_sort_author, "By author"),
+    PROGRESS(R.string.doc_sort_progress, "By progress"),
+    ADDED(R.string.doc_sort_added, "By date added");
+
+    val label: String
+        get() = docStr(labelRes, fallbackLabel)
 }
 
-val DEFAULT_BOOK_SHELVES: List<String> = listOf("Читаю", "Хочу прочитать", "Прочитано")
+val DEFAULT_BOOK_SHELVES: List<String> = listOf(
+    BookShelves.READING,
+    BookShelves.WANT_TO_READ,
+    BookShelves.READ,
+)
 
 data class ImportBookResult(
     val entry: LibraryBookEntry,
@@ -42,14 +56,14 @@ fun inferBookFormatLabel(filename: String): String {
         "epub" -> "EPUB"
         "pdf" -> "PDF"
         "mobi", "prc", "azw", "azw3" -> "MOBI"
-        "cbz", "cbr" -> "Комикс"
-        "docx", "docm", "dotx", "dotm", "odt", "rtf" -> "Документ"
-        "xlsx", "xlsm", "ods", "csv", "tsv", "tab" -> "Таблица"
-        "pptx", "pptm", "odp" -> "Презентация"
+        "cbz", "cbr" -> docStr(R.string.doc_fmt_comic, "Comic")
+        "docx", "docm", "dotx", "dotm", "odt", "rtf" -> docStr(R.string.doc_fmt_document, "Document")
+        "xlsx", "xlsm", "ods", "csv", "tsv", "tab" -> docStr(R.string.doc_fmt_spreadsheet, "Spreadsheet")
+        "pptx", "pptm", "odp" -> docStr(R.string.doc_fmt_presentation, "Presentation")
         "md", "mdown", "markdown", "mdx" -> "Markdown"
         "html", "htm", "xhtml" -> "HTML"
-        "txt", "log" -> "Текст"
-        "" -> "Файл"
+        "txt", "log" -> docStr(R.string.doc_fmt_text, "Text")
+        "" -> docStr(R.string.doc_fmt_file, "File")
         else -> lower.substringAfterLast('.').uppercase(Locale.ROOT)
     }
 }
@@ -99,7 +113,7 @@ fun filterAndSortLibraryBooks(
 ): List<LibraryBookEntry> {
     val q = query.trim().lowercase(Locale.ROOT)
     val filtered = books.filter { b ->
-        val matchShelf = selectedShelf == null || b.shelf.equals(selectedShelf, ignoreCase = true)
+        val matchShelf = selectedShelf == null || BookShelves.matches(b.shelf, selectedShelf)
         val matchFav = !favoritesOnly || b.favorite
         val matchFormat = selectedFormat == null || b.format.equals(selectedFormat, ignoreCase = true)
         val matchQuery = q.isEmpty() ||
@@ -167,7 +181,9 @@ object LibraryBookImporter {
             source.open(context).use { input ->
                 tmpFile.outputStream().use { output -> input.copyTo(output) }
             }
-            check(tmpFile.isFile && tmpFile.length() > 0L) { "Файл пуст или недоступен" }
+            check(tmpFile.isFile && tmpFile.length() > 0L) {
+                docStr(R.string.doc_book_err_empty, "File is empty or unavailable")
+            }
 
             val contentHash = computeFileContentHash(tmpFile)
             val existing = existingBooks.firstOrNull {
@@ -178,45 +194,55 @@ object LibraryBookImporter {
             }
 
             if (destFile.exists()) destFile.delete()
-            check(tmpFile.renameTo(destFile)) { "Не удалось сохранить книгу в библиотеку" }
-
-            val meta = extractImportedMetadata(context, source, destFile, filesDir, id)
-            var progress = 0f
-            var notesCount = 0
-            var bookmarksCount = 0
-            var shelf = "Читаю"
-            if (meta.bookStateId.isNotBlank()) {
-                val stateStore = BookStateStore(File(filesDir, "book_state"))
-                val saved = stateStore.load(meta.bookStateId, meta.title)
-                progress = saved.overallProgressFraction.coerceIn(0f, 1f)
-                notesCount = saved.notes.size
-                bookmarksCount = saved.bookmarks.size
-                if (progress >= FINISHED_PROGRESS_FRACTION) shelf = "Прочитано"
+            check(tmpFile.renameTo(destFile)) {
+                docStr(R.string.doc_book_err_save, "Failed to save book to library")
             }
-
-            val entry = LibraryBookEntry(
-                id = "lib-$id",
-                bookStateId = meta.bookStateId,
-                title = meta.title,
-                author = meta.author,
-                filename = source.name,
-                format = inferBookFormatLabel(source.name),
-                localPath = destFile.absolutePath,
-                coverPath = meta.coverPath,
-                fileSizeBytes = destFile.length(),
-                shelf = shelf,
-                progressFraction = progress,
-                currentLocationLabel = meta.locationLabel,
-                notesCount = notesCount,
-                bookmarksCount = bookmarksCount,
-                contentHash = contentHash,
-                addedAtMs = System.currentTimeMillis(),
-                lastOpenedAtMs = System.currentTimeMillis(),
-            )
+            val entry = buildImportedBookEntry(context, source, destFile, filesDir, id, contentHash)
             return ImportBookResult(entry, alreadyExisted = false)
         } finally {
             tmpFile.delete()
         }
+    }
+
+    private fun buildImportedBookEntry(
+        context: Context,
+        source: LocalDocumentSource,
+        destFile: File,
+        filesDir: File,
+        id: String,
+        contentHash: String,
+    ): LibraryBookEntry {
+        val meta = extractImportedMetadata(context, source, destFile, filesDir, id)
+        var progress = 0f
+        var notesCount = 0
+        var bookmarksCount = 0
+        var shelf = BookShelves.READING
+        if (meta.bookStateId.isNotBlank()) {
+            val saved = BookStateStore(File(filesDir, "book_state")).load(meta.bookStateId, meta.title)
+            progress = saved.overallProgressFraction.coerceIn(0f, 1f)
+            notesCount = saved.notes.size
+            bookmarksCount = saved.bookmarks.size
+            if (progress >= FINISHED_PROGRESS_FRACTION) shelf = BookShelves.READ
+        }
+        return LibraryBookEntry(
+            id = "lib-$id",
+            bookStateId = meta.bookStateId,
+            title = meta.title,
+            author = meta.author,
+            filename = source.name,
+            format = inferBookFormatLabel(source.name),
+            localPath = destFile.absolutePath,
+            coverPath = meta.coverPath,
+            fileSizeBytes = destFile.length(),
+            shelf = shelf,
+            progressFraction = progress,
+            currentLocationLabel = meta.locationLabel,
+            notesCount = notesCount,
+            bookmarksCount = bookmarksCount,
+            contentHash = contentHash,
+            addedAtMs = System.currentTimeMillis(),
+            lastOpenedAtMs = System.currentTimeMillis(),
+        )
     }
 
     private fun extractImportedMetadata(
@@ -239,7 +265,7 @@ object LibraryBookImporter {
                 extractFb2Metadata(source, destFile, coverDest, defaultMeta)
             source.extension == "pdf" -> {
                 val (pdfCover, pageCount) = renderPdfFirstPageCover(destFile, coverDest)
-                val label = if (pageCount > 0) "Стр. 1 / $pageCount" else ""
+                val label = if (pageCount > 0) docStr(R.string.doc_book_page_of, "Page 1 / %1\$d", pageCount) else ""
                 defaultMeta.copy(coverPath = pdfCover, locationLabel = label)
             }
             else -> extractPackagedBookMetadata(context, source, destFile, coverDest, defaultMeta)

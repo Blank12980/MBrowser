@@ -28,12 +28,12 @@ class CameraMetadataEngineTest {
 
         val none = CameraPrivacyConfig(locationMode = CameraLocationMode.NONE)
         assertNull(CameraMetadataEngine.resolveEffectiveLocation(none))
-        assertEquals("Без геоданных", CameraMetadataEngine.summarizeCameraPrivacy(none))
+        assertEquals("No geodata", CameraMetadataEngine.summarizeCameraPrivacy(none))
 
         val preset = CameraPrivacyConfig(locationMode = CameraLocationMode.PRESET, presetId = "tokyo")
         val resolvedPreset = CameraMetadataEngine.resolveEffectiveLocation(preset)
         assertNotNull(resolvedPreset)
-        assertEquals("Токио", resolvedPreset!!.label)
+        assertEquals("Tokyo", resolvedPreset!!.label)
         assertEquals(35.6762, resolvedPreset.latitude, 0.0001)
         assertEquals(139.6503, resolvedPreset.longitude, 0.0001)
 

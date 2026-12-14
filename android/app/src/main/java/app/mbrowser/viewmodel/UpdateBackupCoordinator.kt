@@ -1,5 +1,6 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.R
 import app.mbrowser.engine.ProxyRouteBlocked
 import android.content.Context
 import android.net.Uri
@@ -19,6 +20,7 @@ import app.mbrowser.engine.DataBackupEngine
 import app.mbrowser.engine.GITHUB_RELEASES_API_URL
 import app.mbrowser.engine.HttpFileTransfer
 import app.mbrowser.engine.SafBackupTree
+import app.mbrowser.engine.appStr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -162,6 +164,7 @@ class UpdateBackupCoordinator internal constructor(
     private val onUpdateCustomization: (app.mbrowser.data.CustomizationConfig.() -> app.mbrowser.data.CustomizationConfig) -> Unit,
     private val onOpenUrlInBrowser: (String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val isPasswordsUnlocked: () -> Boolean = { true },
 ) {
     private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
@@ -199,12 +202,10 @@ class UpdateBackupCoordinator internal constructor(
             val nowMs = System.currentTimeMillis()
             result.onSuccess { releases -> applyReleasesResult(releases, nowMs) }
                 .onFailure { err ->
-                    logger.log("Обновления", "WARN", err.message ?: "Не удалось проверить обновления")
+                    val errText = err.message ?: appStr(R.string.updates_check_failed, "Failed to check for updates")
+                    logger.log(appStr(R.string.updates_category, "Updates"), "WARN", errText)
                     _appUpdateState.update { cur ->
-                        cur.copy(
-                            isChecking = false,
-                            errorMessage = if (manual) (err.message ?: "Не удалось проверить обновления") else null,
-                        )
+                        cur.copy(isChecking = false, errorMessage = if (manual) errText else null)
                     }
                 }
         }
@@ -234,9 +235,13 @@ class UpdateBackupCoordinator internal constructor(
         }
         val latestTag = latest?.tagName ?: "none"
         logger.log(
-            "Обновления",
+            appStr(R.string.updates_category, "Updates"),
             "INFO",
-            if (hasUpdate) "Доступно обновление $latestTag" else "Установлена актуальная версия",
+            if (hasUpdate) {
+                appStr(R.string.updates_available_named, "Update available: %1\$s", latestTag)
+            } else {
+                appStr(R.string.updates_up_to_date, "Up to date")
+            },
             mapOf("current" to gateway.currentVersionName, "latest" to latestTag),
         )
     }
@@ -255,7 +260,7 @@ class UpdateBackupCoordinator internal constructor(
     fun downloadReleaseUpdate(release: AppReleaseInfo) {
         updateDownloadJob?.cancel()
         val safeName = runCatching { AppUpdateEngine.sanitizeAssetFileName(release.apkAsset.name) }.getOrElse { err ->
-            failUpdateDownload(err.message ?: "Некорректное имя файла обновления")
+            failUpdateDownload(err.message ?: appStr(R.string.updates_invalid_filename, "Invalid update filename"))
             return
         }
         val dest = File(gateway.updatesDir, safeName)
@@ -293,9 +298,9 @@ class UpdateBackupCoordinator internal constructor(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
-                failUpdateDownload(e.message ?: "Ошибка загрузки APK")
+                failUpdateDownload(e.message ?: appStr(R.string.updates_apk_download_error, "APK download error"))
             } catch (e: IllegalStateException) {
-                failUpdateDownload(e.message ?: "Ошибка загрузки APK")
+                failUpdateDownload(e.message ?: appStr(R.string.updates_apk_download_error, "APK download error"))
             }
         }
         updateDownloadJob = job
@@ -318,16 +323,16 @@ class UpdateBackupCoordinator internal constructor(
         if (expectedHash == null || !expectedHash.equals(actualHash, ignoreCase = true)) {
             withContext(ioDispatcher) { dest.delete() }
             val reason = if (expectedHash == null) {
-                "Файл контрольных сумм SHA256SUMS.txt недоступен"
+                appStr(R.string.updates_sha256sums_unavailable, "SHA256SUMS.txt file is unavailable")
             } else {
-                "Несовпадение SHA-256 для ${release.apkAsset.name}"
+                appStr(R.string.updates_sha256_mismatch_named, "SHA-256 mismatch for %1\$s", release.apkAsset.name)
             }
-            logger.log("Обновления", "ERROR", reason)
+            logger.log(appStr(R.string.updates_category, "Updates"), "ERROR", reason)
             failUpdateDownload(
                 if (expectedHash == null) {
-                    "Не удалось подтвердить контрольную сумму SHA-256. Установка отклонена."
+                    appStr(R.string.updates_sha256_rejected, "Could not verify SHA-256 checksum. Installation rejected.")
                 } else {
-                    "Контрольная сумма SHA-256 не совпала. Повторите загрузку."
+                    appStr(R.string.updates_sha256_mismatch_retry, "SHA-256 checksum mismatch. Retry downloading.")
                 },
             )
             return
@@ -339,7 +344,12 @@ class UpdateBackupCoordinator internal constructor(
                 }
             }
         }
-        logger.log("Обновления", "INFO", "Загружен APK ${release.tagName}", mapOf("sha256Verified" to "true"))
+        logger.log(
+            appStr(R.string.updates_category, "Updates"),
+            "INFO",
+            appStr(R.string.updates_downloaded_apk_log, "Downloaded APK %1\$s", release.tagName),
+            mapOf("sha256Verified" to "true"),
+        )
         _appUpdateState.update {
             it.copy(
                 downloadingTag = null,
@@ -350,7 +360,7 @@ class UpdateBackupCoordinator internal constructor(
                 sha256Hash = actualHash,
             )
         }
-        logger.notifyStatus("Обновление ${release.tagName} готово к установке")
+        logger.notifyStatus(appStr(R.string.updates_ready_to_install, "Update %1\$s is ready to install", release.tagName))
     }
 
     private fun failUpdateDownload(message: String) {
@@ -378,13 +388,20 @@ class UpdateBackupCoordinator internal constructor(
         if (!gateway.canInstallPackages(context)) {
             _appUpdateState.update { it.copy(needsInstallPermission = true) }
             gateway.openUnknownSourcesSettings(context)
-            logger.notifyStatus("Разрешите установку приложений для MBrowser и нажмите «Установить»")
+            logger.notifyStatus(
+                appStr(R.string.updates_allow_unknown_sources, "Allow app installs for MBrowser and tap Install"),
+            )
             return
         }
         _appUpdateState.update { it.copy(needsInstallPermission = false, errorMessage = null) }
         gateway.launchApkInstall(context, file).onFailure { err ->
             _appUpdateState.update {
-                it.copy(errorMessage = err.message ?: "Не удалось открыть системный установщик APK")
+                it.copy(
+                    errorMessage = err.message ?: appStr(
+                        R.string.updates_installer_open_failed,
+                        "Could not open Android package installer",
+                    ),
+                )
             }
         }
     }
@@ -399,22 +416,37 @@ class UpdateBackupCoordinator internal constructor(
                     downloadedApkPath = null,
                     downloadedApkTag = null,
                     sha256Verified = false,
-                    errorMessage = "Файл APK не найден. Скачайте обновление заново.",
+                    errorMessage = appStr(
+                        R.string.updates_apk_missing_redownload,
+                        "APK file not found. Download the update again.",
+                    ),
                 )
             }
         } else if (!cur.sha256Verified) {
             _appUpdateState.update {
-                it.copy(errorMessage = "Контрольная сумма SHA-256 не подтверждена. Повторите загрузку.")
+                it.copy(
+                    errorMessage = appStr(
+                        R.string.updates_sha256_unverified_retry,
+                        "SHA-256 checksum not verified. Retry downloading.",
+                    ),
+                )
             }
         } else if (!gateway.verifyApkSignature(context, file)) {
             file.delete()
-            logger.log("Обновления", "ERROR", "Подпись скачанного APK не совпадает с установленной")
+            logger.log(
+                appStr(R.string.updates_category, "Updates"),
+                "ERROR",
+                appStr(R.string.updates_signature_mismatch_log, "Downloaded APK signature does not match installed app"),
+            )
             _appUpdateState.update {
                 it.copy(
                     downloadedApkPath = null,
                     downloadedApkTag = null,
                     sha256Verified = false,
-                    errorMessage = "Подпись APK не совпадает с установленной версией MBrowser.",
+                    errorMessage = appStr(
+                        R.string.updates_signature_mismatch_msg,
+                        "APK signature does not match the installed MBrowser version.",
+                    ),
                 )
             }
         } else {
@@ -455,17 +487,29 @@ class UpdateBackupCoordinator internal constructor(
     fun exportBrowserData(treeUri: Uri, passphrase: String) {
         if (_dataBackupState.value.isBusy) return
         val options = _dataBackupState.value.options
+        if (options.includeVault && !isPasswordsUnlocked()) {
+            _dataBackupState.update {
+                it.copy(
+                    errorMessage = appStr(
+                        R.string.backup_unlock_passwords_first,
+                        "Unlock passwords with biometrics before exporting vault",
+                    ),
+                )
+            }
+            return
+        }
         backupJob?.cancel()
         _dataBackupState.update {
             it.copy(
                 isBusy = true,
                 activeOperation = "export",
-                progress = BackupProgress("Подготовка данных"),
+                progress = BackupProgress(appStr(R.string.backup_preparing_data, "Preparing data")),
                 errorMessage = null,
                 lastSuccessMessage = null,
             )
         }
-        logger.log("Бэкап", "INFO", "Старт экспорта резервной копии")
+        val catBackup = appStr(R.string.common_backup, "Backup")
+        logger.log(catBackup, "INFO", appStr(R.string.backup_export_started_log, "Starting backup export"))
         backupJob = scope.launch {
             runCatching {
                 persistence.persistActiveProfile(immediate = true)
@@ -475,15 +519,20 @@ class UpdateBackupCoordinator internal constructor(
                     }
                 }
             }.onSuccess { summary ->
-                val msg = "Копия «${summary.folderName}» создана (${summary.manifest.totalFiles} файлов)."
-                logger.log("Бэкап", "INFO", "Экспорт завершён: ${summary.folderName}")
+                val msg = appStr(
+                    R.string.backup_export_created,
+                    "Backup \"%1\$s\" created (%2\$d files).",
+                    summary.folderName,
+                    summary.manifest.totalFiles,
+                )
+                logger.log(catBackup, "INFO", appStr(R.string.backup_export_finished_log, "Export finished: %1\$s", summary.folderName))
                 _dataBackupState.update {
                     it.copy(isBusy = false, activeOperation = null, progress = null, lastSuccessMessage = msg)
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                val msg = err.message ?: "Не удалось создать резервную копию"
-                logger.log("Бэкап", "ERROR", "Ошибка экспорта: $msg")
+                val msg = err.message ?: appStr(R.string.backup_create_failed, "Could not create backup")
+                logger.log(catBackup, "ERROR", appStr(R.string.backup_export_error_log, "Export error: %1\$s", msg))
                 _dataBackupState.update {
                     it.copy(isBusy = false, activeOperation = null, progress = null, errorMessage = msg)
                 }
@@ -497,7 +546,7 @@ class UpdateBackupCoordinator internal constructor(
             it.copy(
                 isBusy = true,
                 activeOperation = "inspect",
-                progress = BackupProgress("Чтение manifest.json"),
+                progress = BackupProgress(appStr(R.string.backup_reading_manifest, "Reading manifest.json")),
                 errorMessage = null,
                 lastSuccessMessage = null,
             )
@@ -526,7 +575,7 @@ class UpdateBackupCoordinator internal constructor(
                         inspectedFolderName = null,
                         inspectedTreeUri = null,
                         inspectedManifest = null,
-                        errorMessage = err.message ?: "Не удалось прочитать папку резервной копии",
+                        errorMessage = err.message ?: appStr(R.string.backup_read_folder_failed, "Could not read backup folder"),
                     )
                 }
             }
@@ -542,12 +591,13 @@ class UpdateBackupCoordinator internal constructor(
             it.copy(
                 isBusy = true,
                 activeOperation = "import",
-                progress = BackupProgress("Проверка архива"),
+                progress = BackupProgress(appStr(R.string.backup_verifying_archive, "Verifying archive")),
                 errorMessage = null,
                 lastSuccessMessage = null,
             )
         }
-        logger.log("Бэкап", "INFO", "Старт импорта резервной копии")
+        val catBackup = appStr(R.string.common_backup, "Backup")
+        logger.log(catBackup, "INFO", appStr(R.string.backup_import_started_log, "Starting backup import"))
         backupJob = scope.launch {
             runCatching {
                 withContext(ioDispatcher) {
@@ -558,9 +608,14 @@ class UpdateBackupCoordinator internal constructor(
             }.onSuccess { manifest ->
                 persistence.suppressPersistenceForPendingRestart = true
                 persistence.cancelPendingPersist()
-                val msg = "Импортированы данные из ${manifest.sourcePackageName} " +
-                    "(v${manifest.appVersionName}, ${manifest.totalFiles} файлов). Перезапустите браузер."
-                logger.log("Бэкап", "INFO", "Импорт завершён; требуется перезапуск")
+                val msg = appStr(
+                    R.string.backup_imported_success,
+                    "Imported data from %1\$s (v%2\$s, %3\$d files). Restart browser.",
+                    manifest.sourcePackageName,
+                    manifest.appVersionName,
+                    manifest.totalFiles,
+                )
+                logger.log(catBackup, "INFO", appStr(R.string.backup_import_finished_log, "Import complete; restart required"))
                 _dataBackupState.update {
                     it.copy(
                         isBusy = false,
@@ -572,8 +627,8 @@ class UpdateBackupCoordinator internal constructor(
                 }
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                val msg = err.message ?: "Не удалось импортировать резервную копию"
-                logger.log("Бэкап", "ERROR", "Ошибка импорта: $msg")
+                val msg = err.message ?: appStr(R.string.backup_import_failed, "Could not import backup")
+                logger.log(catBackup, "ERROR", appStr(R.string.backup_import_error_log, "Import error: %1\$s", msg))
                 _dataBackupState.update {
                     it.copy(isBusy = false, activeOperation = null, progress = null, errorMessage = msg)
                 }
@@ -589,7 +644,7 @@ class UpdateBackupCoordinator internal constructor(
                 isBusy = false,
                 activeOperation = null,
                 progress = null,
-                errorMessage = "Операция резервного копирования отменена.",
+                errorMessage = appStr(R.string.backup_cancelled, "Backup operation cancelled."),
             )
         }
     }

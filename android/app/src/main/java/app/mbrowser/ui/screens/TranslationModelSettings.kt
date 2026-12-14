@@ -22,9 +22,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.BuildConfig
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.MlKitTranslation
 import app.mbrowser.engine.translation.ModelPackageCategory
 import app.mbrowser.engine.translation.TranslationEngineKind
@@ -39,6 +42,7 @@ import app.mbrowser.viewmodel.MBrowserViewModel
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.platform.LocalLocale
 import java.util.Locale
 
 @Composable
@@ -51,7 +55,11 @@ internal fun TranslationSettingsScreen(
     val visibleBar = !state.customization.translationBarHidden
     val scope = rememberCoroutineScope()
     val store = viewModel.translation.translationModels
-    val packages = remember(store) { store.packages.filter { it.category != ModelPackageCategory.OFFLINE_AGENT } }
+    val packages = remember(store) {
+        store.packages.filter {
+            it.category != ModelPackageCategory.OFFLINE_AGENT && it.category != ModelPackageCategory.LOCAL_LLM
+        }
+    }
 
     val downloads by viewModel.translation.modelDownloads.collectAsStateWithLifecycle()
     val imports by viewModel.translation.modelImports.collectAsStateWithLifecycle()
@@ -113,19 +121,20 @@ internal fun TranslationSettingsScreen(
         TranslationEngineKind.entries.filter { BuildConfig.DEBUG || it != TranslationEngineKind.NLLB }
     }
     val sourceLanguageCodes = remember { listOf("") + MlKitTranslation.allSupportedLanguageCodes() }
-    val ruLocale = remember { Locale.forLanguageTag("ru") }
-    val languageLabel: (String) -> String = remember {
+    val activeLocale = LocalLocale.current.platformLocale
+    val autoLabel = stringResource(R.string.fp_auto)
+    val languageLabel: (String) -> String = remember(activeLocale, autoLabel) {
         { code ->
-            if (code.isEmpty()) "Авто"
+            if (code.isEmpty()) autoLabel
             else Locale.forLanguageTag(code)
-                .getDisplayLanguage(ruLocale)
-                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(ruLocale) else it.toString() }
+                .getDisplayLanguage(activeLocale)
+                .replaceFirstChar { if (it.isLowerCase()) it.titlecase(activeLocale) else it.toString() }
         }
     }
-    val sourceLanguageOptions = remember(sourceLanguageCodes) {
+    val sourceLanguageOptions = remember(sourceLanguageCodes, languageLabel) {
         sourceLanguageCodes.map { code -> languageLabel(code) to code }
     }
-    val selectedSourceLabel = remember(settings.sourceLanguage) { languageLabel(settings.sourceLanguage) }
+    val selectedSourceLabel = remember(settings.sourceLanguage, languageLabel) { languageLabel(settings.sourceLanguage) }
 
     val q = searchQuery.trim()
     val filteredPackages = remember(packages, installedIds, catalogFilter, q) {
@@ -173,7 +182,7 @@ internal fun TranslationSettingsScreen(
         trailingAction = if (selectedTab != 2 && transfers.isNotEmpty()) {
             {
                 MBrowserTextButton(
-                    label = "Загрузки (${transfers.size})",
+                    label = stringResource(R.string.tr_downloads_count, transfers.size),
                     onClick = { selectedTab = 2 },
                 )
             }
@@ -189,8 +198,8 @@ internal fun TranslationSettingsScreen(
         ) {
             item {
                 SectionIntroHeader(
-                    title = "Перевод и распознавание",
-                    lead = "Страницы, книги, документы, комиксы, речь, OCR и офлайн-модели.",
+                    title = stringResource(R.string.screen_translation_settings),
+                    lead = stringResource(R.string.tr_settings_lead),
                 )
             }
 
@@ -207,7 +216,11 @@ internal fun TranslationSettingsScreen(
 
             item {
                 ActionTabRow(
-                    tabs = listOf("Основные", "Изображения", "Модели (${installedIds.size})"),
+                    tabs = listOf(
+                        stringResource(R.string.tr_tab_general),
+                        stringResource(R.string.tr_tab_images),
+                        stringResource(R.string.tr_tab_models_count, installedIds.size),
+                    ),
                     selectedIndex = selectedTab,
                     onSelect = { selectedTab = it },
                 )

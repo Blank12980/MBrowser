@@ -124,7 +124,9 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeComicPages(
         let path = PathBuf::from(get_str(&mut env, path));
         let result = match crate::comic_archive::list(&path, cbr != 0) {
             Ok(pages) => serde_json::json!({ "pages": pages }),
-            Err(_) => serde_json::json!({ "error": "Не удалось открыть архив комикса" }),
+            Err(_) => serde_json::json!({
+                "error": crate::i18n::tr("Failed to open comic archive", "Не удалось открыть архив комикса")
+            }),
         };
         to_jstring(&mut env, &result.to_string())
     })
@@ -171,6 +173,18 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeSentencePiece(
 }
 
 #[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeSetUiLanguage(
+    mut env: JNIEnv,
+    _class: JClass,
+    lang: JString,
+) {
+    jni_guard!((), {
+        let tag = get_str(&mut env, lang);
+        crate::i18n::set_ui_language(&tag);
+    });
+}
+
+#[no_mangle]
 pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeStartTranslation(
     _env: JNIEnv,
     _class: JClass,
@@ -208,8 +222,8 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateBatch(
         let payload = get_str(&mut env, payload_json);
         let outcome = match (stop, serde_json::from_str(&payload)) {
             (Some(stop), Ok(batch)) => translation_core::translate(batch, stop),
-            (None, _) => translation_core::Outcome::failed("Перевод отменён"),
-            _ => translation_core::Outcome::failed("Некорректный запрос перевода"),
+            (None, _) => translation_core::Outcome::failed(crate::i18n::tr("Translation cancelled", "Перевод отменён")),
+            _ => translation_core::Outcome::failed(crate::i18n::tr("Invalid translation request", "Некорректный запрос перевода")),
         };
         let translated = serde_json::to_string(&outcome).unwrap_or_default();
         to_jstring(&mut env, &translated)

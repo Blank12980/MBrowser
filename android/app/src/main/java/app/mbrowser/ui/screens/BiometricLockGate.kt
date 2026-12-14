@@ -19,8 +19,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserPrimaryButton
@@ -76,7 +78,7 @@ internal fun BiometricLockGate(
                 )
                 Spacer(Modifier.height(18.dp))
                 MBrowserPrimaryButton(
-                    label = "Разблокировать",
+                    label = stringResource(R.string.biometric_unlock),
                     icon = MBrowserIcons.Key,
                     onClick = onUnlock,
                     modifier = Modifier.testTag(MBrowserTestTags.BIOMETRIC_UNLOCK_BUTTON),

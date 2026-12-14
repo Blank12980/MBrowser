@@ -45,6 +45,28 @@ detekt {
     config.setFrom(rootProject.file("config/detekt.yml"))
 }
 
+kover {
+    reports {
+        filters {
+            excludes {
+                classes(
+                    "*.BuildConfig",
+                    "*.R",
+                    "*.R$*",
+                    "*\$serializer",
+                    "*$\$serializer",
+                    "*ComposableSingletons*",
+                )
+            }
+        }
+        verify {
+            rule("Minimum :core:designsystem line coverage") {
+                minBound(72)
+            }
+        }
+    }
+}
+
 dependencies {
     api(project(":core:model"))
     val composeBom = platform(libs.androidx.compose.bom)

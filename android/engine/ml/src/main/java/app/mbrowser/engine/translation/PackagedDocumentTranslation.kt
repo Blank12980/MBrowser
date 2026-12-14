@@ -2,6 +2,8 @@ package app.mbrowser.engine.translation
 
 import android.content.Context
 import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.engine.readBounded
 import app.mbrowser.rust.TranslatedBlockResultDto
 import kotlinx.coroutines.currentCoroutineContext
@@ -39,7 +41,9 @@ suspend fun translatePackagedDocument(
     translate: suspend (List<TranslationBlock>) -> List<TranslatedBlockResultDto>,
 ) {
     val epub = source.extension == "epub"
-    check(epub || source.extension == "docx") { "Формат документа не поддерживается" }
+    check(epub || source.extension == "docx") {
+        mlStr(R.string.ml_doc_tr_unsupported, "Unsupported document format")
+    }
     ZipOutputStream(destination.outputStream().buffered()).use { output ->
         if (epub) writeEpubMime(output)
         source.open(context).use { stream ->
@@ -66,12 +70,12 @@ private suspend fun copyAndTranslateEntries(
         currentCoroutineContext().ensureActive()
         val name = entry.name
         check(++count <= MAX_FILES && validZipName(name) && names.add(name)) {
-            "Некорректная структура архива"
+            mlStr(R.string.ml_doc_tr_bad_zip, "Invalid archive structure")
         }
         if (!entry.isDirectory) {
             val data = input.readBounded(MAX_ENTRY)
             total += data.size
-            check(total <= MAX_TOTAL) { "Документ превышает допустимый объём" }
+            check(total <= MAX_TOTAL) { mlStr(R.string.ml_doc_tr_too_large, "Document exceeds allowed size") }
             if (!(epub && name == "mimetype")) {
                 writeTranslatedArchiveEntry(
                     output = output,
@@ -155,14 +159,16 @@ private fun parseXml(data: ByteArray): Document {
     val declarations = Regex("<!DOCTYPE[^>]*>", RegexOption.IGNORE_CASE).findAll(xml).toList()
     check(!xml.contains("<!ENTITY", ignoreCase = true) &&
         declarations.all { it.value.matches(Regex("<!DOCTYPE\\s+html\\s*>", RegexOption.IGNORE_CASE)) }) {
-        "Документ содержит внешние XML-объявления"
+        mlStr(R.string.ml_doc_tr_xml_dtd, "Document contains external XML declarations")
     }
     val factory = DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = true
         isExpandEntityReferences = false
     }
     val builder = factory.newDocumentBuilder()
-    builder.setEntityResolver { _, _ -> throw SAXException("Внешние XML-ресурсы недоступны") }
+    builder.setEntityResolver { _, _ ->
+        throw SAXException(mlStr(R.string.ml_doc_tr_xml_ext, "External XML entities are disabled"))
+    }
     return builder.parse(ByteArrayInputStream(data))
 }
 

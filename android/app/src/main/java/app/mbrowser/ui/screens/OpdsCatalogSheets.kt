@@ -15,9 +15,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.book.OpdsEntry
 import app.mbrowser.engine.book.OpdsLink
 import app.mbrowser.engine.book.OpdsParser
@@ -42,44 +44,44 @@ internal fun AddOpdsCatalogSheet(
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
-    MBrowserBottomSheet(title = "Добавить OPDS-каталог", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.opds_add_catalog), onDismiss = onDismiss) {
         Text(
-            "Все запросы к каталогу и скачивание книг идут через настроенные правила прокси MBrowser.",
+            stringResource(R.string.opds_add_dialog_note),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
         MBrowserTextField(
             value = title,
             onValueChange = { title = it },
-            label = "Название",
-            placeholder = "Например, Project Gutenberg / Личный Calibre",
+            label = stringResource(R.string.search_name_label),
+            placeholder = stringResource(R.string.opds_name_hint),
             singleLine = true,
         )
         MBrowserTextField(
             value = url,
             onValueChange = { url = it },
-            label = "URL OPDS-ленты",
+            label = stringResource(R.string.opds_feed_url),
             placeholder = "https://example.org/opds",
             singleLine = true,
         )
         MBrowserTextField(
             value = username,
             onValueChange = { username = it },
-            label = "Логин (опционально, хранится в SecureVault)",
+            label = stringResource(R.string.opds_username_opt),
             placeholder = "user",
             singleLine = true,
         )
         MBrowserTextField(
             value = password,
             onValueChange = { password = it },
-            label = "Пароль (опционально)",
+            label = stringResource(R.string.opds_password_opt),
             placeholder = "password",
             singleLine = true,
         )
         MBrowserActionsRow {
-            MBrowserSecondaryButton("Отмена", onClick = onDismiss)
+            MBrowserSecondaryButton(stringResource(R.string.common_cancel), onClick = onDismiss)
             MBrowserPrimaryButton(
-                "Добавить",
+                stringResource(R.string.common_add),
                 enabled = url.isNotBlank(),
                 onClick = {
                     onAdd(title, url, username, password)
@@ -100,30 +102,30 @@ internal fun OpdsCredentialsSheet(
     var username by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
 
-    MBrowserBottomSheet(title = "Авторизация OPDS · $catalogTitle", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.opds_auth_title, catalogTitle), onDismiss = onDismiss) {
         Text(
-            "Каталог запросил Basic Auth (HTTP 401). Учётные данные сохраняются локально в шифрованном хранилище.",
+            stringResource(R.string.opds_auth_detail),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
         MBrowserTextField(
             value = username,
             onValueChange = { username = it },
-            label = "Логин",
-            placeholder = "Логин",
+            label = stringResource(R.string.opds_username_short),
+            placeholder = stringResource(R.string.opds_username_short),
             singleLine = true,
         )
         MBrowserTextField(
             value = password,
             onValueChange = { password = it },
-            label = "Пароль",
-            placeholder = "Пароль",
+            label = stringResource(R.string.prompt_password_label),
+            placeholder = stringResource(R.string.prompt_password_label),
             singleLine = true,
         )
         MBrowserActionsRow {
-            MBrowserSecondaryButton("Отмена", onClick = onDismiss)
+            MBrowserSecondaryButton(stringResource(R.string.common_cancel), onClick = onDismiss)
             MBrowserPrimaryButton(
-                "Войти",
+                stringResource(R.string.common_sign_in),
                 enabled = username.isNotBlank() || password.isNotBlank(),
                 onClick = { onSave(username, password) },
             )
@@ -157,7 +159,7 @@ internal fun OpdsEntryDetailSheet(
             )
         }
         if (entry.acquisitionLinks.isEmpty()) {
-            StatusBox("Нет прямых ссылок для скачивания", tone = SemanticTone.WARNING)
+            StatusBox(stringResource(R.string.opds_no_direct_links), tone = SemanticTone.WARNING)
         } else {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 entry.acquisitionLinks.forEach { link ->
@@ -191,12 +193,12 @@ internal fun OpdsEntryDetailSheet(
                             }
                             MBrowserActionsRow {
                                 MBrowserSecondaryButton(
-                                    "В библиотеку",
+                                    stringResource(R.string.opds_to_library),
                                     enabled = downloadingHref == null,
                                     onClick = { onDownload(entry, link, false) },
                                 )
                                 MBrowserPrimaryButton(
-                                    "Скачать и читать",
+                                    stringResource(R.string.opds_download_and_read),
                                     enabled = downloadingHref == null,
                                     onClick = { onDownload(entry, link, true) },
                                 )

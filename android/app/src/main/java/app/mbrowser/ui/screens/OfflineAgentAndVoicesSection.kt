@@ -24,11 +24,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.AiModelRole
 import app.mbrowser.data.TtsVoice
 import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.EmptyStateView
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -78,11 +81,11 @@ internal fun OfflineAgentModelCard(state: MBrowserUiState, viewModel: MBrowserVi
         if (uri != null) viewModel.translation.importOfflineAgentWeights(uri)
     }
     Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        SubheadTitle("Офлайн-ассистент")
+        SubheadTitle(stringResource(R.string.offline_assistant_label))
         MBrowserRuleList {
             RuleListRow(
                 title = pack.displayTitle,
-                detail = if (installed) "Готов к работе на устройстве" else "580 МБ · загрузка весов один раз",
+                detail = stringResource(if (installed) R.string.mod_offline_ready else R.string.mod_offline_size_sub),
                 showChevron = false,
                 showBottomDivider = false,
             )
@@ -91,12 +94,12 @@ internal fun OfflineAgentModelCard(state: MBrowserUiState, viewModel: MBrowserVi
         MBrowserActionsRow {
             when {
                 transfer != null -> MBrowserSecondaryButton(
-                    label = if (transfer.isImport) "Остановить" else "Приостановить",
+                    label = stringResource(if (transfer.isImport) R.string.common_stop else R.string.common_pause),
                     onClick = { viewModel.translation.pauseModelTransfer(OFFLINE_AGENT_ID) },
                 )
                 installed -> {
                     MBrowserPrimaryButton(
-                        label = "Открыть ассистента",
+                        label = stringResource(R.string.mod_open_assistant),
                         enabled = !state.isAgentBusy,
                         onClick = {
                             viewModel.agent.setAgentSelectedModel(OFFLINE_AGENT_ID)
@@ -104,18 +107,21 @@ internal fun OfflineAgentModelCard(state: MBrowserUiState, viewModel: MBrowserVi
                         },
                     )
                     MBrowserDangerButton(
-                        label = "Удалить веса",
+                        label = stringResource(R.string.mod_delete_weights),
                         enabled = !busy,
                         onClick = { viewModel.translation.deleteTranslationModel(OFFLINE_AGENT_ID) },
                     )
                 }
                 else -> {
                     MBrowserPrimaryButton(
-                        label = if (pending) "Продолжить" else "Скачать модель",
+                        label = stringResource(if (pending) R.string.common_resume else R.string.mod_download_model),
                         icon = MBrowserIcons.Download,
                         onClick = { viewModel.translation.downloadTranslationModel(OFFLINE_AGENT_ID) },
                     )
-                    MBrowserTextButton(label = "Импорт GGUF", onClick = { pickWeights.launch(arrayOf("*/*")) })
+                    MBrowserTextButton(
+                        label = stringResource(R.string.mod_import_gguf),
+                        onClick = { pickWeights.launch(arrayOf("*/*")) },
+                    )
                 }
             }
         }
@@ -136,9 +142,9 @@ internal fun LazyListScope.voicesTabItems(
         item {
             EmptyStateView(
                 icon = MBrowserIcons.Headphones,
-                title = "Голоса не добавлены",
-                detail = "Создайте голос (название, описание и ID провайдера) и выберите поддерживаемые TTS-модели.",
-                actionLabel = "Добавить голос",
+                title = stringResource(R.string.mod_voices_empty_title),
+                detail = stringResource(R.string.mod_voices_empty_sub),
+                actionLabel = stringResource(R.string.mod_add_voice),
                 onAction = { onEditVoice(null) },
             )
         }
@@ -153,7 +159,7 @@ internal fun LazyListScope.voicesTabItems(
                 trailing = {
                     MBrowserIconButton(
                         icon = MBrowserIcons.Close,
-                        contentDescription = "Удалить голос",
+                        contentDescription = stringResource(R.string.mod_delete_voice_desc),
                         onClick = { viewModel.aiModels.tts.deleteTtsVoice(voice.id) },
                     )
                 },
@@ -162,7 +168,7 @@ internal fun LazyListScope.voicesTabItems(
         item {
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Добавить голос",
+                    label = stringResource(R.string.mod_add_voice),
                     icon = MBrowserIcons.Plus,
                     onClick = { onEditVoice(null) },
                 )
@@ -175,9 +181,8 @@ internal fun LazyListScope.voicesTabItems(
 private fun NoTtsModelsWarningBox() {
     Spacer(Modifier.height(12.dp))
     StatusBox(
-        title = "Нет TTS-моделей",
-        detail = "Голос ссылается на поддерживаемые модели озвучки. Вы можете создать " +
-            "голос сейчас и привязать его к модели позже во вкладке «Модели».",
+        title = stringResource(R.string.mod_no_tts_models_title),
+        detail = stringResource(R.string.mod_no_tts_models_sub),
         tone = SemanticTone.WARNING,
     )
 }
@@ -190,7 +195,13 @@ private fun formatVoiceDetail(
     append("ID: ")
     append(voice.voiceId)
     append(" · ")
-    append(if (supportedModels.isNotEmpty()) supportedModels.joinToString(", ") { it.displayName } else "Модели не выбраны")
+    append(
+        if (supportedModels.isNotEmpty()) {
+            supportedModels.joinToString(", ") { it.displayName }
+        } else {
+            appStr(R.string.mod_no_models_selected, "No models selected")
+        },
+    )
     if (voice.description.isNotBlank()) {
         append("\n")
         append(voice.description)
@@ -225,34 +236,33 @@ internal fun VoiceEditSheet(
     }
 
     MBrowserBottomSheet(
-        title = if (editingVoice != null) "Редактировать голос" else "Новый голос",
+        title = stringResource(if (editingVoice != null) R.string.mod_edit_voice else R.string.mod_new_voice),
         onDismiss = onDismiss,
     ) {
         MBrowserTextField(
-            label = "Название",
+            label = stringResource(R.string.search_name_label),
             value = voiceName,
             onValueChange = { voiceName = it },
-            placeholder = "Например: Диктор Алексей",
+            placeholder = stringResource(R.string.mod_voice_name_hint),
         )
         MBrowserTextField(
-            label = "ID голоса",
+            label = stringResource(R.string.mod_voice_id_label),
             value = voiceProviderId,
             onValueChange = { voiceProviderId = it },
-            placeholder = "reference_id для Fish Audio, alloy для OpenAI…",
+            placeholder = stringResource(R.string.mod_voice_id_hint),
         )
         MBrowserTextField(
-            label = "Описание",
+            label = stringResource(R.string.mod_description_label),
             value = voiceDescription,
             onValueChange = { voiceDescription = it },
             singleLine = false,
-            placeholder = "Тембр, настроение, язык, для каких книг подходит",
+            placeholder = stringResource(R.string.mod_voice_desc_hint),
         )
 
         if (ttsModels.isEmpty()) {
             StatusBox(
-                title = "Нет добавленных TTS-моделей",
-                detail = "Добавьте модель с ролью «TTS (Текст в речь)» во вкладке «Модели», " +
-                    "чтобы привязать к ней этот голос.",
+                title = stringResource(R.string.mod_no_tts_added_title),
+                detail = stringResource(R.string.mod_no_tts_added_sub),
                 tone = SemanticTone.NEUTRAL,
             )
         } else {
@@ -262,14 +272,14 @@ internal fun VoiceEditSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
                 Text(
-                    text = "Поддерживаемые модели (${selectedModelIds.size}/${ttsModels.size})",
+                    text = stringResource(R.string.mod_supported_models_count, selectedModelIds.size, ttsModels.size),
                     style = MaterialTheme.typography.titleSmall,
                     color = c.ink,
                 )
                 if (ttsModels.size > 1) {
                     val allSelected = selectedModelIds.size == ttsModels.size
                     MBrowserTextButton(
-                        label = if (allSelected) "Снять все" else "Выбрать все",
+                        label = stringResource(if (allSelected) R.string.mod_clear_all_sel else R.string.mod_select_all),
                         onClick = {
                             selectedModelIds = if (allSelected) emptySet() else ttsModels.map { it.id }.toSet()
                         },
@@ -279,13 +289,14 @@ internal fun VoiceEditSheet(
             MBrowserRuleList {
                 ttsModels.forEachIndexed { idx, model ->
                     val provName = viewModel.aiModels.resolveModelRuntime(model)?.provider?.name
+                    val disabledSuffix = stringResource(R.string.mod_disabled_suffix)
                     val subtitle = buildString {
                         append(model.modelId)
                         if (!provName.isNullOrBlank()) {
                             append(" · ")
                             append(provName)
                         }
-                        if (!model.enabled) append(" · отключена")
+                        if (!model.enabled) append(disabledSuffix)
                     }
                     MBrowserToggleRow(
                         title = model.displayName,
@@ -300,7 +311,7 @@ internal fun VoiceEditSheet(
             }
             if (selectedModelIds.isEmpty()) {
                 Text(
-                    text = "Выберите хотя бы одну модель, чтобы голос отображался при озвучке.",
+                    text = stringResource(R.string.mod_pick_one_model_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
@@ -309,7 +320,7 @@ internal fun VoiceEditSheet(
 
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Сохранить",
+                label = stringResource(R.string.common_save),
                 enabled = voiceName.isNotBlank() && voiceProviderId.isNotBlank(),
                 onClick = {
                     val savedVoice = viewModel.aiModels.tts.addOrUpdateTtsVoice(
@@ -325,7 +336,7 @@ internal fun VoiceEditSheet(
                     onDismiss()
                 },
             )
-            MBrowserTextButton(label = "Отмена", onClick = onDismiss)
+            MBrowserTextButton(label = stringResource(R.string.common_cancel), onClick = onDismiss)
         }
     }
 }

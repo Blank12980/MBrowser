@@ -1,7 +1,10 @@
 package app.mbrowser.engine.book
 
+import androidx.annotation.StringRes
 import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.TtsVoice
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import app.mbrowser.rust.AiRequestTelemetryDto
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -16,23 +19,36 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
-enum class BookNarrationPhase(val label: String) {
-    IDLE("Озвучка не запущена"),
-    PREPARING_MARKUP("Разметка скиллом…"),
-    SYNTHESIZING("Синтез речи…"),
-    PLAYING("Воспроизведение"),
-    PAUSED("Пауза"),
-    ERROR("Ошибка озвучки"),
+enum class BookNarrationPhase(
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    IDLE(R.string.doc_phase_idle, "Narration idle"),
+    PREPARING_MARKUP(R.string.doc_phase_markup, "Skill markup…"),
+    SYNTHESIZING(R.string.doc_phase_synth, "Synthesizing speech…"),
+    PLAYING(R.string.doc_phase_playing, "Playing"),
+    PAUSED(R.string.doc_phase_paused, "Paused"),
+    ERROR(R.string.doc_phase_error, "Narration error");
+
+    val label: String
+        get() = docStr(labelRes, fallbackLabel)
 }
 
-enum class SleepTimerOption(val label: String, val durationMs: Long) {
-    OFF("Выкл", 0L),
-    MIN_10("10 м", 10L * 60_000L),
-    MIN_15("15 м", 15L * 60_000L),
-    MIN_30("30 м", 30L * 60_000L),
-    MIN_45("45 м", 45L * 60_000L),
-    MIN_60("60 м", 60L * 60_000L),
-    END_OF_CHAPTER("Конец главы", -1L),
+enum class SleepTimerOption(
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+    val durationMs: Long,
+) {
+    OFF(R.string.doc_sleep_off, "Off", 0L),
+    MIN_10(R.string.doc_sleep_10m, "10m", 10L * 60_000L),
+    MIN_15(R.string.doc_sleep_15m, "15m", 15L * 60_000L),
+    MIN_30(R.string.doc_sleep_30m, "30m", 30L * 60_000L),
+    MIN_45(R.string.doc_sleep_45m, "45m", 45L * 60_000L),
+    MIN_60(R.string.doc_sleep_60m, "60m", 60L * 60_000L),
+    END_OF_CHAPTER(R.string.doc_sleep_end_chapter, "End of chapter", -1L);
+
+    val label: String
+        get() = docStr(labelRes, fallbackLabel)
 }
 
 data class BookNarrationState(
@@ -256,7 +272,7 @@ class BookTtsPipelineOrchestrator(
         textHash = plan.textHash,
         rawText = plan.text,
         markedText = plan.text,
-        emotionSummary = "Прямой синтез",
+        emotionSummary = docStr(R.string.doc_tts_direct, "Direct synthesis"),
         voiceOverride = null,
         usedToolCall = false,
     )

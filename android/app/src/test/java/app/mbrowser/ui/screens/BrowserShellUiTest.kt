@@ -1,5 +1,6 @@
 package app.mbrowser.ui.screens
 
+import android.app.Application
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -21,6 +22,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
+import androidx.test.core.app.ApplicationProvider
+import app.mbrowser.R
 import app.mbrowser.data.ActiveTextSelection
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.PageLoadState
@@ -99,6 +102,7 @@ class BrowserShellUiTest {
             }
         }
 
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
         composeRule.onNodeWithTag(MBrowserTestTags.BOTTOM_DOCK).assertIsDisplayed()
         composeRule.onNodeWithTag(MBrowserTestTags.TRANSLATION_BAR_STRIP).assertIsDisplayed()
         composeRule.onNodeWithTag(MBrowserTestTags.DOCK_ADDRESS_PILL).performClick()
@@ -107,9 +111,9 @@ class BrowserShellUiTest {
         composeRule.onNodeWithTag(MBrowserTestTags.DOCK_TABS_BUTTON).performClick()
         composeRule.onNodeWithTag(MBrowserTestTags.DOCK_AGENT_BUTTON).performClick()
         composeRule.onNodeWithTag(MBrowserTestTags.DOCK_MENU_BUTTON).performClick()
-        composeRule.onNodeWithText("Оригинал").performClick()
-        composeRule.onNodeWithContentDescription("Параметры перевода").performClick()
-        composeRule.onNodeWithContentDescription("Свернуть плашку перевода").performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.dock_original)).performClick()
+        composeRule.onNodeWithContentDescription(ctx.getString(R.string.dock_translation_settings)).performClick()
+        composeRule.onNodeWithContentDescription(ctx.getString(R.string.dock_collapse_translation_bar)).performClick()
 
         assertEquals(1, addressClicks)
         assertEquals(1, siteInfoClicks)
@@ -164,22 +168,23 @@ class BrowserShellUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Файл копии недоступен").assertIsDisplayed()
-        composeRule.onNodeWithText("Открыть оригинал").performClick()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        composeRule.onNodeWithText(ctx.getString(R.string.strip_copy_missing_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.strip_open_original)).performClick()
         assertEquals(1, originalClicks)
 
         mode = "incognito"
-        composeRule.onNodeWithText("Новая вкладка инкогнито").assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.strip_new_incognito_tab)).assertIsDisplayed()
 
         mode = "sleeping"
-        composeRule.onNodeWithText("Спящая вкладка").assertIsDisplayed()
-        composeRule.onNodeWithText("Возобновить").performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.strip_sleeping_tab)).assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_resume)).performClick()
         assertEquals(1, resumeClicks)
 
         mode = "error"
-        composeRule.onNodeWithText("Прокси недоступен").assertIsDisplayed()
-        composeRule.onNodeWithText("Повторить").performClick()
-        composeRule.onNodeWithText("Настройки прокси").performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.strip_route_unavailable)).assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_retry)).performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.strip_proxy_settings)).performClick()
         assertEquals(1, retryClicks)
         assertEquals(1, proxySettingsClicks)
         assertEquals(0, cachedClicks)
@@ -228,16 +233,17 @@ class BrowserShellUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Перевести").performClick()
-        composeRule.onNodeWithText("Копировать").performClick()
-        composeRule.onNodeWithText("Вставить").performClick()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        composeRule.onNodeWithText(ctx.getString(R.string.strip_translate_action)).performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_copy)).performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.addr_paste_short)).performClick()
         assertEquals(1, translateClicks)
         assertEquals(1, copyClicks)
         assertEquals(1, pasteClicks)
 
         composeRule.onNodeWithTag(MBrowserTestTags.READER_MODE_SURFACE).assertIsDisplayed()
         composeRule.onNodeWithText("Заголовок статьи").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Назад").performClick()
+        composeRule.onNodeWithContentDescription(ctx.getString(R.string.common_back)).performClick()
         assertEquals(1, exitReaderClicks)
     }
 
@@ -282,12 +288,13 @@ class BrowserShellUiTest {
             }
         }
 
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
         composeRule.onNodeWithTag(MBrowserTestTags.PAGE_LOADER_OVERLAY).assertIsDisplayed()
         composeRule.onNodeWithTag(MBrowserTestTags.PAGE_LOADER_SHOW_NOW_BUTTON).performClick()
         assertTrue(revealed)
 
         composeRule.onNodeWithText("Подтвердите действие").assertIsDisplayed()
-        composeRule.onNodeWithText("Подтвердить").performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_confirm)).performClick()
         assertTrue(confirmed)
         assertEquals("p1", dismissedId)
 
@@ -355,12 +362,12 @@ class BrowserShellUiTest {
         }
 
         composeRule.onNodeWithTag(MBrowserTestTags.MENU_TRANSLATE_TILE).assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("Перевод речи").assertDoesNotExist()
+        composeRule.onNodeWithText("Speech translation").assertDoesNotExist()
         assertEquals(1, translatorClicks)
 
         isHome = true
         composeRule.onNodeWithTag(MBrowserTestTags.MENU_TRANSLATE_TILE).assertIsDisplayed().performClick()
-        composeRule.onNodeWithText("Перевод речи").assertDoesNotExist()
+        composeRule.onNodeWithText("Speech translation").assertDoesNotExist()
         assertEquals(2, translatorClicks)
     }
 
@@ -411,26 +418,27 @@ class BrowserShellUiTest {
             }
         }
 
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
         composeRule.onNodeWithTag(MBrowserTestTags.TRANSLATOR_SHEET).assertIsDisplayed()
-        composeRule.onNodeWithText("Страница").assertIsDisplayed()
-        composeRule.onNodeWithText("Речь").assertIsDisplayed()
-        composeRule.onNodeWithText("Текст и файлы").assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_tab_page)).assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_tab_speech)).assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_tab_text_files)).assertIsDisplayed()
 
-        composeRule.onNodeWithText("Речь").performClick()
-        composeRule.onNodeWithText("Офлайн").assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_tab_speech)).performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_mode_offline)).assertIsDisplayed()
 
-        composeRule.onNodeWithText("Текст и файлы").performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_tab_text_files)).performClick()
         composeRule.onNode(hasSetTextAction()).performTextInput("Hello world")
-        composeRule.onNodeWithText("Перевести текст").performScrollTo().performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_quick_translate_btn)).performScrollTo().performClick()
         composeRule.onNodeWithText("Привет, мир").performScrollTo().assertIsDisplayed()
 
-        composeRule.onNodeWithText("Копировать").performScrollTo().performClick()
-        composeRule.onNodeWithText("В чат").performScrollTo().performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_copy)).performScrollTo().performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.strip_to_chat)).performScrollTo().performClick()
         assertEquals("Привет, мир", copiedResult)
         assertEquals("Привет, мир", agentQuote)
 
-        composeRule.onNodeWithText("Перевести фото или комикс").performScrollTo().performClick()
-        composeRule.onNodeWithText("Открыть документ или книгу").performScrollTo().performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_translate_photo_comic)).performScrollTo().performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_open_doc_book)).performScrollTo().performClick()
         assertEquals(1, imagePickerClicks)
         assertEquals(1, docPickerClicks)
     }

@@ -1,46 +1,48 @@
 package app.mbrowser.ui.screens
 
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.vector.ImageVector
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserIcons
 
 internal enum class TranslationOperationKind(
-    val title: String,
-    val description: String,
+    @StringRes val titleRes: Int,
+    @StringRes val descriptionRes: Int,
     val icon: ImageVector,
 ) {
     TEXT_TRANSLATION(
-        title = "Перевод текста",
-        description = "Перевод текста веб-страниц, фрагментов и документов",
+        titleRes = R.string.tr_op_text_title,
+        descriptionRes = R.string.tr_op_text_sub,
         icon = MBrowserIcons.Lang,
     ),
     IMAGE_TEXT_TRANSLATION(
-        title = "Перевод на изображениях",
-        description = "Перевод распознанного текста на картинках и в комиксах",
+        titleRes = R.string.tr_op_img_title,
+        descriptionRes = R.string.tr_op_img_sub,
         icon = MBrowserIcons.Image,
     ),
     IMAGE_OVERLAY_VISION(
-        title = "Схемы и вёрстка (Vision)",
-        description = "Блочный перевод с сохранением расположения подписей",
+        titleRes = R.string.tr_op_layout_title,
+        descriptionRes = R.string.tr_op_layout_sub,
         icon = MBrowserIcons.Layout,
     ),
     IMAGE_REDRAW(
-        title = "Перерисовка изображений",
-        description = "Режим «Текст и изображения» и точечный перевод фото",
+        titleRes = R.string.tr_op_redraw_title,
+        descriptionRes = R.string.tr_op_redraw_sub,
         icon = MBrowserIcons.Brush,
     ),
     IMAGE_OCR(
-        title = "Распознавание текста (OCR)",
-        description = "Извлечение текста с изображений перед переводом",
+        titleRes = R.string.ocr_sheet_title,
+        descriptionRes = R.string.tr_op_ocr_sub,
         icon = MBrowserIcons.TextScan,
     ),
     BACKGROUND_RETOUCH(
-        title = "Восстановление фона",
-        description = "Очистка исходного текста перед отрисовкой перевода",
+        titleRes = R.string.tr_op_inpaint_title,
+        descriptionRes = R.string.tr_op_inpaint_sub,
         icon = MBrowserIcons.Layers,
     ),
     DECISION_GATE(
-        title = "Проверка необходимости перевода",
-        description = "Быстрая оценка языка страницы и блоков перед запуском LLM",
+        titleRes = R.string.tr_op_gate_title,
+        descriptionRes = R.string.tr_op_gate_sub,
         icon = MBrowserIcons.Route,
     ),
 }

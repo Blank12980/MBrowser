@@ -1,5 +1,6 @@
 package app.mbrowser.engine.translation
 
+import app.mbrowser.engine.AgentSecretRedactor
 import app.mbrowser.engine.agent.OfflineAgentNative
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -53,10 +54,7 @@ object LocalSlmTranslator {
         val cancel = OfflineAgentNative.Cancellation(job, deadline)
         val tName = LANG_DISPLAY_NAMES[targetLanguage.substringBefore('-').lowercase(Locale.ROOT)] ?: targetLanguage
         val results = Array(blocks.size) { blocks[it].text }
-        val glossaryHeader = if (glossary.isNotEmpty()) {
-            val items = glossary.entries.take(20).joinToString(", ") { "${it.key}=${it.value}" }
-            "Reference terminology: $items" + System.lineSeparator()
-        } else ""
+        val glossaryHeader = buildGlossaryHeader(glossary)
 
         OfflineMlRuntimePool.withLocalSlm(modelFile, cancel) { handle ->
             val prevTail = ArrayDeque<String>(CONTEXT_TAIL_LIMIT + 1)
@@ -65,47 +63,64 @@ object LocalSlmTranslator {
                 currentCoroutineContext().ensureActive()
                 val end = minOf(blocks.size, start + safeWin)
                 val win = blocks.subList(start, end)
-                val ctxHeader = if (prevTail.isNotEmpty()) {
-                    buildString {
-                        appendLine("Previous context:")
-                        prevTail.forEach { appendLine("- $it") }
-                        appendLine()
-                    }
-                } else ""
-                val promptBody = buildPrompt(win, tName, glossaryHeader, ctxHeader)
-                val chatPrompt = buildString {
-                    appendLine("<|im_start|>user")
-                    append(promptBody)
-                    appendLine("<|im_end|>")
-                    appendLine("<|im_start|>assistant")
-                }
-                val stats = LongArray(5)
-                val rawBytes = OfflineAgentNative.completeText(
-                    handle = handle,
-                    prompt = chatPrompt.toByteArray(Charsets.UTF_8),
-                    maxTokens = if (win.size == 1) 256 else 1024,
-                    temperature = 0.3f,
-                    cancellation = cancel,
-                    stats = stats,
-                )
-                val rawText = rawBytes?.toString(Charsets.UTF_8).orEmpty().trim()
-                if (rawText.isNotEmpty()) {
-                    if (win.size == 1) {
-                        results[start] = rawText.removePrefix("[0]").trim().ifEmpty { win[0].text }
-                    } else {
-                        val parsed = parseNumberedSlmOutput(rawText, win.size)
-                        for (i in win.indices) {
-                            results[start + i] = parsed[i] ?: win[i].text
-                        }
-                    }
-                }
-                for (idx in start until end) {
+                val translated = translateWindow(handle, win, tName, glossaryHeader, prevTail, cancel)
+                for (i in win.indices) {
+                    val value = translated[i]
+                    results[start + i] = value
                     if (prevTail.size >= CONTEXT_TAIL_LIMIT) prevTail.removeFirst()
-                    prevTail.addLast(results[idx])
+                    prevTail.addLast(value)
                 }
             }
         }
         results.toList()
+    }
+
+    private fun buildGlossaryHeader(glossary: Map<String, String>): String {
+        if (glossary.isEmpty()) return ""
+        val items = glossary.entries.take(20).joinToString(", ") {
+            val k = AgentSecretRedactor.neutralizeModelControlTokens(it.key)
+            val v = AgentSecretRedactor.neutralizeModelControlTokens(it.value)
+            "$k=$v"
+        }
+        return "Reference terminology: $items" + System.lineSeparator()
+    }
+
+    private fun translateWindow(
+        handle: Long,
+        win: List<TranslationBlock>,
+        tName: String,
+        glossaryHeader: String,
+        prevTail: ArrayDeque<String>,
+        cancel: OfflineAgentNative.Cancellation,
+    ): List<String> {
+        val ctxHeader = if (prevTail.isNotEmpty()) {
+            buildString {
+                appendLine("Previous context:")
+                prevTail.forEach { appendLine("- ${AgentSecretRedactor.neutralizeModelControlTokens(it)}") }
+                appendLine()
+            }
+        } else ""
+        val chatPrompt = buildString {
+            appendLine("<|im_start|>user")
+            append(buildPrompt(win, tName, glossaryHeader, ctxHeader))
+            appendLine("<|im_end|>")
+            appendLine("<|im_start|>assistant")
+        }
+        val rawBytes = OfflineAgentNative.completeText(
+            handle = handle,
+            prompt = chatPrompt.toByteArray(Charsets.UTF_8),
+            maxTokens = if (win.size == 1) 256 else 1024,
+            temperature = 0.3f,
+            cancellation = cancel,
+            stats = LongArray(5),
+        )
+        val rawText = rawBytes?.toString(Charsets.UTF_8).orEmpty().trim()
+        if (rawText.isEmpty()) return win.map { it.text }
+        if (win.size == 1) {
+            return listOf(rawText.removePrefix("[0]").trim().ifEmpty { win[0].text })
+        }
+        val parsed = parseNumberedSlmOutput(rawText, win.size)
+        return win.indices.map { i -> parsed[i] ?: win[i].text }
     }
 
     private fun buildPrompt(
@@ -115,10 +130,13 @@ object LocalSlmTranslator {
         ctxHeader: String,
     ): String {
         if (win.size == 1) {
+            val safeText = AgentSecretRedactor.neutralizeModelControlTokens(win[0].text.trim())
             return "${glossaryHeader}${ctxHeader}Translate the following text into $targetName. " +
-                "Output ONLY the translated result without commentary:\n\n${win[0].text.trim()}"
+                "Output ONLY the translated result without commentary:\n\n$safeText"
         }
-        val numbered = win.mapIndexed { idx, b -> "[$idx] ${b.text.trim()}" }.joinToString("\n")
+        val numbered = win.mapIndexed { idx, b ->
+            "[$idx] ${AgentSecretRedactor.neutralizeModelControlTokens(b.text.trim())}"
+        }.joinToString("\n")
         return "${glossaryHeader}${ctxHeader}Translate the following numbered lines into $targetName. " +
             "Keep every [n] prefix exact and output ONLY translated lines:\n\n$numbered"
     }

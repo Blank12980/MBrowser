@@ -10,6 +10,7 @@ import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
 import android.print.PrintManager
+import app.mbrowser.R
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import java.io.File
@@ -87,7 +88,13 @@ internal class GeckoPrintBridge(
         session.saveAsPdf().accept(
             { stream ->
                 if (stream == null) {
-                    onComplete(Result.failure(IllegalStateException("Движок не вернул PDF-поток")))
+                    onComplete(
+                        Result.failure(
+                            IllegalStateException(
+                                appStr(R.string.print_no_pdf_stream, "Engine did not return a PDF stream"),
+                            ),
+                        ),
+                    )
                     return@accept
                 }
                 val result = runCatching {
@@ -95,7 +102,9 @@ internal class GeckoPrintBridge(
                     stream.use { input ->
                         FileOutputStream(targetFile).use { out ->
                             val bytes = copyBounded(input, out, MAX_PRINT_PDF_BYTES)
-                            check(bytes > 0L) { "Создан пустой PDF-файл" }
+                            check(bytes > 0L) {
+                                appStr(R.string.print_empty_pdf_file, "Created PDF file is empty")
+                            }
                             out.fd.sync()
                         }
                     }
@@ -105,7 +114,13 @@ internal class GeckoPrintBridge(
                 onComplete(result)
             },
             { error ->
-                onComplete(Result.failure(error ?: IllegalStateException("Ошибка сохранения PDF")))
+                onComplete(
+                    Result.failure(
+                        error ?: IllegalStateException(
+                            appStr(R.string.print_save_pdf_error, "Error saving PDF"),
+                        ),
+                    ),
+                )
             },
         )
     }
@@ -117,7 +132,9 @@ internal class GeckoPrintBridge(
             val read = input.read(buf)
             if (read < 0) break
             total += read
-            check(total <= maxBytes) { "PDF превышает допустимый размер" }
+            check(total <= maxBytes) {
+                appStr(R.string.print_pdf_too_large, "PDF exceeds maximum allowed size")
+            }
             out.write(buf, 0, read)
         }
         out.flush()
@@ -126,7 +143,11 @@ internal class GeckoPrintBridge(
 
     private fun sanitizePrintJobName(raw: String): String {
         val clean = raw.trim().replace(Regex("""[\\/:*?"<>|\p{Cntrl}]+"""), " ").take(64).trim()
-        return if (clean.isNotEmpty()) "$clean — MBrowser" else "Страница MBrowser"
+        return if (clean.isNotEmpty()) {
+            "$clean — MBrowser"
+        } else {
+            appStr(R.string.print_default_job_name, "MBrowser Page")
+        }
     }
 }
 
@@ -161,7 +182,9 @@ private class PdfFilePrintDocumentAdapter(
     ) {
         val file = fileRef.get()
         if (file == null || !file.isFile) {
-            callback.onWriteFailed("Временный PDF для печати недоступен")
+            callback.onWriteFailed(
+                appStr(R.string.print_temp_pdf_unavailable, "Temporary PDF for printing is unavailable"),
+            )
             return
         }
         runCatching {
@@ -183,7 +206,9 @@ private class PdfFilePrintDocumentAdapter(
                 callback.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
             }
         }.onFailure { err ->
-            callback.onWriteFailed(err.message ?: "Ошибка записи задания печати")
+            callback.onWriteFailed(
+                err.message ?: appStr(R.string.print_write_job_error, "Error writing print job"),
+            )
         }
     }
 

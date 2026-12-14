@@ -2,40 +2,69 @@
 #include <llama.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace {
 using Model = std::unique_ptr<llama_model, decltype(&llama_model_free)>;
 using Context = std::unique_ptr<llama_context, decltype(&llama_free)>;
 using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
+using Clock = std::chrono::steady_clock;
 
 struct Session {
     Model model{nullptr, llama_model_free};
     Context context{nullptr, llama_free};
     std::vector<llama_token> cachedTokens;
+    std::mutex runMutex;
+    std::atomic<bool> cancelled{false};
 };
+
+std::mutex gSessionsMutex;
+std::unordered_map<jlong, std::shared_ptr<Session>> gSessions;
+jlong gNextHandle = 1;
+
+void initLlamaOnce() {
+    static std::once_flag init;
+    std::call_once(init, [] {
+        llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
+        llama_backend_init();
+    });
+}
+
+std::shared_ptr<Session> lookupSession(jlong handle) {
+    if (handle <= 0) return nullptr;
+    std::lock_guard<std::mutex> lock(gSessionsMutex);
+    auto it = gSessions.find(handle);
+    return it == gSessions.end() ? nullptr : it->second;
+}
 
 struct StopCheck {
     JNIEnv *env;
     jobject callback;
     jmethodID activeMethod;
+    const std::atomic<bool> *cancelled;
 
     bool active() const {
+        if (cancelled && cancelled->load(std::memory_order_acquire)) return false;
         return activeMethod && env->CallBooleanMethod(callback, activeMethod) == JNI_TRUE
             && !env->ExceptionCheck();
     }
 };
 
-StopCheck stopCheck(JNIEnv *env, jobject callback) {
+StopCheck stopCheck(JNIEnv *env, jobject callback, const std::atomic<bool> *cancelled) {
+    if (!callback) return {env, nullptr, nullptr, cancelled};
     jclass type = env->GetObjectClass(callback);
     jmethodID active = type ? env->GetMethodID(type, "active", "()Z") : nullptr;
     if (type) env->DeleteLocalRef(type);
-    return {env, callback, active};
+    if (env->ExceptionCheck()) env->ExceptionClear();
+    return {env, callback, active, cancelled};
 }
 
 void fail(JNIEnv *env, const char *message) {
@@ -45,6 +74,7 @@ void fail(JNIEnv *env, const char *message) {
 }
 
 std::string text(JNIEnv *env, jstring value) {
+    if (!value) return {};
     const char *utf = env->GetStringUTFChars(value, nullptr);
     if (!utf) return {};
     std::string result(utf);
@@ -52,17 +82,36 @@ std::string text(JNIEnv *env, jstring value) {
     return result;
 }
 
-using Clock = std::chrono::steady_clock;
+std::string jsonEscape(const std::string &raw) {
+    std::string out;
+    out.reserve(raw.size() + 8);
+    for (unsigned char ch : raw) {
+        switch (ch) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (ch < 0x20) {
+                    char hex[7];
+                    std::snprintf(hex, sizeof(hex), "\\u%04x", static_cast<unsigned int>(ch));
+                    out += hex;
+                } else {
+                    out += static_cast<char>(ch);
+                }
+                break;
+        }
+    }
+    return out;
+}
 
 jlong elapsedMs(Clock::time_point from, Clock::time_point to) {
     return std::chrono::duration_cast<std::chrono::milliseconds>(to - from).count();
 }
 
-/**
- * Lets ggml stop between graph nodes, so a slow batch on a device short of memory does not
- * outlive the deadline or the stop button. ggml calls it on thread 0, which is the calling JNI
- * thread when OpenMP is off, so the JNI check is valid here. It is rate limited to 50 ms.
- */
 struct AbortCheck {
     const StopCheck *stop;
     Clock::time_point next;
@@ -84,7 +133,6 @@ struct AbortScope {
     ~AbortScope() { llama_set_abort_callback(context, nullptr, nullptr); }
 };
 
-/** [prompt tokens, output tokens, prefill ms, time to first token ms, total ms]. */
 void report(JNIEnv *env, jlongArray stats, jlong promptTokens, jlong outputTokens,
             jlong prefillMs, jlong firstTokenMs, jlong totalMs) {
     if (!stats || env->GetArrayLength(stats) < 5) return;
@@ -117,26 +165,52 @@ StreamEmitter makeStreamEmitter(JNIEnv *env, jobject sink) {
     return {env, sink, method};
 }
 
+std::vector<llama_token> tokenizeSafe(const llama_vocab *vocab, const char *data, int size) {
+    if (size <= 0) return {};
+    int cap = size + 16;
+    std::vector<llama_token> tokens(cap);
+    int count = llama_tokenize(vocab, data, size, tokens.data(), cap, false, true);
+    if (count < 0) {
+        cap = -count + 8;
+        tokens.resize(cap);
+        count = llama_tokenize(vocab, data, size, tokens.data(), cap, false, true);
+    }
+    if (count <= 0) return {};
+    tokens.resize(count);
+    return tokens;
+}
+
 jbyteArray runCompletion(
     JNIEnv *env, Session &session, jbyteArray input, int outputLimit,
     llama_sampler *chain, jobject callback, jlongArray stats, jobject tokenSink = nullptr
 ) {
+    if (!input) {
+        fail(env, "Пустой запрос для локальной модели");
+        return nullptr;
+    }
+    std::lock_guard<std::mutex> runLock(session.runMutex);
+    session.cancelled.store(false, std::memory_order_release);
     const auto started = Clock::now();
-    const auto stop = stopCheck(env, callback);
+    const auto stop = stopCheck(env, callback, &session.cancelled);
     if (!stop.active()) return nullptr;
     const auto emitter = makeStreamEmitter(env, tokenSink);
     const auto *vocab = llama_model_get_vocab(session.model.get());
     const auto size = env->GetArrayLength(input);
-    std::vector<char> prompt(size);
+    if (size <= 0) {
+        fail(env, "Пустой запрос для локальной модели");
+        return nullptr;
+    }
+    std::vector<char> prompt(static_cast<size_t>(size));
     env->GetByteArrayRegion(input, 0, size, reinterpret_cast<jbyte *>(prompt.data()));
     if (env->ExceptionCheck()) return nullptr;
-    std::vector<llama_token> tokens(size + 16);
-    const int count = llama_tokenize(vocab, prompt.data(), size, tokens.data(), tokens.size(), false, true);
+    std::vector<llama_token> tokens = tokenizeSafe(vocab, prompt.data(), size);
+    const int count = static_cast<int>(tokens.size());
     if (count <= 0) {
         fail(env, "Не удалось разобрать запрос для локальной модели");
         return nullptr;
     }
-    if (count + outputLimit > static_cast<int>(llama_n_ctx(session.context.get()))) {
+    const int nCtx = static_cast<int>(llama_n_ctx(session.context.get()));
+    if (count + outputLimit > nCtx) {
         report(env, stats, count, 0, 0, 0, elapsedMs(started, Clock::now()));
         return env->NewByteArray(0);
     }
@@ -158,15 +232,15 @@ jbyteArray runCompletion(
         llama_memory_clear(mem, false);
     }
     session.cachedTokens.clear();
-    constexpr int kBatchCap = 512;
-    for (int offset = commonLen; offset < count; offset += kBatchCap) {
+    const int batchCap = std::max(64, static_cast<int>(llama_n_batch(session.context.get())));
+    for (int offset = commonLen; offset < count; offset += batchCap) {
         if (!stop.active()) {
             llama_memory_clear(mem, false);
             return nullptr;
         }
-        auto batch = llama_batch_get_one(tokens.data() + offset, std::min(kBatchCap, count - offset));
+        auto batch = llama_batch_get_one(tokens.data() + offset, std::min(batchCap, count - offset));
         const int status = llama_decode(session.context.get(), batch);
-        if (abortCheck.aborted) {
+        if (abortCheck.aborted || session.cancelled.load(std::memory_order_acquire)) {
             llama_memory_clear(mem, false);
             return nullptr;
         }
@@ -197,11 +271,11 @@ jbyteArray runCompletion(
             fail(env, "Локальная модель вернула слишком длинный токен");
             return nullptr;
         }
-        completed.append(piece, length);
+        completed.append(piece, static_cast<size_t>(length));
         emitter.emit(piece, length, generated, firstTokenMs);
         if (step + 1 >= outputLimit) break;
         const int status = llama_decode(session.context.get(), llama_batch_get_one(&token, 1));
-        if (abortCheck.aborted) {
+        if (abortCheck.aborted || session.cancelled.load(std::memory_order_acquire)) {
             llama_memory_clear(mem, false);
             return nullptr;
         }
@@ -215,24 +289,26 @@ jbyteArray runCompletion(
     session.cachedTokens = std::move(newTokens);
     report(env, stats, count, generated, prefillMs, firstTokenMs, elapsedMs(started, Clock::now()));
     auto result = env->NewByteArray(static_cast<jsize>(completed.size()));
-    if (result) env->SetByteArrayRegion(result, 0, completed.size(), reinterpret_cast<const jbyte *>(completed.data()));
+    if (result) {
+        env->SetByteArrayRegion(result, 0, static_cast<jsize>(completed.size()),
+                                reinterpret_cast<const jbyte *>(completed.data()));
+    }
     return result;
 }
-}
 
-extern "C" JNIEXPORT jlong JNICALL
-Java_app_mbrowser_engine_agent_OfflineAgentNative_open(
-    JNIEnv *env, jobject, jstring file, jint threads, jobject callback
+jlong openSessionImpl(
+    JNIEnv *env, const std::string &path, jint threads, jint ctxSize,
+    jint batchSize, jboolean kvQuantized, jobject callback
 ) {
-    static std::once_flag init;
-    std::call_once(init, [] {
-        llama_log_set([](ggml_log_level, const char *, void *) {}, nullptr);
-        llama_backend_init();
-    });
-    const std::string path = text(env, file);
-    auto stop = stopCheck(env, callback);
+    initLlamaOnce();
+    if (path.empty()) {
+        fail(env, "Пустой путь к локальной модели GGUF");
+        return 0;
+    }
+    auto session = std::make_shared<Session>();
+    auto stop = stopCheck(env, callback, &session->cancelled);
     if (!stop.active()) return 0;
-    auto session = std::make_unique<Session>();
+
     auto modelParams = llama_model_default_params();
     modelParams.n_gpu_layers = 0;
     modelParams.progress_callback = [](float, void *data) {
@@ -245,64 +321,190 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_open(
         fail(env, "Не удалось загрузить локальную модель GGUF");
         return 0;
     }
-    auto contextParams = llama_context_default_params();
-    contextParams.n_ctx = 4096;
-    contextParams.n_batch = 512;
-    contextParams.n_ubatch = 256;
-    contextParams.type_k = GGML_TYPE_Q8_0;
-    contextParams.type_v = GGML_TYPE_Q8_0;
-    contextParams.n_threads = threads;
-    contextParams.n_threads_batch = threads;
-    session->context.reset(llama_init_from_model(session->model.get(), contextParams));
+
+    const int safeThreads = std::clamp<int>(threads, 1, 16);
+    const int trainCtx = llama_model_n_ctx_train(session->model.get());
+    const int clampedMaxCtx = trainCtx > 0 ? std::min(32768, trainCtx) : 32768;
+    const int safeCtx = std::clamp<int>(ctxSize, 512, std::max(512, clampedMaxCtx));
+    const int safeBatch = std::clamp<int>(batchSize, 64, 2048);
+
+    auto makeCtx = [&](ggml_type kvType) {
+        auto contextParams = llama_context_default_params();
+        contextParams.n_ctx = static_cast<uint32_t>(safeCtx);
+        contextParams.n_batch = static_cast<uint32_t>(safeBatch);
+        contextParams.n_ubatch = static_cast<uint32_t>(std::min(256, safeBatch));
+        contextParams.type_k = kvType;
+        contextParams.type_v = kvType;
+        contextParams.n_threads = safeThreads;
+        contextParams.n_threads_batch = safeThreads;
+        return llama_init_from_model(session->model.get(), contextParams);
+    };
+
+    if (kvQuantized == JNI_TRUE) {
+        session->context.reset(makeCtx(GGML_TYPE_Q8_0));
+        if (!session->context) {
+            session->context.reset(makeCtx(GGML_TYPE_F16));
+        }
+    } else {
+        session->context.reset(makeCtx(GGML_TYPE_F16));
+    }
+
     if (!session->context) {
         fail(env, "Недостаточно памяти для контекста локальной модели");
         return 0;
     }
-    return reinterpret_cast<jlong>(session.release());
+    std::lock_guard<std::mutex> lock(gSessionsMutex);
+    const jlong handle = gNextHandle++;
+    gSessions.emplace(handle, std::move(session));
+    return handle;
+}
+
+Sampler buildSamplerChain(
+    const llama_vocab *vocab, const std::string &grammar, float temperature, float topP, float repeatPenalty
+) {
+    Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+    if (!grammar.empty()) {
+        auto *constrained = llama_sampler_init_grammar(vocab, grammar.c_str(), "root");
+        if (!constrained) return Sampler(nullptr, llama_sampler_free);
+        llama_sampler_chain_add(chain.get(), constrained);
+    }
+    if (temperature <= 0.01f) {
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
+    } else {
+        const float safeTopP = std::clamp(topP, 0.05f, 1.0f);
+        const float safeRep = std::clamp(repeatPenalty, 1.0f, 1.5f);
+        const float safeTemp = std::clamp(temperature, 0.05f, 2.0f);
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_top_k(40));
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_top_p(safeTopP, 1));
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, safeRep, 0.0f, 0.0f));
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_temp(safeTemp));
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
+    }
+    return chain;
+}
+} // namespace
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_app_mbrowser_engine_agent_OfflineAgentNative_open(
+    JNIEnv *env, jobject, jstring file, jint threads, jobject callback
+) {
+    return openSessionImpl(env, text(env, file), threads, 4096, 512, JNI_TRUE, callback);
+}
+
+extern "C" JNIEXPORT jlong JNICALL
+Java_app_mbrowser_engine_agent_OfflineAgentNative_openEx(
+    JNIEnv *env, jobject, jstring file, jintArray intParams, jboolean kvQuantized, jobject callback
+) {
+    jint vals[3] = {4, 4096, 512};
+    if (intParams && env->GetArrayLength(intParams) >= 3) {
+        env->GetIntArrayRegion(intParams, 0, 3, vals);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    return openSessionImpl(env, text(env, file), vals[0], vals[1], vals[2], kvQuantized, callback);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_app_mbrowser_engine_agent_OfflineAgentNative_complete(
     JNIEnv *env, jobject, jlong handle, jbyteArray input, jstring rules, jobject callback, jlongArray stats
 ) {
-    auto &session = *reinterpret_cast<Session *>(handle);
-    const auto *vocab = llama_model_get_vocab(session.model.get());
+    auto session = lookupSession(handle);
+    if (!session) {
+        fail(env, "Локальная модель не открыта");
+        return nullptr;
+    }
+    const auto *vocab = llama_model_get_vocab(session->model.get());
     const std::string grammar = text(env, rules);
-    Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
-    auto *constrained = llama_sampler_init_grammar(vocab, grammar.c_str(), "root");
-    if (!constrained) {
+    if (grammar.empty()) {
+        fail(env, "Не задана схема команд модели");
+        return nullptr;
+    }
+    auto chain = buildSamplerChain(vocab, grammar, 0.0f, 1.0f, 1.0f);
+    if (!chain) {
         fail(env, "Не удалось применить схему команд модели");
         return nullptr;
     }
-    llama_sampler_chain_add(chain.get(), constrained);
-    llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
-    return runCompletion(env, session, input, 400, chain.get(), callback, stats);
+    return runCompletion(env, *session, input, 400, chain.get(), callback, stats);
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_app_mbrowser_engine_agent_OfflineAgentNative_completeStreaming(
     JNIEnv *env, jobject, jlong handle, jbyteArray input, jstring rules, jobject callback, jobject tokenSink, jlongArray stats
 ) {
-    auto &session = *reinterpret_cast<Session *>(handle);
-    const auto *vocab = llama_model_get_vocab(session.model.get());
+    auto session = lookupSession(handle);
+    if (!session) {
+        fail(env, "Локальная модель не открыта");
+        return nullptr;
+    }
+    const auto *vocab = llama_model_get_vocab(session->model.get());
     const std::string grammar = text(env, rules);
-    Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
-    auto *constrained = llama_sampler_init_grammar(vocab, grammar.c_str(), "root");
-    if (!constrained) {
+    if (grammar.empty()) {
+        fail(env, "Не задана схема команд модели");
+        return nullptr;
+    }
+    auto chain = buildSamplerChain(vocab, grammar, 0.0f, 1.0f, 1.0f);
+    if (!chain) {
         fail(env, "Не удалось применить схему команд модели");
         return nullptr;
     }
-    llama_sampler_chain_add(chain.get(), constrained);
-    llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
-    return runCompletion(env, session, input, 640, chain.get(), callback, stats, tokenSink);
+    return runCompletion(env, *session, input, 640, chain.get(), callback, stats, tokenSink);
+}
+
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_app_mbrowser_engine_agent_OfflineAgentNative_completeStreamingEx(
+    JNIEnv *env, jobject, jlong handle, jbyteArray input, jstring rules, jfloatArray params, jobject bridge
+) {
+    auto session = lookupSession(handle);
+    if (!session) {
+        fail(env, "Локальная модель не открыта");
+        return nullptr;
+    }
+    jfloat pvals[4] = {768.0f, 0.6f, 0.9f, 1.08f};
+    if (params && env->GetArrayLength(params) >= 4) {
+        env->GetFloatArrayRegion(params, 0, 4, pvals);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    jlongArray stats = nullptr;
+    jobject callback = nullptr;
+    jobject tokenSink = nullptr;
+    if (bridge) {
+        jclass cls = env->GetObjectClass(bridge);
+        jfieldID cbField = cls ? env->GetFieldID(cls, "cancellation", "Lapp/mbrowser/engine/agent/OfflineAgentNative$Cancellation;") : nullptr;
+        jfieldID sinkField = cls ? env->GetFieldID(cls, "tokenSink", "Lapp/mbrowser/engine/agent/OfflineAgentNative$TokenSink;") : nullptr;
+        jfieldID statsField = cls ? env->GetFieldID(cls, "stats", "[J") : nullptr;
+        if (cbField) callback = env->GetObjectField(bridge, cbField);
+        if (sinkField) tokenSink = env->GetObjectField(bridge, sinkField);
+        if (statsField) stats = static_cast<jlongArray>(env->GetObjectField(bridge, statsField));
+        if (cls) env->DeleteLocalRef(cls);
+        if (env->ExceptionCheck()) env->ExceptionClear();
+    }
+    const auto *vocab = llama_model_get_vocab(session->model.get());
+    const std::string grammar = text(env, rules);
+    auto chain = buildSamplerChain(vocab, grammar, pvals[1], pvals[2], pvals[3]);
+    if (!chain) {
+        if (callback) env->DeleteLocalRef(callback);
+        if (tokenSink) env->DeleteLocalRef(tokenSink);
+        if (stats) env->DeleteLocalRef(stats);
+        fail(env, "Не удалось применить схему команд модели");
+        return nullptr;
+    }
+    const int outputLimit = std::clamp<int>(static_cast<int>(pvals[0]), 16, 4096);
+    jbyteArray out = runCompletion(env, *session, input, outputLimit, chain.get(), callback, stats, tokenSink);
+    if (callback) env->DeleteLocalRef(callback);
+    if (tokenSink) env->DeleteLocalRef(tokenSink);
+    if (stats) env->DeleteLocalRef(stats);
+    return out;
 }
 
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_app_mbrowser_engine_agent_OfflineAgentNative_completeText(
     JNIEnv *env, jobject, jlong handle, jbyteArray input, jint maxTokens, jfloat temperature, jobject callback, jlongArray stats
 ) {
-    auto &session = *reinterpret_cast<Session *>(handle);
-    const auto *vocab = llama_model_get_vocab(session.model.get());
+    auto session = lookupSession(handle);
+    if (!session) {
+        fail(env, "Локальная модель не открыта");
+        return nullptr;
+    }
+    const auto *vocab = llama_model_get_vocab(session->model.get());
     const int outputLimit = std::clamp<int>(maxTokens, 32, 2048);
     Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
     if (temperature <= 0.01f) {
@@ -314,10 +516,103 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_completeText(
         llama_sampler_chain_add(chain.get(), llama_sampler_init_temp(temperature));
         llama_sampler_chain_add(chain.get(), llama_sampler_init_dist(42));
     }
-    return runCompletion(env, session, input, outputLimit, chain.get(), callback, stats);
+    return runCompletion(env, *session, input, outputLimit, chain.get(), callback, stats);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_app_mbrowser_engine_agent_OfflineAgentNative_inspectModel(JNIEnv *env, jobject, jstring file) {
+    initLlamaOnce();
+    const std::string path = text(env, file);
+    if (path.empty()) return nullptr;
+    auto modelParams = llama_model_default_params();
+    modelParams.vocab_only = true;
+    modelParams.n_gpu_layers = 0;
+    Model model(llama_model_load_from_file(path.c_str(), modelParams), llama_model_free);
+    if (!model) return nullptr;
+
+    char descBuf[256] = {};
+    char archBuf[128] = {};
+    char nameBuf[256] = {};
+    llama_model_desc(model.get(), descBuf, sizeof(descBuf));
+    llama_model_meta_val_str(model.get(), "general.architecture", archBuf, sizeof(archBuf));
+    llama_model_meta_val_str(model.get(), "general.name", nameBuf, sizeof(nameBuf));
+    const int32_t ctxTrain = llama_model_n_ctx_train(model.get());
+    const uint64_t params = llama_model_n_params(model.get());
+    const bool hasTmpl = llama_model_chat_template(model.get(), nullptr) != nullptr;
+
+    std::string out = "{";
+    out += "\"desc\":\"" + jsonEscape(descBuf) + "\",";
+    out += "\"arch\":\"" + jsonEscape(archBuf) + "\",";
+    out += "\"name\":\"" + jsonEscape(nameBuf) + "\",";
+    out += "\"ctxTrain\":" + std::to_string(ctxTrain) + ",";
+    out += "\"params\":" + std::to_string(params) + ",";
+    out += "\"hasChatTemplate\":" + std::string(hasTmpl ? "true" : "false") + "}";
+    return env->NewStringUTF(out.c_str());
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_app_mbrowser_engine_agent_OfflineAgentNative_formatChat(
+    JNIEnv *env, jobject, jlong handle, jobjectArray roles, jobjectArray contents, jboolean addGenerationPrompt
+) {
+    auto session = lookupSession(handle);
+    if (!session || !roles || !contents) return nullptr;
+    std::lock_guard<std::mutex> runLock(session->runMutex);
+    const char *tmpl = llama_model_chat_template(session->model.get(), nullptr);
+    if (!tmpl) return nullptr;
+
+    const jsize n = env->GetArrayLength(roles);
+    if (n <= 0 || n != env->GetArrayLength(contents)) return nullptr;
+    std::vector<std::string> roleStrs(static_cast<size_t>(n));
+    std::vector<std::string> contentStrs(static_cast<size_t>(n));
+    std::vector<llama_chat_message> msgs(static_cast<size_t>(n));
+    for (jsize i = 0; i < n; ++i) {
+        auto rObj = static_cast<jstring>(env->GetObjectArrayElement(roles, i));
+        auto cObj = static_cast<jstring>(env->GetObjectArrayElement(contents, i));
+        roleStrs[i] = text(env, rObj);
+        contentStrs[i] = text(env, cObj);
+        if (rObj) env->DeleteLocalRef(rObj);
+        if (cObj) env->DeleteLocalRef(cObj);
+        msgs[i] = {roleStrs[i].c_str(), contentStrs[i].c_str()};
+    }
+    std::vector<char> buf(4096);
+    int32_t needed = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), addGenerationPrompt == JNI_TRUE, buf.data(), static_cast<int32_t>(buf.size()));
+    if (needed < 0) return nullptr;
+    if (static_cast<size_t>(needed) >= buf.size()) {
+        buf.resize(static_cast<size_t>(needed) + 1);
+        needed = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), addGenerationPrompt == JNI_TRUE, buf.data(), static_cast<int32_t>(buf.size()));
+        if (needed < 0 || static_cast<size_t>(needed) >= buf.size()) return nullptr;
+    }
+    buf[static_cast<size_t>(needed)] = '\0';
+    return env->NewStringUTF(buf.data());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_app_mbrowser_engine_agent_OfflineAgentNative_cancel(JNIEnv *, jobject, jlong handle) {
+    auto session = lookupSession(handle);
+    if (session) session->cancelled.store(true, std::memory_order_release);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_app_mbrowser_engine_agent_OfflineAgentNative_clearMemory(JNIEnv *, jobject, jlong handle) {
+    auto session = lookupSession(handle);
+    if (!session) return;
+    std::lock_guard<std::mutex> runLock(session->runMutex);
+    auto *mem = llama_get_memory(session->context.get());
+    if (mem) llama_memory_clear(mem, true);
+    session->cachedTokens.clear();
 }
 
 extern "C" JNIEXPORT void JNICALL
 Java_app_mbrowser_engine_agent_OfflineAgentNative_close(JNIEnv *, jobject, jlong handle) {
-    delete reinterpret_cast<Session *>(handle);
+    if (handle <= 0) return;
+    std::shared_ptr<Session> erased;
+    {
+        std::lock_guard<std::mutex> lock(gSessionsMutex);
+        auto it = gSessions.find(handle);
+        if (it != gSessions.end()) {
+            erased = std::move(it->second);
+            gSessions.erase(it);
+        }
+    }
+    if (erased) erased->cancelled.store(true, std::memory_order_release);
 }

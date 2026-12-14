@@ -2,10 +2,12 @@ package app.mbrowser.viewmodel
 
 import android.content.Context
 import android.os.SystemClock
+import app.mbrowser.R
 import app.mbrowser.data.MemorySnapshot
 import app.mbrowser.data.tabsToSleep
 import app.mbrowser.engine.DataMemoryMeter
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.shouldBumpEpochOnForegroundResume
 import app.mbrowser.engine.shouldReloadOnForegroundResume
@@ -63,6 +65,10 @@ class MemoryMaintenanceCoordinator internal constructor(
     }
 
     internal fun markTranslationActivity() {
+        lastTranslationActivityAtMs = elapsedRealtimeMs()
+    }
+
+    internal fun markLocalLlmActivity() {
         lastTranslationActivityAtMs = elapsedRealtimeMs()
     }
 
@@ -190,7 +196,11 @@ class MemoryMaintenanceCoordinator internal constructor(
         state.update { cur ->
             cur.copy(tabs = cur.tabs.map { if (it.id in sleepIds) it.copy(sleeping = true) else it })
         }
-        logger.log("Память", "INFO", "Автосон фоновых вкладок: ${toSleep.size}")
+        logger.log(
+            appStr(R.string.common_memory, "Memory"),
+            "INFO",
+            appStr(R.string.mem_auto_sleep_log, "Auto-slept background tabs: %1\$d", toSleep.size),
+        )
         persistence.persistActiveProfile()
     }
 
@@ -242,11 +252,11 @@ class MemoryMaintenanceCoordinator internal constructor(
         if (now - lastMemoryPressureLogAtMs >= MEMORY_PRESSURE_LOG_THROTTLE_MS) {
             lastMemoryPressureLogAtMs = now
             val msg = if (sleptCount > 0) {
-                "Освобождена память и фоновые вкладки: $sleptCount"
+                appStr(R.string.mem_freed_summary, "Memory & background tabs freed: %1\$d", sleptCount)
             } else {
-                "Очистка кэша изображений и памяти движка"
+                appStr(R.string.mem_cleared_caches_log, "Cleared image caches and engine memory")
             }
-            logger.log("Память", "WARN", msg)
+            logger.log(appStr(R.string.common_memory, "Memory"), "WARN", msg)
         }
     }
 

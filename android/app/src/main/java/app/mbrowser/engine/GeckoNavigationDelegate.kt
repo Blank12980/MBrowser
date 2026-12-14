@@ -2,6 +2,7 @@ package app.mbrowser.engine
 
 import android.net.Uri
 import android.os.SystemClock
+import app.mbrowser.R
 import app.mbrowser.data.BlockedTrackerEvent
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.rust.RustBridge
@@ -225,8 +226,13 @@ internal class GeckoNavigationDelegate(
                     if (!state.isNetworkOnline) {
                         state.pendingOnlineRetries[tab.id] = uri
                         engine.onLoadError?.invoke(
-                            tab.id, uri,
-                            "Нет подключения к сети. Страница загрузится автоматически при восстановлении связи.", false,
+                            tab.id,
+                            uri,
+                            appStr(
+                                R.string.nav_error_no_network,
+                                "No network connection. The page will load automatically once connection is restored.",
+                            ),
+                            false,
                         )
                         return@postDelayed
                     }
@@ -248,8 +254,13 @@ internal class GeckoNavigationDelegate(
             is AutoRetryDecision.DeferUntilOnline -> {
                 state.pendingOnlineRetries[tab.id] = uri
                 engine.onLoadError?.invoke(
-                    tab.id, uri,
-                    "Нет подключения к сети. Страница загрузится автоматически при восстановлении связи.", false,
+                    tab.id,
+                    uri,
+                    appStr(
+                        R.string.nav_error_no_network,
+                        "No network connection. The page will load automatically once connection is restored.",
+                    ),
+                    false,
                 )
             }
             AutoRetryDecision.None -> Unit
@@ -260,15 +271,29 @@ internal class GeckoNavigationDelegate(
         url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
 
     private fun formatLoadErrorMessage(error: WebRequestError, isProxy: Boolean): String = when {
-        isProxy -> "Прокси недоступен или отклонил соединение (${error.code})"
+        isProxy -> appStr(
+            R.string.nav_error_proxy,
+            "Proxy is unavailable or refused the connection (%1\$d)",
+            error.code,
+        )
         error.code == WebRequestError.ERROR_SECURITY_BAD_CERT ||
-            error.code == WebRequestError.ERROR_BAD_HSTS_CERT ->
-            "Сертификат сайта недействителен или не вызывает доверия (${error.code}). Небезопасное переключение на HTTP заблокировано."
+            error.code == WebRequestError.ERROR_BAD_HSTS_CERT -> appStr(
+            R.string.nav_error_bad_cert,
+            "Site certificate is invalid or untrusted (%1\$d). Insecure fallback to HTTP is blocked.",
+            error.code,
+        )
         error.category == WebRequestError.ERROR_CATEGORY_SECURITY ||
             error.code == WebRequestError.ERROR_SECURITY_SSL ||
-            error.code == WebRequestError.ERROR_HTTPS_ONLY ->
-            "Не удалось установить защищённое соединение TLS (${error.code})"
-        error.category == WebRequestError.ERROR_CATEGORY_NETWORK -> "Ошибка сети при загрузке страницы (${error.code})"
-        else -> "Не удалось открыть страницу (${error.code})"
+            error.code == WebRequestError.ERROR_HTTPS_ONLY -> appStr(
+            R.string.nav_error_tls,
+            "Could not establish a secure TLS connection (%1\$d)",
+            error.code,
+        )
+        error.category == WebRequestError.ERROR_CATEGORY_NETWORK -> appStr(
+            R.string.nav_error_network,
+            "Network error while loading page (%1\$d)",
+            error.code,
+        )
+        else -> appStr(R.string.nav_error_generic, "Could not open page (%1\$d)", error.code)
     }
 }

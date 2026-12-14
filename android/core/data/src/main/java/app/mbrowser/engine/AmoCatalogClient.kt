@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.core.data.R
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -33,82 +34,98 @@ data class AmoAddonEntry(
 object AmoCatalogClient {
     const val AMO_API_BASE = "https://addons.mozilla.org/api/v5/addons"
 
-    private val trustedAmoHostSuffixes = listOf(
+    private val trustedAmoHosts = setOf(
         "addons.mozilla.org",
         "addons.cdn.mozilla.net",
-        "mozilla.org",
     )
 
-    val curatedAddons: List<AmoAddonEntry> = listOf(
-        AmoAddonEntry(
-            slug = "ublock-origin",
-            guid = "uBlock0@raymondhill.net",
-            name = "uBlock Origin",
-            summary = "Эффективный блокировщик рекламы, трекеров и нежелательных скриптов",
-            category = "Приватность",
-            isCurated = true,
-        ),
-        AmoAddonEntry(
-            slug = "darkreader",
-            guid = "addon@darkreader.org",
-            name = "Dark Reader",
-            summary = "Автоматическая тёмная тема для любого сайта с настройкой яркости",
-            category = "Оформление",
-            isCurated = true,
-        ),
-        AmoAddonEntry(
-            slug = "bitwarden-password-manager",
-            guid = "{446900e4-71c2-419f-a6a7-df9c091e268b}",
-            name = "Bitwarden Password Manager",
-            summary = "Менеджер паролей с открытым исходным кодом и автозаполнением",
-            category = "Безопасность",
-            isCurated = true,
-        ),
-        AmoAddonEntry(
-            slug = "privacy-badger17",
-            guid = "jid1-MnnxcxisBPnSXQ@jetpack",
-            name = "Privacy Badger",
-            summary = "Автоматически обнаруживает и блокирует скрытых трекеров EFF",
-            category = "Приватность",
-            isCurated = true,
-        ),
-        AmoAddonEntry(
-            slug = "tampermonkey",
-            guid = "firefox@tampermonkey.net",
-            name = "Tampermonkey",
-            summary = "Менеджер пользовательских скриптов (userscripts) для веб-страниц",
-            category = "Скрипты",
-            isCurated = true,
-        ),
-        AmoAddonEntry(
-            slug = "violentmonkey",
-            guid = "{aecec67f-0d10-4fa7-b7c7-609a2db280cf}",
-            name = "Violentmonkey",
-            summary = "Лёгкий открытый менеджер пользовательских скриптов",
-            category = "Скрипты",
-            isCurated = true,
-        ),
-        AmoAddonEntry(
-            slug = "decentraleyes",
-            guid = "jid1-BoFifL9Vbdl2zQ@jetpack",
-            name = "Decentraleyes",
-            summary = "Локальная подмена популярных CDN-библиотек без лишних запросов",
-            category = "Приватность",
-            isCurated = true,
-        ),
-        AmoAddonEntry(
-            slug = "sponsorblock",
-            guid = "sponsorBlocker@ajay.app",
-            name = "SponsorBlock",
-            summary = "Автопропуск спонсорских вставок и интро в видео",
-            category = "Медиа",
-            isCurated = true,
-        ),
-    )
+    val curatedAddons: List<AmoAddonEntry>
+        get() = listOf(
+            AmoAddonEntry(
+                slug = "ublock-origin",
+                guid = "uBlock0@raymondhill.net",
+                name = "uBlock Origin",
+                summary = dataStr(
+                    R.string.amo_ublock_summary,
+                    "Efficient blocker for ads, trackers, and unwanted scripts",
+                ),
+                category = dataStr(R.string.amo_cat_privacy, "Privacy"),
+                isCurated = true,
+            ),
+            AmoAddonEntry(
+                slug = "darkreader",
+                guid = "addon@darkreader.org",
+                name = "Dark Reader",
+                summary = dataStr(
+                    R.string.amo_darkreader_summary,
+                    "Automatic dark mode for any website with brightness tuning",
+                ),
+                category = dataStr(R.string.amo_cat_appearance, "Appearance"),
+                isCurated = true,
+            ),
+            AmoAddonEntry(
+                slug = "bitwarden-password-manager",
+                guid = "{446900e4-71c2-419f-a6a7-df9c091e268b}",
+                name = "Bitwarden Password Manager",
+                summary = dataStr(R.string.amo_bitwarden_summary, "Open-source password manager with autofill"),
+                category = dataStr(R.string.amo_cat_security, "Security"),
+                isCurated = true,
+            ),
+            AmoAddonEntry(
+                slug = "privacy-badger17",
+                guid = "jid1-MnnxcxisBPnSXQ@jetpack",
+                name = "Privacy Badger",
+                summary = dataStr(
+                    R.string.amo_privacy_badger_summary,
+                    "Automatically detects and blocks hidden EFF trackers",
+                ),
+                category = dataStr(R.string.amo_cat_privacy, "Privacy"),
+                isCurated = true,
+            ),
+            AmoAddonEntry(
+                slug = "tampermonkey",
+                guid = "firefox@tampermonkey.net",
+                name = "Tampermonkey",
+                summary = dataStr(R.string.amo_tampermonkey_summary, "Userscript manager for web pages"),
+                category = dataStr(R.string.amo_cat_scripts, "Scripts"),
+                isCurated = true,
+            ),
+            AmoAddonEntry(
+                slug = "violentmonkey",
+                guid = "{aecec67f-0d10-4fa7-b7c7-609a2db280cf}",
+                name = "Violentmonkey",
+                summary = dataStr(R.string.amo_violentmonkey_summary, "Lightweight open-source userscript manager"),
+                category = dataStr(R.string.amo_cat_scripts, "Scripts"),
+                isCurated = true,
+            ),
+            AmoAddonEntry(
+                slug = "decentraleyes",
+                guid = "jid1-BoFifL9Vbdl2zQ@jetpack",
+                name = "Decentraleyes",
+                summary = dataStr(
+                    R.string.amo_decentraleyes_summary,
+                    "Local emulation of popular CDN libraries without extra requests",
+                ),
+                category = dataStr(R.string.amo_cat_privacy, "Privacy"),
+                isCurated = true,
+            ),
+            AmoAddonEntry(
+                slug = "sponsorblock",
+                guid = "sponsorBlocker@ajay.app",
+                name = "SponsorBlock",
+                summary = dataStr(
+                    R.string.amo_sponsorblock_summary,
+                    "Automatically skips sponsor segments and intros in videos",
+                ),
+                category = dataStr(R.string.amo_cat_media, "Media"),
+                isCurated = true,
+            ),
+        )
 
     fun buildAddonDetailUrl(slug: String): String {
         val cleanSlug = URLEncoder.encode(slug.trim(), "UTF-8")
-        return "$AMO_API_BASE/addon/$cleanSlug/?lang=ru"
+        val lang = AppLocaleManager.effectiveLanguageCode()
+        return "$AMO_API_BASE/addon/$cleanSlug/?lang=$lang"
     }
 
     fun buildSearchUrl(query: String): String {
@@ -121,8 +138,7 @@ object AmoCatalogClient {
         if (!parsed.protocol.equals("https", ignoreCase = true)) return false
         val host = parsed.host.orEmpty().lowercase(Locale.ROOT)
         val path = parsed.path.orEmpty().lowercase(Locale.ROOT)
-        val hostOk = trustedAmoHostSuffixes.any { suffix -> host == suffix || host.endsWith(".$suffix") }
-        return hostOk && path.endsWith(".xpi")
+        return host in trustedAmoHosts && path.endsWith(".xpi")
     }
 
     fun isAllowedCustomXpiUrl(url: String): Boolean {

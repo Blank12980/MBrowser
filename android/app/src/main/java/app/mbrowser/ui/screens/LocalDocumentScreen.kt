@@ -30,6 +30,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
@@ -39,10 +40,12 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.engine.DocumentFormat
 import app.mbrowser.engine.DocumentSection
 import app.mbrowser.engine.LocalDocument
 import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.BookAudioChunkStore
 import app.mbrowser.engine.book.BookBookmark
 import app.mbrowser.engine.book.BookNarrationState
@@ -145,7 +148,9 @@ internal fun LocalDocumentScreen(
                     }
                 }
             }
-            saveMessage = if (result.isSuccess) "Переведённая копия сохранена" else "Не удалось сохранить копию"
+            val okMsg = appStr(R.string.doc_translated_copy_saved, "Translated copy saved")
+            val errMsg = appStr(R.string.doc_save_copy_failed, "Failed to save copy")
+            saveMessage = if (result.isSuccess) okMsg else errMsg
         }
     }
 
@@ -183,7 +188,7 @@ internal fun LocalDocumentScreen(
             }
             document = doc
         }.onFailure { err ->
-            error = err.message ?: "Не удалось прочитать файл"
+            error = err.message ?: appStr(R.string.dict_read_file_failed, "Could not read file")
         }
     }
 
@@ -197,8 +202,8 @@ internal fun LocalDocumentScreen(
                 if (res.isSuccess) {
                     savedText = draft.text
                     sectionsDirty = false
-                    saveMessage = "Копия сохранена"
-                } else saveMessage = "Не удалось записать копию"
+                    saveMessage = appStr(R.string.doc_copy_saved, "Copy saved")
+                } else saveMessage = appStr(R.string.doc_write_copy_failed, "Failed to write copy")
             }
         }
     }
@@ -215,7 +220,7 @@ internal fun LocalDocumentScreen(
             if (overwriteLocalDocumentFile(localFile, bytes).isSuccess) {
                 savedText = draft.text
                 sectionsDirty = false
-                saveMessage = "Изменения сохранены в ${localFile.name}"
+                saveMessage = appStr(R.string.doc_changes_saved_in, "Changes saved to %1\$s", localFile.name)
             } else saveCopyLauncher.launch(source.name)
         }
     }
@@ -232,8 +237,8 @@ internal fun LocalDocumentScreen(
         val doc = document ?: return
         scope.launch {
             exportLocalDocumentToPdf(context, source.name, doc, draft.text, editableSections)
-                .onSuccess { pdfFile -> saveMessage = "PDF сохранён: ${pdfFile.name}" }
-                .onFailure { err -> saveMessage = "Ошибка экспорта PDF: ${err.message}" }
+                .onSuccess { pdfFile -> saveMessage = appStr(R.string.doc_pdf_saved_as, "PDF saved: %1\$s", pdfFile.name) }
+                .onFailure { err -> saveMessage = appStr(R.string.doc_pdf_export_err, "PDF export error: %1\$s", err.message.orEmpty()) }
         }
     }
 
@@ -265,7 +270,7 @@ internal fun LocalDocumentScreen(
             bookState = updated
             scope.launch(Dispatchers.IO) { bookStore.save(updated) }
             val secTitle = doc?.sections?.getOrNull(updated.lastSectionIndex)?.title
-                ?.ifBlank { "Глава ${updated.lastSectionIndex + 1}" }.orEmpty()
+                ?.ifBlank { appStr(R.string.nar_chapter_n, "Chapter %1\$d", updated.lastSectionIndex + 1) }.orEmpty()
             viewModel.docs.syncLibraryBookProgress(
                 source = source,
                 bookStateId = updated.bookId,
@@ -370,10 +375,15 @@ internal fun LocalDocumentScreen(
                                                 readLocalDocument(context, LocalDocumentSource(source.name, path = file.absolutePath))
                                             }
                                             showTranslation = true
-                                        }.onFailure { err -> saveMessage = err.message ?: "Не удалось перевести документ" }
+                                        }.onFailure { err ->
+                                            saveMessage = err.message ?: appStr(R.string.doc_translate_failed, "Failed to translate doc")
+                                        }
                                     }.onFailure { failure ->
                                         if (failure is kotlinx.coroutines.CancellationException) throw failure
-                                        saveMessage = failure.message ?: "Не удалось открыть перевод"
+                                        saveMessage = failure.message ?: appStr(
+                                            R.string.doc_open_translation_failed,
+                                            "Failed to open translation",
+                                        )
                                         translatedFile = null
                                     }
                                     translationJob = null
@@ -577,11 +587,11 @@ internal fun LocalDocumentScreen(
 
     if (confirmClose) {
         AgentActionDialog(
-            title = "Закрыть без сохранения?",
-            detail = "Внесённые правки будут потеряны.",
+            title = stringResource(R.string.doc_discard_title),
+            detail = stringResource(R.string.doc_discard_sub),
             onDismiss = { confirmClose = false },
             onConfirm = onClose,
-            confirmLabel = "Закрыть",
+            confirmLabel = stringResource(R.string.common_close),
         )
     }
 }

@@ -5,6 +5,8 @@ import app.mbrowser.engine.book.LOCAL_PIPER_VOICE_IRINA
 import app.mbrowser.engine.book.LocalTtsSynthesizer
 import app.mbrowser.engine.book.LocalTtsVoiceInfo
 import app.mbrowser.engine.book.TtsSynthesisResult
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.engine.translation.OfflineMlRuntimePool
 import app.mbrowser.engine.translation.TranslationModelStore
 import app.mbrowser.rust.AiRequestTelemetryDto
@@ -35,7 +37,7 @@ class PiperLocalTtsSynthesizer(
             id = LOCAL_PIPER_VOICE_DMITRI,
             voiceKey = "dmitri",
             packageId = "sts-dmitri",
-            displayName = "Дмитрий (офлайн)",
+            displayName = mlStr(R.string.ml_piper_dmitri, "Dmitri (offline)"),
             language = "ru",
             installed = store.installedPath("sts-dmitri") != null,
         ),
@@ -43,7 +45,7 @@ class PiperLocalTtsSynthesizer(
             id = LOCAL_PIPER_VOICE_IRINA,
             voiceKey = "irina",
             packageId = "sts-irina",
-            displayName = "Ирина (офлайн)",
+            displayName = mlStr(R.string.ml_piper_irina, "Irina (offline)"),
             language = "ru",
             installed = store.installedPath("sts-irina") != null,
         ),
@@ -63,15 +65,15 @@ class PiperLocalTtsSynthesizer(
         val startedMs = System.currentTimeMillis()
         try {
             currentCoroutineContext().ensureActive()
-            if (shouldCancel()) throw CancellationException("Озвучка отменена")
+            if (shouldCancel()) throw CancellationException(mlStr(R.string.ml_piper_cancelled, "Narration cancelled"))
             val resolvedKey = resolveVoiceKey(voiceKey)
             val wav = mutex.withLock {
-                if (shouldCancel()) throw CancellationException("Озвучка отменена")
+                if (shouldCancel()) throw CancellationException(mlStr(R.string.ml_piper_cancelled, "Narration cancelled"))
                 val piper = ensureLoaded(resolvedKey)
                 val pcm = piper.synthesizeNative(text)
                 pcmBytes(pcm, wav = true, sampleRate = piper.sampleRate)
             }
-            if (shouldCancel()) throw CancellationException("Озвучка отменена")
+            if (shouldCancel()) throw CancellationException(mlStr(R.string.ml_piper_cancelled, "Narration cancelled"))
             onAudioChunk(wav, wav.size)
             val totalMs = (System.currentTimeMillis() - startedMs).coerceAtLeast(1L)
             Result.success(
@@ -83,7 +85,7 @@ class PiperLocalTtsSynthesizer(
                         id = UUID.randomUUID().toString(),
                         timestampMs = startedMs,
                         feature = "book_tts",
-                        provider = "Локальный Piper",
+                        provider = mlStr(R.string.ml_piper_provider, "Local Piper"),
                         modelName = "ru_RU-$resolvedKey-medium",
                         role = "TTS",
                         status = "ok",
@@ -124,9 +126,17 @@ class PiperLocalTtsSynthesizer(
         val existing = loadedPiper
         if (existing != null && loadedVoiceKey == voiceKey) return existing
         release()
-        val pkgId = requireNotNull(packageIdFor(voiceKey)) { "Неизвестный голос Piper: $voiceKey" }
+        val pkgId = requireNotNull(packageIdFor(voiceKey)) {
+            mlStr(R.string.ml_piper_unknown, "Unknown Piper voice: %1\$s", voiceKey)
+        }
         val (dir, leaseRelease) = store.leaseInstalledPath(pkgId)
-            ?: error("Установите русский голос Piper («$voiceKey») в каталоге моделей")
+            ?: error(
+                mlStr(
+                    R.string.ml_piper_install,
+                    "Install Russian Piper voice \"%1\$s\" in the model catalog",
+                    voiceKey,
+                ),
+            )
         var completed = false
         return try {
             OfflineMlRuntimePool.tryEvictIdle()

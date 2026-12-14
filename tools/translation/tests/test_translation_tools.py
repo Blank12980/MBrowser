@@ -179,7 +179,6 @@ def test_generate_catalog_builds_manifest_and_validates_ocr_sha(monkeypatch, tmp
         monkeypatch.syspath_prepend(str(TOOLS_DIR))
 
     generate_catalog = importlib.reload(importlib.import_module("generate_catalog"))
-    assert generate_catalog.tiny("fra-eng") if False else True
 
     yml_bytes = b"PostProcess:\n  character_dict: [a, b]\n"
     yml_sha = hashlib.sha256(yml_bytes).hexdigest()
@@ -207,6 +206,17 @@ def test_generate_catalog_builds_manifest_and_validates_ocr_sha(monkeypatch, tmp
         return yml_bytes
 
     monkeypatch.setattr(generate_catalog, "fetch", fake_fetch)
+
+    tiny_entry = generate_catalog.tiny("fra-eng")
+    assert tiny_entry["id"] == "opus-mt_tiny_fra-eng"
+    assert tiny_entry["source"] == "fr"
+    assert tiny_entry["target"] == "en"
+    assert tiny_entry["runtime"] == "tflite"
+    assert tiny_entry["revision"] == "rev123"
+    assert {f["name"] for f in tiny_entry["files"]} == {
+        "model.tflite", "source.spm", "target.spm", "vocab.json", "config.json"
+    }
+    assert all(f["sha256"] == f"sha-{f['name']}" for f in tiny_entry["files"])
 
     fake_root = tmp_path / "repo"
     (fake_root / "tools/translation").mkdir(parents=True)

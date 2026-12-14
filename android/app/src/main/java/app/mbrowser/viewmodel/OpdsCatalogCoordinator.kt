@@ -1,8 +1,10 @@
 package app.mbrowser.viewmodel
 
 import android.util.Base64
+import app.mbrowser.R
 import app.mbrowser.data.OpdsCatalogEntry
 import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.OpdsEntry
 import app.mbrowser.engine.book.OpdsFeed
 import app.mbrowser.engine.book.OpdsLink
@@ -30,6 +32,8 @@ private const val SHORT_HASH_MOD = 0xFFFFFF
 private const val CATALOG_ID_PREFIX_LEN = 8
 private const val MAX_FILENAME_BASE_LEN = 48
 private const val HEX_RADIX = 16
+private const val HTTP_DEFAULT_PORT = 80
+private const val HTTPS_DEFAULT_PORT = 443
 
 data class OpdsFeedHistoryItem(
     val url: String,
@@ -72,11 +76,12 @@ class OpdsCatalogCoordinator internal constructor(
     fun addCatalog(title: String, rawUrl: String, username: String = "", password: String = "") {
         val cleanUrl = normalizeCatalogUrl(rawUrl)
         if (cleanUrl == null) {
-            state.setStatus("Укажите корректный HTTP/HTTPS URL каталога OPDS")
+            state.setStatus(appStr(R.string.opds_invalid_url, "Enter a valid HTTP/HTTPS OPDS catalog URL"))
             return
         }
         val cleanTitle = title.trim().ifBlank {
-            runCatching { URI(cleanUrl).host }.getOrNull().orEmpty().ifBlank { "OPDS каталог" }
+            runCatching { URI(cleanUrl).host }.getOrNull().orEmpty()
+                .ifBlank { appStr(R.string.opds_default_title, "OPDS Catalog") }
         }
         val id = "opds-${UUID.randomUUID().toString().take(CATALOG_ID_PREFIX_LEN)}"
         val hasCreds = username.isNotBlank() || password.isNotBlank()
@@ -89,7 +94,12 @@ class OpdsCatalogCoordinator internal constructor(
         )
         val profileId = state.value.activeProfileId
         if (hasCreds) persistence.saveOpdsCredentials(profileId, id, username.trim(), password)
-        state.update { st -> st.copy(opdsCatalogs = listOf(entry) + st.opdsCatalogs, statusBanner = "Добавлен каталог: $cleanTitle") }
+        state.update { st ->
+            st.copy(
+                opdsCatalogs = listOf(entry) + st.opdsCatalogs,
+                statusBanner = appStr(R.string.opds_catalog_added, "Catalog added: %1\$s", cleanTitle),
+            )
+        }
         persistence.persistActiveProfile()
         openCatalog(entry)
     }
@@ -155,12 +165,18 @@ class OpdsCatalogCoordinator internal constructor(
         val profileId = state.value.activeProfileId
         _uiState.update { it.copy(isLoading = true, loadingHref = url, errorMessage = null) }
         scope.launch {
-            val result = withContext(ioDispatcher) { fetchAndParseFeed(profileId, catalog.id, url) }
+            val result = withContext(ioDispatcher) { fetchAndParseFeed(profileId, catalog, url) }
             if (_uiState.value.activeCatalog?.id != catalog.id) return@launch
             result.onSuccess { outcome ->
                 handleFeedOutcome(catalog, url, pushHistory, outcome)
             }.onFailure { err ->
-                _uiState.update { it.copy(isLoading = false, loadingHref = null, errorMessage = err.message ?: "Ошибка загрузки OPDS") }
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        loadingHref = null,
+                        errorMessage = err.message ?: appStr(R.string.opds_load_error, "OPDS loading error"),
+                    )
+                }
             }
         }
     }
@@ -174,17 +190,30 @@ class OpdsCatalogCoordinator internal constructor(
         val profileId = state.value.activeProfileId
         scope.launch {
             val templateResult = withContext(ioDispatcher) {
-                resolveSearchTemplate(profileId, catalog.id, feed, _uiState.value.cachedSearchTemplate)
+                resolveSearchTemplate(profileId, catalog, feed, _uiState.value.cachedSearchTemplate)
             }
             templateResult.onSuccess { template ->
                 if (template.isNullOrBlank()) {
-                    _uiState.update { it.copy(isLoading = false, errorMessage = "Поиск не поддерживается этим каталогом OPDS") }
+                    _uiState.update {
+                        it.copy(
+                            isLoading = false,
+                            errorMessage = appStr(
+                                R.string.opds_search_unsupported,
+                                "Search is not supported by this OPDS catalog",
+                            ),
+                        )
+                    }
                 } else {
                     _uiState.update { it.copy(cachedSearchTemplate = template) }
                     openFeedUrl(OpdsParser.expandSearchTemplate(template, trimmed), pushHistory = true)
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(isLoading = false, errorMessage = err.message ?: "Не удалось выполнить поиск") }
+                _uiState.update {
+                    it.copy(
+                        isLoading = false,
+                        errorMessage = err.message ?: appStr(R.string.opds_search_failed, "Could not run search"),
+                    )
+                }
             }
         }
     }
@@ -194,7 +223,7 @@ class OpdsCatalogCoordinator internal constructor(
         val profileId = state.value.activeProfileId
         _uiState.update { it.copy(downloadingHref = link.href, errorMessage = null) }
         scope.launch {
-            val downloaded = withContext(ioDispatcher) { fetchBookFile(profileId, catalog.id, entry, link) }
+            val downloaded = withContext(ioDispatcher) { fetchBookFile(profileId, catalog, entry, link) }
             downloaded.onSuccess { tempFile ->
                 docs.addLocalDocumentToLibrary(LocalDocumentSource(tempFile.name, path = tempFile.absolutePath)) { added, msg ->
                     _uiState.update { it.copy(downloadingHref = null) }
@@ -214,7 +243,12 @@ class OpdsCatalogCoordinator internal constructor(
                     }
                 }
             }.onFailure { err ->
-                _uiState.update { it.copy(downloadingHref = null, errorMessage = err.message ?: "Ошибка скачивания книги") }
+                _uiState.update {
+                    it.copy(
+                        downloadingHref = null,
+                        errorMessage = err.message ?: appStr(R.string.opds_book_download_error, "Book download error"),
+                    )
+                }
             }
         }
     }
@@ -257,15 +291,17 @@ class OpdsCatalogCoordinator internal constructor(
         val unauthorized: Boolean = false,
     )
 
-    private fun fetchAndParseFeed(profileId: String, catalogId: String, url: String): Result<FeedFetchOutcome> = runCatching {
-        val headers = authHeadersFor(profileId, catalogId) + mapOf(
+    private fun fetchAndParseFeed(profileId: String, catalog: OpdsCatalogEntry, url: String): Result<FeedFetchOutcome> = runCatching {
+        val headers = authHeadersFor(profileId, catalog, url) + mapOf(
             "Accept" to "application/atom+xml, application/opds+json, application/xml, text/xml;q=0.9, */*;q=0.8",
         )
         val resp = proxyPort.fetchHttpGetWithProxy(url, headers = headers, maxBytes = MAX_OPDS_FEED_BYTES)
         if (resp.statusCode == HTTP_UNAUTHORIZED) {
             return@runCatching FeedFetchOutcome(unauthorized = true)
         }
-        check(resp.statusCode in HTTP_OK_MIN..HTTP_OK_MAX) { "Сервер OPDS вернул HTTP ${resp.statusCode}" }
+        check(resp.statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
+            appStr(R.string.opds_http_status, "OPDS server returned HTTP %1\$d", resp.statusCode)
+        }
         val mime = resp.headers["content-type"].orEmpty()
         val parsed = OpdsParser.parse(resp.bodyBytes, mime, resp.finalUrl.ifBlank { url })
         FeedFetchOutcome(feed = parsed, finalUrl = resp.finalUrl.ifBlank { url })
@@ -273,32 +309,42 @@ class OpdsCatalogCoordinator internal constructor(
 
     private fun resolveSearchTemplate(
         profileId: String,
-        catalogId: String,
+        catalog: OpdsCatalogEntry,
         feed: OpdsFeed,
         cached: String?,
     ): Result<String?> = runCatching {
         feed.searchUrlTemplate?.let { return@runCatching it }
         cached?.let { return@runCatching it }
         val descUrl = feed.openSearchDescriptionUrl ?: return@runCatching null
-        val resp = proxyPort.fetchHttpGetWithProxy(descUrl, headers = authHeadersFor(profileId, catalogId), maxBytes = MAX_OPDS_FEED_BYTES)
+        val resp = proxyPort.fetchHttpGetWithProxy(
+            descUrl,
+            headers = authHeadersFor(profileId, catalog, descUrl),
+            maxBytes = MAX_OPDS_FEED_BYTES,
+        )
         check(resp.statusCode in HTTP_OK_MIN..HTTP_OK_MAX) { "OpenSearch HTTP ${resp.statusCode}" }
         OpdsParser.parseOpenSearchTemplate(resp.bodyBytes, resp.finalUrl.ifBlank { descUrl })
     }
 
     private fun fetchBookFile(
         profileId: String,
-        catalogId: String,
+        catalog: OpdsCatalogEntry,
         entry: OpdsEntry,
         link: OpdsLink,
     ): Result<File> = runCatching {
         val resp = proxyPort.fetchHttpGetWithProxy(
             url = link.href,
-            headers = authHeadersFor(profileId, catalogId),
+            headers = authHeadersFor(profileId, catalog, link.href),
             maxBytes = MAX_OPDS_BOOK_BYTES,
         )
-        check(resp.statusCode != HTTP_UNAUTHORIZED) { "Требуется авторизация OPDS (HTTP 401)" }
-        check(resp.statusCode in HTTP_OK_MIN..HTTP_OK_MAX) { "Ошибка загрузки книги: HTTP ${resp.statusCode}" }
-        check(resp.bodyBytes.isNotEmpty()) { "Сервер вернул пустой файл книги" }
+        check(resp.statusCode != HTTP_UNAUTHORIZED) {
+            appStr(R.string.opds_auth_required, "OPDS authentication required (HTTP 401)")
+        }
+        check(resp.statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
+            appStr(R.string.opds_book_download_http, "Book download error: HTTP %1\$d", resp.statusCode)
+        }
+        check(resp.bodyBytes.isNotEmpty()) {
+            appStr(R.string.opds_empty_book_file, "Server returned an empty book file")
+        }
         val ext = inferExtFromLink(entry, link, resp.headers["content-disposition"].orEmpty())
         val safeBase = entry.title.replace(Regex("""[^\p{L}\p{N}._-]+"""), "_").trim('_').ifBlank { "book" }.take(MAX_FILENAME_BASE_LEN)
         val suffixHash = (link.href.hashCode() and SHORT_HASH_MOD).toString(HEX_RADIX)
@@ -308,11 +354,34 @@ class OpdsCatalogCoordinator internal constructor(
         file
     }
 
-    private fun authHeadersFor(profileId: String, catalogId: String): Map<String, String> {
-        val creds = persistence.loadOpdsCredentials(profileId, catalogId) ?: return emptyMap()
+    private fun authHeadersFor(profileId: String, catalog: OpdsCatalogEntry, targetUrl: String): Map<String, String> {
+        if (!isSameCatalogOrigin(catalog.url, targetUrl)) return emptyMap()
+        val creds = persistence.loadOpdsCredentials(profileId, catalog.id) ?: return emptyMap()
         val raw = "${creds.first}:${creds.second}".toByteArray(Charsets.UTF_8)
         val token = Base64.encodeToString(raw, Base64.NO_WRAP)
         return mapOf("Authorization" to "Basic $token")
+    }
+
+    private fun isSameCatalogOrigin(catalogUrl: String, targetUrl: String): Boolean {
+        val originUri = runCatching { java.net.URI(catalogUrl.trim()) }.getOrNull() ?: return false
+        val targetUri = runCatching { java.net.URI(targetUrl.trim()) }.getOrNull() ?: return false
+        val originScheme = originUri.scheme?.lowercase(Locale.ROOT) ?: return false
+        val targetScheme = targetUri.scheme?.lowercase(Locale.ROOT) ?: return false
+        if (originScheme == "https" && targetScheme != "https") return false
+        if (originScheme != targetScheme) return false
+        val originHost = originUri.host?.lowercase(Locale.ROOT) ?: return false
+        val targetHost = targetUri.host?.lowercase(Locale.ROOT) ?: return false
+        if (originHost != targetHost) return false
+        return effectivePort(originUri) == effectivePort(targetUri)
+    }
+
+    private fun effectivePort(uri: java.net.URI): Int {
+        if (uri.port > 0) return uri.port
+        return when (uri.scheme?.lowercase(Locale.ROOT)) {
+            "https" -> HTTPS_DEFAULT_PORT
+            "http" -> HTTP_DEFAULT_PORT
+            else -> -1
+        }
     }
 
     private fun inferExtFromLink(entry: OpdsEntry, link: OpdsLink, disposition: String): String {

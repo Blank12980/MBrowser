@@ -113,7 +113,7 @@ pub(crate) fn list(path: &Path, cbr: bool) -> Result<Vec<ComicPage>, ArchiveErro
     }
     let mut zip = ZipArchive::new(File::open(path)?)?;
     if zip.len() > MAX_PAGES {
-        return Err("Слишком много файлов в комиксе".into());
+        return Err(crate::i18n::tr("Too many files in comic archive", "Слишком много файлов в комиксе").into());
     }
     let mut pages = Vec::new();
     for index in 0..zip.len() {
@@ -155,12 +155,13 @@ fn read_zip_cached(path: &Path, fp: Option<&ArchiveFingerprint>, index: usize) -
     let res = {
         let entry = handle.zip.by_index(index)?;
         if entry.size() > MAX_PAGE || !entry.is_file() {
-            Err::<Vec<u8>, ArchiveError>("Некорректный размер страницы".into())
+            Err::<Vec<u8>, ArchiveError>(crate::i18n::tr("Invalid page size", "Некорректный размер страницы").into())
         } else {
-            let mut bytes = Vec::with_capacity(entry.size() as usize);
+            let cap = (entry.size() as usize).min(64 * 1024);
+            let mut bytes = Vec::with_capacity(cap);
             entry.take(MAX_PAGE + 1).read_to_end(&mut bytes)?;
             if bytes.len() as u64 > MAX_PAGE {
-                Err("Страница превышает допустимый объём".into())
+                Err(crate::i18n::tr("Page exceeds maximum allowed size", "Страница превышает допустимый объём").into())
             } else {
                 Ok(bytes)
             }

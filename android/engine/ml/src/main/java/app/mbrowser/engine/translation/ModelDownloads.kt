@@ -13,6 +13,8 @@ import androidx.annotation.MainThread
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -40,14 +42,22 @@ private class DefaultModelDownloadNotifier(private val context: Context) : Model
 
     init {
         manager?.createNotificationChannel(
-            NotificationChannel(DEFAULT_CHANNEL, "Загрузки", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(
+                DEFAULT_CHANNEL,
+                mlStr(R.string.ml_dl_channel_name, "Downloads"),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
         )
     }
 
     override fun modelsNotification(active: Collection<ModelTransferProgress>): Notification {
         val model = active.singleOrNull()
         val percent = model?.percent
-        val detail = if (active.isEmpty()) "Подключение" else "Моделей в загрузке · ${active.size}"
+        val detail = if (active.isEmpty()) {
+            mlStr(R.string.ml_dl_connecting, "Connecting")
+        } else {
+            mlStr(R.string.ml_dl_active_count, "Downloading models · %1\$d", active.size)
+        }
         val launchIntent = context.packageManager.getLaunchIntentForPackage(context.packageName)
             ?: Intent(Intent.ACTION_MAIN).setPackage(context.packageName)
         val pendingIntent = PendingIntent.getActivity(
@@ -58,7 +68,7 @@ private class DefaultModelDownloadNotifier(private val context: Context) : Model
         )
         return NotificationCompat.Builder(context, DEFAULT_CHANNEL)
             .setSmallIcon(android.R.drawable.stat_sys_download)
-            .setContentTitle("Скачивание моделей")
+            .setContentTitle(mlStr(R.string.ml_dl_notif_title, "Downloading models"))
             .setContentText(detail)
             .setContentIntent(pendingIntent)
             .setCategory(Notification.CATEGORY_PROGRESS)
@@ -106,20 +116,22 @@ object ModelDownloads {
         try {
             ContextCompat.startForegroundService(app, Intent(app, ModelDownloadService::class.java))
         } catch (_: IllegalStateException) {
-            _messages.tryEmit("Фоновая загрузка недоступна")
+            _messages.tryEmit(mlStr(R.string.ml_dl_bg_unavail, "Background download unavailable"))
             return
         } catch (_: SecurityException) {
-            _messages.tryEmit("Не удалось запустить фоновую загрузку")
+            _messages.tryEmit(mlStr(R.string.ml_dl_bg_start_err, "Failed to start background download"))
             return
         }
         _active.update { it + (id to initial) }
         val job = scope.launch(start = CoroutineStart.LAZY) {
             runCatching {
                 download { progress -> _active.update { it + (id to progress) } }
-                _messages.tryEmit("Установлено · ${initial.label}")
+                _messages.tryEmit(mlStr(R.string.ml_dl_installed, "Installed · %1\$s", initial.label))
             }.onFailure { failure ->
                 if (failure is CancellationException) throw failure
-                _messages.tryEmit(failure.message ?: "Не удалось скачать модель ${initial.label}")
+                _messages.tryEmit(
+                    failure.message ?: mlStr(R.string.ml_dl_failed, "Failed to download model %1\$s", initial.label),
+                )
             }
         }
         jobs[id] = job
@@ -141,7 +153,7 @@ object ModelDownloads {
     @MainThread
     fun pauseAll() {
         jobs.values.toList().forEach(Job::cancel)
-        _messages.tryEmit("Android приостановил фоновые загрузки моделей")
+        _messages.tryEmit(mlStr(R.string.ml_dl_paused_by_os, "Android paused background model downloads"))
     }
 
     fun catalogChanged() {

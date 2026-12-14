@@ -1,0 +1,172 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Design system component copy & accessibility -->
+    <string name="accent_error_hex">Укажите цвет в формате #RRGGBB.</string>
+    <string name="accent_error_high_contrast">Для темы повышенного контраста нужен оттенок с контрастом не менее 7:1 на основном фоне.</string>
+    <string name="accent_error_low_contrast">Цвет слишком близок к фону этой темы. Выберите более контрастный оттенок.</string>
+    <string name="select_field_choose">Выбрать «%1$s»</string>
+    <string name="select_field_selected">Выбрано</string>
+    <string name="numeric_recommended">Рекомендуется: %1$s</string>
+    <string name="numeric_invalid_int">Введите положительное целое число</string>
+    <string name="numeric_out_of_range">Вне рекомендуемого диапазона</string>
+    <string name="numeric_saved_after_input">Значение сохранится после ввода числа.</string>
+    <string name="toggle_state_on">Включено</string>
+    <string name="toggle_state_off">Выключено</string>
+    <string name="action_close">Закрыть</string>
+    <string name="disclosure_collapse">Свернуть</string>
+    <string name="disclosure_expand">Развернуть</string>
+    <string name="banner_dismiss">Закрыть уведомление</string>
+    <string name="nav_back">Назад</string>
+
+    <!-- TranslationMode -->
+    <string name="translation_mode_off_label">Выкл</string>
+    <string name="translation_mode_off_detail">Оригинальная страница</string>
+    <string name="translation_mode_text_label">Только текст</string>
+    <string name="translation_mode_text_detail">Переводит заголовки и абзацы. Провайдеру отправится текст страницы.</string>
+    <string name="translation_mode_blocks_label">С сохранением вёрстки</string>
+    <string name="translation_mode_blocks_detail">Блочный перевод с сохранением расположения и подписей на схеме.</string>
+    <string name="translation_mode_images_label">Текст и изображения</string>
+    <string name="translation_mode_images_detail">Текст страницы и подписи на иллюстрациях. Провайдеру отправятся текст и изображения страницы.</string>
+
+    <!-- AiModelRole -->
+    <string name="ai_role_image_generate">Генерация фото</string>
+    <string name="ai_role_asr">ASR (Речь в текст)</string>
+    <string name="ai_role_tts">TTS (Текст в речь)</string>
+
+    <!-- ThemePreference -->
+    <string name="theme_system">Системная</string>
+    <string name="theme_light">Светлая</string>
+    <string name="theme_light_hc">Светлая с повышенным контрастом</string>
+    <string name="theme_dark">Тёмная</string>
+    <string name="theme_dark_hc">Тёмная с повышенным контрастом</string>
+
+    <!-- ReaderTheme -->
+    <string name="reader_theme_paper">Бумага</string>
+    <string name="reader_theme_sepia">Сепия</string>
+    <string name="reader_theme_slate">Сланец</string>
+    <string name="reader_theme_ink">Чернила</string>
+
+    <!-- ProxyProtocol -->
+    <string name="proxy_proto_direct">Прямое</string>
+
+    <!-- HomeBackgroundType -->
+    <string name="home_bg_theme">Из темы</string>
+    <string name="home_bg_color">Цвет</string>
+    <string name="home_bg_image">Рисунок</string>
+
+    <!-- AiRoutingFeature -->
+    <string name="routing_text_translation_title">Перевод текста</string>
+    <string name="routing_text_translation_desc">Перевод текста страниц и выделенных фрагментов</string>
+    <string name="routing_image_overlay_title">Перевод схем и вёрстки</string>
+    <string name="routing_image_overlay_desc">Блочный перевод с сохранением вёрстки (Vision)</string>
+    <string name="routing_image_gen_title">Генерация и перевод изображений</string>
+    <string name="routing_image_gen_desc">Ассистент, режим «Текст и изображения» и точечный перевод фото</string>
+    <string name="routing_agent_title">Ассистент</string>
+    <string name="routing_agent_desc">Модель по умолчанию для чата (автовыбор)</string>
+    <string name="routing_decision_title">Модель принятия решений</string>
+    <string name="routing_decision_desc">Оптимизация запуска перевода и выбора инструментов</string>
+    <string name="routing_asr_title">Распознавание речи (ASR)</string>
+    <string name="routing_asr_desc">Расшифровка аудио со страницы</string>
+    <string name="routing_tts_title">Озвучивание текста (TTS)</string>
+    <string name="routing_tts_desc">Синтез речи по расшифровке</string>
+
+    <!-- CameraLocationMode -->
+    <string name="camera_loc_none">Без геолокации</string>
+    <string name="camera_loc_preset">Выбранный город</string>
+    <string name="camera_loc_custom">Свои координаты</string>
+
+    <!-- ChromeRevealMode -->
+    <string name="chrome_reveal_scroll_label">Прокрутка вверх или двойной тап</string>
+    <string name="chrome_reveal_scroll_short">Прокрутка / 2× тап</string>
+    <string name="chrome_reveal_scroll_sub">Шапка возвращается при прокрутке вверх, двойном нажатии или кнопке «Назад»</string>
+    <string name="chrome_reveal_double_label">Только двойной тап</string>
+    <string name="chrome_reveal_double_short">2× тап</string>
+    <string name="chrome_reveal_double_sub">Прокрутка вверх не открывает шапку — удобно для манги и длинных лент</string>
+    <string name="chrome_reveal_triple_label">Только тройной тап</string>
+    <string name="chrome_reveal_triple_short">3× тап</string>
+    <string name="chrome_reveal_triple_sub">Шапка возвращается только по тройному тапу или кнопке «Назад»</string>
+    <string name="chrome_reveal_manual_label">Только кнопка «Назад»</string>
+    <string name="chrome_reveal_manual_short">Кнопка «Назад»</string>
+    <string name="chrome_reveal_manual_sub">Жесты по странице не открывают шапку; вернуть можно кнопкой «Назад»</string>
+
+    <!-- ChromeScrollSensitivity -->
+    <string name="chrome_scroll_low">Низкая (для чтения)</string>
+    <string name="chrome_scroll_medium">Обычная</string>
+    <string name="chrome_scroll_high">Высокая</string>
+
+    <!-- StorageCategoryId -->
+    <string name="storage_cat_profile_label">Данные профиля</string>
+    <string name="storage_cat_profile_detail">Вкладки, закладки, история и настройки</string>
+    <string name="storage_cat_sessions_label">Состояния вкладок</string>
+    <string name="storage_cat_sessions_detail">Для восстановления страниц после выгрузки</string>
+    <string name="storage_cat_site_cache_label">Кэш сайтов</string>
+    <string name="storage_cat_site_cache_detail">Сжатые изображения и ответы</string>
+    <string name="storage_cat_engine_label">Данные движка</string>
+    <string name="storage_cat_engine_detail">Cookie, хранилище и кэш страниц</string>
+    <string name="storage_cat_offline_label">Офлайн-копии</string>
+    <string name="storage_cat_offline_detail">Сохранённые страницы</string>
+    <string name="storage_cat_downloads_label">Загрузки</string>
+    <string name="storage_cat_downloads_detail">Файлы, скачанные в браузере</string>
+    <string name="storage_cat_models_label">Модели перевода и OCR</string>
+    <string name="storage_cat_models_detail">Скачанные наборы для работы без сети</string>
+    <string name="storage_cat_assistant_label">Вложения ассистента</string>
+    <string name="storage_cat_assistant_detail">Файлы и изображения из бесед</string>
+    <string name="storage_cat_temp_label">Временные файлы</string>
+    <string name="storage_cat_temp_detail">Загрузки на сайты, снимки и файлы для отправки</string>
+    <string name="storage_cat_other_label">Прочее</string>
+    <string name="storage_cat_other_detail">Фоны, служебные файлы и остальное</string>
+
+    <!-- OcrEngineKind -->
+    <string name="ocr_engine_auto_label">Авто</string>
+    <string name="ocr_engine_auto_desc">PaddleOCR → Tesseract 5 → Xiaomi-OCR-0</string>
+    <string name="ocr_engine_paddle_desc">Быстрый локальный нейронный OCR (PP-OCRv5/v4 ONNX)</string>
+    <string name="ocr_engine_tess_desc">Классический офлайн OCR (traineddata)</string>
+    <string name="ocr_engine_xiaomi_desc">VLM-парсер документов (Markdown, формулы, таблицы)</string>
+
+    <!-- TranslationPipelineMode -->
+    <string name="tr_pipeline_hybrid_label">Гибридный (основной)</string>
+    <string name="tr_pipeline_hybrid_short">Гибрид</string>
+    <string name="tr_pipeline_hybrid_sub">Локальная разметка и очистка + быстрый потоковый ИИ · авто-офлайн при сбое</string>
+    <string name="tr_pipeline_offline_label">Офлайн-каскад (на устройстве)</string>
+    <string name="tr_pipeline_offline_short">Офлайн</string>
+    <string name="tr_pipeline_offline_sub">Без сети: мгновенный черновик + фоновая полировка Hy-MT2 со словарём серии</string>
+    <string name="tr_pipeline_custom_label">Ручная настройка</string>
+    <string name="tr_pipeline_custom_short">Свой</string>
+    <string name="tr_pipeline_custom_sub">Отдельный выбор движков, OCR и ретуши для каждой операции</string>
+
+    <!-- TranslationEngineKind -->
+    <string name="tr_engine_legacy">Действующий режим</string>
+    <string name="tr_engine_hymt2">Hy-MT2-1.8B · локальная SLM</string>
+    <string name="tr_engine_llm">LLM · пакетный перевод</string>
+
+    <!-- TranslationOcr -->
+    <string name="tr_ocr_paddle_tiny">PP-OCRv6 Tiny · быстрый</string>
+
+    <!-- TranslationRetouch -->
+    <string name="tr_retouch_auto">Авто</string>
+    <string name="tr_retouch_overlay">Наложение</string>
+    <string name="tr_retouch_fill">Однотонная заливка</string>
+    <string name="tr_retouch_migan">MI-GAN · быстрая нейро-очистка</string>
+
+    <!-- TranslationComposition -->
+    <string name="tr_comp_page">По режиму страницы</string>
+    <string name="tr_comp_overlay">Слой поверх изображения</string>
+    <string name="tr_comp_bitmap">Текст внутри изображения</string>
+
+    <!-- ComicSoundEffects -->
+    <string name="comic_sfx_keep">Оставлять оригинал</string>
+    <string name="comic_sfx_translate">Переводить на месте</string>
+    <string name="comic_sfx_subtitle">Добавлять подпись</string>
+
+    <!-- TranslationContentProfile -->
+    <string name="tr_content_web">Веб</string>
+    <string name="tr_content_books">Книги</string>
+    <string name="tr_content_documents">Документы</string>
+    <string name="tr_content_comics">Манга</string>
+    <string name="tr_content_manhwa">Манхва</string>
+
+    <!-- LocalLlmCapability -->
+    <string name="local_llm_cap_agent">Ассистент</string>
+    <string name="local_llm_cap_chat">Чат</string>
+    <string name="local_llm_cap_translate">Перевод</string>
+</resources>

@@ -71,11 +71,11 @@ function markConfigReady() {
 browser.storage.local.get(STORAGE_CONFIG_KEY).then((res) => {
   const saved = res && res[STORAGE_CONFIG_KEY];
   if (!nativeConfigApplied && saved && typeof saved === "object") {
-    const { adblock, fingerprint, cachedImagesDefault, cachedImageHosts, hasProxyRoutes: savedHasProxy } = saved;
+    const { adblock, fingerprint, cachedImagesDefault, cachedImageHosts, uiLang, hasProxyRoutes: savedHasProxy } = saved;
     if (savedHasProxy === false) {
       savedNoProxyConfirmed = true;
     }
-    applyConfigObject({ adblock, fingerprint, cachedImagesDefault, cachedImageHosts });
+    applyConfigObject({ adblock, fingerprint, cachedImagesDefault, cachedImageHosts, uiLang });
     syncListeners();
   }
 }).catch(() => {});
@@ -138,6 +138,9 @@ function applyConfigObject(cfg) {
     state.cachedImageHosts = cfg.cachedImageHosts
       .map(h => String(h || "").toLowerCase().trim())
       .filter(Boolean);
+  }
+  if (typeof cfg.uiLang === "string" && cfg.uiLang) {
+    state.uiLang = cfg.uiLang;
   }
   if (cfg.siteZoomLevels && typeof cfg.siteZoomLevels === "object") {
     state.siteZoomLevels = cfg.siteZoomLevels;
@@ -202,6 +205,7 @@ function handleNativeMessage(msg) {
         fingerprint: msg.config.fingerprint,
         cachedImageHosts: msg.config.cachedImageHosts,
         cachedImagesDefault: msg.config.cachedImagesDefault,
+        uiLang: msg.config.uiLang || state.uiLang || "en",
         siteZoomLevels: msg.config.siteZoomLevels || {},
         hasProxyRoutes: hasRoutes
       }
@@ -1043,11 +1047,16 @@ browser.runtime.onMessage.addListener((msg, sender) => {
       js: (sender?.tab?.incognito ? state.fingerprint.incognitoAntiFingerprintJs : state.fingerprint.antiFingerprintJs) || ""
     });
   }
+  if (msg && msg.type === "getUiLang") {
+    return Promise.resolve({ uiLang: state.uiLang || "en" });
+  }
   if (msg && msg.type === "getSiteCacheConfig") {
     const host = getHostname(msg.url || "") || String(msg.host || "").toLowerCase().trim();
-    if (isLoopbackHost(host)) return Promise.resolve({ enabled: false });
+    const uiLang = state.uiLang || "en";
+    if (isLoopbackHost(host)) return Promise.resolve({ enabled: false, uiLang });
     return Promise.resolve({
-      enabled: Boolean(!sender?.tab?.incognito && isCachedImageHost(host))
+      enabled: Boolean(!sender?.tab?.incognito && isCachedImageHost(host)),
+      uiLang
     });
   }
   if (msg && msg.type === "getCosmeticCss") {

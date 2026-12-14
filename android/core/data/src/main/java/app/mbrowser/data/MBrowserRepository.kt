@@ -5,6 +5,9 @@ import android.net.Uri
 import android.provider.OpenableColumns
 import android.webkit.MimeTypeMap
 import androidx.core.util.AtomicFile
+import app.mbrowser.core.data.R
+import app.mbrowser.engine.AgentSecretRedactor
+import app.mbrowser.engine.dataStr
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
@@ -30,14 +33,21 @@ class MBrowserRepository(
     private val profilesFile: File
         get() = File(context.filesDir, "profiles_registry.json")
 
+    private fun requireValidProfileId(profileId: String): String {
+        require(VALID_PROFILE_ID_REGEX.matches(profileId)) { "Invalid profileId" }
+        return profileId
+    }
+
     private fun profileStateFile(profileId: String): File {
-        val dir = File(context.filesDir, "profiles/$profileId")
+        val valid = requireValidProfileId(profileId)
+        val dir = File(context.filesDir, "profiles/$valid")
         if (!dir.exists()) dir.mkdirs()
         return File(dir, "state.json")
     }
 
     private fun sessionStatesDir(profileId: String): File {
-        val dir = File(context.filesDir, "profiles/$profileId/session_states")
+        val valid = requireValidProfileId(profileId)
+        val dir = File(context.filesDir, "profiles/$valid/session_states")
         if (!dir.exists()) dir.mkdirs()
         return dir
     }
@@ -179,7 +189,7 @@ class MBrowserRepository(
         val validRouteWires = AiRoutingFeature.entries.map { it.wire }.toSet()
         val cleanRouting = loaded.aiFeatureRouting
             .filterKeys { it in validRouteWires }
-            .filterValues { it in validModelIds }
+            .filterValues { it in validModelIds || LocalLlmEntry.isLocalRoutingId(it) }
         val cleanTabs = migrateLegacyTabSessions(profile.id, loaded.tabs)
         val mergedEngines = (DefaultData.defaultSearchEngines + loaded.customization.searchEngines).distinctBy { it.id }
         val cleanConversations = migrateLoadedConversations(loaded)
@@ -292,7 +302,8 @@ class MBrowserRepository(
                 listOf(
                     AgentConversation(
                         id = "conv-migrated",
-                        title = loaded.agentMessages.firstOrNull { it.isUser }?.text?.take(MIGRATED_TITLE_LEN) ?: "Беседа",
+                        title = loaded.agentMessages.firstOrNull { it.isUser }?.text?.take(MIGRATED_TITLE_LEN)
+                            ?: dataStr(R.string.repo_default_chat_title, "Chat"),
                         messages = loaded.agentMessages,
                         updatedAtMs = loaded.agentMessages.last().createdAtMs,
                     ),
@@ -332,7 +343,13 @@ class MBrowserRepository(
             proxyProfiles = sanitizedProxies,
             ocrSettings = sanitizedOcr,
             aiApiKeys = sanitizedKeys,
-            aiLogs = externalizeAiLogsMedia(profileId, state.aiLogs),
+            aiLogs = externalizeAiLogsMedia(
+                profileId,
+                state.aiLogs.map { log ->
+                    val cleanProxy = AgentSecretRedactor.scrubProxyUserInfo(log.proxyUsed)
+                    if (cleanProxy == log.proxyUsed) log else log.copy(proxyUsed = cleanProxy)
+                },
+            ),
             agentConversations = state.agentConversations.filterNot { it.isPrivate },
             agentMessages = emptyList(),
         )
@@ -444,12 +461,31 @@ class MBrowserRepository(
     }
 
     fun deleteProfileFiles(profileId: String) {
-        runCatching { File(context.filesDir, "profiles/$profileId").deleteRecursively() }
+        val valid = runCatching { requireValidProfileId(profileId) }.getOrNull() ?: return
+        runCatching { File(context.filesDir, "profiles/$valid").deleteRecursively() }
         runCatching {
-            val safeId = profileId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+            val safeId = valid.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
             File(context.cacheDir, "mbrowser_rust_cache/$safeId").deleteRecursively()
         }
-        runCatching { vault.remove("passwords_vault_json_$profileId") }
+        runCatching {
+            val entries = vault.exportAllEntries().toMutableMap()
+            val exactKeys = setOf(
+                "passwords_vault_json_$valid",
+                "ocr_xiaomi_api_key_$valid",
+                "sync_token_$valid",
+                "sync_pass_$valid",
+            )
+            val opdsUserPrefix = "opds_user_${valid}_"
+            val opdsPassPrefix = "opds_pass_${valid}_"
+            val keysToRemove = entries.keys.filter { key ->
+                key in exactKeys || key.startsWith(opdsUserPrefix) || key.startsWith(opdsPassPrefix)
+            }
+            if (keysToRemove.isNotEmpty()) {
+                keysToRemove.forEach { entries.remove(it) }
+                vault.replaceAllEntries(entries)
+                vaultSecretCache.keys.removeAll(keysToRemove.toSet())
+            }
+        }
     }
 
     fun archivesDirectory(): File {
@@ -479,8 +515,21 @@ class MBrowserRepository(
         val ext = name.substringAfterLast('.', "").lowercase()
         val detectedIsImage = isImage || mime.startsWith("image/", ignoreCase = true) || ext in IMAGE_EXTENSIONS
         val dest = File(dir, "${System.currentTimeMillis()}_$name")
+        var copied = 0L
         openUriInputStream(uri)?.use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
+            dest.outputStream().use { output ->
+                val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    copied += read
+                    if (copied > MAX_AGENT_ATTACHMENT_BYTES) {
+                        dest.delete()
+                        error("Attachment exceeds 24 MiB limit")
+                    }
+                    output.write(buf, 0, read)
+                }
+            }
         }
         if (!dest.exists() || dest.length() == 0L) return null
         AgentAttachment(
@@ -577,8 +626,10 @@ class MBrowserRepository(
     private companion object {
         const val MIGRATED_TITLE_LEN = 56
         const val ATTACHMENT_NAME_LIMIT = 64
+        const val MAX_AGENT_ATTACHMENT_BYTES = 24L * 1024L * 1024L
         const val LOG_IMG_EXTERNALIZE_MIN_CHARS = 4_096
         const val LOG_IMG_REF_PREFIX = "mb-log-img://"
+        val VALID_PROFILE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
         val HEX_SHA_REGEX = Regex("^[0-9a-f]{64}$")
         val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp")
     }

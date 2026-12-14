@@ -45,7 +45,9 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
+import app.mbrowser.R
 import androidx.compose.ui.unit.dp
 import app.mbrowser.engine.PdfAnnotation
 import app.mbrowser.engine.PdfPageTextLayer
@@ -112,7 +114,7 @@ internal fun PdfPageCard(
         if (visibleBitmap != null) {
             Image(
                 bitmap = visibleBitmap.asImageBitmap(),
-                contentDescription = "Страница ${pageIdx + 1}",
+                contentDescription = stringResource(R.string.pdf_page_n, pageIdx + 1),
                 modifier = Modifier.fillMaxSize(),
                 contentScale = ContentScale.FillBounds,
                 colorFilter = pageFilter,
@@ -292,7 +294,7 @@ internal fun BoxScope.PdfFullscreenPill(
             ) {
                 Icon(MBrowserIcons.Filter, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                 Text(
-                    text = if (colorFilter == ReaderColorFilter.ORIGINAL) "Фильтр" else colorFilter.label,
+                    text = if (colorFilter == ReaderColorFilter.ORIGINAL) stringResource(R.string.pdf_filter) else colorFilter.label,
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
                 )
@@ -303,7 +305,7 @@ internal fun BoxScope.PdfFullscreenPill(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(MBrowserIcons.FullscreenExit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Text("Выйти", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                Text(stringResource(R.string.pdf_exit_fullscreen), style = MaterialTheme.typography.labelMedium, color = Color.White)
             }
         }
     }

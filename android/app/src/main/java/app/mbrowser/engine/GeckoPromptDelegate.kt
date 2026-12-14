@@ -2,6 +2,7 @@ package app.mbrowser.engine
 
 import android.content.Context
 import android.content.Intent
+import app.mbrowser.R
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -43,7 +44,8 @@ internal class GeckoPromptDelegate(
                 WebPromptRequest.Color(
                     id = reqId,
                     tabId = tabId,
-                    title = prompt.title?.takeIf { it.isNotBlank() } ?: "Выберите цвет",
+                    title = prompt.title?.takeIf { it.isNotBlank() }
+                        ?: appStr(R.string.prompt_choose_color, "Choose color"),
                     defaultValue = prompt.defaultValue?.takeIf { it.isNotBlank() } ?: "#155b5d",
                     predefinedValues = prompt.predefinedValues?.mapNotNull { normalizeHexColor(it) }?.distinct().orEmpty(),
                     onConfirm = { hex -> safeComplete { prompt.confirm(hex) } },
@@ -59,7 +61,8 @@ internal class GeckoPromptDelegate(
                 WebPromptRequest.Alert(
                     id = reqId,
                     tabId = tabId,
-                    title = prompt.title?.takeIf { it.isNotBlank() } ?: "Сообщение страницы",
+                    title = prompt.title?.takeIf { it.isNotBlank() }
+                        ?: appStr(R.string.prompt_page_alert, "Page message"),
                     message = prompt.message.orEmpty(),
                     onDismiss = { safeComplete { prompt.dismiss() } },
                 )
@@ -73,7 +76,8 @@ internal class GeckoPromptDelegate(
                 WebPromptRequest.Confirm(
                     id = reqId,
                     tabId = tabId,
-                    title = prompt.title?.takeIf { it.isNotBlank() } ?: "Подтверждение",
+                    title = prompt.title?.takeIf { it.isNotBlank() }
+                        ?: appStr(R.string.common_confirm, "Confirm"),
                     message = prompt.message.orEmpty(),
                     onConfirm = { positive ->
                         safeComplete {
@@ -95,7 +99,8 @@ internal class GeckoPromptDelegate(
                 WebPromptRequest.TextInput(
                     id = reqId,
                     tabId = tabId,
-                    title = prompt.title?.takeIf { it.isNotBlank() } ?: "Запрос страницы",
+                    title = prompt.title?.takeIf { it.isNotBlank() }
+                        ?: appStr(R.string.prompt_page_input, "Page prompt"),
                     message = prompt.message.orEmpty(),
                     defaultValue = prompt.defaultValue.orEmpty(),
                     onConfirm = { text -> safeComplete { prompt.confirm(text) } },
@@ -116,8 +121,12 @@ internal class GeckoPromptDelegate(
             prompt: GeckoSession.PromptDelegate.BeforeUnloadPrompt,
         ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
             buildAllowOrDenyPrompt(
-                prompt, tabId, WebAllowPromptKind.BEFORE_UNLOAD,
-                "Покинуть страницу?", "Внесённые изменения могут не сохраниться.", "",
+                prompt,
+                tabId,
+                WebAllowPromptKind.BEFORE_UNLOAD,
+                appStr(R.string.prompt_before_unload_title, "Leave page?"),
+                appStr(R.string.prompt_before_unload_msg, "Your changes may not be saved."),
+                "",
             )
 
         override fun onRepostConfirmPrompt(
@@ -125,8 +134,12 @@ internal class GeckoPromptDelegate(
             prompt: GeckoSession.PromptDelegate.RepostConfirmPrompt,
         ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> =
             buildAllowOrDenyPrompt(
-                prompt, tabId, WebAllowPromptKind.REPOST_CONFIRM,
-                "Повторить отправку формы?", "При обновлении данные формы будут отправлены повторно.", "",
+                prompt,
+                tabId,
+                WebAllowPromptKind.REPOST_CONFIRM,
+                appStr(R.string.prompt_repost_title, "Confirm form resubmission?"),
+                appStr(R.string.prompt_repost_msg, "Reloading will resend the form data."),
+                "",
             )
 
         override fun onPopupPrompt(
@@ -135,11 +148,18 @@ internal class GeckoPromptDelegate(
         ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
             val target = prompt.targetUri.orEmpty()
             val message = if (target.isNotBlank()) {
-                "Сайт пытается открыть новое окно: $target"
+                appStr(R.string.prompt_popup_target, "Site is trying to open a new window: %1\$s", target)
             } else {
-                "Сайт пытается открыть всплывающее окно."
+                appStr(R.string.prompt_popup_generic, "Site is trying to open a popup window.")
             }
-            return buildAllowOrDenyPrompt(prompt, tabId, WebAllowPromptKind.POPUP, "Всплывающее окно", message, target)
+            return buildAllowOrDenyPrompt(
+                prompt,
+                tabId,
+                WebAllowPromptKind.POPUP,
+                appStr(R.string.prompt_popup_title, "Popup window"),
+                message,
+                target,
+            )
         }
 
         override fun onSharePrompt(
@@ -167,11 +187,11 @@ internal class GeckoPromptDelegate(
             else -> WebDateTimeType.DATE
         }
         val defaultTitle = when (dtType) {
-            WebDateTimeType.DATE -> "Выберите дату"
-            WebDateTimeType.TIME -> "Выберите время"
-            WebDateTimeType.DATETIME_LOCAL -> "Выберите дату и время"
-            WebDateTimeType.MONTH -> "Выберите месяц"
-            WebDateTimeType.WEEK -> "Выберите неделю"
+            WebDateTimeType.DATE -> appStr(R.string.prompt_choose_date, "Choose date")
+            WebDateTimeType.TIME -> appStr(R.string.prompt_choose_time, "Choose time")
+            WebDateTimeType.DATETIME_LOCAL -> appStr(R.string.prompt_choose_datetime, "Choose date and time")
+            WebDateTimeType.MONTH -> appStr(R.string.prompt_choose_month, "Choose month")
+            WebDateTimeType.WEEK -> appStr(R.string.prompt_choose_week, "Choose week")
         }
         return WebPromptRequest.DateTime(
             id = reqId,
@@ -201,7 +221,11 @@ internal class GeckoPromptDelegate(
         return WebPromptRequest.Auth(
             id = reqId,
             tabId = tabId,
-            title = prompt.title?.takeIf { it.isNotBlank() } ?: if (isProxy) "Авторизация прокси" else "Вход на сайт",
+            title = prompt.title?.takeIf { it.isNotBlank() } ?: if (isProxy) {
+                appStr(R.string.prompt_proxy_auth, "Proxy authentication")
+            } else {
+                appStr(R.string.prompt_site_auth, "Sign in to site")
+            },
             message = prompt.message.orEmpty(),
             hostUri = opts.uri.orEmpty(),
             isProxy = isProxy,
@@ -263,7 +287,10 @@ internal class GeckoPromptDelegate(
                 putExtra(Intent.EXTRA_TEXT, sharedContent)
             }
             context.startActivity(
-                Intent.createChooser(sendIntent, prompt.title?.takeIf { it.isNotBlank() } ?: "Поделиться")
+                Intent.createChooser(
+                    sendIntent,
+                    prompt.title?.takeIf { it.isNotBlank() } ?: appStr(R.string.common_share, "Share"),
+                )
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
         }.isSuccess
@@ -280,7 +307,11 @@ internal class GeckoPromptDelegate(
         val allowMultiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
         val mimeTypes = normalizeMimeTypesForPicker(prompt.mimeTypes)
         val promptTitle = prompt.title?.takeIf { it.isNotBlank() }
-            ?: if (mimeTypes.all { it.startsWith("image/", ignoreCase = true) }) "Выбор фотографий" else "Прикрепить файл"
+            ?: if (mimeTypes.all { it.startsWith("image/", ignoreCase = true) }) {
+                appStr(R.string.common_choose_photos, "Choose photos")
+            } else {
+                appStr(R.string.common_attach_file, "Attach file")
+            }
         val handler = engine.onFilePromptRequest
         if (handler == null) {
             result.complete(prompt.dismiss())
@@ -358,7 +389,8 @@ internal class GeckoPromptDelegate(
         return WebPromptRequest.Choice(
             id = reqId,
             tabId = tabId,
-            title = prompt.title?.takeIf { it.isNotBlank() } ?: "Выберите вариант",
+            title = prompt.title?.takeIf { it.isNotBlank() }
+                ?: appStr(R.string.prompt_choose_option, "Choose an option"),
             message = prompt.message.orEmpty(),
             type = choiceType,
             choices = mapGeckoChoices(prompt.choices),

@@ -3,6 +3,8 @@ package app.mbrowser.engine.translation
 import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.decodeSentencePiece
 import app.mbrowser.rust.tokenizeSentencePiece
@@ -99,7 +101,7 @@ class ModelTranslator private constructor(
                     languageId?.close()
                 }
             }
-            else -> error("Неизвестный формат модели")
+            else -> error(mlStr(R.string.ml_mt_unknown_format, "Unknown model format"))
         }
     }
 
@@ -175,7 +177,12 @@ class ModelTranslator private constructor(
     private fun checkSource(explicitSourceLanguage: String) {
         val source = explicitSourceLanguage.trim().substringBefore('-')
         check(source.isBlank() || source == "und" || source == pack.source) {
-            "Пакет ${pack.label} не поддерживает язык $explicitSourceLanguage"
+            mlStr(
+                R.string.ml_mt_unsupported_src,
+                "Pack %1\$s does not support language %2\$s",
+                pack.label,
+                explicitSourceLanguage,
+            )
         }
     }
 
@@ -229,7 +236,7 @@ private class Vocabulary(directory: File, private val nllb: Boolean) {
                 arrayVocabulary != null -> for (i in 0 until arrayVocabulary.length()) {
                     put(arrayVocabulary.getJSONArray(i).getString(0), i)
                 }
-                else -> error("В пакете NLLB отсутствует словарь")
+                else -> error(mlStr(R.string.ml_mt_nllb_no_vocab, "Vocabulary missing in NLLB pack"))
             }
             val special = tokenizer.getJSONArray("added_tokens")
             for (i in 0 until special.length()) {
@@ -271,7 +278,8 @@ private class Vocabulary(directory: File, private val nllb: Boolean) {
                 } ?: language
             }
         }
-        return pieces[tag] ?: error("Язык $language недоступен в NLLB. Укажите язык документа.")
+        return pieces[tag]
+            ?: error(mlStr(R.string.ml_mt_nllb_lang_unavail, "Language %1\$s is unavailable in NLLB. Specify document language.", language))
     }
 }
 
@@ -421,10 +429,12 @@ private class OrtDecoder(directory: File, private val vocab: Vocabulary, private
         "encoder_attention_mask", "attention_mask" -> mask
         "encoder_hidden_states" -> hidden
         else -> {
-            check(name.startsWith("past_key_values.")) { "Неизвестный вход модели $name" }
+            check(name.startsWith("past_key_values.")) {
+                mlStr(R.string.ml_mt_unknown_input, "Unknown model input %1\$s", name)
+            }
             val present = name.replaceFirst("past_key_values.", "present.")
             (previousStep?.get(present)?.orElse(null) ?: first?.get(present)?.orElse(null))
-                as? OnnxTensor ?: error("В декодере отсутствует кэш $name")
+                as? OnnxTensor ?: error(mlStr(R.string.ml_mt_missing_kv, "Decoder is missing KV cache %1\$s", name))
         }
     }
 
@@ -495,6 +505,6 @@ private inline fun bestToken(size: Int, scoreAt: (Int) -> Float): Int {
             score = value
         }
     }
-    check(best >= 0) { "Модель вернула некорректные оценки токенов" }
+    check(best >= 0) { mlStr(R.string.ml_mt_bad_logits, "Model returned invalid token scores") }
     return best
 }

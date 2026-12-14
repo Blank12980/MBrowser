@@ -1,13 +1,23 @@
 package app.mbrowser.engine.book
 
+import androidx.annotation.StringRes
 import app.mbrowser.engine.BookMetadata
 import app.mbrowser.engine.BookParagraph
 import app.mbrowser.engine.DocumentSection
 import app.mbrowser.engine.LocalDocument
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 
-enum class BookReadingMode(val wire: String, val label: String) {
-    CONTINUOUS_FEED("continuous", "Бесконечная лента"),
-    BY_CHAPTER("by_chapter", "По главам");
+enum class BookReadingMode(
+    val wire: String,
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    CONTINUOUS_FEED("continuous", R.string.doc_reading_mode_continuous, "Continuous feed"),
+    BY_CHAPTER("by_chapter", R.string.doc_reading_mode_by_chapter, "By chapter");
+
+    val label: String
+        get() = docStr(labelRes, fallbackLabel)
 
     companion object {
         fun fromWire(wire: String?): BookReadingMode =

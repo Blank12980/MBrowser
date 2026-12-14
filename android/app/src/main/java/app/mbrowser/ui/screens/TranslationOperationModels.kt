@@ -17,8 +17,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.data.resolveFeatureModelConfigs
@@ -47,7 +49,9 @@ internal fun TranslationOperationModelsSection(
 ) {
     val store = viewModel.translation.translationModels
     val packages = remember(store) {
-        store.packages.filter { it.category != ModelPackageCategory.OFFLINE_AGENT }
+        store.packages.filter {
+            it.category != ModelPackageCategory.OFFLINE_AGENT && it.category != ModelPackageCategory.LOCAL_LLM
+        }
     }
     val catalogRevision by viewModel.translation.modelCatalogRevision.collectAsStateWithLifecycle()
     var installedIds by remember { mutableStateOf(emptySet<String>()) }
@@ -86,7 +90,7 @@ internal fun TranslationOperationModelsSection(
             )
             val isActive = isTranslationOperationActiveForMode(op, selectedMode, state.translationSettings)
             RuleListRow(
-                title = op.title,
+                title = stringResource(op.titleRes),
                 detail = summary,
                 leadingIcon = op.icon,
                 active = isActive,
@@ -145,16 +149,16 @@ internal fun AiFeatureModelPickerList(
     val autoPrimary = autoResolution.primary
     val autoSubtitle = when {
         feature == AiRoutingFeature.DECISION_GATE && autoPrimary == null ->
-            "Сейчас: быстрая эвристика без запроса к модели"
+            stringResource(R.string.mod_auto_heuristic_now)
         autoPrimary != null ->
-            "Сейчас: ${autoPrimary.displayName} (${autoPrimary.modelId})"
+            stringResource(R.string.mod_auto_model_now, autoPrimary.displayName, autoPrimary.modelId)
         else ->
-            "По приоритету роли «${feature.defaultRole.label}»"
+            stringResource(R.string.tr_route_role_priority, feature.defaultRole.label)
     }
     val checkTrailing: @Composable () -> Unit = {
         Icon(
             imageVector = MBrowserIcons.Check,
-            contentDescription = "Выбрано",
+            contentDescription = stringResource(R.string.prompt_selected),
             tint = c.accent,
             modifier = Modifier.size(20.dp),
         )
@@ -162,7 +166,7 @@ internal fun AiFeatureModelPickerList(
 
     MBrowserRuleList {
         RuleListRow(
-            title = "Автовыбор (по умолчанию)",
+            title = stringResource(R.string.mod_auto_default),
             detail = autoSubtitle,
             active = configuredId == null,
             showBottomDivider = selectable.isNotEmpty(),
@@ -176,10 +180,13 @@ internal fun AiFeatureModelPickerList(
         selectable.forEachIndexed { idx, model ->
             val selected = configuredId == model.id
             val provName = viewModel.aiModels.resolveModelRuntime(model)?.provider?.name
+            val priorityLabel = stringResource(
+                if (model.priority == 1) R.string.tr_route_primary else R.string.tr_route_fallback,
+            )
             val detail = buildString {
                 append(model.modelId)
                 append(" · ")
-                append(if (model.priority == 1) "основная" else "резервная")
+                append(priorityLabel)
                 if (feature == AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION && model.supportsVision) {
                     append(" · Vision")
                 }
@@ -205,16 +212,16 @@ internal fun AiFeatureModelPickerList(
     if (selectable.isEmpty()) {
         Text(
             text = when (feature) {
-                AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> "Нет включённых LLM-моделей с поддержкой Vision."
-                AiRoutingFeature.DECISION_GATE -> "Нет включённых моделей Decision Model или LLM."
-                else -> "Нет включённых моделей с ролью «${feature.defaultRole.label}»."
+                AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION -> stringResource(R.string.tr_no_vision_llm)
+                AiRoutingFeature.DECISION_GATE -> stringResource(R.string.tr_no_decision_llm)
+                else -> stringResource(R.string.tr_no_role_models, feature.defaultRole.label)
             },
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
     }
     MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-        MBrowserSecondaryButton(label = "Настроить модели ИИ", onClick = onOpenAiModels)
+        MBrowserSecondaryButton(label = stringResource(R.string.tr_configure_ai_models), onClick = onOpenAiModels)
     }
 }
 
@@ -232,7 +239,7 @@ internal fun MarianPackPickerList(
     val checkTrailing: @Composable () -> Unit = {
         Icon(
             imageVector = MBrowserIcons.Check,
-            contentDescription = "Выбрано",
+            contentDescription = stringResource(R.string.prompt_selected),
             tint = c.accent,
             modifier = Modifier.size(20.dp),
         )
@@ -241,7 +248,7 @@ internal fun MarianPackPickerList(
         MBrowserRuleList {
             if (includeFollowText) {
                 RuleListRow(
-                    title = "Как для перевода текста",
+                    title = stringResource(R.string.tr_same_as_text),
                     detail = followTextDetail,
                     active = selectedId.isBlank(),
                     showBottomDivider = packs.isNotEmpty(),
@@ -253,7 +260,9 @@ internal fun MarianPackPickerList(
             packs.forEachIndexed { idx, pack ->
                 val selected = selectedId == pack.id
                 val installed = pack.id in installedIds
-                val statusTag = if (installed) "Установлена" else "Не скачана"
+                val statusTag = stringResource(
+                    if (installed) R.string.tr_installed_f else R.string.tr_not_downloaded_f,
+                )
                 RuleListRow(
                     title = pack.displayTitle,
                     detail = "$statusTag (${formatFileSizeRu(pack.bytes)})",
@@ -266,7 +275,7 @@ internal fun MarianPackPickerList(
             }
         }
         MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-            MBrowserSecondaryButton(label = "Каталог офлайн-моделей", onClick = onOpenModelCatalog)
+            MBrowserSecondaryButton(label = stringResource(R.string.tr_offline_catalog_btn), onClick = onOpenModelCatalog)
         }
     }
 }

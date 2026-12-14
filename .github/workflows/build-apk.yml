@@ -82,10 +82,10 @@ jobs:
         with:
           python-version: '3.12'
 
-      - name: Install pytest and run translation tools tests
+      - name: Install pytest and run Python tools tests
         run: |
-          python -m pip install --upgrade pip pytest
-          python -m pytest tools/translation/tests -v
+          python -m pip install --upgrade pip -r tools/translation/requirements-dev.txt
+          python -m pytest tools/translation/tests tools/sbom/tests -v
 
   detekt:
     # Detekt 2.0.0-alpha.7 is strictly pinned for Kotlin 2.4 / AGP 9 compatibility until Detekt 2.0 stable
@@ -116,9 +116,9 @@ jobs:
           yes | "$SDKMANAGER" --licenses > /dev/null || true
           "$SDKMANAGER" --install "build-tools;$BUILD_TOOLS_VERSION" "platforms;android-37.2"
 
-      - name: Run UI modularity check and Detekt across all Gradle modules
+      - name: Run UI modularity, localization parity, and Detekt checks across all Gradle modules
         working-directory: android
-        run: ./gradlew verifyUiModularity detekt -PmbrowserAbis=arm64-v8a --continue
+        run: ./gradlew verifyUiModularity verifyLocalizationParity detekt -PmbrowserAbis=arm64-v8a --continue
 
       - name: Upload Detekt reports
         if: ${{ !cancelled() }}
@@ -187,7 +187,7 @@ jobs:
 
       - name: Run Android Lint, unit tests and Kover coverage
         working-directory: android
-        run: ./gradlew lintDebug test testDebugUnitTest :koverXmlReport :koverHtmlReport :koverVerify -PmbrowserAbis=arm64-v8a,x86_64 --continue
+        run: ./gradlew lintDebug test testDebugUnitTest :koverXmlReport :koverHtmlReport :koverVerify :core:rust:koverVerify :core:model:koverVerify :core:data:koverVerifyDebug :core:designsystem:koverVerifyDebug :engine:documents:koverVerifyDebug :engine:ml:koverVerifyDebug :app:koverVerifyDebug -PmbrowserAbis=arm64-v8a,x86_64 --continue
 
       - name: Build debug, instrumentation and release APKs
         working-directory: android

@@ -47,9 +47,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mbrowser.R
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.ui.theme.EmptyStateView
 import app.mbrowser.ui.theme.MBrowserActionsRow
@@ -62,6 +64,8 @@ import app.mbrowser.ui.theme.RuleListRow
 import app.mbrowser.ui.theme.SemanticTone
 import app.mbrowser.ui.theme.StatusBox
 import app.mbrowser.ui.theme.SubheadTitle
+
+internal const val ALL_ALBUMS_SENTINEL = "__all__"
 
 @Composable
 internal fun ColumnScope.MediaPickerGalleryTabContent(
@@ -96,21 +100,21 @@ internal fun ColumnScope.MediaPickerGalleryTabContent(
     ) {
         if (allowCamera) {
             MBrowserSecondaryButton(
-                label = "Камера",
+                label = stringResource(R.string.media_camera_short),
                 icon = MBrowserIcons.Camera,
                 modifier = Modifier.weight(1f),
                 onClick = onOpenCamera,
             )
         }
         MBrowserSecondaryButton(
-            label = "Системная",
+            label = stringResource(R.string.media_system_short),
             icon = MBrowserIcons.Image,
             modifier = Modifier.weight(1f),
             onClick = onLaunchSystemGallery,
         )
         if (allowFiles) {
             MBrowserSecondaryButton(
-                label = "Файл",
+                label = stringResource(R.string.media_file_short),
                 icon = MBrowserIcons.File,
                 modifier = Modifier.weight(1f),
                 onClick = onLaunchSystemFiles,
@@ -120,14 +124,13 @@ internal fun ColumnScope.MediaPickerGalleryTabContent(
 
     if (!permStatus.hasAccess && !hasCapturedPhotos) {
         StatusBox(
-            title = "Нет доступа к фотогалерее",
-            detail = "Разрешите доступ к изображениям для встроенной сетки " +
-                "или воспользуйтесь камерой и системной галереей выше.",
+            title = stringResource(R.string.media_no_permission_title),
+            detail = stringResource(R.string.media_no_permission_sub),
             tone = SemanticTone.NEUTRAL,
         )
         MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
             MBrowserPrimaryButton(
-                label = "Разрешить доступ к галерее",
+                label = stringResource(R.string.media_allow_gallery),
                 icon = MBrowserIcons.Image,
                 onClick = onRequestPermissions,
             )
@@ -143,11 +146,11 @@ internal fun ColumnScope.MediaPickerGalleryTabContent(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Показаны выбранные фото",
+                text = stringResource(R.string.media_showing_picked),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
-            MBrowserTextButton(label = "Выбрать ещё фото", onClick = onRequestPermissions)
+            MBrowserTextButton(label = stringResource(R.string.media_pick_more), onClick = onRequestPermissions)
         }
     }
 
@@ -173,7 +176,7 @@ internal fun ColumnScope.MediaPickerGalleryTabContent(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = album,
+                        text = if (album == ALL_ALBUMS_SENTINEL) stringResource(R.string.media_all_photos) else album,
                         style = MaterialTheme.typography.bodySmall.copy(
                             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
                         ),
@@ -186,7 +189,7 @@ internal fun ColumnScope.MediaPickerGalleryTabContent(
     }
 
     Text(
-        text = "Фото сжимаются по умолчанию · зажмите выбранное фото, чтобы отменить сжатие",
+        text = stringResource(R.string.media_compression_tip),
         style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
         color = c.inkSecondary,
     )
@@ -194,9 +197,9 @@ internal fun ColumnScope.MediaPickerGalleryTabContent(
     if (visiblePhotos.isEmpty() && !allowCamera) {
         EmptyStateView(
             icon = MBrowserIcons.Image,
-            title = "Фотографии не найдены",
-            detail = "Откройте системную галерею или выберите файл вручную.",
-            actionLabel = "Системная галерея",
+            title = stringResource(R.string.media_no_photos_found),
+            detail = stringResource(R.string.media_no_photos_sub),
+            actionLabel = stringResource(R.string.media_system_gallery),
             onAction = onLaunchSystemGallery,
         )
         return
@@ -223,13 +226,13 @@ internal fun ColumnScope.MediaPickerGalleryTabContent(
                 ) {
                     Icon(
                         imageVector = MBrowserIcons.Camera,
-                        contentDescription = "Открыть камеру",
+                        contentDescription = stringResource(R.string.media_open_camera),
                         tint = c.accent,
                         modifier = Modifier.size(28.dp),
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Камера",
+                        text = stringResource(R.string.media_camera_short),
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                         color = c.ink,
                     )
@@ -323,9 +326,10 @@ private fun GalleryPhotoGridCell(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                Icon(MBrowserIcons.Video, contentDescription = "Видео", tint = c.onAccent, modifier = Modifier.size(11.dp))
+                val videoText = stringResource(R.string.media_video_label)
+                Icon(MBrowserIcons.Video, contentDescription = videoText, tint = c.onAccent, modifier = Modifier.size(11.dp))
                 Text(
-                    text = "Видео",
+                    text = videoText,
                     style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                     color = c.onAccent,
                 )
@@ -348,7 +352,12 @@ private fun GalleryPhotoGridCell(
                         color = c.onAccent,
                     )
                 } else {
-                    Icon(MBrowserIcons.Check, contentDescription = "Выбрано", tint = c.onAccent, modifier = Modifier.size(15.dp))
+                    Icon(
+                        MBrowserIcons.Check,
+                        contentDescription = stringResource(R.string.prompt_selected),
+                        tint = c.onAccent,
+                        modifier = Modifier.size(15.dp),
+                    )
                 }
             }
             if (isUncompressed) {
@@ -362,7 +371,7 @@ private fun GalleryPhotoGridCell(
                         .padding(horizontal = 6.dp, vertical = 2.dp),
                 ) {
                     Text(
-                        text = "Оригинал",
+                        text = stringResource(R.string.dock_original),
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                         color = c.accent,
                     )
@@ -375,12 +384,17 @@ private fun GalleryPhotoGridCell(
             containerColor = c.surface,
         ) {
             DropdownMenuItem(
-                text = { Text(if (isUncompressed) "Применить сжатие" else "Отменить сжатие", color = c.ink) },
+                text = {
+                    Text(
+                        stringResource(if (isUncompressed) R.string.media_apply_compress else R.string.media_cancel_compress),
+                        color = c.ink,
+                    )
+                },
                 onClick = onToggleCompression,
             )
             if (onEditClick != null) {
                 DropdownMenuItem(
-                    text = { Text("Редактировать / OCR", color = c.ink) },
+                    text = { Text(stringResource(R.string.media_edit_ocr), color = c.ink) },
                     onClick = onEditClick,
                 )
             }
@@ -405,14 +419,14 @@ internal fun ColumnScope.MediaPickerFilesTabContent(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         MBrowserPrimaryButton(
-            label = "Файлы на устройстве",
+            label = stringResource(R.string.media_device_files),
             icon = MBrowserIcons.File,
             modifier = Modifier.weight(1f),
             onClick = onLaunchSystemFiles,
         )
         if (allowCamera && !allowGallery) {
             MBrowserSecondaryButton(
-                label = "Камера",
+                label = stringResource(R.string.media_camera_short),
                 icon = MBrowserIcons.Camera,
                 modifier = Modifier.weight(1f),
                 onClick = onOpenCamera,
@@ -420,7 +434,7 @@ internal fun ColumnScope.MediaPickerFilesTabContent(
         }
         if (allowGallery) {
             MBrowserSecondaryButton(
-                label = "Системная галерея",
+                label = stringResource(R.string.media_system_gallery),
                 icon = MBrowserIcons.Image,
                 modifier = Modifier.weight(1f),
                 onClick = onLaunchSystemGallery,
@@ -431,18 +445,18 @@ internal fun ColumnScope.MediaPickerFilesTabContent(
     if (localFiles.isEmpty()) {
         EmptyStateView(
             icon = MBrowserIcons.Download,
-            title = "Нет недавних загрузок",
-            detail = "Нажмите «Файлы на устройстве», чтобы выбрать любой документ или изображение.",
+            title = stringResource(R.string.media_no_recent_downloads),
+            detail = stringResource(R.string.media_recent_downloads_hint),
         )
     } else {
-        SubheadTitle("Загрузки браузера")
+        SubheadTitle(stringResource(R.string.media_browser_downloads))
         LazyColumn(modifier = Modifier.weight(1f).fillMaxWidth()) {
             item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
             items(localFiles, key = { it.first.id }) { (entry, uri) ->
                 val isSelected = selectedUris.contains(uri)
                 RuleListRow(
                     title = entry.filename,
-                    detail = entry.summary ?: "${entry.totalBytes / 1024} КБ",
+                    detail = entry.summary ?: stringResource(R.string.size_kb_value, entry.totalBytes / 1024),
                     leadingIcon = if (entry.kind == "image") MBrowserIcons.Image else MBrowserIcons.File,
                     active = isSelected,
                     showChevron = false,
@@ -451,7 +465,7 @@ internal fun ColumnScope.MediaPickerFilesTabContent(
                         {
                             Icon(
                                 imageVector = MBrowserIcons.Check,
-                                contentDescription = "Выбрано",
+                                contentDescription = stringResource(R.string.prompt_selected),
                                 tint = c.accent,
                                 modifier = Modifier.size(20.dp),
                             )

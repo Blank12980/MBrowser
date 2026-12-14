@@ -1,5 +1,6 @@
 package app.mbrowser.ui.screens
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -30,6 +31,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.PhotoMarkupItem
 import app.mbrowser.engine.PhotoMarkupTool
 import app.mbrowser.engine.PhotoEditorEngine
@@ -39,20 +41,20 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 
-internal enum class PhotoEditorTab(val label: String) {
-    VIEW_OCR("Просмотр и текст"),
-    CROP("Кадр"),
-    ADJUST("Коррекция"),
-    MARKUP("Разметка"),
+internal enum class PhotoEditorTab(@StringRes val labelRes: Int) {
+    VIEW_OCR(R.string.pe_tab_view_text),
+    CROP(R.string.pe_tab_crop),
+    ADJUST(R.string.pe_tab_adjust),
+    MARKUP(R.string.pe_tab_annotate),
 }
 
-internal enum class AdjustParam(val label: String, val range: ClosedFloatingPointRange<Float>) {
-    BRIGHTNESS("Яркость", -100f..100f),
-    CONTRAST("Контраст", -100f..100f),
-    SATURATION("Насыщенность", -100f..100f),
-    WARMTH("Теплота", -100f..100f),
-    SHARPNESS("Чёткость", 0f..100f),
-    VIGNETTE("Виньетка", 0f..100f),
+internal enum class AdjustParam(@StringRes val labelRes: Int, val range: ClosedFloatingPointRange<Float>) {
+    BRIGHTNESS(R.string.pe_brightness, -100f..100f),
+    CONTRAST(R.string.pe_contrast, -100f..100f),
+    SATURATION(R.string.pe_saturation, -100f..100f),
+    WARMTH(R.string.pe_warmth, -100f..100f),
+    SHARPNESS(R.string.pe_sharpness, 0f..100f),
+    VIGNETTE(R.string.pe_vignette, 0f..100f),
 }
 
 internal val INK_SWATCHES = listOf(

@@ -13,9 +13,18 @@ dependencyResolutionManagement {
         google()
         maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2/") }
         mavenCentral()
-        mavenLocal()
-        maven { url = uri("https://maven.mozilla.org/maven2/") }
-        maven { url = uri("https://jitpack.io") }
+        maven {
+            url = uri("https://maven.mozilla.org/maven2/")
+            content {
+                includeGroupByRegex("org\\.mozilla\\..*")
+            }
+        }
+        maven {
+            url = uri("https://jitpack.io")
+            content {
+                includeModule("cz.adaptech.tesseract4android", "tesseract4android")
+            }
+        }
     }
 }
 

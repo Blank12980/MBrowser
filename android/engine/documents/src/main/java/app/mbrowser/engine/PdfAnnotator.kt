@@ -61,11 +61,14 @@ object PdfAnnotator {
         annotations: List<PdfAnnotation>,
         outFile: File,
         password: String? = null,
+        onEncryptionRemoved: (() -> Unit)? = null,
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
+            var removedEncryption = false
             PdfTextExtractor.openPdDocument(context, source, password).use { doc ->
                 if (doc.isEncrypted) {
                     doc.setAllSecurityToBeRemoved(true)
+                    removedEncryption = true
                 }
                 val byPage = annotations.groupBy { it.pageIndex }
                 for ((pageIdx, list) in byPage) {
@@ -75,6 +78,9 @@ object PdfAnnotator {
                 }
                 outFile.parentFile?.mkdirs()
                 doc.save(outFile)
+            }
+            if (removedEncryption) {
+                onEncryptionRemoved?.invoke()
             }
             outFile
         }

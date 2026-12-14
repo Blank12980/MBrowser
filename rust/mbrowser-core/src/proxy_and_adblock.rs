@@ -422,22 +422,22 @@ pub fn default_scriptlet_resources() -> Vec<Resource> {
         scriptlet_resource(
             "abort-on-property-read",
             &["aopr.js", "abort-on-property-read.js"],
-            "(function(){const p='{{1}}';if(!p||p.indexOf('{{')===0)return;const parts=p.split('.');let o=window;for(let i=0;i<parts.length-1;i++){if(!o||typeof o!=='object')return;o=o[parts[i]];}const k=parts[parts.length-1];if(o&&k){try{Object.defineProperty(o,k,{configurable:true,get(){throw new ReferenceError('MBrowser blocked property read');}});}catch(_){}}})();",
+            "(function(){const p=\"{{1}}\";if(!p||p.indexOf(\"{{\")===0)return;const parts=p.split(\".\");let o=window;for(let i=0;i<parts.length-1;i++){if(!o||typeof o!==\"object\")return;o=o[parts[i]];}const k=parts[parts.length-1];if(o&&k){try{Object.defineProperty(o,k,{configurable:true,get(){throw new ReferenceError(\"MBrowser blocked property read\");}});}catch(_){}}})();",
         ),
         scriptlet_resource(
             "abort-current-inline-script",
             &["acis.js", "abort-current-inline-script.js"],
-            "(function(){const p='{{1}}';if(!p||p.indexOf('{{')===0)return;const needle='{{2}}';const re=(needle&&needle.indexOf('{{')!==0)?needle:'';const parts=p.split('.');let o=window;for(let i=0;i<parts.length-1;i++){if(!o||typeof o!=='object')return;o=o[parts[i]];}const k=parts[parts.length-1];if(!o||!k)return;let cur=o[k];try{Object.defineProperty(o,k,{configurable:true,get(){const cs=document.currentScript;if(cs&&cs.textContent&&(!re||cs.textContent.indexOf(re)!==-1)){throw new ReferenceError('MBrowser blocked inline script');}return cur;},set(v){cur=v;}});}catch(_){}})();",
+            "(function(){const p=\"{{1}}\";if(!p||p.indexOf(\"{{\")===0)return;const needle=\"{{2}}\";const re=(needle&&needle.indexOf(\"{{\")!==0)?needle:\"\";const parts=p.split(\".\");let o=window;for(let i=0;i<parts.length-1;i++){if(!o||typeof o!==\"object\")return;o=o[parts[i]];}const k=parts[parts.length-1];if(!o||!k)return;let cur=o[k];try{Object.defineProperty(o,k,{configurable:true,get(){const cs=document.currentScript;if(cs&&cs.textContent&&(!re||cs.textContent.indexOf(re)!==-1)){throw new ReferenceError(\"MBrowser blocked inline script\");}return cur;},set(v){cur=v;}});}catch(_){}})();",
         ),
         scriptlet_resource(
             "set-constant",
             &["set.js", "set-constant.js"],
-            "(function(){const p='{{1}}';const raw='{{2}}';if(!p||p.indexOf('{{')===0)return;let val=undefined;if(raw==='true')val=true;else if(raw==='false')val=false;else if(raw==='null')val=null;else if(raw==='emptyStr')val='';else if(raw==='noopFunc')val=function(){};else if(raw==='trueFunc')val=function(){return true;};else if(raw==='falseFunc')val=function(){return false;};else if(/^-?\\d+$/.test(raw))val=Number(raw);const parts=p.split('.');let o=window;for(let i=0;i<parts.length-1;i++){if(!o[parts[i]]||typeof o[parts[i]]!=='object')o[parts[i]]={};o=o[parts[i]];}try{Object.defineProperty(o,parts[parts.length-1],{configurable:true,get(){return val;},set(){}});}catch(_){}})();",
+            "(function(){const p=\"{{1}}\";const raw=\"{{2}}\";if(!p||p.indexOf(\"{{\")===0)return;let val=undefined;if(raw===\"true\")val=true;else if(raw===\"false\")val=false;else if(raw===\"null\")val=null;else if(raw===\"emptyStr\")val=\"\";else if(raw===\"noopFunc\")val=function(){};else if(raw===\"trueFunc\")val=function(){return true;};else if(raw===\"falseFunc\")val=function(){return false;};else if(/^-?\\d+$/.test(raw))val=Number(raw);const parts=p.split(\".\");let o=window;for(let i=0;i<parts.length-1;i++){if(!o[parts[i]]||typeof o[parts[i]]!==\"object\")o[parts[i]]={};o=o[parts[i]];}try{Object.defineProperty(o,parts[parts.length-1],{configurable:true,get(){return val;},set(){}});}catch(_){}})();",
         ),
         scriptlet_resource(
             "remove-attr",
             &["ra.js", "remove-attr.js"],
-            "(function(){const attr='{{1}}';const sel='{{2}}';if(!attr||attr.indexOf('{{')===0)return;const s=(sel&&sel.indexOf('{{')!==0)?sel:'['+attr+']';const clean=()=>{try{document.querySelectorAll(s).forEach(el=>el.removeAttribute(attr));}catch(_){}};clean();if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',clean,{once:true});}})();",
+            "(function(){const attr=\"{{1}}\";const sel=\"{{2}}\";if(!attr||attr.indexOf(\"{{\")===0)return;const s=(sel&&sel.indexOf(\"{{\")!==0)?sel:\"[\"+attr+\"]\";const clean=()=>{try{document.querySelectorAll(s).forEach(el=>el.removeAttribute(attr));}catch(_){}};clean();if(document.readyState===\"loading\"){document.addEventListener(\"DOMContentLoaded\",clean,{once:true});}})();",
         ),
         scriptlet_resource(
             "nowebrtc",
@@ -1253,5 +1253,36 @@ mod tests {
         assert!(res.site_selectors.contains(&".site-ad-box".to_string()));
         assert!(!res.site_selectors.iter().any(|s| s.contains("upward")));
         assert!(default_adguard_rules().iter().any(|r| r.contains("div-gpt-ad")));
+    }
+
+    #[test]
+    fn parse_proxy_uri_rejects_invalid_schemes_and_malformed_urls() {
+        assert!(parse_proxy_uri("").is_none());
+        assert!(parse_proxy_uri("direct").is_none());
+        assert!(parse_proxy_uri("ftp://proxy.example:21").is_none());
+        assert!(parse_proxy_uri("javascript:alert(1)").is_none());
+        assert!(parse_proxy_uri("http://:8080").is_none());
+        assert!(parse_proxy_uri("not a url").is_none());
+
+        let socks = parse_proxy_uri("socks5h://alice:s3cr3t@10.0.0.2:1081").expect("valid socks5h");
+        assert_eq!(socks.protocol, "socks");
+        assert_eq!(socks.host, "10.0.0.2");
+        assert_eq!(socks.port, 1081);
+        assert_eq!(socks.username.as_deref(), Some("alice"));
+        assert_eq!(socks.password.as_deref(), Some("s3cr3t"));
+        assert!(socks.proxy_dns);
+
+        let http = parse_proxy_uri("http://proxy.internal").expect("default http port");
+        assert_eq!(http.protocol, "http");
+        assert_eq!(http.port, 8080);
+        assert!(!http.proxy_dns);
+    }
+
+    #[test]
+    fn clean_tracking_url_handles_malformed_urls_and_preserves_functional_queries() {
+        assert_eq!(clean_tracking_url("://invalid").clean_url, "://invalid");
+        let res = clean_tracking_url("https://example.org/watch?v=123&ysclid=abc&mc_eid=zzz");
+        assert_eq!(res.clean_url, "https://example.org/watch?v=123");
+        assert_eq!(res.removed_params, vec!["ysclid=abc", "mc_eid=zzz"]);
     }
 }

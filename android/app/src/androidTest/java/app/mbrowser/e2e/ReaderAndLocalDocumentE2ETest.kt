@@ -11,6 +11,7 @@ import androidx.core.content.FileProvider
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import app.mbrowser.MainActivity
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserTestTags
 import org.junit.After
 import org.junit.Before
@@ -45,7 +46,7 @@ class ReaderAndLocalDocumentE2ETest {
         composeRule.waitForTag(MBrowserTestTags.BOTTOM_DOCK)
 
         composeRule.openBrowserMenu()
-        composeRule.onNodeWithText("Режим чтения", useUnmergedTree = true)
+        composeRule.onNodeWithText(e2eString(R.string.menu_reader_mode), useUnmergedTree = true)
             .performScrollTo()
             .performClick()
         composeRule.waitForTag(MBrowserTestTags.READER_MODE_SURFACE, timeoutMillis = 20_000L)

@@ -1,5 +1,7 @@
 package app.mbrowser.engine.sts
 
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import java.util.Locale
 
 private const val OVERLAP_TOLERANCE_MS = 400L
@@ -105,11 +107,11 @@ object TranscriptFormatter {
     }
 
     fun toMarkdown(title: String, cues: List<TranscriptCue>, detectedLanguage: String): String = buildString {
-        val safeTitle = title.ifBlank { "Транскрибация аудио" }
+        val safeTitle = title.ifBlank { mlStr(R.string.ml_transcript_title, "Audio transcription") }
         append("# ").appendLine(safeTitle)
         if (detectedLanguage.isNotBlank()) {
             appendLine()
-            append("Язык: `").append(detectedLanguage).appendLine("`")
+            appendLine(mlStr(R.string.ml_transcript_lang, "Language: `%1\$s`", detectedLanguage))
         }
         appendLine()
         cues.forEach { cue ->

@@ -11,6 +11,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import app.mbrowser.data.HomeWallpaperPresets
 
 @Composable
 internal fun CoastThumbnail(modifier: Modifier = Modifier) {
@@ -40,7 +41,7 @@ internal fun CoastThumbnail(modifier: Modifier = Modifier) {
 @Composable
 fun BuiltInWallpaperCanvas(preset: String, isDark: Boolean) {
     Canvas(modifier = Modifier.fillMaxSize()) {
-        if (preset == "Контуры") {
+        if (HomeWallpaperPresets.normalize(preset) == HomeWallpaperPresets.CONTOURS) {
             val stripes = listOf(Color(0xFF344F43), Color(0xFF4B6B57), Color(0xFF567661), Color(0xFF6A8573))
             val band = 26.dp.toPx()
             var offset = -size.height

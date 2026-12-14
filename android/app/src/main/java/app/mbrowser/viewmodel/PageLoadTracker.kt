@@ -1,5 +1,6 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.R
 import app.mbrowser.engine.ProxyRouteBlocked
 import android.net.Uri
 import app.mbrowser.data.BlockedTrackerEvent
@@ -7,6 +8,7 @@ import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.PageLoadLogEntry
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.engine.RECENT_PAGE_LOAD_WINDOW_MS
+import app.mbrowser.engine.appStr
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -57,8 +59,13 @@ internal class PageLoadTracker(
             val curLoad = st.activePageLoads[st.activeTabId]
             val nextLoads = if (curLoad != null) {
                 val elapsed = (clockMs() - curLoad.startedAtMs).coerceAtLeast(0L)
-                val sampleDomain = events.firstOrNull()?.domain?.takeIf { it.isNotBlank() } ?: "трекер"
-                val log = PageLoadLogEntry(elapsed, "Фильтр", "Заблокировано ($count): $sampleDomain")
+                val sampleDomain = events.firstOrNull()?.domain?.takeIf { it.isNotBlank() }
+                    ?: appStr(R.string.tracker_unit, "tracker")
+                val log = PageLoadLogEntry(
+                    elapsed,
+                    appStr(R.string.tracker_filter_category, "Filter"),
+                    appStr(R.string.tracker_blocked_log, "Blocked (%1\$d): %2\$s", count, sampleDomain),
+                )
                 st.activePageLoads + (st.activeTabId to curLoad.copy(
                     blockedCount = curLoad.blockedCount + count,
                     logs = (curLoad.logs + log).takeLast(MAX_PAGE_LOGS),
@@ -97,7 +104,11 @@ internal class PageLoadTracker(
                 lastLoadError = null,
                 lastErrorIsProxy = false,
                 isConnectionSecure = !isHttp,
-                insecureConnectionWarning = if (isHttp) tab.insecureConnectionWarning ?: "Соединение не защищено (HTTP)" else null,
+                insecureConnectionWarning = if (isHttp) {
+                    tab.insecureConnectionWarning ?: appStr(R.string.tracker_http_insecure, "HTTP (not secure)")
+                } else {
+                    null
+                },
                 sleeping = false,
                 frozen = false,
                 readerMode = false,
@@ -156,11 +167,18 @@ internal class PageLoadTracker(
         state.update { st ->
             val curLoad = st.activePageLoads[tabId] ?: return@update st
             val elapsed = (clockMs() - curLoad.startedAtMs).coerceAtLeast(0L)
-            val label = "Повтор $attempt/$maxAttempts ($reason)"
+            val label = appStr(R.string.tracker_retry_attempt, "Retry %1\$d/%2\$d (%3\$s)", attempt, maxAttempts, reason)
             st.copy(
                 activePageLoads = st.activePageLoads + (tabId to curLoad.copy(
                     stageLabel = label,
-                    logs = (curLoad.logs + PageLoadLogEntry(elapsed, "Сеть", "$label → $uri", isWarning = true)).takeLast(MAX_PAGE_LOGS),
+                    logs = (
+                        curLoad.logs + PageLoadLogEntry(
+                            elapsed,
+                            appStr(R.string.common_network, "Network"),
+                            "$label → $uri",
+                            isWarning = true,
+                        )
+                        ).takeLast(MAX_PAGE_LOGS),
                 )),
             )
         }
@@ -208,18 +226,26 @@ internal class PageLoadTracker(
             val warningText = when {
                 secureNow -> null
                 !tab.insecureConnectionWarning.isNullOrBlank() -> tab.insecureConnectionWarning
-                isException -> "Используется неподтверждённый сертификат TLS."
-                else -> "Соединение с ${host?.takeIf { it.isNotBlank() } ?: "сайтом"} не защищено (HTTP)."
+                isException -> appStr(R.string.tracker_untrusted_tls, "Using an untrusted TLS certificate.")
+                else -> appStr(
+                    R.string.tracker_http_warning_host,
+                    "Connection to %1\$s is not secure (HTTP).",
+                    host?.takeIf { it.isNotBlank() } ?: appStr(R.string.tracker_default_site, "this site"),
+                )
             }
             val curLoad = st.activePageLoads[tabId]
             val nextLoads = if (curLoad != null) {
                 val elapsed = (clockMs() - curLoad.startedAtMs).coerceAtLeast(0L)
-                val secMsg = if (secureNow) "TLS-соединение проверено" else (warningText ?: "Соединение не защищено")
+                val secMsg = if (secureNow) {
+                    appStr(R.string.tracker_tls_verified, "TLS connection verified")
+                } else {
+                    warningText ?: appStr(R.string.tracker_connection_insecure, "Connection is not secure")
+                }
                 st.activePageLoads + (tabId to curLoad.copy(
                     protocolLabel = when {
                         secureNow -> "HTTPS (TLS)"
-                        isException -> "HTTPS (сертификат)"
-                        else -> "HTTP (не защищено)"
+                        isException -> appStr(R.string.tracker_https_cert, "HTTPS (certificate)")
+                        else -> appStr(R.string.tracker_http_insecure, "HTTP (not secure)")
                     },
                     isInsecureWarning = !secureNow,
                     logs = if (curLoad.logs.lastOrNull()?.message == secMsg) {
@@ -249,8 +275,8 @@ internal class PageLoadTracker(
                 st.activePageLoads + (tabId to curLoad.copy(
                     targetUrl = toUrl,
                     host = host,
-                    protocolLabel = "HTTP (не защищено)",
-                    stageLabel = "Переключение на HTTP",
+                    protocolLabel = appStr(R.string.tracker_http_insecure, "HTTP (not secure)"),
+                    stageLabel = appStr(R.string.tracker_http_downgrade_label, "HTTP downgrade"),
                     isInsecureWarning = true,
                     redirectedCount = curLoad.redirectedCount + 1,
                     logs = (curLoad.logs + PageLoadLogEntry(elapsed, "HTTPS", "$warnMsg → $toUrl", isWarning = true))
@@ -276,7 +302,11 @@ internal class PageLoadTracker(
                 },
                 activePageLoads = nextLoads,
                 addressInput = if (isActive && st.activeScreen != MBrowserScreen.ADDRESS_EDITOR) toUrl else st.addressInput,
-                statusBanner = if (isActive) "HTTPS недоступен — открыто незащищённое соединение" else st.statusBanner,
+                statusBanner = if (isActive) {
+                    appStr(R.string.tracker_https_unavailable_downgrade, "HTTPS unavailable — opened an unencrypted connection")
+                } else {
+                    st.statusBanner
+                },
             )
         }
     }
@@ -305,9 +335,10 @@ internal class PageLoadTracker(
                 state = st,
             )
         } catch (_: ProxyRouteBlocked) {
-            return "Заблокировано · Kill Switch"
+            return appStr(R.string.proxy_route_blocked_label, "Blocked · Kill Switch")
         }
-        return proxy?.let { "${it.name} (${it.protocol.label})" } ?: "Прямое соединение"
+        return proxy?.let { "${it.name} (${it.protocol.label})" }
+            ?: appStr(R.string.tracker_direct_connection, "Direct connection")
     }
 
     private fun buildNextPageLoadState(
@@ -325,7 +356,11 @@ internal class PageLoadTracker(
         val startedAt = recent?.startedAtMs ?: now
         val isSameUrl = existing?.targetUrl == url
         val nextRedirects = resolveRedirectCount(existing, url)
-        val entryText = logMessage ?: if (existing == null || !isSameUrl) "Переход на $url ($routeLabel)" else null
+        val entryText = logMessage ?: if (existing == null || !isSameUrl) {
+            appStr(R.string.tracker_navigating_route, "Navigating to %1\$s (%2\$s)", url, routeLabel)
+        } else {
+            null
+        }
         val baseLogs = recent?.logs.orEmpty()
         val elapsed = (now - startedAt).coerceAtLeast(0L)
         val logs = if (entryText != null && baseLogs.lastOrNull()?.message != entryText) {
@@ -341,7 +376,7 @@ internal class PageLoadTracker(
             startedAtMs = startedAt,
             progress = if (isSameUrl) max(existing?.progress ?: 0, INITIAL_PROGRESS) else INITIAL_PROGRESS,
             stageLabel = stageLabel,
-            protocolLabel = if (isHttp) "HTTP (не защищено)" else "HTTPS",
+            protocolLabel = if (isHttp) appStr(R.string.tracker_http_insecure, "HTTP (not secure)") else "HTTPS",
             blockedCount = existing?.blockedCount ?: 0,
             redirectedCount = nextRedirects,
             isInsecureWarning = isHttp || isRepeatedInsecureWarning(existing, isSameUrl),
@@ -358,10 +393,10 @@ internal class PageLoadTracker(
         existing?.isInsecureWarning == true && isSameUrl
 
     private fun stageForProgress(progress: Int): String = when {
-        progress < STAGE_CONNECT_PCT -> "Соединение и маршрут"
-        progress < STAGE_RESOURCES_PCT -> "Загрузка HTML и ресурсов"
-        progress < STAGE_DOM_PCT -> "Построение DOM и стилей"
-        else -> "Отрисовка страницы"
+        progress < STAGE_CONNECT_PCT -> appStr(R.string.tracker_stage_conn_route, "Connection & route")
+        progress < STAGE_RESOURCES_PCT -> appStr(R.string.tracker_stage_html_resources, "Loading HTML & resources")
+        progress < STAGE_DOM_PCT -> appStr(R.string.tracker_stage_dom_styles, "Building DOM & styles")
+        else -> appStr(R.string.tracker_stage_rendering, "Rendering page")
     }
 
     private fun extractHost(url: String): String =

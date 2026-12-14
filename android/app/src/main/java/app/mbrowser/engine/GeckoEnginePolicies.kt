@@ -299,8 +299,36 @@ internal fun nextSlowScriptDecision(
     return previous.copy(hits = nextHits) to (nextHits > maxContinues)
 }
 
+private const val HTTP_DEFAULT_PORT = 80
+private const val HTTPS_DEFAULT_PORT = 443
+
 internal fun parseHttpHost(url: String?): String =
     url?.let { runCatching { Uri.parse(it).host.orEmpty().lowercase() }.getOrDefault("") }.orEmpty()
+
+internal fun parseHttpOriginKey(url: String?): String {
+    if (url.isNullOrBlank()) return ""
+    val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return ""
+    val scheme = parsed.scheme.orEmpty().lowercase()
+    val host = parsed.host.orEmpty().lowercase()
+    if (host.isEmpty()) return ""
+    if (scheme != "http" && scheme != "https") return host
+    val port = parsed.port
+    val isDefaultPort = port <= 0 ||
+        (scheme == "http" && port == HTTP_DEFAULT_PORT) ||
+        (scheme == "https" && port == HTTPS_DEFAULT_PORT)
+    return if (isDefaultPort) "$scheme://$host" else "$scheme://$host:$port"
+}
+
+internal fun lookupSitePermission(
+    perms: Map<String, app.mbrowser.data.SitePermissionEntry>,
+    url: String?,
+): app.mbrowser.data.SitePermissionEntry? {
+    val originKey = parseHttpOriginKey(url)
+    if (originKey.isNotEmpty()) perms[originKey]?.let { return it }
+    val host = parseHttpHost(url)
+    if (host.isNotEmpty()) perms[host]?.let { return it }
+    return null
+}
 
 internal data class RecentImageContext(val tabId: String, val uri: String, val time: Long)
 
@@ -351,6 +379,8 @@ internal class GeckoSharedRuntimeState(
 
     @Volatile
     var latestSitePermissions: Map<String, app.mbrowser.data.SitePermissionEntry> = emptyMap()
+
+    val incognitoSitePermissions = ConcurrentHashMap<String, app.mbrowser.data.SitePermissionEntry>()
 
     @Volatile
     var blockThirdPartyCookiesPref = true

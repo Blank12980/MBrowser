@@ -4,6 +4,7 @@ package app.mbrowser.ui.screens
 
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.annotation.StringRes
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -49,6 +50,7 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextLayoutResult
@@ -58,10 +60,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mbrowser.R
 import app.mbrowser.engine.BookMetadata
 import app.mbrowser.engine.BookParagraph
 import app.mbrowser.engine.BookParagraphKind
 import app.mbrowser.engine.DocumentImage
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.BookBookmark
 import app.mbrowser.engine.book.BookNote
 import app.mbrowser.engine.book.BookNoteColor
@@ -120,10 +124,19 @@ private fun rememberDecodedBookImage(img: DocumentImage, maxDimPx: Int): ImageBi
     return state.value
 }
 
-internal enum class BookReaderTheme(val label: String, val bg: Color, val ink: Color, val secondary: Color) {
-    SYSTEM("Обычная", Color.Transparent, Color.Unspecified, Color.Unspecified),
-    SEPIA("Сепия", Color(0xFFF4ECD8), Color(0xFF3E3022), Color(0xFF6B5842)),
-    NIGHT("Ночь", Color(0xFF13151A), Color(0xFFE4E6EB), Color(0xFF9EA5B5)),
+internal enum class BookReaderTheme(
+    @param:StringRes val labelRes: Int,
+    private val enFallback: String,
+    val bg: Color,
+    val ink: Color,
+    val secondary: Color,
+) {
+    SYSTEM(R.string.book_theme_normal, "Light", Color.Transparent, Color.Unspecified, Color.Unspecified),
+    SEPIA(R.string.book_theme_sepia, "Sepia", Color(0xFFF4ECD8), Color(0xFF3E3022), Color(0xFF6B5842)),
+    NIGHT(R.string.book_theme_night, "Night", Color(0xFF13151A), Color(0xFFE4E6EB), Color(0xFF9EA5B5)),
+    ;
+
+    val label: String get() = appStr(labelRes, enFallback)
 }
 
 internal data class BookJumpTarget(
@@ -245,7 +258,7 @@ internal fun BookCoverIntroBlock(
                 if (bmp != null) {
                     Image(
                         bitmap = bmp,
-                        contentDescription = meta.title.ifBlank { "Обложка" },
+                        contentDescription = meta.title.ifBlank { stringResource(R.string.book_cover) },
                         modifier = Modifier
                             .size(width = 88.dp, height = 128.dp)
                             .clip(RoundedCornerShape(10.dp))
@@ -284,7 +297,7 @@ internal fun BookCoverIntroBlock(
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Text(
-                    text = if (expanded) "Аннотация (скрыть)" else "Аннотация",
+                    text = stringResource(if (expanded) R.string.book_annotation_hide else R.string.book_annotation),
                     style = MaterialTheme.typography.labelMedium,
                     color = c.accent,
                 )
@@ -409,7 +422,7 @@ internal fun BookParagraphRow(
                 Spacer(Modifier.width(6.dp))
                 Icon(
                     imageVector = MBrowserIcons.Bookmark,
-                    contentDescription = "Закладка",
+                    contentDescription = stringResource(R.string.book_bookmark_label),
                     tint = c.accent,
                     modifier = Modifier.size(16.dp).padding(top = 2.dp),
                 )
@@ -432,7 +445,11 @@ internal fun BookParagraphRow(
                                 .clickable { onTapFootnote(fnId) }
                                 .padding(horizontal = 7.dp, vertical = 2.dp),
                         ) {
-                            Text("Сноска ${idx + 1}", style = MaterialTheme.typography.labelSmall, color = c.accent)
+                            Text(
+                                stringResource(R.string.book_footnote_n, idx + 1),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = c.accent,
+                            )
                         }
                     }
                 }
@@ -522,7 +539,11 @@ internal fun EmbeddedImagesStrip(
 ) {
     val c = MBrowserColors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(text = "Иллюстрации (${images.size})", style = MaterialTheme.typography.labelLarge, color = labelColor)
+        Text(
+            text = stringResource(R.string.book_illustrations_count, images.size),
+            style = MaterialTheme.typography.labelLarge,
+            color = labelColor,
+        )
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -28,6 +28,8 @@ internal object Mp4MetadataCodec {
     private const val CO64_ENTRY_BYTES = 8L
     private const val MAX_METADATA_BOX_BYTES = 32L * 1024L * 1024L
     private const val MAX_KEYS_COUNT = 4096L
+    private const val MAX_BOX_SCAN_COUNT = 4096
+    private const val MAX_BOX_DEPTH = 16
     private const val MDAT_COPY_CHUNK_BYTES = 64 * 1024
 
     private val BOX_UDTA = byteArrayOf('u'.code.toByte(), 'd'.code.toByte(), 't'.code.toByte(), 'a'.code.toByte())
@@ -137,7 +139,7 @@ internal object Mp4MetadataCodec {
             }
             else -> rawSize
         }
-        return if (totalSize >= headerSize && offset + totalSize <= containerEnd) {
+        return if (offset >= 0L && totalSize >= headerSize && totalSize <= containerEnd - offset) {
             Mp4BoxSlice(type = type, offset = offset, headerSize = headerSize, totalSize = totalSize)
         } else {
             null
@@ -145,35 +147,59 @@ internal object Mp4MetadataCodec {
     }
 
     private fun parseChildBoxes(data: ByteArray, start: Int, end: Int): List<Mp4BoxSlice>? {
+        if (start < 0 || end < start || end > data.size) return null
         val boxes = mutableListOf<Mp4BoxSlice>()
-        var pos = start
+        var pos = start.toLong()
+        val endLong = end.toLong()
         var valid = true
         val sliceHeader = ByteArray(EXTENDED_BOX_HEADER_SIZE)
-        while (pos < end && valid) {
-            if (pos + BOX_HEADER_SIZE > end) {
+        while (pos < endLong && valid) {
+            if (boxes.size >= MAX_BOX_SCAN_COUNT || pos + BOX_HEADER_SIZE > endLong) {
                 valid = false
             } else {
-                val copyLen = minOf(EXTENDED_BOX_HEADER_SIZE, end - pos)
-                System.arraycopy(data, pos, sliceHeader, 0, copyLen)
-                val box = decodeBoxHeader(sliceHeader, pos.toLong(), end.toLong())
+                val posInt = pos.toInt()
+                val copyLen = minOf(EXTENDED_BOX_HEADER_SIZE, end - posInt)
+                System.arraycopy(data, posInt, sliceHeader, 0, copyLen)
+                val box = decodeBoxHeader(sliceHeader, pos, endLong)
                 if (box == null) {
                     valid = false
                 } else {
                     boxes.add(box)
-                    pos += box.totalSize.toInt()
+                    pos += box.totalSize
                 }
             }
         }
         return boxes.takeIf { valid }
     }
 
-    private fun filterUdtaBox(udtaBytes: ByteArray, headerSize: Int, appendLocation: EffectiveCameraLocation?): ByteArray? {
+    private fun isXmpOrLocationUuid(boxBytes: ByteArray): Boolean {
+        val text = String(boxBytes, Charsets.ISO_8859_1).lowercase()
+        return "adobe" in text || "ns.adobe.com" in text || "xmp" in text || "gps" in text || "location" in text
+    }
+
+    private fun filterUdtaBox(
+        udtaBytes: ByteArray,
+        headerSize: Int,
+        appendLocation: EffectiveCameraLocation?,
+        depth: Int = 0,
+    ): ByteArray? {
+        if (depth > MAX_BOX_DEPTH) return null
         val children = parseChildBoxes(udtaBytes, headerSize, udtaBytes.size) ?: return null
         val out = ByteArrayOutputStream()
         for (child in children) {
             val start = child.offset.toInt()
-            if (!isUdtaLocationType(udtaBytes, start + INT32_BYTE_COUNT)) {
-                out.write(udtaBytes, start, child.totalSize.toInt())
+            val len = child.totalSize.toInt()
+            when {
+                isUdtaLocationType(udtaBytes, start + INT32_BYTE_COUNT) -> Unit
+                child.type == "meta" -> {
+                    val sub = udtaBytes.copyOfRange(start, start + len)
+                    filterMetaLocationBox(sub, child.headerSize, depth + 1)?.let(out::write)
+                }
+                child.type == "uuid" -> {
+                    val sub = udtaBytes.copyOfRange(start, start + len)
+                    if (!isXmpOrLocationUuid(sub)) out.write(sub)
+                }
+                else -> out.write(udtaBytes, start, len)
             }
         }
         if (appendLocation != null) {
@@ -183,7 +209,13 @@ internal object Mp4MetadataCodec {
         return if (payload.isEmpty()) null else wrapMp4Box(BOX_UDTA, payload)
     }
 
-    private fun rebuildTrakBox(trakBytes: ByteArray, headerSize: Int, stripDeviceMetadata: Boolean): ByteArray {
+    private fun rebuildTrakBox(
+        trakBytes: ByteArray,
+        headerSize: Int,
+        stripDeviceMetadata: Boolean,
+        depth: Int = 0,
+    ): ByteArray? {
+        if (depth > MAX_BOX_DEPTH) return null
         val children = parseChildBoxes(trakBytes, headerSize, trakBytes.size) ?: return trakBytes
         val out = ByteArrayOutputStream()
         for (child in children) {
@@ -191,10 +223,14 @@ internal object Mp4MetadataCodec {
             val len = child.totalSize.toInt()
             when (child.type) {
                 "meta" -> if (!stripDeviceMetadata) {
-                    filterMetaLocationBox(trakBytes.copyOfRange(start, start + len), child.headerSize)?.let(out::write)
+                    filterMetaLocationBox(trakBytes.copyOfRange(start, start + len), child.headerSize, depth + 1)?.let(out::write)
                 }
                 "udta" -> if (!stripDeviceMetadata) {
-                    filterUdtaBox(trakBytes.copyOfRange(start, start + len), child.headerSize, null)?.let(out::write)
+                    filterUdtaBox(trakBytes.copyOfRange(start, start + len), child.headerSize, null, depth + 1)?.let(out::write)
+                }
+                "uuid" -> {
+                    val sub = trakBytes.copyOfRange(start, start + len)
+                    if (!stripDeviceMetadata && !isXmpOrLocationUuid(sub)) out.write(sub)
                 }
                 else -> out.write(trakBytes, start, len)
             }
@@ -202,27 +238,28 @@ internal object Mp4MetadataCodec {
         return wrapMp4Box(BOX_TRAK, out.toByteArray())
     }
 
-    private fun rebuildMoovBox(moovBytes: ByteArray, headerSize: Int, config: CameraPrivacyConfig): ByteArray? {
+    private fun rebuildMoovBox(
+        moovBytes: ByteArray,
+        headerSize: Int,
+        config: CameraPrivacyConfig,
+        depth: Int = 0,
+    ): ByteArray? {
+        if (depth > MAX_BOX_DEPTH) return null
         val children = parseChildBoxes(moovBytes, headerSize, moovBytes.size) ?: return null
         val effectiveLoc = CameraMetadataEngine.resolveEffectiveLocation(config)
         val out = ByteArrayOutputStream()
         var wroteUdta = false
 
         for (child in children) {
-            val start = child.offset.toInt()
-            val len = child.totalSize.toInt()
-            when (child.type) {
-                "meta" -> if (!config.stripDeviceMetadata) {
-                    filterMetaLocationBox(moovBytes.copyOfRange(start, start + len), child.headerSize)?.let(out::write)
-                }
-                "udta" -> if (!config.stripDeviceMetadata) {
-                    val locToWrite = if (!wroteUdta) effectiveLoc else null
-                    val rebuilt = filterUdtaBox(moovBytes.copyOfRange(start, start + len), child.headerSize, locToWrite)
-                    rebuilt?.let { out.write(it) }
-                    if (rebuilt != null && locToWrite != null) wroteUdta = true
-                }
-                "trak" -> out.write(rebuildTrakBox(moovBytes.copyOfRange(start, start + len), child.headerSize, config.stripDeviceMetadata))
-                else -> out.write(moovBytes, start, len)
+            val locToWrite = if (!wroteUdta) effectiveLoc else null
+            val childOut = rebuildMoovChild(moovBytes, child, config, locToWrite, depth)
+            if (childOut == null) {
+                if (child.type == "trak") return null
+                continue
+            }
+            out.write(childOut)
+            if (child.type == "udta" && !config.stripDeviceMetadata && locToWrite != null) {
+                wroteUdta = true
             }
         }
         if (!wroteUdta && effectiveLoc != null) {
@@ -231,7 +268,26 @@ internal object Mp4MetadataCodec {
         return wrapMp4Box(BOX_MOOV, out.toByteArray())
     }
 
-    private fun filterMetaLocationBox(metaBytes: ByteArray, headerSize: Int): ByteArray? {
+    private fun rebuildMoovChild(
+        moovBytes: ByteArray,
+        child: Mp4BoxSlice,
+        config: CameraPrivacyConfig,
+        locToWrite: EffectiveCameraLocation?,
+        depth: Int,
+    ): ByteArray? {
+        val start = child.offset.toInt()
+        val slice = moovBytes.copyOfRange(start, start + child.totalSize.toInt())
+        return when (child.type) {
+            "meta" -> if (config.stripDeviceMetadata) null else filterMetaLocationBox(slice, child.headerSize, depth + 1)
+            "udta" -> if (config.stripDeviceMetadata) null else filterUdtaBox(slice, child.headerSize, locToWrite, depth + 1)
+            "uuid" -> if (config.stripDeviceMetadata || isXmpOrLocationUuid(slice)) null else slice
+            "trak" -> rebuildTrakBox(slice, child.headerSize, config.stripDeviceMetadata, depth + 1)
+            else -> slice
+        }
+    }
+
+    private fun filterMetaLocationBox(metaBytes: ByteArray, headerSize: Int, depth: Int = 0): ByteArray? {
+        if (depth > MAX_BOX_DEPTH) return null
         val fullBoxOffset = headerSize + INT32_BYTE_COUNT
         val (childStart, prefix) = when {
             fullBoxOffset <= metaBytes.size && parseChildBoxes(metaBytes, fullBoxOffset, metaBytes.size) != null ->
@@ -309,14 +365,21 @@ internal object Mp4MetadataCodec {
         return if (payload.isEmpty()) null else wrapMp4Box(BOX_ILST, payload)
     }
 
-    private fun shiftChunkOffsetsInContainer(data: ByteArray, start: Int, end: Int, delta: Long): Boolean {
+    private fun shiftChunkOffsetsInContainer(
+        data: ByteArray,
+        start: Int,
+        end: Int,
+        delta: Long,
+        depth: Int = 0,
+    ): Boolean {
+        if (depth > MAX_BOX_DEPTH) return false
         val boxes = parseChildBoxes(data, start, end) ?: return false
         return boxes.all { box ->
             val bStart = box.offset.toInt()
             val bEnd = bStart + box.totalSize.toInt()
             val payloadStart = bStart + box.headerSize
             when (box.type) {
-                "trak", "mdia", "minf", "stbl" -> shiftChunkOffsetsInContainer(data, payloadStart, bEnd, delta)
+                "trak", "mdia", "minf", "stbl" -> shiftChunkOffsetsInContainer(data, payloadStart, bEnd, delta, depth + 1)
                 "stco" -> shiftStcoEntries(data, payloadStart, bEnd, delta)
                 "co64" -> shiftCo64Entries(data, payloadStart, bEnd, delta)
                 else -> true
@@ -356,7 +419,7 @@ internal object Mp4MetadataCodec {
 
     private fun rebuildBoxBytes(raw: ByteArray, box: Mp4BoxSlice, config: CameraPrivacyConfig): ByteArray? = when (box.type) {
         "meta" -> if (config.stripDeviceMetadata) null else filterMetaLocationBox(raw, box.headerSize)
-        "uuid" -> if (config.stripDeviceMetadata) null else raw
+        "uuid" -> if (config.stripDeviceMetadata || isXmpOrLocationUuid(raw)) null else raw
         "udta" -> if (config.stripDeviceMetadata) null else filterUdtaBox(raw, box.headerSize, null)
         "moov" -> rebuildMoovBox(raw, box.headerSize, config)
         else -> raw
@@ -411,7 +474,7 @@ internal object Mp4MetadataCodec {
             RandomAccessFile(file, "r").use { raf ->
                 var pos = 0L
                 while (pos < fileLen) {
-                    if (pos + BOX_HEADER_SIZE > fileLen) return@use false
+                    if (topBoxes.size >= MAX_BOX_SCAN_COUNT || pos + BOX_HEADER_SIZE > fileLen) return@use false
                     raf.seek(pos)
                     raf.readFully(headerBuf, 0, BOX_HEADER_SIZE)
                     val box = decodeBoxHeader(headerBuf, pos, fileLen) { buf ->

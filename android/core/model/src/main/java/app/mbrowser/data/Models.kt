@@ -7,54 +7,106 @@ import app.mbrowser.rust.ModelBenchmarkDto
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class TranslationMode(val label: String, val detail: String) {
-    OFF("Выкл", "Оригинальная страница"),
-    MODE_A_TEXT_CHUNKS("Только текст", "Переводит заголовки и абзацы. Провайдеру отправится текст страницы."),
-    MODE_B_TEXT_AND_BLOCKS("С сохранением вёрстки", "Блочный перевод с сохранением расположения и подписей на схеме."),
+enum class TranslationMode(
+    private val enLabel: String,
+    private val ruLabel: String,
+    private val enDetail: String,
+    private val ruDetail: String,
+) {
+    OFF("Off", "Выкл", "Original page", "Оригинальная страница"),
+    MODE_A_TEXT_CHUNKS(
+        "Text only",
+        "Только текст",
+        "Translates headings and paragraphs. Page text will be sent to the provider.",
+        "Переводит заголовки и абзацы. Провайдеру отправится текст страницы.",
+    ),
+    MODE_B_TEXT_AND_BLOCKS(
+        "Preserve layout",
+        "С сохранением вёрстки",
+        "Block translation preserving caption positions on diagrams.",
+        "Блочный перевод с сохранением расположения и подписей на схеме.",
+    ),
     MODE_C_TEXT_AND_IMAGE_GEN(
+        "Text & images",
         "Текст и изображения",
+        "Page text and captions inside illustrations. Text and images will be sent to the provider.",
         "Текст страницы и подписи на иллюстрациях. Провайдеру отправятся текст и изображения страницы.",
     ),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
+    val detail: String get() = biStr(enDetail, ruDetail)
 }
 
 @Serializable
-enum class AiModelRole(val wire: String, val label: String) {
-    LLM("llm", "LLM"),
-    IMAGE_GENERATE("image_generate", "Генерация фото"),
-    DECISION("decision", "Decision Model"),
-    ASR("asr", "ASR (Речь в текст)"),
-    TTS("tts", "TTS (Текст в речь)"),
+enum class AiModelRole(
+    val wire: String,
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    LLM("llm", "LLM", "LLM"),
+    IMAGE_GENERATE("image_generate", "Image generation", "Генерация фото"),
+    DECISION("decision", "Decision Model", "Decision Model"),
+    ASR("asr", "ASR (Speech to text)", "ASR (Речь в текст)"),
+    TTS("tts", "TTS (Text to speech)", "TTS (Текст в речь)"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
-enum class ThemePreference(val label: String) {
-    SYSTEM("Системная"),
-    LIGHT("Светлая"),
-    LIGHT_HIGH_CONTRAST("Светлая с повышенным контрастом"),
-    DARK("Тёмная"),
-    DARK_HIGH_CONTRAST("Тёмная с повышенным контрастом"),
+enum class ThemePreference(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    SYSTEM("System", "Системная"),
+    LIGHT("Light", "Светлая"),
+    LIGHT_HIGH_CONTRAST("Light high contrast", "Светлая с повышенным контрастом"),
+    DARK("Dark", "Тёмная"),
+    DARK_HIGH_CONTRAST("Dark high contrast", "Тёмная с повышенным контрастом"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
-enum class ReaderTheme(val label: String) {
-    PAPER("Бумага"),
-    SEPIA("Сепия"),
-    SLATE("Сланец"),
-    INK("Чернила"),
+enum class ReaderTheme(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    PAPER("Paper", "Бумага"),
+    SEPIA("Sepia", "Сепия"),
+    SLATE("Slate", "Сланец"),
+    INK("Ink", "Чернила"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
-enum class ProxyProtocol(val label: String) {
-    DIRECT("Прямое"),
-    SOCKS5("SOCKS5"),
-    HTTP("HTTP"),
+enum class ProxyProtocol(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    DIRECT("Direct", "Прямое"),
+    SOCKS5("SOCKS5", "SOCKS5"),
+    HTTP("HTTP", "HTTP"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
-enum class HomeBackgroundType(val label: String) {
-    THEME_SURFACE("Из темы"),
-    CUSTOM_COLOR("Цвет"),
-    IMAGE_FILE("Рисунок"),
+enum class HomeBackgroundType(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    THEME_SURFACE("From theme", "Из темы"),
+    CUSTOM_COLOR("Color", "Цвет"),
+    IMAGE_FILE("Image", "Рисунок"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
@@ -236,57 +288,77 @@ data class ResolvedAiModelRuntime(
 @Serializable
 enum class AiRoutingFeature(
     val wire: String,
-    val title: String,
-    val description: String,
+    private val enTitle: String,
+    private val ruTitle: String,
+    private val enDescription: String,
+    private val ruDescription: String,
     val defaultRole: AiModelRole,
     val requiresVision: Boolean = false,
     val supportsFallback: Boolean = true,
 ) {
     TEXT_TRANSLATION(
         wire = "text_translation",
-        title = "Перевод текста",
-        description = "Перевод текста страниц и выделенных фрагментов",
+        enTitle = "Text translation",
+        ruTitle = "Перевод текста",
+        enDescription = "Web pages and selected text snippets",
+        ruDescription = "Перевод текста страниц и выделенных фрагментов",
         defaultRole = AiModelRole.LLM,
     ),
     IMAGE_OVERLAY_TRANSLATION(
         wire = "image_overlay",
-        title = "Перевод схем и вёрстки",
-        description = "Блочный перевод с сохранением вёрстки (Vision)",
+        enTitle = "Diagrams & layout",
+        ruTitle = "Перевод схем и вёрстки",
+        enDescription = "Block translation preserving layout (Vision)",
+        ruDescription = "Блочный перевод с сохранением вёрстки (Vision)",
         defaultRole = AiModelRole.LLM,
         requiresVision = true,
     ),
     IMAGE_GENERATION(
         wire = "image_generation",
-        title = "Генерация и перевод изображений",
-        description = "Ассистент, режим «Текст и изображения» и точечный перевод фото",
+        enTitle = "Image generation & translation",
+        ruTitle = "Генерация и перевод изображений",
+        enDescription = "Assistant, \"Text & images\" mode & point photo translation",
+        ruDescription = "Ассистент, режим «Текст и изображения» и точечный перевод фото",
         defaultRole = AiModelRole.IMAGE_GENERATE,
     ),
     AGENT(
         wire = "agent",
-        title = "Ассистент",
-        description = "Модель по умолчанию для чата (автовыбор)",
+        enTitle = "Assistant",
+        ruTitle = "Ассистент",
+        enDescription = "Default chat model (auto selection)",
+        ruDescription = "Модель по умолчанию для чата (автовыбор)",
         defaultRole = AiModelRole.LLM,
     ),
     DECISION_GATE(
         wire = "decision_gate",
-        title = "Модель принятия решений",
-        description = "Оптимизация запуска перевода и выбора инструментов",
+        enTitle = "Decision model",
+        ruTitle = "Модель принятия решений",
+        enDescription = "Optimizes translation gating & tool selection",
+        ruDescription = "Оптимизация запуска перевода и выбора инструментов",
         defaultRole = AiModelRole.DECISION,
         supportsFallback = false,
     ),
     ASR(
         wire = "asr",
-        title = "Распознавание речи (ASR)",
-        description = "Расшифровка аудио со страницы",
+        enTitle = "Speech recognition (ASR)",
+        ruTitle = "Распознавание речи (ASR)",
+        enDescription = "Transcribe audio on the page",
+        ruDescription = "Расшифровка аудио со страницы",
         defaultRole = AiModelRole.ASR,
     ),
     TTS(
         wire = "tts",
-        title = "Озвучивание текста (TTS)",
-        description = "Синтез речи по расшифровке",
+        enTitle = "Text to speech (TTS)",
+        ruTitle = "Озвучивание текста (TTS)",
+        enDescription = "Synthesize speech from transcript",
+        ruDescription = "Синтез речи по расшифровке",
         defaultRole = AiModelRole.TTS,
         supportsFallback = false,
     ),
+    ;
+
+    val title: String get() = biStr(enTitle, ruTitle)
+    val description: String get() = biStr(enDescription, ruDescription)
 }
 
 data class AiModelRouteResolution(
@@ -640,10 +712,16 @@ data class FingerprintConfig(
 }
 
 @Serializable
-enum class CameraLocationMode(val label: String) {
-    NONE("Без геолокации"),
-    PRESET("Выбранный город"),
-    CUSTOM("Свои координаты"),
+enum class CameraLocationMode(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    NONE("No geolocation", "Без геолокации"),
+    PRESET("Selected city", "Выбранный город"),
+    CUSTOM("Custom coordinates", "Свои координаты"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
@@ -748,30 +826,50 @@ data class ReaderPreferences(
 
 @Serializable
 enum class ChromeRevealMode(
-    val label: String,
-    val shortLabel: String,
-    val subtitle: String,
+    private val enLabel: String,
+    private val ruLabel: String,
+    private val enShortLabel: String,
+    private val ruShortLabel: String,
+    private val enSubtitle: String,
+    private val ruSubtitle: String,
 ) {
     SCROLL_OR_DOUBLE_TAP(
-        label = "Прокрутка вверх или двойной тап",
-        shortLabel = "Прокрутка / 2× тап",
-        subtitle = "Шапка возвращается при прокрутке вверх, двойном нажатии или кнопке «Назад»",
+        enLabel = "Scroll up or double-tap",
+        ruLabel = "Прокрутка вверх или двойной тап",
+        enShortLabel = "Scroll / 2× tap",
+        ruShortLabel = "Прокрутка / 2× тап",
+        enSubtitle = "Toolbar returns on scroll up, double-tap, or Back button",
+        ruSubtitle = "Шапка возвращается при прокрутке вверх, двойном нажатии или кнопке «Назад»",
     ),
     DOUBLE_TAP_ONLY(
-        label = "Только двойной тап",
-        shortLabel = "2× тап",
-        subtitle = "Прокрутка вверх не открывает шапку — удобно для манги и длинных лент",
+        enLabel = "Double-tap only",
+        ruLabel = "Только двойной тап",
+        enShortLabel = "2× tap",
+        ruShortLabel = "2× тап",
+        enSubtitle = "Scrolling up won't reveal the toolbar — great for manga & long feeds",
+        ruSubtitle = "Прокрутка вверх не открывает шапку — удобно для манги и длинных лент",
     ),
     TRIPLE_TAP_ONLY(
-        label = "Только тройной тап",
-        shortLabel = "3× тап",
-        subtitle = "Шапка возвращается только по тройному тапу или кнопке «Назад»",
+        enLabel = "Triple-tap only",
+        ruLabel = "Только тройной тап",
+        enShortLabel = "3× tap",
+        ruShortLabel = "3× тап",
+        enSubtitle = "Toolbar returns only on triple-tap or Back button",
+        ruSubtitle = "Шапка возвращается только по тройному тапу или кнопке «Назад»",
     ),
     MANUAL_ONLY(
-        label = "Только кнопка «Назад»",
-        shortLabel = "Кнопка «Назад»",
-        subtitle = "Жесты по странице не открывают шапку; вернуть можно кнопкой «Назад»",
+        enLabel = "Back button only",
+        ruLabel = "Только кнопка «Назад»",
+        enShortLabel = "Back button",
+        ruShortLabel = "Кнопка «Назад»",
+        enSubtitle = "Page gestures never show the toolbar; restore with Back button",
+        ruSubtitle = "Жесты по странице не открывают шапку; вернуть можно кнопкой «Назад»",
     ),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
+    val shortLabel: String get() = biStr(enShortLabel, ruShortLabel)
+    val subtitle: String get() = biStr(enSubtitle, ruSubtitle)
 }
 
 private const val SCROLL_LOW_HIDE_DP = 112
@@ -783,13 +881,17 @@ private const val SCROLL_HIGH_SHOW_DP = 60
 
 @Serializable
 enum class ChromeScrollSensitivity(
-    val label: String,
+    private val enLabel: String,
+    private val ruLabel: String,
     val hideThresholdDp: Int,
     val showThresholdDp: Int,
 ) {
-    LOW("Низкая (для чтения)", SCROLL_LOW_HIDE_DP, SCROLL_LOW_SHOW_DP),
-    MEDIUM("Обычная", SCROLL_MEDIUM_HIDE_DP, SCROLL_MEDIUM_SHOW_DP),
-    HIGH("Высокая", SCROLL_HIGH_HIDE_DP, SCROLL_HIGH_SHOW_DP),
+    LOW("Low (reading)", "Низкая (для чтения)", SCROLL_LOW_HIDE_DP, SCROLL_LOW_SHOW_DP),
+    MEDIUM("Standard", "Обычная", SCROLL_MEDIUM_HIDE_DP, SCROLL_MEDIUM_SHOW_DP),
+    HIGH("High", "Высокая", SCROLL_HIGH_HIDE_DP, SCROLL_HIGH_SHOW_DP),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
@@ -885,6 +987,7 @@ data class AgentChatMessage(
     val domPatchJs: String? = null,
     val domPatchApplied: Boolean = false,
     val patchPageUrl: String? = null,
+    val patchTabId: String? = null,
     val reasoningText: String = "",
     val reasoningTokens: Long? = null,
     val toolEvents: List<app.mbrowser.rust.AgentToolEventDto> = emptyList(),
@@ -949,7 +1052,7 @@ data class PageLoadState(
     val routeLabel: String,
     val startedAtMs: Long,
     val progress: Int = 5,
-    val stageLabel: String = "Подготовка перехода",
+    val stageLabel: String = biStr("Preparing navigation", "Подготовка перехода"),
     val protocolLabel: String = "HTTPS",
     val blockedCount: Int = 0,
     val redirectedCount: Int = 0,
@@ -983,6 +1086,16 @@ data class ContentPermissionPromptState(
     val permissionType: Int,
     val title: String,
     val detail: String,
+    val originKey: String = host,
+    val isIncognito: Boolean = false,
+)
+
+data class PendingCredentialSave(
+    val tabId: String,
+    val pageUrl: String,
+    val host: String,
+    val username: String,
+    val password: String,
 )
 
 data class DeviceStorageBreakdown(

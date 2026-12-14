@@ -48,7 +48,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -57,6 +59,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.mbrowser.data.BookmarkEntry
 import app.mbrowser.data.HomeBackgroundType
+import app.mbrowser.data.HomeWallpaperPositions
+import app.mbrowser.data.HomeWallpaperPresets
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
@@ -73,54 +77,8 @@ import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
+import androidx.compose.ui.platform.LocalLocale
 import java.util.Locale
-
-private class HomePanelPalette(
-    val customBackground: Boolean,
-    val panelHidden: Boolean,
-    val hasShownPanel: Boolean,
-    val baseBgColor: Color,
-    val panelBg: Color,
-    val panelInk: Color,
-    val panelMuted: Color,
-)
-
-@Composable
-private fun rememberHomePanelPalette(state: MBrowserUiState): HomePanelPalette {
-    val c = MBrowserColors
-    val cust = state.customization
-    val customBackground = cust.homeBackgroundType != HomeBackgroundType.THEME_SURFACE
-    val baseBgColor = if (cust.homeBackgroundType == HomeBackgroundType.CUSTOM_COLOR) {
-        parseHexColor(cust.homeBackgroundColorHex, c.canvas)
-    } else c.canvas
-    val panelHidden = cust.homeTextPanelStyle == "Скрыта"
-    val panelAlpha = cust.homeTextPanelOpacity.coerceIn(0, 100) / 100f
-    val lightPanelBase = if (c.isHighContrast) MBrowserTokens.LightHcCanvas else MBrowserTokens.LightCanvas
-    val darkPanelBase = if (c.isHighContrast) MBrowserTokens.DarkHcCanvas else MBrowserTokens.DarkCanvas
-    val panelBg = when {
-        panelHidden -> Color.Transparent
-        !customBackground && cust.homeTextPanelStyle == "Из темы" -> Color.Transparent
-        cust.homeTextPanelStyle == "Светлая" -> lightPanelBase.copy(alpha = panelAlpha)
-        cust.homeTextPanelStyle == "Тёмная" -> darkPanelBase.copy(alpha = panelAlpha)
-        else -> c.canvas.copy(alpha = panelAlpha)
-    }
-    val panelInk = when {
-        !panelHidden && cust.homeTextPanelStyle == "Светлая" ->
-            if (c.isHighContrast) MBrowserTokens.LightHcInk else MBrowserTokens.LightInk
-        !panelHidden && cust.homeTextPanelStyle == "Тёмная" ->
-            if (c.isHighContrast) MBrowserTokens.DarkHcInk else MBrowserTokens.DarkInk
-        else -> c.ink
-    }
-    val panelMuted = when {
-        !panelHidden && cust.homeTextPanelStyle == "Светлая" ->
-            if (c.isHighContrast) MBrowserTokens.LightHcInkSecondary else MBrowserTokens.LightInkSecondary
-        !panelHidden && cust.homeTextPanelStyle == "Тёмная" ->
-            if (c.isHighContrast) MBrowserTokens.DarkHcInkSecondary else MBrowserTokens.DarkInkSecondary
-        else -> c.inkSecondary
-    }
-    val hasShownPanel = !panelHidden && (customBackground || cust.homeTextPanelStyle != "Из темы")
-    return HomePanelPalette(customBackground, panelHidden, hasShownPanel, baseBgColor, panelBg, panelInk, panelMuted)
-}
 
 @Composable
 internal fun NewTabHomeSurface(
@@ -135,14 +93,15 @@ internal fun NewTabHomeSurface(
     val configuration = LocalConfiguration.current
     val wallpaperPixels = with(LocalDensity.current) { maxOf(configuration.screenWidthDp, configuration.screenHeightDp).dp.roundToPx() }
     val backgroundPath = cust.homeBackgroundImagePath.takeIf {
-        cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE && cust.homeWallpaperPreset == "Своё изображение"
+        cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE &&
+            HomeWallpaperPresets.normalize(cust.homeWallpaperPreset) == HomeWallpaperPresets.CUSTOM_IMAGE
     }
     val bgBitmap by produceState<ImageBitmap?>(null, backgroundPath, wallpaperPixels) {
         value = loadSampledBitmap(wallpaperPixels, path = backgroundPath)?.asImageBitmap()
     }
-    val imageAlignment = when (cust.homeWallpaperPosition) {
-        "Сверху" -> Alignment.TopCenter
-        "Снизу" -> Alignment.BottomCenter
+    val imageAlignment = when (HomeWallpaperPositions.normalize(cust.homeWallpaperPosition)) {
+        HomeWallpaperPositions.TOP -> Alignment.TopCenter
+        HomeWallpaperPositions.BOTTOM -> Alignment.BottomCenter
         else -> Alignment.Center
     }
 
@@ -157,7 +116,7 @@ internal fun NewTabHomeSurface(
             if (wallpaper != null) {
                 Image(
                     bitmap = wallpaper,
-                    contentDescription = "Фон стартовой страницы",
+                    contentDescription = stringResource(R.string.home_wallpaper_desc),
                     modifier = Modifier.fillMaxSize(),
                     alignment = imageAlignment,
                     contentScale = ContentScale.Crop,
@@ -253,7 +212,7 @@ private fun HomeTopIdentityBar(
             if (loadedAvatar != null) {
                 Image(
                     bitmap = loadedAvatar.asImageBitmap(),
-                    contentDescription = "Аватар профиля ${state.activeProfile.name}",
+                    contentDescription = stringResource(R.string.profile_avatar_desc, state.activeProfile.name),
                     modifier = Modifier.size(26.dp).clip(CircleShape),
                     contentScale = ContentScale.Crop,
                 )
@@ -297,7 +256,7 @@ private fun HomeTitleHeading(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Новая вкладка",
+                text = stringResource(R.string.nav_new_tab),
                 style = MaterialTheme.typography.displaySmall,
                 color = palette.panelInk,
                 modifier = Modifier.weight(1f),
@@ -305,7 +264,7 @@ private fun HomeTitleHeading(
             if (!homeConfigured) {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Pencil,
-                    contentDescription = "Настроить стартовую",
+                    contentDescription = stringResource(R.string.home_customize_action),
                     tint = palette.panelInk,
                     onClick = onOpenHomeSettings,
                     modifier = Modifier.testTag(MBrowserTestTags.HOME_CUSTOMIZE_BUTTON),
@@ -314,7 +273,8 @@ private fun HomeTitleHeading(
         }
         if (showClock) {
             Spacer(Modifier.height(9.dp))
-            val nowText = remember { SimpleDateFormat("HH:mm · EEEE, d MMMM", Locale.forLanguageTag("ru")).format(Date()) }
+            val locale = LocalLocale.current.platformLocale
+            val nowText = remember(locale) { SimpleDateFormat("HH:mm · EEEE, d MMMM", locale).format(Date()) }
             Text(text = nowText, style = MaterialTheme.typography.bodySmall, color = palette.panelMuted)
         }
     }
@@ -359,7 +319,7 @@ private fun HomeCardsBody(
 
     if (cust.showRecentOnNewTab && state.readingList.isNotEmpty()) {
         Text(
-            text = "Продолжить чтение",
+            text = stringResource(R.string.home_continue_reading),
             style = MaterialTheme.typography.titleSmall,
             color = palette.panelInk,
             modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
@@ -398,7 +358,7 @@ private fun HomeCardsBody(
                             overflow = TextOverflow.Ellipsis,
                         )
                         Text(
-                            text = "Офлайн · прочитано ${offlineItem.savedScrollPct}%",
+                            text = stringResource(R.string.home_offline_read_pct, offlineItem.savedScrollPct),
                             style = MaterialTheme.typography.bodySmall,
                             color = c.inkSecondary,
                             maxLines = 1,
@@ -429,15 +389,21 @@ private fun HomeCardsBody(
                 Text(detail, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary, maxLines = 2)
             }
             MBrowserActionsRow {
-                MBrowserPrimaryButton("Открыть", onClick = { val act = homeItemOnOpen; homeItemActionTitle = null; act?.invoke() })
-                MBrowserDangerButton("Убрать", onClick = { val act = homeItemOnRemove; homeItemActionTitle = null; act?.invoke() })
+                MBrowserPrimaryButton(
+                    stringResource(R.string.common_open),
+                    onClick = { val act = homeItemOnOpen; homeItemActionTitle = null; act?.invoke() },
+                )
+                MBrowserDangerButton(
+                    stringResource(R.string.home_remove_item),
+                    onClick = { val act = homeItemOnRemove; homeItemActionTitle = null; act?.invoke() },
+                )
             }
         }
     }
 
     if (cust.showShieldStatsOnNewTab) {
         Text(
-            text = "Защита",
+            text = stringResource(R.string.home_shield_section),
             style = MaterialTheme.typography.titleSmall,
             color = palette.panelInk,
             modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
@@ -453,8 +419,8 @@ private fun HomeCardsBody(
         ) {
             val blockedCount by viewModel.totalBlockedCount.collectAsStateWithLifecycle()
             RuleListRow(
-                title = "Блокировка",
-                detail = "AdGuard и uBlock Origin · заблокировано $blockedCount",
+                title = stringResource(R.string.home_blocking_title),
+                detail = stringResource(R.string.home_blocking_detail, blockedCount),
                 leadingIcon = MBrowserIcons.Shield,
                 showBottomDivider = false,
                 onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.PRIVACY) },
@@ -472,7 +438,7 @@ private fun HomePinnedSitesGrid(
 ) {
     val c = MBrowserColors
     Text(
-        text = "Закреплённые сайты",
+        text = stringResource(R.string.home_pinned_sites),
         style = MaterialTheme.typography.titleSmall,
         color = palette.panelInk,
         modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
@@ -545,7 +511,7 @@ private fun HomeRecentTabsSection(
     val closedRecent = state.closedTabs.filter { !it.tab.incognito && it.tab.url.startsWith("http", true) }.take(2)
     if (openRecent.isEmpty() && closedRecent.isEmpty()) return
     Text(
-        text = "Недавние вкладки",
+        text = stringResource(R.string.home_recent_tabs),
         style = MaterialTheme.typography.titleSmall,
         color = palette.panelInk,
         modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
@@ -578,7 +544,7 @@ private fun HomeRecentTabsSection(
                 val host = runCatching { Uri.parse(rec.tab.url).host.orEmpty() }.getOrDefault("")
                 RuleListRow(
                     title = rec.tab.title.ifBlank { host },
-                    detail = "Закрыта · ${host.ifBlank { rec.tab.url }}",
+                    detail = stringResource(R.string.home_closed_host, host.ifBlank { rec.tab.url }),
                     leadingIcon = MBrowserIcons.History,
                     showBottomDivider = idx < closedRecent.lastIndex,
                     onClick = { viewModel.library.restoreClosedTabById(rec.tab.id) },

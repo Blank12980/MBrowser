@@ -14,6 +14,7 @@ internal data class Level3CoordinatorsWiring(
     val geckoEngine: MBrowserGeckoEngine,
     val engineBinder: () -> GeckoEngineBinder,
     val tabs: () -> NavigationTabsCoordinator,
+    val isPasswordsUnlocked: () -> Boolean,
     val scope: CoroutineScope,
 )
 
@@ -26,6 +27,7 @@ internal fun createCloudSyncCoordinator(deps: Level3CoordinatorsWiring): CloudSy
         deps.repo.updatePasswords(profileId) { merged }
     },
     scope = deps.scope,
+    isPasswordsUnlocked = deps.isPasswordsUnlocked,
 )
 
 internal fun createExtensionsCoordinator(deps: Level3CoordinatorsWiring): ExtensionsCoordinator = ExtensionsCoordinator(

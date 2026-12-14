@@ -34,10 +34,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.ActiveTextSelection
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ReadingListEntry
@@ -58,6 +60,7 @@ import app.mbrowser.viewmodel.MBrowserViewModel
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
+import androidx.compose.ui.platform.LocalLocale
 import java.util.Locale
 
 private const val STRIP_ENTER_MS = 340
@@ -99,13 +102,13 @@ internal fun BrowserHeaderStrips(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(MBrowserIcons.Private, contentDescription = null, tint = c.privateInk, modifier = Modifier.size(18.dp))
-                Text("Инкогнито", style = MaterialTheme.typography.bodySmall, color = c.privateInk)
+                Text(stringResource(R.string.common_incognito), style = MaterialTheme.typography.bodySmall, color = c.privateInk)
             }
             Text(
                 text = when {
-                    activeTab.lastErrorIsProxy -> "Маршрут недоступен"
-                    activeTab.incognitoProxyEnabled -> "Прокси · $incogProxyName"
-                    else -> "Прямой"
+                    activeTab.lastErrorIsProxy -> stringResource(R.string.strip_route_unavailable)
+                    activeTab.incognitoProxyEnabled -> stringResource(R.string.strip_proxy_named, incogProxyName)
+                    else -> stringResource(R.string.strip_direct)
                 },
                 style = MaterialTheme.typography.bodySmall,
                 color = c.privateInk,
@@ -149,14 +152,14 @@ internal fun BrowserHeaderStrips(
             Icon(MBrowserIcons.Warning, contentDescription = null, tint = c.warning, modifier = Modifier.size(18.dp))
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Соединение не защищено",
+                    text = stringResource(R.string.tracker_connection_insecure),
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                     color = c.warning,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    text = activeTab.insecureConnectionWarning ?: "Данные передаются без шифрования HTTPS.",
+                    text = activeTab.insecureConnectionWarning ?: stringResource(R.string.strip_insecure_sub),
                     style = MaterialTheme.typography.labelMedium,
                     color = c.inkSecondary,
                     maxLines = 1,
@@ -166,7 +169,7 @@ internal fun BrowserHeaderStrips(
             if (activeHost.isNotBlank()) {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Close,
-                    contentDescription = "Скрыть предупреждение",
+                    contentDescription = stringResource(R.string.strip_hide_warning),
                     onClick = { viewModel.tabs.dismissInsecureWarningForHost(activeHost) },
                     tint = c.warning,
                 )
@@ -177,12 +180,12 @@ internal fun BrowserHeaderStrips(
     val showOfflineView = isOffline && !state.showNewTabHome && state.missingOfflineEntry == null && !activeTab.readerMode
     if (showOfflineView) {
         MBrowserCompactTopBar(
-            title = "Офлайн-копия",
+            title = stringResource(R.string.strip_offline_copy),
             onBack = viewModel.tabs::browserBack,
             trailing = {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Agent,
-                    contentDescription = "Ассистент",
+                    contentDescription = stringResource(R.string.dock_assistant),
                     onClick = { viewModel.agent.openAgentSheet() },
                 )
             },
@@ -191,13 +194,18 @@ internal fun BrowserHeaderStrips(
             val u = offlineOriginalUrl ?: activeTab.title
             runCatching { Uri.parse(u).host.orEmpty() }.getOrDefault("").ifBlank { u }
         }
-        val savedTime = remember(offlineItem?.savedAtMs) {
-            offlineItem?.savedAtMs?.let { SimpleDateFormat("d MMMM, HH:mm", Locale.forLanguageTag("ru")).format(Date(it)) }
+        val locale = LocalLocale.current.platformLocale
+        val savedTime = remember(offlineItem?.savedAtMs, locale) {
+            offlineItem?.savedAtMs?.let { SimpleDateFormat("d MMMM, HH:mm", locale).format(Date(it)) }
         }
-        val sizeLabel = offlineItem?.offlineSizeKb?.let { "$it КБ" } ?: ""
+        val sizeLabel = offlineItem?.offlineSizeKb?.let { stringResource(R.string.size_kb_value, it) } ?: ""
         Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
             Text(
-                text = listOfNotNull(domain, savedTime?.let { "сохранено $it" }, sizeLabel.takeIf { it.isNotBlank() }).joinToString(" · "),
+                text = listOfNotNull(
+                    domain,
+                    savedTime?.let { stringResource(R.string.strip_saved_at, it) },
+                    sizeLabel.takeIf { it.isNotBlank() },
+                ).joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium,
                 color = c.inkSecondary,
                 modifier = Modifier
@@ -225,11 +233,11 @@ internal fun MissingOfflineStateView(
         ) {
             EmptyStateView(
                 icon = MBrowserIcons.Archive,
-                title = "Файл копии недоступен",
-                detail = "Копия «${entry.title}» отсутствует. Можно снова открыть исходную страницу и сохранить её.",
-                actionLabel = "Открыть оригинал",
+                title = stringResource(R.string.strip_copy_missing_title),
+                detail = stringResource(R.string.strip_copy_missing_detail, entry.title),
+                actionLabel = stringResource(R.string.strip_open_original),
                 onAction = onOpenOriginal,
-                secondaryActionLabel = "Назад",
+                secondaryActionLabel = stringResource(R.string.common_back),
                 onSecondaryAction = onBack,
             )
         }
@@ -248,8 +256,8 @@ internal fun IncognitoNewTabStateView(visibleDockDp: Dp) {
         ) {
             EmptyStateView(
                 icon = MBrowserIcons.Private,
-                title = "Новая вкладка инкогнито",
-                detail = "Адрес или запрос можно ввести в нижней панели.",
+                title = stringResource(R.string.strip_new_incognito_tab),
+                detail = stringResource(R.string.strip_new_incognito_hint),
             )
         }
     }
@@ -271,9 +279,9 @@ internal fun SleepingTabStateView(
         ) {
             EmptyStateView(
                 icon = MBrowserIcons.History,
-                title = "Спящая вкладка",
-                detail = "$title. Сохранена позиция чтения.",
-                actionLabel = "Возобновить",
+                title = stringResource(R.string.strip_sleeping_tab),
+                detail = stringResource(R.string.strip_sleeping_detail, title),
+                actionLabel = stringResource(R.string.common_resume),
                 onAction = onResume,
             )
         }
@@ -308,15 +316,17 @@ internal fun TabLoadErrorOverlay(
         ) {
             EmptyStateView(
                 icon = MBrowserIcons.Warning,
-                title = if (isProxyErr) "Прокси недоступен" else "Страница не загрузилась",
+                title = stringResource(if (isProxyErr) R.string.strip_route_unavailable else R.string.strip_page_load_failed),
                 detail = if (isProxyErr) {
-                    "Заданный маршрут не ответил. ${activeTab.lastLoadError}"
+                    stringResource(R.string.strip_route_failed_detail, activeTab.lastLoadError.orEmpty())
                 } else {
                     "$host · ${activeTab.lastLoadError}"
                 },
-                actionLabel = "Повторить",
+                actionLabel = stringResource(R.string.common_retry),
                 onAction = onRetry,
-                secondaryActionLabel = if (isProxyErr || activeTab.incognito) "Настройки прокси" else "Открыть кэш",
+                secondaryActionLabel = stringResource(
+                    if (isProxyErr || activeTab.incognito) R.string.strip_proxy_settings else R.string.strip_open_cache,
+                ),
                 onSecondaryAction = if (isProxyErr || activeTab.incognito) onOpenProxySettings else onOpenCached,
             )
         }
@@ -352,13 +362,17 @@ internal fun TextSelectionActionsBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
-            MBrowserTextButton(label = "Перевести", icon = MBrowserIcons.Lang, onClick = onTranslate)
-            MBrowserTextButton(label = "В чат", onClick = onAskAgent)
-            MBrowserTextButton(label = "Копировать", onClick = onCopy)
+            MBrowserTextButton(label = stringResource(R.string.strip_translate_action), icon = MBrowserIcons.Lang, onClick = onTranslate)
+            MBrowserTextButton(label = stringResource(R.string.strip_to_chat), onClick = onAskAgent)
+            MBrowserTextButton(label = stringResource(R.string.common_copy), onClick = onCopy)
             if (selection.isEditable) {
-                MBrowserTextButton(label = "Вставить", onClick = onPaste)
+                MBrowserTextButton(label = stringResource(R.string.addr_paste_short), onClick = onPaste)
             }
-            MBrowserIconButton(icon = MBrowserIcons.Close, contentDescription = "Снять выделение", onClick = onClear)
+            MBrowserIconButton(
+                icon = MBrowserIcons.Close,
+                contentDescription = stringResource(R.string.strip_clear_selection),
+                onClick = onClear,
+            )
         }
     }
 }
@@ -391,17 +405,21 @@ internal fun OfflineFooterActions(
                 .padding(horizontal = 20.dp, vertical = 8.dp),
         ) {
             MBrowserActionsRow {
-                MBrowserSecondaryButton(label = "Перевести", icon = MBrowserIcons.Lang, onClick = onOpenTranslator)
+                MBrowserSecondaryButton(
+                    label = stringResource(R.string.strip_translate_action),
+                    icon = MBrowserIcons.Lang,
+                    onClick = onOpenTranslator,
+                )
                 offlineOriginalUrl?.takeIf { it.startsWith("http") }?.let { origUrl ->
                     MBrowserTextButton(
-                        label = "Открыть оригинал",
+                        label = stringResource(R.string.strip_open_original),
                         onClick = { viewModel.tabs.navigateToInput(origUrl) },
                     )
                 }
             }
             (activeTab.offlineFilePath ?: offlineItem?.offlineHtmlPath)?.takeIf { it.isNotBlank() }?.let { path ->
                 Text(
-                    text = "Файл · ${File(path).name}",
+                    text = stringResource(R.string.strip_file_named, File(path).name),
                     style = MaterialTheme.typography.labelMedium,
                     color = c.inkSecondary,
                     modifier = Modifier.padding(bottom = 4.dp),

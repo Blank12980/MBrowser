@@ -34,10 +34,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import app.mbrowser.R
+import app.mbrowser.data.BookShelves
 import app.mbrowser.data.LibraryBookEntry
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.BookLibrarySort
 import app.mbrowser.engine.book.DEFAULT_BOOK_SHELVES
 import app.mbrowser.engine.book.filterAndSortLibraryBooks
@@ -124,7 +128,7 @@ internal fun LibraryBooksSection(
                     .padding(horizontal = hPad),
                 contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
             ) {
-                item { SectionIntroHeader("Библиотека") }
+                item { SectionIntroHeader(stringResource(R.string.screen_library)) }
                 item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
 
                 if (continueReadingBook != null) {
@@ -165,14 +169,15 @@ internal fun LibraryBooksSection(
                         val hasFilters = search.isNotBlank() || selectedShelf != null || favoritesOnly || selectedFormat != null
                         EmptyStateView(
                             icon = MBrowserIcons.Book,
-                            title = if (allBooks.isEmpty()) "В библиотеке пока нет книг" else "Книги не найдены",
-                            detail = if (allBooks.isEmpty()) {
-                                "Добавьте FB2, EPUB, PDF или другой файл с устройства, " +
-                                    "либо выберите «Добавить в библиотеку» в меню любого открытого документа."
-                            } else {
-                                "Попробуйте изменить запрос или сбросить фильтры полок."
-                            },
-                            actionLabel = if (hasFilters) "Сбросить фильтры" else "Добавить книгу",
+                            title = stringResource(
+                                if (allBooks.isEmpty()) R.string.books_empty_title else R.string.books_not_found_title,
+                            ),
+                            detail = stringResource(
+                                if (allBooks.isEmpty()) R.string.books_empty_sub else R.string.books_filter_empty_sub,
+                            ),
+                            actionLabel = stringResource(
+                                if (hasFilters) R.string.bm_reset_filters else R.string.books_add_action,
+                            ),
                             onAction = if (hasFilters) {
                                 {
                                     search = ""
@@ -269,15 +274,14 @@ internal fun LibraryBooksSection(
 
     deleteConfirmTarget?.let { target ->
         AgentActionDialog(
-            title = "Удалить книгу из библиотеки?",
-            detail = "Копия «${target.title}» будет удалена из библиотеки. " +
-                "Заметки и прогресс чтения сохранятся при повторном открытии.",
+            title = stringResource(R.string.books_delete_title),
+            detail = stringResource(R.string.books_delete_detail, target.title),
             onDismiss = { deleteConfirmTarget = null },
             onConfirm = {
                 viewModel.docs.deleteLibraryBook(target.id)
                 deleteConfirmTarget = null
             },
-            confirmLabel = "Удалить",
+            confirmLabel = stringResource(R.string.common_delete),
         )
     }
 }
@@ -285,7 +289,7 @@ internal fun LibraryBooksSection(
 private fun shareBookFile(context: Context, viewModel: MBrowserViewModel, entry: LibraryBookEntry) {
     val file = File(entry.localPath)
     if (!file.isFile) {
-        viewModel.diagnostics.notifyStatus("Файл книги не найден")
+        viewModel.diagnostics.notifyStatus(appStr(R.string.books_file_missing, "Book file not found"))
         return
     }
     runCatching {
@@ -297,7 +301,7 @@ private fun shareBookFile(context: Context, viewModel: MBrowserViewModel, entry:
         }
         context.startActivity(Intent.createChooser(intent, entry.title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }.onFailure {
-        viewModel.diagnostics.notifyStatus("Не удалось поделиться файлом")
+        viewModel.diagnostics.notifyStatus(appStr(R.string.books_share_failed, "Could not share file"))
     }
 }
 
@@ -320,10 +324,10 @@ private fun BooksControlsPanel(
 ) {
     Spacer(Modifier.height(14.dp))
     MBrowserTextField(
-        label = "Поиск по книгам",
+        label = stringResource(R.string.books_search_label),
         value = search,
         onValueChange = onSearchChange,
-        placeholder = "Название, автор, формат или полка",
+        placeholder = stringResource(R.string.books_search_hint),
     )
 
     if (!isWide && allBooks.isNotEmpty()) {
@@ -333,21 +337,21 @@ private fun BooksControlsPanel(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             LibraryFilterChip(
-                label = "Все (${allBooks.size})",
+                label = stringResource(R.string.lib_all_count, allBooks.size),
                 active = selectedShelf == null && !favoritesOnly,
                 onClick = { onSelectShelf(null); if (favoritesOnly) onToggleFavorites() },
             )
             val favCount = allBooks.count { it.favorite }
             if (favCount > 0) {
                 LibraryFilterChip(
-                    label = "Избранное ($favCount)",
+                    label = stringResource(R.string.books_favorites_count, favCount),
                     active = favoritesOnly,
                     onClick = onToggleFavorites,
                 )
             }
             shelves.forEach { shelf ->
-                val cnt = allBooks.count { it.shelf.equals(shelf, ignoreCase = true) }
-                val active = selectedShelf.equals(shelf, ignoreCase = true)
+                val cnt = allBooks.count { BookShelves.matches(it.shelf, shelf) }
+                val active = selectedShelf != null && BookShelves.matches(selectedShelf, shelf)
                 LibraryFilterChip(
                     label = "$shelf ($cnt)",
                     active = active,
@@ -363,14 +367,18 @@ private fun BooksControlsPanel(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        LibraryFilterChip(label = "Сортировка: ${sortOrder.label}", active = false, onClick = onOpenSortSheet)
         LibraryFilterChip(
-            label = if (shelfGridView) "Вид: Полка" else "Вид: Список",
+            label = stringResource(R.string.books_sort_label, sortOrder.label),
+            active = false,
+            onClick = onOpenSortSheet,
+        )
+        LibraryFilterChip(
+            label = stringResource(if (shelfGridView) R.string.books_view_shelf else R.string.books_view_list),
             active = shelfGridView,
             onClick = onToggleViewMode,
         )
         Spacer(Modifier.weight(1f))
-        MBrowserTextButton(label = "Добавить", icon = MBrowserIcons.Plus, onClick = onPickFileToAdd)
+        MBrowserTextButton(label = stringResource(R.string.common_add), icon = MBrowserIcons.Plus, onClick = onPickFileToAdd)
     }
 }
 
@@ -391,11 +399,11 @@ private fun BooksWideSidebar(
         modifier = Modifier.width(260.dp).fillMaxHeight().padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item { SubheadTitle("Полки") }
+        item { SubheadTitle(stringResource(R.string.books_shelves_label)) }
         item {
             MBrowserRuleList {
                 RuleListRow(
-                    title = "Все книги",
+                    title = stringResource(R.string.books_all_books),
                     detail = "${allBooks.size}",
                     leadingIcon = MBrowserIcons.Book,
                     active = selectedShelf == null && !favoritesOnly,
@@ -403,18 +411,18 @@ private fun BooksWideSidebar(
                 )
                 val favCount = allBooks.count { it.favorite }
                 RuleListRow(
-                    title = "Избранное",
+                    title = stringResource(R.string.books_favorites),
                     detail = "$favCount",
                     leadingIcon = MBrowserIcons.Bookmark,
                     active = favoritesOnly,
                     onClick = onToggleFavorites,
                 )
                 shelves.forEachIndexed { idx, shelf ->
-                    val cnt = allBooks.count { it.shelf.equals(shelf, ignoreCase = true) }
+                    val cnt = allBooks.count { BookShelves.matches(it.shelf, shelf) }
                     RuleListRow(
                         title = shelf,
                         detail = "$cnt",
-                        active = selectedShelf.equals(shelf, ignoreCase = true),
+                        active = selectedShelf != null && BookShelves.matches(selectedShelf, shelf),
                         showBottomDivider = idx < shelves.lastIndex,
                         onClick = { onSelectShelf(shelf) },
                     )
@@ -422,11 +430,11 @@ private fun BooksWideSidebar(
             }
         }
         if (formats.isNotEmpty()) {
-            item { SubheadTitle("Форматы") }
+            item { SubheadTitle(stringResource(R.string.books_formats_label)) }
             item {
                 MBrowserRuleList {
                     RuleListRow(
-                        title = "Любой формат",
+                        title = stringResource(R.string.books_any_format),
                         active = selectedFormat == null,
                         onClick = { onSelectFormat(null) },
                     )

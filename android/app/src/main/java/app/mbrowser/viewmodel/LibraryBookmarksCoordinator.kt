@@ -2,16 +2,20 @@ package app.mbrowser.viewmodel
 
 import android.content.Context
 import android.net.Uri
+import app.mbrowser.R
 import app.mbrowser.data.BookmarkEntry
 import app.mbrowser.data.DownloadTaskEntry
+import app.mbrowser.data.HistoryClearPeriod
 import app.mbrowser.data.LibraryBookEntry
 import app.mbrowser.data.MBrowserRepository
 import app.mbrowser.data.PasswordVaultEntry
+import app.mbrowser.data.PendingCredentialSave
 import app.mbrowser.data.ReadingListEntry
 import app.mbrowser.data.UndoBannerState
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.OfflinePageFiles
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.ImportBookResult
 import app.mbrowser.engine.book.LibraryBookImporter
 import app.mbrowser.rust.NativeBookmarkDto
@@ -89,7 +93,7 @@ internal class AndroidLibraryPlatformGateway(
         val htmlFile = File(item.offlineHtmlPath)
         appContext.contentResolver.openOutputStream(destUri)?.use { out ->
             OfflinePageFiles.exportReadingHtmlAsZip(htmlFile, item.title, item.url, item.savedScrollPct, out)
-        } ?: error("Не удалось открыть файл для записи")
+        } ?: error(appStr(R.string.bm_open_file_write_failed, "Could not open file for writing"))
     }
 
     override fun buildReadingShareZip(item: ReadingListEntry): File? = runCatching {
@@ -165,14 +169,14 @@ class LibraryBookmarksCoordinator internal constructor(
             id = existingId ?: "bm-${System.currentTimeMillis()}",
             title = title.ifBlank { url },
             url = url.trim(),
-            folder = folder.ifBlank { "Общее" },
+            folder = folder.ifBlank { appStr(R.string.bm_folder_general, "General") },
             tags = tags,
             note = note.trim(),
             pinnedOnNewTab = pinnedOnNewTab,
         )
         state.update { st ->
             val list = if (existingId != null) st.bookmarks.map { if (it.id == existingId) entry else it } else listOf(entry) + st.bookmarks
-            st.copy(bookmarks = list, statusBanner = "Закладка сохранена")
+            st.copy(bookmarks = list, statusBanner = appStr(R.string.bm_saved_status, "Bookmark saved"))
         }
         persistence.persistActiveProfile()
     }
@@ -190,7 +194,11 @@ class LibraryBookmarksCoordinator internal constructor(
             st.copy(
                 deletedBookmarksBackup = st.bookmarks,
                 bookmarks = st.bookmarks.filterNot { it.id in ids },
-                undoBanner = UndoBannerState("Выбранные закладки удалены", "Вернуть", "undo-bookmarks"),
+                undoBanner = UndoBannerState(
+                    appStr(R.string.bm_selected_deleted, "Selected bookmarks deleted"),
+                    appStr(R.string.common_undo, "Undo"),
+                    "undo-bookmarks",
+                ),
             )
         }
         persistence.persistActiveProfile()
@@ -215,7 +223,10 @@ class LibraryBookmarksCoordinator internal constructor(
             )
         }
         state.update { st ->
-            st.copy(bookmarks = mapped + st.bookmarks, statusBanner = "Импортировано закладок: ${mapped.size}")
+            st.copy(
+                bookmarks = mapped + st.bookmarks,
+                statusBanner = appStr(R.string.bm_imported_count, "Bookmarks imported: %1\$d", mapped.size),
+            )
         }
         persistence.persistActiveProfile()
     }
@@ -224,7 +235,7 @@ class LibraryBookmarksCoordinator internal constructor(
         state.update { st ->
             st.copy(
                 bookmarks = st.bookmarks.map { if (it.id == bookmarkId) it.copy(pinnedOnNewTab = false) else it },
-                statusBanner = "Сайт убран с домашней страницы",
+                statusBanner = appStr(R.string.bm_removed_from_home, "Site removed from start page"),
             )
         }
         persistence.persistActiveProfile()
@@ -252,8 +263,12 @@ class LibraryBookmarksCoordinator internal constructor(
             val result = gateway.exportReadingZipToUri(item, destUri)
             withContext(mainDispatcher) {
                 state.setStatus(
-                    if (result.isSuccess) "Архив «${item.title}» экспортирован"
-                    else result.exceptionOrNull()?.message ?: "Не удалось экспортировать архив",
+                    if (result.isSuccess) {
+                        appStr(R.string.archive_exported_named, "Archive \"%1\$s\" exported", item.title)
+                    } else {
+                        result.exceptionOrNull()?.message
+                            ?: appStr(R.string.archive_export_failed, "Could not export archive")
+                    },
                 )
             }
         }
@@ -264,7 +279,7 @@ class LibraryBookmarksCoordinator internal constructor(
             val zipFile = gateway.buildReadingShareZip(item)
             withContext(mainDispatcher) {
                 if (zipFile != null && zipFile.isFile) gateway.shareLocalFile(zipFile, "application/zip", item.title)
-                else state.setStatus("Не удалось подготовить ZIP-архив")
+                else state.setStatus(appStr(R.string.archive_prepare_zip_failed, "Could not prepare ZIP archive"))
             }
         }
     }
@@ -272,7 +287,7 @@ class LibraryBookmarksCoordinator internal constructor(
     fun dismissContinueReadingItem(offlineId: String? = null, tabId: String? = null) {
         if (!offlineId.isNullOrBlank()) {
             removeReadingItem(offlineId)
-            state.setStatus("Запись убрана из списка чтения")
+            state.setStatus(appStr(R.string.reading_list_removed, "Removed from reading list"))
         } else if (!tabId.isNullOrBlank()) {
             hooks.closeTab(tabId, true)
         }
@@ -315,29 +330,35 @@ class LibraryBookmarksCoordinator internal constructor(
 
     fun shareHistoryItems(ids: Set<String>) {
         val urls = state.value.history.filter { it.id in ids }.map { it.url }.distinct()
-        if (urls.isNotEmpty()) gateway.shareLink("Ссылки из истории MBrowser", urls.joinToString("\n"))
+        if (urls.isNotEmpty()) {
+            gateway.shareLink(appStr(R.string.history_share_title, "Links from MBrowser history"), urls.joinToString("\n"))
+        }
     }
 
     fun clearHistory() {
-        state.update { it.copy(history = emptyList(), statusBanner = "История очищена") }
+        state.update { it.copy(history = emptyList(), statusBanner = appStr(R.string.history_cleared, "History cleared")) }
         persistence.persistActiveProfile()
     }
 
     fun clearHistoryByPeriod(period: String) {
+        val kind = HistoryClearPeriod.fromRaw(period)
         val now = System.currentTimeMillis()
-        val cutoff = when (period) {
-            "Последний час" -> now - ONE_HOUR_MS
-            "Сегодня" -> Calendar.getInstance().apply {
+        val cutoff = when (kind) {
+            HistoryClearPeriod.LAST_HOUR -> now - ONE_HOUR_MS
+            HistoryClearPeriod.TODAY -> Calendar.getInstance().apply {
                 set(Calendar.HOUR_OF_DAY, 0)
                 set(Calendar.MINUTE, 0)
                 set(Calendar.SECOND, 0)
                 set(Calendar.MILLISECOND, 0)
             }.timeInMillis
-            else -> 0L
+            HistoryClearPeriod.ALL -> 0L
         }
         state.update { st ->
             val next = if (cutoff == 0L) emptyList() else st.history.filter { it.visitedAtMs < cutoff }
-            st.copy(history = next, statusBanner = "История за период «$period» очищена")
+            st.copy(
+                history = next,
+                statusBanner = appStr(R.string.history_cleared_period, "History cleared for \"%1\$s\"", period),
+            )
         }
         persistence.persistActiveProfile()
     }
@@ -354,7 +375,7 @@ class LibraryBookmarksCoordinator internal constructor(
                         bookmarks = restored,
                         deletedBookmarksBackup = emptyList(),
                         undoBanner = null,
-                        statusBanner = "Закладки восстановлены",
+                        statusBanner = appStr(R.string.bm_restored, "Bookmarks restored"),
                     )
                 }
                 persistence.persistActiveProfile()
@@ -371,12 +392,41 @@ class LibraryBookmarksCoordinator internal constructor(
 
     fun dismissUndoBanner() = state.update { it.copy(undoBanner = null) }
 
-    fun handleCapturedCredentials(host: String, username: String, password: String) {
+    fun handleCapturedCredentials(
+        tabId: String,
+        pageUrl: String,
+        host: String,
+        username: String,
+        password: String,
+    ) {
         val st = state.value
-        if (st.activeTab.incognito || password.isEmpty()) return
+        val tab = st.tabs.firstOrNull { it.id == tabId }
+        if (tab == null || tab.incognito || password.isEmpty()) return
+        if (!pageUrl.startsWith("https://", ignoreCase = true)) return
         val normalizedHost = host.trim().lowercase(Locale.ROOT)
-        if (normalizedHost.isEmpty()) return
+        val uriHost = runCatching { URI(pageUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
+        if (normalizedHost.isEmpty() || uriHost != normalizedHost) return
+        val pending = PendingCredentialSave(
+            tabId = tabId,
+            pageUrl = pageUrl,
+            host = normalizedHost,
+            username = username.trim(),
+            password = password,
+        )
+        state.update { it.copy(pendingCredentialSave = pending) }
+    }
+
+    fun confirmPendingCredentialSave(save: Boolean) {
+        val pending = state.value.pendingCredentialSave ?: return
+        state.update { it.copy(pendingCredentialSave = null) }
+        if (!save) return
+        val st = state.value
+        val tab = st.tabs.firstOrNull { it.id == pending.tabId }
+        if (tab == null || tab.incognito) return
         val profileId = st.activeProfileId
+        val normalizedHost = pending.host
+        val username = pending.username
+        val password = pending.password
         scope.launch {
             var changed = false
             var savedId: String? = null
@@ -399,7 +449,7 @@ class LibraryBookmarksCoordinator internal constructor(
                                 domain = normalizedHost,
                                 username = username,
                                 password = password,
-                                note = "Сохранено автоматически",
+                                note = appStr(R.string.pass_saved_confirmed, "Saved with verification"),
                             )
                             savedId = newEntry.id
                             listOf(newEntry) + existing
@@ -412,7 +462,11 @@ class LibraryBookmarksCoordinator internal constructor(
                 state.update { cur ->
                     cur.copy(
                         passwords = updated,
-                        undoBanner = UndoBannerState("Пароль для $normalizedHost сохранён", "Отменить", "undo-password"),
+                        undoBanner = UndoBannerState(
+                            appStr(R.string.pass_saved_for_host, "Password saved for %1\$s", normalizedHost),
+                            appStr(R.string.common_cancel, "Cancel"),
+                            "undo-password",
+                        ),
                     )
                 }
             }
@@ -436,7 +490,12 @@ class LibraryBookmarksCoordinator internal constructor(
                 }
             }
             if (state.value.activeProfileId == profileId) {
-                state.update { it.copy(passwords = passwords, statusBanner = "Пароль сохранён в зашифрованное хранилище") }
+                state.update {
+                    it.copy(
+                        passwords = passwords,
+                        statusBanner = appStr(R.string.pass_saved_in_vault, "Password saved to encrypted vault"),
+                    )
+                }
             }
         }
     }
@@ -453,17 +512,29 @@ class LibraryBookmarksCoordinator internal constructor(
 
     fun autofillPassword(entry: PasswordVaultEntry, forceMismatch: Boolean = false) {
         val activeUrl = state.value.activeTab.url
+        val isHttps = activeUrl.startsWith("https://", ignoreCase = true)
+        if (!forceMismatch && !isHttps) {
+            state.setStatus(appStr(R.string.pass_autofill_https_only, "Autofill is only allowed on HTTPS pages"))
+            return
+        }
         val activeHost = runCatching { URI(activeUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
-        val domainMatches = entry.domain.isBlank() ||
-            activeHost == entry.domain ||
-            activeHost.endsWith(".${entry.domain}") ||
-            entry.domain.endsWith(".$activeHost")
+        val entryHost = entry.domain.trim().lowercase(Locale.ROOT)
+        val domainMatches = entryHost.isBlank() ||
+            activeHost == entryHost ||
+            (entryHost.contains('.') && activeHost.endsWith(".$entryHost"))
         if (!forceMismatch && activeHost.isNotBlank() && !domainMatches) {
-            state.setStatus("Домен страницы ($activeHost) не совпадает с ${entry.domain}")
+            state.setStatus(
+                appStr(
+                    R.string.pass_autofill_domain_mismatch,
+                    "Page domain (%1\$s) does not match %2\$s",
+                    activeHost,
+                    entry.domain,
+                ),
+            )
             return
         }
         gateway.sendAutofill(state.value.activeTabId, entry.username, entry.password)
-        state.setStatus("Данные для ${entry.domain} подставлены")
+        state.setStatus(appStr(R.string.pass_autofill_applied, "Credentials filled for %1\$s", entry.domain))
     }
 
     private companion object {

@@ -24,12 +24,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.AgentAttachment
 import app.mbrowser.data.AgentChatMessage
 import app.mbrowser.data.AiRoutingFeature
+import app.mbrowser.data.LocalLlmEntry
 import app.mbrowser.data.isModelSelectableForFeature
 import app.mbrowser.engine.LocalMediaSource
 import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
@@ -54,7 +57,7 @@ internal fun AgentActionDialog(
     detail: String,
     onDismiss: () -> Unit,
     onConfirm: () -> Unit,
-    confirmLabel: String = "Подтвердить",
+    confirmLabel: String = stringResource(R.string.common_confirm),
 ) {
     val c = MBrowserColors
     AlertDialog(
@@ -69,7 +72,7 @@ internal fun AgentActionDialog(
             )
         },
         confirmButton = { MBrowserPrimaryButton(confirmLabel, onClick = onConfirm) },
-        dismissButton = { MBrowserTextButton("Отмена", onClick = onDismiss) },
+        dismissButton = { MBrowserTextButton(stringResource(R.string.common_cancel), onClick = onDismiss) },
         shape = MBrowserTokens.SheetTopShape,
         containerColor = c.surface,
         titleContentColor = c.ink,
@@ -116,7 +119,12 @@ fun AgentScreen(
         onClearPreviewImage = { previewImage = null },
     )
 
-    val offlineAgentSelected = state.agentSelectedModelId == OFFLINE_AGENT_ID
+    val offlineAgentSelected = LocalLlmEntry.isLocalRoutingId(state.agentSelectedModelId)
+    val catalogRev by viewModel.translation.modelCatalogRevision.collectAsStateWithLifecycle()
+    val localRev by viewModel.translation.localLlms.revision.collectAsStateWithLifecycle()
+    val localLlms = remember(catalogRev, localRev) {
+        viewModel.translation.localLlms.installedModels().filter { it.enabled }
+    }
     val hostDomain = remember(state.activeTab.url, state.showNewTabHome) {
         if (state.showNewTabHome) ""
         else runCatching { Uri.parse(state.activeTab.url).host.orEmpty() }
@@ -128,11 +136,16 @@ fun AgentScreen(
             .filter { isModelSelectableForFeature(AiRoutingFeature.AGENT, it) }
             .sortedBy { it.priority }
     }
-    val selectedModelLabel = remember(state.agentSelectedModelId, llmModels) {
-        if (offlineAgentSelected) OFFLINE_AGENT_LABEL
-        else state.agentSelectedModelId
-            ?.let { id -> llmModels.firstOrNull { it.id == id }?.displayName }
-            ?: "Авто"
+    val autoLabel = stringResource(R.string.fp_auto)
+    val selectedModelLabel = remember(state.agentSelectedModelId, llmModels, localLlms, autoLabel) {
+        val selId = state.agentSelectedModelId
+        when {
+            LocalLlmEntry.isLocalRoutingId(selId) -> localLlms.firstOrNull {
+                it.routingId == selId || it.id == selId
+            }?.displayName ?: OFFLINE_AGENT_LABEL
+            selId != null -> llmModels.firstOrNull { it.id == selId }?.displayName ?: autoLabel
+            else -> autoLabel
+        }
     }
 
     Column(
@@ -142,26 +155,26 @@ fun AgentScreen(
             .background(c.surface),
     ) {
         SheetHeaderBar(
-            title = if (state.showAgentHistory) "История чатов" else "Ассистент",
+            title = stringResource(if (state.showAgentHistory) R.string.ag_history_title else R.string.ag_role_assistant),
             onClose = onClose,
             extraActions = {
                 if (state.showAgentHistory) {
                     MBrowserIconButton(
                         icon = MBrowserIcons.Back,
-                        contentDescription = "Назад к чату",
+                        contentDescription = stringResource(R.string.ag_back_to_chat),
                         onClick = { viewModel.agent.closeAgentHistory() },
                     )
                 } else if (!state.isAgentBusy) {
                     if (state.activeAgentConversation?.isPrivate == true && !state.isSavingPrivateConversation) {
                         MBrowserIconButton(
                             icon = MBrowserIcons.Archive,
-                            contentDescription = "Сохранить копию в обычной истории",
+                            contentDescription = stringResource(R.string.ag_keep_incognito_history),
                             onClick = viewModel.agent::savePrivateAgentConversation,
                         )
                     }
                     MBrowserIconButton(
                         icon = MBrowserIcons.History,
-                        contentDescription = "История чатов",
+                        contentDescription = stringResource(R.string.ag_history_title),
                         onClick = { viewModel.agent.openAgentHistory() },
                         modifier = Modifier.testTag(MBrowserTestTags.AGENT_HISTORY_BUTTON),
                     )
@@ -217,11 +230,14 @@ fun AgentScreen(
 
     pickerTab?.let { tab ->
         val recentDownloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
+        val editFallbackTitle = stringResource(R.string.ag_editing_label)
         MBrowserAttachmentPickerSheet(
-            title = when (tab) {
-                AttachmentPickerTab.CAMERA, AttachmentPickerTab.GALLERY -> "Прикрепить фото"
-                AttachmentPickerTab.FILES -> "Прикрепить файлы"
-            },
+            title = stringResource(
+                when (tab) {
+                    AttachmentPickerTab.CAMERA, AttachmentPickerTab.GALLERY -> R.string.ag_attach_photos
+                    AttachmentPickerTab.FILES -> R.string.ag_attach_files
+                },
+            ),
             allowMultiple = true,
             initialTab = if (tab == AttachmentPickerTab.FILES) AttachmentPickerTab.FILES else AttachmentPickerTab.GALLERY,
             allowGallery = true,
@@ -239,7 +255,7 @@ fun AgentScreen(
             },
             privateAttachments = state.activeTab.incognito,
             onEditPhoto = { srcUri, memBytes, onResult ->
-                val editTitle = srcUri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Редактирование"
+                val editTitle = srcUri.lastPathSegment?.takeIf { it.isNotBlank() } ?: editFallbackTitle
                 viewModel.docs.openLocalMedia(
                     LocalMediaSource(
                         title = editTitle,
@@ -294,12 +310,11 @@ private fun AgentScreenOverlays(
     pendingPatch?.let { message ->
         val patchDetail = buildString {
             message.patchPageUrl?.takeIf { it.isNotBlank() }?.let { appendLine(it) }
-            message.domPatchCss?.takeIf { it.isNotBlank() }?.let { appendLine("CSS: ${it.take(240)}") }
-            message.domOpsJson?.takeIf { it.isNotBlank() }?.let { appendLine("DOM: ${it.take(240)}") }
-            message.domPatchJs?.takeIf { it.isNotBlank() }?.let { appendLine("JS: ${it.take(240)}") }
+            message.domPatchCss?.takeIf { it.isNotBlank() }?.let { appendLine("CSS:\n$it") }
+            message.domOpsJson?.takeIf { it.isNotBlank() }?.let { appendLine("DOM:\n$it") }
         }.trim()
         AgentActionDialog(
-            title = "Применить правку страницы?",
+            title = stringResource(R.string.ag_confirm_apply_edit),
             detail = patchDetail,
             onDismiss = onClearPendingPatch,
             onConfirm = {
@@ -310,8 +325,8 @@ private fun AgentScreenOverlays(
     }
     avatar?.let { attachment ->
         AgentActionDialog(
-            title = "Заменить аватар профиля?",
-            detail = "Будет использовано изображение из ответа ассистента.",
+            title = stringResource(R.string.ag_confirm_avatar_title),
+            detail = stringResource(R.string.ag_confirm_avatar_sub),
             onDismiss = onClearAvatar,
             onConfirm = {
                 onClearAvatar()
@@ -326,7 +341,7 @@ private fun AgentScreenOverlays(
             footer = {
                 MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                     MBrowserPrimaryButton(
-                        label = "Сохранить в загрузки",
+                        label = stringResource(R.string.ag_save_to_downloads),
                         icon = MBrowserIcons.Download,
                         onClick = {
                             viewModel.pointText.saveAgentImageToDownloads(attachment)
@@ -334,7 +349,7 @@ private fun AgentScreenOverlays(
                         },
                     )
                     MBrowserSecondaryButton(
-                        label = "Редактор / OCR",
+                        label = stringResource(R.string.ag_editor_ocr_btn),
                         icon = MBrowserIcons.TextScan,
                         onClick = {
                             onClearPreviewImage()
@@ -343,7 +358,7 @@ private fun AgentScreenOverlays(
                     )
                     if (!state.activeTab.incognito) {
                         MBrowserSecondaryButton(
-                            label = "На аватар",
+                            label = stringResource(R.string.ag_to_avatar_btn),
                             onClick = {
                                 onClearPreviewImage()
                                 onSetAvatar(attachment)

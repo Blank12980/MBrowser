@@ -41,6 +41,28 @@ detekt {
     config.setFrom(rootProject.file("config/detekt.yml"))
 }
 
+kover {
+    reports {
+        filters {
+            excludes {
+                classes(
+                    "*.BuildConfig",
+                    "*.R",
+                    "*.R$*",
+                    "*\$serializer",
+                    "*$\$serializer",
+                    "*ComposableSingletons*",
+                )
+            }
+        }
+        verify {
+            rule("Minimum :engine:documents line coverage") {
+                minBound(61)
+            }
+        }
+    }
+}
+
 dependencies {
     api(project(":core:data"))
     implementation(libs.pdfbox.android)

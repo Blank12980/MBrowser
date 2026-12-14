@@ -34,6 +34,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -43,6 +44,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
 import kotlin.math.max
@@ -361,8 +364,8 @@ internal fun MarkdownContent(
                                     .clip(RoundedCornerShape(6.dp))
                                     .clickable {
                                         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                        cm.setPrimaryClip(ClipData.newPlainText("Код", block.code))
-                                        Toast.makeText(context, "Код скопирован", Toast.LENGTH_SHORT).show()
+                                        cm.setPrimaryClip(ClipData.newPlainText(appStr(R.string.md_code_label, "Code"), block.code))
+                                        Toast.makeText(context, appStr(R.string.md_code_copied, "Code copied"), Toast.LENGTH_SHORT).show()
                                     }
                                     .padding(horizontal = 6.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -370,11 +373,11 @@ internal fun MarkdownContent(
                             ) {
                                 Icon(
                                     imageVector = MBrowserIcons.Copy,
-                                    contentDescription = "Копировать код",
+                                    contentDescription = stringResource(R.string.md_copy_code),
                                     tint = c.accent,
                                     modifier = Modifier.size(14.dp),
                                 )
-                                Text("Копировать", style = MaterialTheme.typography.labelSmall, color = c.accent)
+                                Text(stringResource(R.string.common_copy), style = MaterialTheme.typography.labelSmall, color = c.accent)
                             }
                         }
                         HorizontalDivider(thickness = 0.5.dp, color = c.divider)

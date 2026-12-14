@@ -1,5 +1,7 @@
 package app.mbrowser.engine
 
+import app.mbrowser.engine.documents.R
+
 /**
  * Extracts readable page-by-page sections from a [PdfTextSession] into a synthetic [LocalDocument]
  * so [app.mbrowser.engine.book.BookNarrationController] can narrate PDFs using cloud or offline Piper voices.
@@ -22,7 +24,7 @@ object PdfNarrationAdapter {
                 val joined = paragraphs.joinToString("\n\n")
                 sections.add(
                     DocumentSection(
-                        title = "Страница ${idx + 1}",
+                        title = docStr(R.string.doc_page_num, "Page %1\$d", idx + 1),
                         level = 0,
                         text = joined,
                         charOffsetStart = charOffset,
@@ -38,7 +40,8 @@ object PdfNarrationAdapter {
                 charOffset += joined.length
             }
         }
-        val cleanTitle = title.ifBlank { source.name.substringBeforeLast('.') }.ifBlank { "PDF документ" }
+        val cleanTitle = title.ifBlank { source.name.substringBeforeLast('.') }
+            .ifBlank { docStr(R.string.doc_pdf_doc_title, "PDF document") }
         return LocalDocument(
             sections = sections,
             format = DocumentFormat.BOOK,

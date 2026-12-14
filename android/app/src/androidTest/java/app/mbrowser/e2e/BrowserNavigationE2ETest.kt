@@ -8,6 +8,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.test.filters.LargeTest
 import app.mbrowser.MainActivity
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserTestTags
 import org.junit.After
 import org.junit.Before
@@ -61,7 +62,7 @@ class BrowserNavigationE2ETest {
 
         composeRule.onNodeWithTag(MBrowserTestTags.DOCK_TABS_BUTTON, useUnmergedTree = true).performClick()
         composeRule.waitForTag(MBrowserTestTags.TABS_NEW_NORMAL_BUTTON)
-        composeRule.onNodeWithText("Инкогнито", substring = true, useUnmergedTree = true).performClick()
+        composeRule.onNodeWithText(e2eString(R.string.common_incognito), substring = true, useUnmergedTree = true).performClick()
         composeRule.waitForTag(MBrowserTestTags.TABS_NEW_PRIVATE_BUTTON)
         composeRule.onNodeWithTag(MBrowserTestTags.TABS_NEW_PRIVATE_BUTTON, useUnmergedTree = true).performClick()
         composeRule.waitForBrowserReady()

@@ -20,15 +20,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.AiApiKey
 import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.AiModelRole
 import app.mbrowser.data.AiProvider
 import app.mbrowser.data.AiRoutingFeature
+import app.mbrowser.data.LocalLlmEntry
 import app.mbrowser.data.TtsVoice
 import app.mbrowser.data.resolveEffectiveTtsVoice
 import app.mbrowser.data.voicesForTtsModel
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.EmptyStateView
 import app.mbrowser.ui.theme.MBrowserActionsRow
@@ -48,10 +52,11 @@ import app.mbrowser.viewmodel.MBrowserViewModel
 import java.util.Locale
 
 internal const val TAB_MODELS = 0
-internal const val TAB_VOICES = 1
-internal const val TAB_ROUTING = 2
-internal const val TAB_KEYS = 3
-internal const val TAB_PROVIDERS = 4
+internal const val TAB_LOCAL = 1
+internal const val TAB_VOICES = 2
+internal const val TAB_ROUTING = 3
+internal const val TAB_KEYS = 4
+internal const val TAB_PROVIDERS = 5
 
 @Composable
 fun ModelsScreen(
@@ -72,6 +77,8 @@ fun ModelsScreen(
     var voicePreselectedModelId by remember { mutableStateOf<String?>(null) }
     var pendingSelectedVoiceForModel by remember { mutableStateOf<Pair<String, String>?>(null) }
     var editingRouteFeature by remember { mutableStateOf<AiRoutingFeature?>(null) }
+    var configuringLocalEntry by remember { mutableStateOf<LocalLlmEntry?>(null) }
+    var showLocalImportSheet by remember { mutableStateOf(false) }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
@@ -81,10 +88,17 @@ fun ModelsScreen(
                 .padding(horizontal = hPad),
             contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
         ) {
-            item { SectionIntroHeader("Модели ИИ") }
+            item { SectionIntroHeader(stringResource(R.string.screen_models)) }
             item {
                 ActionTabRow(
-                    tabs = listOf("Модели", "Голоса", "Маршрутизация", "Ключи", "Провайдеры"),
+                    tabs = listOf(
+                        stringResource(R.string.mod_tab_models),
+                        stringResource(R.string.mod_tab_local),
+                        stringResource(R.string.mod_tab_voices),
+                        stringResource(R.string.mod_tab_routing),
+                        stringResource(R.string.mod_tab_keys),
+                        stringResource(R.string.mod_tab_providers),
+                    ),
                     selectedIndex = activeTab,
                     onSelect = { activeTab = it },
                 )
@@ -97,8 +111,8 @@ fun ModelsScreen(
                         item {
                             EmptyStateView(
                                 icon = MBrowserIcons.Agent,
-                                title = "Модели не добавлены",
-                                detail = "Свяжите провайдера, ключ API и модель для перевода и ассистента.",
+                                title = stringResource(R.string.mod_none_added_title),
+                                detail = stringResource(R.string.mod_none_sub),
                             )
                         }
                     } else {
@@ -123,7 +137,7 @@ fun ModelsScreen(
                                         )
                                         MBrowserIconButton(
                                             icon = MBrowserIcons.Close,
-                                            contentDescription = "Удалить модель",
+                                            contentDescription = stringResource(R.string.mod_delete_desc),
                                             onClick = { viewModel.aiModels.deleteAiModel(model.id) },
                                         )
                                     }
@@ -134,7 +148,9 @@ fun ModelsScreen(
                     item {
                         MBrowserActionsRow {
                             MBrowserPrimaryButton(
-                                label = if (state.aiApiKeys.isEmpty()) "Сначала добавьте ключ" else "Настроить модель",
+                                label = stringResource(
+                                    if (state.aiApiKeys.isEmpty()) R.string.mod_add_key_first else R.string.mod_configure_model,
+                                ),
                                 icon = MBrowserIcons.Plus,
                                 onClick = {
                                     if (state.aiApiKeys.isEmpty()) {
@@ -146,12 +162,20 @@ fun ModelsScreen(
                                 },
                             )
                             MBrowserTextButton(
-                                label = "Статистика",
+                                label = stringResource(R.string.screen_ai_stats),
                                 onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
                             )
                         }
                     }
                 }
+
+                TAB_LOCAL -> localModelsTabItems(
+                    state = state,
+                    viewModel = viewModel,
+                    c = c,
+                    onConfigureEntry = { entry -> configuringLocalEntry = entry },
+                    onOpenImportSheet = { showLocalImportSheet = true },
+                )
 
                 TAB_VOICES -> voicesTabItems(
                     state = state,
@@ -256,6 +280,21 @@ fun ModelsScreen(
             },
         )
     }
+
+    configuringLocalEntry?.let { entry ->
+        LocalModelConfigSheet(
+            entry = entry,
+            viewModel = viewModel,
+            onDismiss = { configuringLocalEntry = null },
+        )
+    }
+
+    if (showLocalImportSheet) {
+        LocalModelImportSheet(
+            viewModel = viewModel,
+            onDismiss = { showLocalImportSheet = false },
+        )
+    }
 }
 
 private const val LAST_KEY_CHARS = 4
@@ -271,15 +310,19 @@ private fun androidx.compose.foundation.lazy.LazyListScope.keysTabItems(
         item {
             EmptyStateView(
                 icon = MBrowserIcons.Key,
-                title = "Ключи не добавлены",
-                detail = "Ключ API привязывается к провайдеру и шифруется в Android Keystore.",
+                title = appStr(R.string.mod_keys_empty_title, "No keys added"),
+                detail = appStr(R.string.mod_keys_empty_sub, "Each API key is bound to a provider and encrypted in Android Keystore."),
             )
         }
     } else {
         item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
         items(state.aiApiKeys, key = { it.id }) { k ->
             val prov = state.aiProviders.firstOrNull { it.id == k.providerId }
-            val tail = if (k.secretKey.isBlank()) "пусто" else "•••• ${k.secretKey.takeLast(LAST_KEY_CHARS)}"
+            val tail = if (k.secretKey.isBlank()) {
+                appStr(R.string.mod_empty_value, "empty")
+            } else {
+                "•••• ${k.secretKey.takeLast(LAST_KEY_CHARS)}"
+            }
             RuleListRow(
                 title = k.label,
                 detail = "${prov?.name ?: k.providerId} · $tail",
@@ -288,7 +331,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.keysTabItems(
                 trailing = {
                     MBrowserIconButton(
                         icon = MBrowserIcons.Close,
-                        contentDescription = "Удалить ключ",
+                        contentDescription = stringResource(R.string.mod_delete_key_desc),
                         onClick = { viewModel.aiModels.deleteApiKey(k.id) },
                     )
                 },
@@ -298,14 +341,14 @@ private fun androidx.compose.foundation.lazy.LazyListScope.keysTabItems(
     item {
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = if (state.aiProviders.isEmpty()) "Сначала добавьте провайдера" else "Добавить ключ",
+                label = stringResource(if (state.aiProviders.isEmpty()) R.string.mod_add_provider_first else R.string.mod_add_key),
                 icon = MBrowserIcons.Plus,
                 onClick = {
                     if (state.aiProviders.isEmpty()) onNeedProvider() else onEditKey(null)
                 },
             )
             MBrowserTextButton(
-                label = "Статистика",
+                label = stringResource(R.string.screen_ai_stats),
                 onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
             )
         }
@@ -322,16 +365,19 @@ private fun androidx.compose.foundation.lazy.LazyListScope.providersTabItems(
         item {
             EmptyStateView(
                 icon = MBrowserIcons.Globe,
-                title = "Провайдеры не добавлены",
-                detail = "Добавьте провайдера (OpenRouter, OpenAI, Gemini или локальный сервер).",
+                title = appStr(R.string.mod_providers_empty_title, "No providers added"),
+                detail = appStr(
+                    R.string.mod_providers_empty_sub,
+                    "Add a provider (OpenRouter, OpenAI, Gemini, or local server).",
+                ),
             )
         }
     } else {
         item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
         items(state.aiProviders, key = { it.id }) { p ->
             val routeName = when (p.defaultProxyProfileId) {
-                "global" -> "маршрут по умолчанию"
-                "direct" -> "прямой маршрут"
+                "global" -> appStr(R.string.mod_route_default_chip, "default route")
+                "direct" -> appStr(R.string.mod_route_direct_chip, "direct route")
                 else -> state.proxyProfiles.firstOrNull { it.id == p.defaultProxyProfileId }?.name
                     ?: p.defaultProxyProfileId
             }
@@ -343,7 +389,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.providersTabItems(
                 trailing = {
                     MBrowserIconButton(
                         icon = MBrowserIcons.Close,
-                        contentDescription = "Удалить провайдера",
+                        contentDescription = stringResource(R.string.mod_delete_provider_desc),
                         onClick = { viewModel.aiModels.deleteProvider(p.id) },
                     )
                 },
@@ -353,12 +399,12 @@ private fun androidx.compose.foundation.lazy.LazyListScope.providersTabItems(
     item {
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Добавить провайдера",
+                label = stringResource(R.string.mod_add_provider),
                 icon = MBrowserIcons.Plus,
                 onClick = { onEditProvider(null) },
             )
             MBrowserTextButton(
-                label = "Статистика",
+                label = stringResource(R.string.screen_ai_stats),
                 onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.AI_STATS) },
             )
         }
@@ -394,7 +440,7 @@ private fun formatModelListDetail(
     return buildString {
         append(m.role.label)
         append(" · ")
-        append(if (m.priority == 1) "основная" else "резервная")
+        append(appStr(if (m.priority == 1) R.string.ai_role_primary_lower else R.string.ai_role_fallback_lower, "primary"))
         if (m.role == AiModelRole.TTS) {
             append(formatTtsVoiceSuffix(m, ttsVoices))
         }
@@ -413,14 +459,14 @@ private fun formatTtsVoiceSuffix(m: AiModelConfig, ttsVoices: List<TtsVoice>): S
     val linkedVoices = voicesForTtsModel(ttsVoices, m.id)
     val resolvedVoice = resolveEffectiveTtsVoice(m, ttsVoices)
     if (resolvedVoice.displayName.isNotBlank()) {
-        append(" · Голос: ")
+        append(appStr(R.string.mod_voice_suffix, " · Voice: "))
         append(resolvedVoice.displayName)
     } else if (linkedVoices.isNotEmpty()) {
-        append(" · Голосов: ")
+        append(appStr(R.string.mod_voices_count_suffix, " · Voices: "))
         append(linkedVoices.size)
     }
     if (m.ttsConfig.skillName.isNotBlank()) {
-        append(" · Скилл: ")
+        append(appStr(R.string.mod_skill_suffix, " · Skill: "))
         append(m.ttsConfig.skillName)
     }
 }

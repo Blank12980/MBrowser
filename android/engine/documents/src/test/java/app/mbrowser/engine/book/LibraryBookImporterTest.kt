@@ -20,10 +20,10 @@ class LibraryBookImporterTest {
         assertEquals("FB2", inferBookFormatLabel("novel.fbz"))
         assertEquals("EPUB", inferBookFormatLabel("guide.EPUB"))
         assertEquals("PDF", inferBookFormatLabel("manual.pdf"))
-        assertEquals("Комикс", inferBookFormatLabel("issue01.cbz"))
-        assertEquals("Документ", inferBookFormatLabel("notes.docx"))
+        assertEquals("Comic", inferBookFormatLabel("issue01.cbz"))
+        assertEquals("Document", inferBookFormatLabel("notes.docx"))
         assertEquals("Markdown", inferBookFormatLabel("readme.md"))
-        assertEquals("Текст", inferBookFormatLabel("draft.txt"))
+        assertEquals("Text", inferBookFormatLabel("draft.txt"))
 
         assertEquals("Гоулман Эмоциональное лидерство", cleanTitleFromFilename("Гоулман_Эмоциональное_лидерство.fb2.zip"))
         assertEquals("Чистый код", cleanTitleFromFilename("Чистый_код.epub"))

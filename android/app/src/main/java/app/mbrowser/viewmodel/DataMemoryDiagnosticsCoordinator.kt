@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import android.os.StatFs
 import app.mbrowser.BuildConfig
+import app.mbrowser.R
 import app.mbrowser.data.AppLogEntry
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.DataMemoryReport
@@ -11,10 +12,13 @@ import app.mbrowser.data.DeviceStorageBreakdown
 import app.mbrowser.data.DiagnosticCheckItem
 import app.mbrowser.data.MBrowserRepository
 import app.mbrowser.data.PageTranslationCache
+import app.mbrowser.data.StressLoadLevel
 import app.mbrowser.data.StressRunResult
+import app.mbrowser.data.StressScenario
 import app.mbrowser.data.tabsToSleep
 import app.mbrowser.engine.DataMemoryMeter
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.rust.CacheStatsDto
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.lookupBenchmarks
@@ -59,7 +63,8 @@ internal interface DiagnosticsEnvironmentPort {
     fun isGeckoRuntimeInitialized(): Boolean
     fun runStressOp(mode: String, iteration: Int)
     fun cleanUrlCheck(url: String): String
-    fun localNetworkAccessStatus(): Pair<Boolean, String> = true to "Не требуется (Android < 17)"
+    fun localNetworkAccessStatus(): Pair<Boolean, String> =
+        true to appStr(R.string.mem_android17_not_required, "Not required (Android < 17)")
 }
 
 internal class AndroidDiagnosticsEnvironment(
@@ -123,12 +128,12 @@ internal class AndroidDiagnosticsEnvironment(
     override fun isGeckoRuntimeInitialized(): Boolean = runCatching { geckoEngine.runtime; true }.getOrDefault(false)
 
     override fun runStressOp(mode: String, iteration: Int) {
-        when (mode) {
-            "Фильтр AdGuard/uBlock" ->
+        when (StressScenario.fromWireOrLegacy(mode)) {
+            StressScenario.ADBLOCK ->
                 RustBridge.checkAdblock("https://metrics.example.com/pixel?i=$iteration", "https://atlas.example/", "script")
-            "Очистка ссылок" ->
+            StressScenario.CLEAN_URL ->
                 RustBridge.cleanUrl("https://atlas.example/article?utm_source=test&fbclid=$iteration&page=1")
-            "Бенчмарк моделей" -> RustBridge.lookupBenchmarks("gemini-2.5-flash", "llm")
+            StressScenario.BENCHMARK -> RustBridge.lookupBenchmarks("gemini-2.5-flash", "llm")
             else -> RustBridge.cacheStats()
         }
     }
@@ -192,9 +197,17 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
                     cacheTotalBytes = stats.totalBytes,
                     siteStorageUsage = stats.sites,
                     statusBanner = when {
-                        clearSiteData && clearCache -> "Кэш и данные сайта $host очищены"
-                        clearSiteData -> "Данные сайта $host (cookie/storage) очищены"
-                        else -> "Кэш сайта $host очищен"
+                        clearSiteData && clearCache -> appStr(
+                            R.string.mem_site_cache_and_data_cleared,
+                            "Cache and site data cleared for %1\$s",
+                            host,
+                        )
+                        clearSiteData -> appStr(
+                            R.string.mem_site_data_cleared,
+                            "Site data (cookies/storage) cleared for %1\$s",
+                            host,
+                        )
+                        else -> appStr(R.string.mem_site_cache_cleared, "Cache cleared for %1\$s", host)
                     },
                 )
             }
@@ -208,7 +221,11 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
             env.clearAllGeckoCaches()
             val stats = env.readCacheStats()
             state.update {
-                it.copy(cacheTotalBytes = stats.totalBytes, siteStorageUsage = stats.sites, statusBanner = "Весь кэш очищен")
+                it.copy(
+                    cacheTotalBytes = stats.totalBytes,
+                    siteStorageUsage = stats.sites,
+                    statusBanner = appStr(R.string.mem_all_cache_cleared, "All cache cleared"),
+                )
             }
             refreshDeviceStorageBreakdown()
             if (state.value.activeScreen == MBrowserScreen.DATA_MEMORY) refreshDataMemory()
@@ -229,9 +246,17 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (e: SecurityException) {
-                log("Память", "ERROR", "Не удалось измерить данные и память: ${e.javaClass.simpleName}")
+                log(
+                    appStr(R.string.common_memory, "Memory"),
+                    "ERROR",
+                    appStr(R.string.mem_measure_failed, "Failed to measure data and memory: %1\$s", e.javaClass.simpleName),
+                )
             } catch (e: IllegalStateException) {
-                log("Память", "ERROR", "Не удалось измерить данные и память: ${e.javaClass.simpleName}")
+                log(
+                    appStr(R.string.common_memory, "Memory"),
+                    "ERROR",
+                    appStr(R.string.mem_measure_failed, "Failed to measure data and memory: %1\$s", e.javaClass.simpleName),
+                )
             }
         }
     }
@@ -240,7 +265,7 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
         val st = state.value
         val toSleep = tabsToSleep(st.tabs, st.activeTabId)
         if (toSleep.isEmpty()) {
-            state.setStatus("Нет фоновых вкладок, которые можно выгрузить")
+            state.setStatus(appStr(R.string.mem_no_tabs_to_sleep, "No background tabs available to sleep"))
             return
         }
         toSleep.forEach { env.suspendGeckoTabSession(it.id) }
@@ -248,10 +273,14 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
         state.update { cur ->
             cur.copy(
                 tabs = cur.tabs.map { if (it.id in sleepIds) it.copy(sleeping = true) else it },
-                statusBanner = "Выгружено фоновых вкладок: ${sleepIds.size}",
+                statusBanner = appStr(R.string.mem_tabs_slept_count, "Background tabs slept: %1\$d", sleepIds.size),
             )
         }
-        log("Память", "INFO", "Выгрузка фоновых вкладок по запросу: ${sleepIds.size}")
+        log(
+            appStr(R.string.common_memory, "Memory"),
+            "INFO",
+            appStr(R.string.mem_tabs_slept_on_demand, "On-demand background tab sleep: %1\$d", sleepIds.size),
+        )
         persistence.persistActiveProfile()
         scope.launch {
             delay(MEMORY_RECHECK_DELAY_MS)
@@ -266,8 +295,11 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             val freed = env.pruneStaleSessionStates(profileId, validIds)
             state.setStatus(
-                if (freed > 0L) "Удалены лишние состояния вкладок: ${formatFileSizeRu(freed)}"
-                else "Лишних состояний вкладок нет",
+                if (freed > 0L) {
+                    appStr(R.string.mem_pruned_tab_states, "Removed stale tab states: %1\$s", formatFileSizeRu(freed))
+                } else {
+                    appStr(R.string.mem_no_stale_tab_states, "No stale tab states")
+                },
             )
             refreshDataMemory()
         }
@@ -277,8 +309,11 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             val freed = env.clearTemporaryFiles(System.currentTimeMillis())
             state.setStatus(
-                if (freed > 0L) "Удалены временные файлы: ${formatFileSizeRu(freed)}"
-                else "Устаревших временных файлов нет",
+                if (freed > 0L) {
+                    appStr(R.string.mem_pruned_temp_files, "Removed temporary files: %1\$s", formatFileSizeRu(freed))
+                } else {
+                    appStr(R.string.mem_no_stale_temp_files, "No stale temporary files")
+                },
             )
             refreshDataMemory()
         }
@@ -287,19 +322,22 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
     override fun log(category: String, level: String, message: String, metadata: Map<String, String>) {
         if (state.value.activeTab.incognito) return
         val safeDetails = metadata.filterKeys { k ->
-            val low = k.lowercase(Locale.ROOT)
-            !low.contains("key") && !low.contains("password") && !low.contains("token") && !low.contains("secret")
-        }
+            !SENSITIVE_LOG_KEY_REGEX.containsMatchIn(k)
+        }.mapValues { (_, v) -> scrubLogText(v) }
         val entry = AppLogEntry(
             id = "ev-${++appLogCounter}",
             timestampMs = System.currentTimeMillis(),
             source = category,
             level = level,
-            message = message,
+            message = scrubLogText(message),
             details = safeDetails,
         )
         state.update { st -> st.copy(appLogs = (listOf(entry) + st.appLogs).take(MAX_APP_LOGS)) }
     }
+
+    private fun scrubLogText(raw: String): String = raw
+        .replace(URL_CREDENTIALS_REGEX, "://[REDACTED]@")
+        .replace(BEARER_TOKEN_REGEX, "Bearer [REDACTED]")
 
     override fun notifyStatus(message: String) {
         state.setStatus(message)
@@ -310,14 +348,16 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
     }
 
     fun clearAppLogs() {
-        state.update { it.copy(appLogs = emptyList(), statusBanner = "Журнал приложения очищен") }
+        state.update {
+            it.copy(appLogs = emptyList(), statusBanner = appStr(R.string.diag_log_cleared, "Application log cleared"))
+        }
     }
 
     fun exportAppLogsTxt(events: List<AppLogEntry>): String {
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         val header = listOf(
-            "MBrowser · Журнал приложения · ${fmt.format(Date())}",
-            "Записей: ${events.size}",
+            appStr(R.string.diag_log_export_header, "MBrowser · Application log · %1\$s", fmt.format(Date())),
+            appStr(R.string.diag_log_entries_count, "Entries: %1\$d", events.size),
         )
         val sep = '\t'
         val lines = events.map { ev ->
@@ -355,9 +395,17 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
     fun startStressTest(scenario: String, load: String, rounds: Int) {
         if (state.value.stressRunning) return
         val safeRounds = rounds.coerceIn(1, MAX_STRESS_ROUNDS)
-        val opsPerRound = if (load == "Высокая") HIGH_LOAD_OPS else NORMAL_LOAD_OPS
+        val loadLevel = StressLoadLevel.fromWireOrLegacy(load)
+        val scenarioKind = StressScenario.fromWireOrLegacy(scenario)
+        val opsPerRound = if (loadLevel == StressLoadLevel.HIGH) HIGH_LOAD_OPS else NORMAL_LOAD_OPS
         state.update { it.copy(stressRunning = true, stressProgress = 0f, stressResult = null) }
-        log("Стресс-тест", "INFO", "Запущена локальная нагрузка", mapOf("scenario" to scenario, "load" to load, "rounds" to "$safeRounds"))
+        val catStress = appStr(R.string.diag_stress_test, "Stress test")
+        log(
+            catStress,
+            "INFO",
+            appStr(R.string.diag_stress_started, "Local load test started"),
+            mapOf("scenario" to scenario, "load" to load, "rounds" to "$safeRounds"),
+        )
         stressJob = scope.launch(computeDispatcher) {
             val samples = mutableListOf<Double>()
             var errors = 0
@@ -370,7 +418,11 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
                 }
                 val t0 = System.nanoTime()
                 runCatching {
-                    val mode = if (scenario == "Смешанный") MIXED_STRESS_MODES[i % MIXED_STRESS_MODES.size] else scenario
+                    val mode = if (scenarioKind == StressScenario.MIXED) {
+                        MIXED_STRESS_MODES[i % MIXED_STRESS_MODES.size].wireKey
+                    } else {
+                        scenarioKind.wireKey
+                    }
                     repeat(opsPerRound) { j -> env.runStressOp(mode, j) }
                 }.onFailure { errors++ }
                 samples.add((System.nanoTime() - t0) / NANOS_PER_MS)
@@ -379,17 +431,15 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
                 }
             }
             val result = buildStressResult(scenario, load, safeRounds, opsPerRound, samples, errors, stopped, startedAt)
-            state.update {
-                it.copy(
-                    stressRunning = false,
-                    stressResult = result,
-                    statusBanner = if (stopped) "Стресс-тест остановлен" else "Стресс-тест завершён",
-                )
-            }
+            val statusMsg = if (stopped) appStr(R.string.diag_stress_stopped, "Stress test stopped")
+            else appStr(R.string.diag_stress_finished, "Stress test finished")
+            val logMsg = if (stopped) appStr(R.string.diag_test_stopped, "Test stopped")
+            else appStr(R.string.diag_test_finished, "Test finished")
+            state.update { it.copy(stressRunning = false, stressResult = result, statusBanner = statusMsg) }
             log(
-                "Стресс-тест",
+                catStress,
                 if (errors > 0) "WARN" else "INFO",
-                if (stopped) "Тест остановлен" else "Тест завершён",
+                logMsg,
                 mapOf("ops" to result.completedOps.toString(), "errors" to errors.toString()),
             )
         }
@@ -452,34 +502,60 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
 
     fun runDiagnosticsChecks() {
         scope.launch(computeDispatcher) {
-            val rustOk = env.isRustNativeLoaded && env.cleanUrlCheck("https://a.example/?utm_source=x") == "https://a.example/"
             val cacheDir = File(env.cacheDirectoryPath(state.value.activeProfileId))
-            val cacheOk = cacheDir.exists() && cacheDir.canWrite()
-            val geckoOk = env.isGeckoRuntimeInitialized()
-            val utf8Ok = "Проверка UTF-8 · MBrowser".toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == "Проверка UTF-8 · MBrowser"
-            val (lanOk, lanDetail) = env.localNetworkAccessStatus()
-            val checks = listOf(
-                DiagnosticCheckItem(
-                    "rust",
-                    "Ядро Rust JNI и очистка URL",
-                    rustOk,
-                    if (rustOk) "libmbrowser_core загружена" else "Работает Kotlin fallback",
-                ),
-                DiagnosticCheckItem("cache", "Доступ к каталогу кэша", cacheOk, cacheDir.absolutePath),
-                DiagnosticCheckItem(
-                    "gecko",
-                    "Движок Mozilla GeckoView 162",
-                    geckoOk,
-                    if (geckoOk) "Runtime инициализирован" else "Не инициализирован",
-                ),
-                DiagnosticCheckItem("utf8", "Кодировка UTF-8 и снимки JSON", utf8Ok, "Проверка сериализации"),
-                DiagnosticCheckItem("local_network", "Доступ к локальной сети (Android 17)", lanOk, lanDetail),
-            )
+            val checks = buildDiagnosticCheckItems(cacheDir)
+            val passedCount = checks.count { c -> c.passed }
             state.update {
-                it.copy(diagnosticChecks = checks, statusBanner = "Проверки пройдены: ${checks.count { c -> c.passed }} из ${checks.size}")
+                it.copy(
+                    diagnosticChecks = checks,
+                    statusBanner = appStr(R.string.diag_checks_passed, "Checks passed: %1\$d of %2\$d", passedCount, checks.size),
+                )
             }
-            log("Диагностика", "INFO", "Самопроверка выполнена", mapOf("passed" to "${checks.count { c -> c.passed }}/${checks.size}"))
+            log(
+                appStr(R.string.diag_category, "Diagnostics"),
+                "INFO",
+                appStr(R.string.diag_self_check_done, "Self-check complete"),
+                mapOf("passed" to "$passedCount/${checks.size}"),
+            )
         }
+    }
+
+    private fun buildDiagnosticCheckItems(cacheDir: File): List<DiagnosticCheckItem> {
+        val rustOk = env.isRustNativeLoaded && env.cleanUrlCheck("https://a.example/?utm_source=x") == "https://a.example/"
+        val cacheOk = cacheDir.exists() && cacheDir.canWrite()
+        val geckoOk = env.isGeckoRuntimeInitialized()
+        val utf8Sample = appStr(R.string.diag_utf8_check_sample, "UTF-8 Check · MBrowser")
+        val utf8Ok = utf8Sample.toByteArray(Charsets.UTF_8).toString(Charsets.UTF_8) == utf8Sample
+        val (lanOk, lanDetail) = env.localNetworkAccessStatus()
+        return listOf(
+            DiagnosticCheckItem(
+                "rust",
+                appStr(R.string.diag_check_rust_jni, "Rust JNI core & URL sanitization"),
+                rustOk,
+                if (rustOk) appStr(R.string.diag_rust_loaded, "libmbrowser_core loaded")
+                else appStr(R.string.diag_kotlin_fallback, "Using Kotlin fallback"),
+            ),
+            DiagnosticCheckItem("cache", appStr(R.string.diag_check_cache_dir, "Cache directory access"), cacheOk, cacheDir.absolutePath),
+            DiagnosticCheckItem(
+                "gecko",
+                appStr(R.string.diag_check_geckoview, "Mozilla GeckoView 162 engine"),
+                geckoOk,
+                if (geckoOk) appStr(R.string.diag_runtime_initialized, "Runtime initialized")
+                else appStr(R.string.diag_runtime_not_initialized, "Not initialized"),
+            ),
+            DiagnosticCheckItem(
+                "utf8",
+                appStr(R.string.diag_check_utf8_json, "UTF-8 encoding & JSON snapshots"),
+                utf8Ok,
+                appStr(R.string.diag_serialization_check, "Serialization check"),
+            ),
+            DiagnosticCheckItem(
+                "local_network",
+                appStr(R.string.diag_check_local_network, "Local network access (Android 17)"),
+                lanOk,
+                lanDetail,
+            ),
+        )
     }
 
     fun buildDiagnosticsSnapshotJson(): String {
@@ -528,6 +604,16 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
         const val NANOS_PER_MS = 1_000_000.0
         const val NANOS_PER_MS_LONG = 1_000_000L
         const val P95_QUANTILE = 0.95
-        val MIXED_STRESS_MODES = listOf("Фильтр AdGuard/uBlock", "Очистка ссылок", "Бенчмарк моделей", "Кэш-индекс")
+        val MIXED_STRESS_MODES = listOf(
+            StressScenario.ADBLOCK,
+            StressScenario.CLEAN_URL,
+            StressScenario.BENCHMARK,
+            StressScenario.CACHE_INDEX,
+        )
+        val SENSITIVE_LOG_KEY_REGEX = Regex(
+            "(?i)(key|password|token|secret|auth|cookie|passphrase|bearer|credential)",
+        )
+        val URL_CREDENTIALS_REGEX = Regex("://[^/@\\s]+@")
+        val BEARER_TOKEN_REGEX = Regex("(?i)\\bBearer\\s+[A-Za-z0-9._~+/=-]+")
     }
 }

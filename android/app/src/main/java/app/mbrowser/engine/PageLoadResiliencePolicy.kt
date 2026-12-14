@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.R
 import org.mozilla.geckoview.WebRequestError
 
 internal const val MAX_AUTO_LOAD_RETRIES = 3
@@ -103,17 +104,18 @@ internal fun onNavigationProgress(
 }
 
 internal fun transientErrorReasonOrNull(errorCode: Int): String? = when (errorCode) {
-    WebRequestError.ERROR_SECURITY_SSL -> "сбой рукопожатия TLS"
-    WebRequestError.ERROR_UNKNOWN_HOST -> "ожидание DNS"
-    WebRequestError.ERROR_NET_TIMEOUT -> "таймаут соединения"
-    WebRequestError.ERROR_OFFLINE -> "нет сети"
+    WebRequestError.ERROR_SECURITY_SSL -> appStr(R.string.resilience_tls_handshake, "TLS handshake failed")
+    WebRequestError.ERROR_UNKNOWN_HOST -> appStr(R.string.resilience_dns_pending, "waiting for DNS")
+    WebRequestError.ERROR_NET_TIMEOUT -> appStr(R.string.resilience_conn_timeout, "connection timed out")
+    WebRequestError.ERROR_OFFLINE -> appStr(R.string.resilience_offline, "offline")
     WebRequestError.ERROR_PROXY_CONNECTION_REFUSED,
-    WebRequestError.ERROR_UNKNOWN_PROXY_HOST -> "сбой прокси"
+    WebRequestError.ERROR_UNKNOWN_PROXY_HOST -> appStr(R.string.resilience_proxy_failure, "proxy failure")
     WebRequestError.ERROR_NET_RESET,
     WebRequestError.ERROR_NET_INTERRUPT,
     WebRequestError.ERROR_CONNECTION_REFUSED,
     WebRequestError.ERROR_UNKNOWN_SOCKET_TYPE,
-    WebRequestError.ERROR_CONTENT_CRASHED -> "обрыв соединения ($errorCode)"
+    WebRequestError.ERROR_CONTENT_CRASHED ->
+        appStr(R.string.resilience_conn_reset, "connection interrupted (%1\$d)", errorCode)
     else -> null
 }
 
@@ -129,7 +131,7 @@ internal fun decideLoadErrorRetry(
     return when {
         reason == null -> AutoRetryDecision.None
         errorCode == WebRequestError.ERROR_OFFLINE || !isNetworkOnline ->
-            AutoRetryDecision.DeferUntilOnline("Ожидание сети")
+            AutoRetryDecision.DeferUntilOnline(appStr(R.string.resilience_waiting_network, "Waiting for network"))
         currentAttempt >= MAX_AUTO_LOAD_RETRIES -> AutoRetryDecision.None
         else -> {
             val nextAttempt = currentAttempt + 1
@@ -157,7 +159,8 @@ internal fun decideWatchdogRetry(
     currentAttempt: Int,
 ): AutoRetryDecision = when {
     !shouldArmPreCommitWatchdog(phase) -> AutoRetryDecision.None
-    !isNetworkOnline -> AutoRetryDecision.DeferUntilOnline("Ожидание сети")
+    !isNetworkOnline ->
+        AutoRetryDecision.DeferUntilOnline(appStr(R.string.resilience_waiting_network, "Waiting for network"))
     currentAttempt >= MAX_AUTO_LOAD_RETRIES -> AutoRetryDecision.None
     else -> {
         val nextAttempt = currentAttempt + 1
@@ -168,7 +171,7 @@ internal fun decideWatchdogRetry(
             recycleSession = nextAttempt >= MAX_AUTO_LOAD_RETRIES,
             bumpEpoch = true,
             bypassCache = false,
-            reason = "Таймаут ответа сервера",
+            reason = appStr(R.string.resilience_server_timeout, "Server response timeout"),
         )
     }
 }

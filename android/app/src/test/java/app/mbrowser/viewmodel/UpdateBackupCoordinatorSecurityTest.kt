@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import app.mbrowser.R
 import app.mbrowser.data.BrowserProfile
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
@@ -205,6 +206,9 @@ class UpdateBackupCoordinatorSecurityTest {
         assertEquals(0, gateway.installLaunchedCount)
         assertNull(coord.appUpdateState.value.downloadedApkPath)
         assertFalse(File(downloadedPath).exists())
-        assertTrue(coord.appUpdateState.value.errorMessage.orEmpty().contains("Подпись"))
+        assertEquals(
+            app.getString(R.string.updates_signature_mismatch_msg),
+            coord.appUpdateState.value.errorMessage,
+        )
     }
 }

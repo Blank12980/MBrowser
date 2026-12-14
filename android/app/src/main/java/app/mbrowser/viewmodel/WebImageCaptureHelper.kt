@@ -3,12 +3,14 @@ package app.mbrowser.viewmodel
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
 import app.mbrowser.data.OcrSettings
 import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.ocr.OcrEngineKind
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.OcrLine
@@ -189,7 +191,9 @@ internal class WebImageCaptureHelper(
             hasPaddle = det != null || ocrManager.store.paddleStatus().ready,
         )
         val comic = if (settings.comicDetector) {
-            checkNotNull(models.installedComicDetectorPath()) { "Скачайте детектор текста и облачков" }
+            checkNotNull(models.installedComicDetectorPath()) {
+                appStr(R.string.capture_download_text_bubble_detector, "Download the text & speech-bubble detector")
+            }
         } else {
             null
         }
@@ -242,7 +246,10 @@ internal class WebImageCaptureHelper(
             TranslationOcr.MANGA -> recognizeMangaTile(tile, comicRegions, det, directory = models.installedPath("manga-ocr"))
             TranslationOcr.PADDLE_VL -> {
                 check(!settings.offlineOnly && settings.engine(true) !in setOf(TranslationEngineKind.LLM, TranslationEngineKind.LEGACY)) {
-                    "Для PaddleOCR-VL выберите локальный перевод и выключите режим «Только офлайн»"
+                    appStr(
+                        R.string.capture_paddle_vl_requires_local_online,
+                        "For PaddleOCR-VL select Local translation and turn off Offline-only mode",
+                    )
                 }
                 val proxy = privacy.resolveOcrJavaProxy(settings.paddleVlEndpoint) ?: throw app.mbrowser.engine.ProxyRouteBlocked()
                 paddleVlOcr(tile, settings.paddleVlEndpoint, proxy)
@@ -259,9 +266,14 @@ internal class WebImageCaptureHelper(
         det: java.io.File?,
         directory: java.io.File?,
     ): List<OcrLine> {
-        val checkedDir = checkNotNull(directory) { "Скачайте Manga OCR в настройках перевода" }
+        val checkedDir = checkNotNull(directory) {
+            appStr(R.string.capture_download_manga_ocr, "Download Manga OCR in translation settings")
+        }
         val boxes = comicRegions?.let(::comicRecognitionAreas)
-            ?: ocrManager.paddle.detectTranslationRegions(tile, checkNotNull(det) { "Скачайте детектор PaddleOCR" })
+            ?: ocrManager.paddle.detectTranslationRegions(
+                tile,
+                checkNotNull(det) { appStr(R.string.capture_download_paddle_detector, "Download the PaddleOCR detector") },
+            )
         return mangaOcr(tile, boxes, checkedDir)
     }
 
@@ -287,11 +299,19 @@ internal class WebImageCaptureHelper(
             else -> {
                 val validPack = (effectiveOcr != TranslationOcr.PADDLE && effectiveOcr != TranslationOcr.PADDLE_TINY) ||
                     pack == "paddle-v6-rec"
-                check(validPack) { "Скачайте детектор PaddleOCR и пакет $pack в настройках перевода" }
+                check(validPack) {
+                    appStr(
+                        R.string.capture_download_paddle_detector_and_pack,
+                        "Download the PaddleOCR detector and %1\$s pack in translation settings",
+                        pack,
+                    )
+                }
                 val selected = if (effectiveOcr == TranslationOcr.TESSERACT) OcrEngineKind.TESSERACT_5 else OcrEngineKind.PADDLE_OCR
                 val paddleReady = selected == OcrEngineKind.TESSERACT_5 ||
                     engine == OcrEngineKind.PADDLE_OCR || ocrManager.store.paddleStatus().ready
-                check(paddleReady) { "Скачайте модели PaddleOCR в настройках перевода" }
+                check(paddleReady) {
+                    appStr(R.string.capture_download_paddle_models, "Download PaddleOCR models in translation settings")
+                }
                 ocrManager.recognize(
                     cacheKey = "translation:${tab.profileId}:$group:${UUID.randomUUID()}",
                     bitmap = tile,

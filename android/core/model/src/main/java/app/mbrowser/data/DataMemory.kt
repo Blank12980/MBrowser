@@ -3,17 +3,76 @@ package app.mbrowser.data
 import app.mbrowser.rust.AiRequestTelemetryDto
 
 /** Категории, на которые раздел «Данные и память» делит место, занятое приложением. */
-enum class StorageCategoryId(val label: String, val detail: String) {
-    PROFILE_DATA("Данные профиля", "Вкладки, закладки, история и настройки"),
-    TAB_SESSIONS("Состояния вкладок", "Для восстановления страниц после выгрузки"),
-    SITE_CACHE("Кэш сайтов", "Сжатые изображения и ответы"),
-    ENGINE_DATA("Данные движка", "Cookie, хранилище и кэш страниц"),
-    OFFLINE_PAGES("Офлайн-копии", "Сохранённые страницы"),
-    DOWNLOADS("Загрузки", "Файлы, скачанные в браузере"),
-    MODELS("Модели перевода и OCR", "Скачанные наборы для работы без сети"),
-    ASSISTANT_FILES("Вложения ассистента", "Файлы и изображения из бесед"),
-    TEMP_FILES("Временные файлы", "Загрузки на сайты, снимки и файлы для отправки"),
-    OTHER("Прочее", "Фоны, служебные файлы и остальное"),
+enum class StorageCategoryId(
+    private val enLabel: String,
+    private val ruLabel: String,
+    private val enDetail: String,
+    private val ruDetail: String,
+) {
+    PROFILE_DATA(
+        "Profile data",
+        "Данные профиля",
+        "Tabs, bookmarks, history & settings",
+        "Вкладки, закладки, история и настройки",
+    ),
+    TAB_SESSIONS(
+        "Tab states",
+        "Состояния вкладок",
+        "For restoring pages after unloading",
+        "Для восстановления страниц после выгрузки",
+    ),
+    SITE_CACHE(
+        "Site cache",
+        "Кэш сайтов",
+        "Compressed images and responses",
+        "Сжатые изображения и ответы",
+    ),
+    ENGINE_DATA(
+        "Engine data",
+        "Данные движка",
+        "Cookies, storage & page cache",
+        "Cookie, хранилище и кэш страниц",
+    ),
+    OFFLINE_PAGES(
+        "Offline copies",
+        "Офлайн-копии",
+        "Saved pages",
+        "Сохранённые страницы",
+    ),
+    DOWNLOADS(
+        "Downloads",
+        "Загрузки",
+        "Files downloaded in the browser",
+        "Файлы, скачанные в браузере",
+    ),
+    MODELS(
+        "Translation & OCR models",
+        "Модели перевода и OCR",
+        "Downloaded packs for offline use",
+        "Скачанные наборы для работы без сети",
+    ),
+    ASSISTANT_FILES(
+        "Assistant attachments",
+        "Вложения ассистента",
+        "Files & images from conversations",
+        "Файлы и изображения из бесед",
+    ),
+    TEMP_FILES(
+        "Temporary files",
+        "Временные файлы",
+        "Site uploads, snapshots & share files",
+        "Загрузки на сайты, снимки и файлы для отправки",
+    ),
+    OTHER(
+        "Other",
+        "Прочее",
+        "Wallpapers, service files & miscellaneous",
+        "Фоны, служебные файлы и остальное",
+    ),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
+    val detail: String get() = biStr(enDetail, ruDetail)
 }
 
 data class StorageCategory(val id: StorageCategoryId, val bytes: Long)

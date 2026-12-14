@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.Rect
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.PdfTextExtractor
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.engine.PdfPageTextLayer
 import app.mbrowser.engine.openPdfViewer
 import app.mbrowser.engine.PdfViewerSession
@@ -66,7 +68,9 @@ suspend fun exportTranslatedPdf(
 ) {
     val exporter = TranslatedPdfPageExporter(context, source, password, raster, retouch, lama, translate)
     PdfTextExtractor.openPdDocument(context, source, password).use { input ->
-        check(input.currentAccessPermission.canModify()) { "PDF запрещает изменение содержимого" }
+        check(input.currentAccessPermission.canModify()) {
+            mlStr(R.string.ml_pdf_no_modify, "PDF permissions disallow modification")
+        }
         val font = loadRobotoFont(input)
         try {
             for (index in 0 until input.numberOfPages) {

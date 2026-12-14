@@ -123,7 +123,8 @@ test("content.js extracts reader article, agent context, DOM summary, and offlin
 
     const snap = await content.sendCommand("offlineAgentSnapshot");
     assert.equal(snap.revision, 1);
-    assert.ok(snap.text.includes("[скрыто]"));
+    assert.ok(snap.text.includes("[REDACTED]"));
+    assert.ok(!snap.text.includes("secret123"));
     assert.equal(snap.links[0].label, "Следующий раздел");
 
     const resolved = await content.sendCommand("offlineAgentDomAction", { revision: 1, action: "resolve_link", elementId: 1 });

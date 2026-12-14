@@ -30,9 +30,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.OcrSettings
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.ocr.OcrEngineKind
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.ui.theme.MBrowserActionsRow
@@ -92,16 +95,20 @@ internal fun OcrSettingsSheet(
                 .onSuccess { file ->
                     ocrManager.clearCache()
                     refreshTick++
-                    Toast.makeText(context, "Модель импортирована: ${file.name}", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        context,
+                        appStr(R.string.ocr_model_imported, "Model imported: %1\$s", file.name),
+                        Toast.LENGTH_SHORT,
+                    ).show()
                 }
                 .onFailure { err ->
-                    downloadError = err.message ?: "Ошибка импорта модели"
+                    downloadError = err.message ?: appStr(R.string.ocr_model_import_err, "Failed to import model")
                 }
         }
     }
 
     MBrowserBottomSheet(
-        title = "Распознавание текста (OCR)",
+        title = stringResource(R.string.ocr_sheet_title),
         onDismiss = onDismiss,
         footer = {
             Row(
@@ -111,7 +118,7 @@ internal fun OcrSettingsSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MBrowserPrimaryButton(
-                    label = "Готово",
+                    label = stringResource(R.string.common_done),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = {
                         onUpdate(
@@ -129,8 +136,11 @@ internal fun OcrSettingsSheet(
     ) {
         val currentEngine = OcrEngineKind.fromWire(settings.preferredEngine)
         StatusBox(
-            title = "Активный режим: ${currentEngine.label}",
-            detail = "Сейчас готово: ${ocrManager.availabilitySummary(settings, hasVisionFallback)}",
+            title = stringResource(R.string.ocr_active_mode, currentEngine.label),
+            detail = stringResource(
+                R.string.ocr_ready_summary,
+                ocrManager.availabilitySummary(settings, hasVisionFallback),
+            ),
             tone = SemanticTone.NEUTRAL,
         )
 
@@ -174,7 +184,7 @@ internal fun OcrSettingsSheet(
                     horizontalArrangement = Arrangement.End,
                 ) {
                     MBrowserDangerButton(
-                        label = "Остановить",
+                        label = stringResource(R.string.common_stop),
                         icon = MBrowserIcons.Stop,
                         onClick = {
                             downloadJob?.cancel()
@@ -188,13 +198,13 @@ internal fun OcrSettingsSheet(
 
         if (!downloadError.isNullOrBlank()) {
             StatusBox(
-                title = "Ошибка загрузки модели",
+                title = stringResource(R.string.ocr_download_err_title),
                 detail = downloadError!!,
                 tone = SemanticTone.ERROR,
             )
         }
 
-        SubheadTitle("Движок распознавания")
+        SubheadTitle(stringResource(R.string.ocr_engine_section))
         MBrowserRuleList {
             OcrEngineKind.entries.forEachIndexed { idx, kind ->
                 RuleListRow(
@@ -212,36 +222,34 @@ internal fun OcrSettingsSheet(
             }
         }
 
-        SubheadTitle("PaddleOCR (ONNX офлайн)")
+        SubheadTitle(stringResource(R.string.ocr_paddle_title))
         Text(
-            text = "Локальное нейронное распознавание PP-OCRv5/v4: детектор + распознаватель.",
+            text = stringResource(R.string.ocr_paddle_sub),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
+        val dictOptions = listOf(
+            "cyrillic_latin" to stringResource(R.string.ocr_dict_cyr_lat),
+            "cjk_en" to stringResource(R.string.ocr_dict_cjk_en),
+            "english" to stringResource(R.string.ocr_dict_en),
+        )
         MBrowserSelectField(
-            label = "Словарь и алфавит",
-            options = listOf("Кириллица + Латиница", "Китайский / Японский + EN", "Только English"),
-            selected = when (paddlePackGroup) {
-                "cjk_en" -> "Китайский / Японский + EN"
-                "english" -> "Только English"
-                else -> "Кириллица + Латиница"
-            },
-            onSelect = { label ->
-                paddlePackGroup = when (label) {
-                    "Китайский / Японский + EN" -> "cjk_en"
-                    "Только English" -> "english"
-                    else -> "cyrillic_latin"
-                }
-            },
+            label = stringResource(R.string.ocr_dict_section),
+            options = dictOptions.map { it.first },
+            selected = paddlePackGroup,
+            optionLabel = { code -> dictOptions.firstOrNull { it.first == code }?.second ?: code },
+            onSelect = { paddlePackGroup = it },
         )
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = if (paddleStatus.ready) "Перекачать PaddleOCR" else "Скачать PaddleOCR",
+                label = stringResource(
+                    if (paddleStatus.ready) R.string.ocr_paddle_redownload else R.string.ocr_paddle_download,
+                ),
                 icon = MBrowserIcons.Download,
                 enabled = downloadLabel == null,
                 onClick = {
                     downloadError = null
-                    downloadLabel = "Подготовка PaddleOCR..."
+                    downloadLabel = appStr(R.string.ocr_paddle_preparing, "Preparing PaddleOCR...")
                     downloadProgress = 0.02f
                     downloadJob = scope.launch {
                         try {
@@ -255,7 +263,10 @@ internal fun OcrSettingsSheet(
                                 refreshTick++
                             }.onFailure { err ->
                                 downloadLabel = null
-                                downloadError = err.message ?: "Не удалось скачать PaddleOCR"
+                                downloadError = err.message ?: appStr(
+                                    R.string.ocr_paddle_failed,
+                                    "Failed to download PaddleOCR",
+                                )
                             }
                         } catch (cancelled: CancellationException) {
                             downloadLabel = null
@@ -268,7 +279,7 @@ internal fun OcrSettingsSheet(
             )
             if (paddleStatus.detInstalled || paddleStatus.recInstalled || paddleStatus.dictInstalled) {
                 MBrowserDangerButton(
-                    label = "Удалить",
+                    label = stringResource(R.string.common_delete),
                     enabled = downloadLabel == null,
                     onClick = {
                         ocrManager.paddle.releaseSessions()
@@ -280,15 +291,15 @@ internal fun OcrSettingsSheet(
             }
         }
         MBrowserActionsRow {
-            MBrowserTextButton("Импорт det.onnx", onClick = {
+            MBrowserTextButton(stringResource(R.string.ocr_import_det), onClick = {
                 importRole = "paddle_det"
                 fileImporter.launch(arrayOf("*/*"))
             })
-            MBrowserTextButton("Импорт rec.onnx", onClick = {
+            MBrowserTextButton(stringResource(R.string.ocr_import_rec), onClick = {
                 importRole = "paddle_rec"
                 fileImporter.launch(arrayOf("*/*"))
             })
-            MBrowserTextButton("Импорт dict.txt", onClick = {
+            MBrowserTextButton(stringResource(R.string.ocr_import_dict), onClick = {
                 importRole = "paddle_dict"
                 fileImporter.launch(arrayOf("*/*"))
             })
@@ -297,22 +308,26 @@ internal fun OcrSettingsSheet(
         val recMark = if (paddleStatus.recInstalled) "✓" else "—"
         val dictMark = if (paddleStatus.dictInstalled) "✓" else "—"
         Text(
-            text = "Файлы: det.onnx $detMark, rec.onnx $recMark, dict.txt $dictMark",
+            text = stringResource(R.string.ocr_paddle_files_line, detMark, recMark, dictMark),
             style = MaterialTheme.typography.bodySmall,
             color = if (paddleStatus.ready) c.positive else c.inkSecondary,
         )
 
         HorizontalDivider(thickness = 1.dp, color = c.divider)
-        SubheadTitle("Tesseract 5 (офлайн пакеты)")
+        SubheadTitle(stringResource(R.string.ocr_tess_section))
         MBrowserRuleList {
             tesseractPacks.forEachIndexed { idx, pack ->
                 val enabledLang = pack.code in settings.languages
                 RuleListRow(
                     title = "${pack.label} (${pack.code})",
                     detail = if (pack.tesseractInstalled) {
-                        if (enabledLang) "Установлен и активен" else "Установлен (${pack.approxSizeMb})"
+                        if (enabledLang) {
+                            stringResource(R.string.ocr_tess_installed_active)
+                        } else {
+                            stringResource(R.string.ocr_tess_installed_size, pack.approxSizeMb)
+                        }
                     } else {
-                        "Не скачан · ~${pack.approxSizeMb}"
+                        stringResource(R.string.ocr_tess_not_downloaded, pack.approxSizeMb)
                     },
                     active = pack.tesseractInstalled && enabledLang,
                     showChevron = false,
@@ -321,7 +336,7 @@ internal fun OcrSettingsSheet(
                     trailing = {
                         if (pack.tesseractInstalled) {
                             MBrowserTextButton(
-                                label = "Удалить",
+                                label = stringResource(R.string.common_delete),
                                 onClick = {
                                     ocrManager.store.deleteTesseractLanguage(pack.code)
                                     ocrManager.clearCache()
@@ -330,11 +345,15 @@ internal fun OcrSettingsSheet(
                             )
                         } else {
                             MBrowserTextButton(
-                                label = "Скачать",
+                                label = stringResource(R.string.common_download),
                                 enabled = downloadLabel == null,
                                 onClick = {
                                     downloadError = null
-                                    downloadLabel = "Загрузка ${pack.label}..."
+                                    downloadLabel = appStr(
+                                        R.string.ocr_downloading_pack,
+                                        "Downloading %1\$s...",
+                                        pack.label,
+                                    )
                                     downloadProgress = 0.05f
                                     downloadJob = scope.launch {
                                         try {
@@ -349,7 +368,10 @@ internal fun OcrSettingsSheet(
                                                 refreshTick++
                                             }.onFailure { err ->
                                                 downloadLabel = null
-                                                downloadError = err.message ?: "Ошибка загрузки"
+                                                downloadError = err.message ?: appStr(
+                                                    R.string.ocr_download_failed_title,
+                                                    "Download failed",
+                                                )
                                             }
                                         } catch (cancelled: CancellationException) {
                                             downloadLabel = null
@@ -379,13 +401,13 @@ internal fun OcrSettingsSheet(
         val extraInstalled = installedTess.filter { code -> tesseractPacks.none { it.code == code } }
         if (extraInstalled.isNotEmpty()) {
             Text(
-                text = "Пользовательские модели: ${extraInstalled.joinToString(", ")}",
+                text = stringResource(R.string.ocr_custom_models_line, extraInstalled.joinToString(", ")),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
         }
         MBrowserSecondaryButton(
-            label = "Импортировать свой .traineddata",
+            label = stringResource(R.string.ocr_import_traineddata),
             icon = MBrowserIcons.File,
             onClick = {
                 importRole = "custom_${System.currentTimeMillis() % 10000}.traineddata"
@@ -394,34 +416,36 @@ internal fun OcrSettingsSheet(
         )
 
         HorizontalDivider(thickness = 1.dp, color = c.divider)
-        SubheadTitle("Xiaomi-OCR-0 (VLM парсер)")
+        SubheadTitle(stringResource(R.string.ocr_xiaomi_title))
         Text(
-            text = "OpenAI-совместимый сервер (vLLM, SGLang, Ollama) для Xiaomi-OCR-0 с разбором таблиц OTSL и формул LaTeX.",
+            text = stringResource(R.string.ocr_xiaomi_sub),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
         MBrowserTextField(
-            label = "URL API (v1)",
+            label = "API URL (v1)",
             value = baseUrlInput,
             onValueChange = { baseUrlInput = it },
             placeholder = "http://127.0.0.1:8000/v1",
         )
         MBrowserTextField(
-            label = "ID модели",
+            label = stringResource(R.string.ai_model_id_label),
             value = modelInput,
             onValueChange = { modelInput = it },
             placeholder = "xiaomi-ocr-0",
         )
         MBrowserTextField(
-            label = "API-ключ (если требуется)",
+            label = stringResource(R.string.ocr_api_key_if_needed),
             value = apiKeyInput,
             onValueChange = { apiKeyInput = it },
-            placeholder = "Необязательно",
+            placeholder = stringResource(R.string.ocr_optional_hint),
         )
         MBrowserRuleList {
             MBrowserToggleRow(
-                title = "Использовать активную Vision-модель ИИ как резерв",
-                subtitle = if (hasVisionFallback) "Vision-модель ИИ доступна" else "Vision-модель в «Моделях ИИ» не найдена",
+                title = stringResource(R.string.ocr_use_vision_fallback),
+                subtitle = stringResource(
+                    if (hasVisionFallback) R.string.ocr_vision_available else R.string.ocr_vision_missing,
+                ),
                 checked = settings.allowVisionFallback,
                 showBottomDivider = false,
                 onCheckedChange = { onUpdate(settings.copy(allowVisionFallback = it)) },

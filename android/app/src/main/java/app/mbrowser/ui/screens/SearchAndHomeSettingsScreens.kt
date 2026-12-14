@@ -38,10 +38,16 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.HomeBackgroundType
+import app.mbrowser.data.HomeTextPanelStyles
+import app.mbrowser.data.HomeWallpaperPositions
+import app.mbrowser.data.HomeWallpaperPresets
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
@@ -83,10 +89,10 @@ fun SearchSettingsSubScreen(
             contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item { SectionIntroHeader("Поисковые системы") }
+            item { SectionIntroHeader(stringResource(R.string.screen_search_settings)) }
             item {
                 MBrowserSelectField(
-                    label = "Поиск в адресной строке",
+                    label = stringResource(R.string.search_address_bar),
                     options = engineNames,
                     selected = state.activeSearchEngine.name,
                     onSelect = { chosen ->
@@ -98,7 +104,7 @@ fun SearchSettingsSubScreen(
             }
             item {
                 MBrowserSelectField(
-                    label = "Поиск на стартовой",
+                    label = stringResource(R.string.search_start_page),
                     options = engineNames,
                     selected = state.homeSearchEngine.name,
                     onSelect = { chosen ->
@@ -111,8 +117,8 @@ fun SearchSettingsSubScreen(
             item {
                 MBrowserRuleList {
                     MBrowserToggleRow(
-                        title = "Поисковые подсказки",
-                        subtitle = "Отправляет ввод в выбранный поисковик через прокси. Всегда отключено в Инкогнито.",
+                        title = stringResource(R.string.search_suggestions),
+                        subtitle = stringResource(R.string.search_suggestions_sub),
                         checked = cust.searchSuggestionsEnabled,
                         onCheckedChange = { enabled ->
                             viewModel.profiles.updateCustomization { copy(searchSuggestionsEnabled = enabled) }
@@ -125,7 +131,7 @@ fun SearchSettingsSubScreen(
             item {
                 MBrowserActionsRow(modifier = Modifier.padding(vertical = 2.dp)) {
                     MBrowserPrimaryButton(
-                        label = "Добавить поисковик",
+                        label = stringResource(R.string.search_add_engine),
                         icon = MBrowserIcons.Plus,
                         onClick = { showAddSearch = true },
                     )
@@ -133,7 +139,7 @@ fun SearchSettingsSubScreen(
             }
             if (customEngines.isNotEmpty()) {
                 item {
-                    SubheadTitle("Добавленные поисковики")
+                    SubheadTitle(stringResource(R.string.search_added_engines))
                     MBrowserRuleList {
                         customEngines.forEach { se ->
                             RuleListRow(
@@ -144,7 +150,7 @@ fun SearchSettingsSubScreen(
                                 trailing = {
                                     MBrowserIconButton(
                                         icon = MBrowserIcons.Close,
-                                        contentDescription = "Удалить ${se.name}",
+                                        contentDescription = stringResource(R.string.search_delete_named, se.name),
                                         onClick = { viewModel.profiles.deleteSearchEngine(se.id) },
                                     )
                                 },
@@ -161,30 +167,33 @@ fun SearchSettingsSubScreen(
         var urlTpl by remember { mutableStateOf("") }
         var error by remember { mutableStateOf<String?>(null) }
 
-        MBrowserBottomSheet(title = "Добавить поисковик", onDismiss = { showAddSearch = false }) {
-            MBrowserTextField(label = "Название", value = name, onValueChange = { name = it })
+        MBrowserBottomSheet(title = stringResource(R.string.search_add_engine), onDismiss = { showAddSearch = false }) {
+            MBrowserTextField(label = stringResource(R.string.search_name_label), value = name, onValueChange = { name = it })
             MBrowserTextField(
-                label = "Шаблон URL",
+                label = stringResource(R.string.search_url_template),
                 value = urlTpl,
                 onValueChange = { urlTpl = it; error = null },
                 placeholder = "https://search.example/?q={query}",
                 errorText = error,
             )
             Text(
-                text = "Вместо {query} браузер вставит поисковый запрос.",
+                text = stringResource(R.string.search_url_template_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Сохранить",
+                    label = stringResource(R.string.common_save),
                     enabled = name.isNotBlank(),
                     onClick = {
                         val trimmed = urlTpl.trim()
                         val hasHttp = trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)
                         val hasPlaceholder = trimmed.contains("{query}") || trimmed.contains("%s")
                         if (!hasHttp || !hasPlaceholder) {
-                            error = "Укажите URL с https:// или http:// и подстановкой {query}."
+                            error = appStr(
+                                R.string.search_url_template_error,
+                                "Enter a URL starting with https:// or http:// containing {query}.",
+                            )
                         } else {
                             viewModel.profiles.addSearchEngine(name, trimmed)
                             showAddSearch = false
@@ -214,37 +223,37 @@ fun HomeSettingsSubScreen(
             contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item { SectionIntroHeader("Настроить стартовую") }
+            item { SectionIntroHeader(stringResource(R.string.home_customize_action)) }
             item {
-                SubheadTitle("Домашняя страница")
+                SubheadTitle(stringResource(R.string.home_settings_homepage))
                 MBrowserTextField(
-                    label = "Адрес домашней страницы",
+                    label = stringResource(R.string.home_settings_homepage_url),
                     value = homepageDraft,
                     onValueChange = { homepageDraft = it },
                     placeholder = "https://www.google.com",
                 )
                 MBrowserActionsRow {
                     MBrowserPrimaryButton(
-                        label = "Сохранить адрес",
+                        label = stringResource(R.string.home_settings_save_url),
                         enabled = homepageDraft.isNotBlank(),
                         onClick = { viewModel.profiles.updateHomepageUrl(homepageDraft) },
                     )
                 }
                 MBrowserToggleRow(
-                    title = "Открывать сайт по кнопке «Домой»",
-                    subtitle = "Иначе открывается стартовая страница MBrowser",
+                    title = stringResource(R.string.home_settings_open_on_home),
+                    subtitle = stringResource(R.string.home_settings_open_on_home_sub),
                     checked = cust.openHomepageUrlOnHomeButton,
                     onCheckedChange = { v -> viewModel.profiles.updateCustomization { copy(openHomepageUrlOnHomeButton = v) } },
                 )
             }
             item {
-                SubheadTitle("Фон стартовой")
+                SubheadTitle(stringResource(R.string.home_settings_bg_section))
                 MBrowserSelectField(
-                    label = "Тип фона",
-                    options = HomeBackgroundType.entries.map { it.label },
-                    selected = cust.homeBackgroundType.label,
-                    onSelect = { label ->
-                        val next = HomeBackgroundType.entries.firstOrNull { it.label == label } ?: HomeBackgroundType.THEME_SURFACE
+                    label = stringResource(R.string.home_settings_bg_type),
+                    options = HomeBackgroundType.entries,
+                    selected = cust.homeBackgroundType,
+                    optionLabel = { it.label },
+                    onSelect = { next ->
                         viewModel.profiles.updateCustomization { copy(homeBackgroundType = next, homeConfigured = true) }
                     },
                 )
@@ -252,14 +261,14 @@ fun HomeSettingsSubScreen(
             if (cust.homeBackgroundType == HomeBackgroundType.CUSTOM_COLOR) {
                 item {
                     MBrowserTextField(
-                        label = "Цвет фона",
+                        label = stringResource(R.string.home_settings_bg_color),
                         value = customBgHex,
                         onValueChange = { customBgHex = it },
                         placeholder = "#E3EADF",
                     )
                     MBrowserActionsRow {
                         MBrowserSecondaryButton(
-                            label = "Применить цвет",
+                            label = stringResource(R.string.home_settings_apply_color),
                             onClick = {
                                 viewModel.profiles.updateCustomization {
                                     copy(homeBackgroundColorHex = customBgHex, homeConfigured = true)
@@ -279,19 +288,37 @@ fun HomeSettingsSubScreen(
                 }
             }
             item {
-                SubheadTitle("Подложка текста")
+                val selectedPanelStyle = HomeTextPanelStyles.normalize(cust.homeTextPanelStyle)
+                val panelFromTheme = stringResource(R.string.home_panel_from_theme)
+                val panelLight = stringResource(R.string.home_panel_light)
+                val panelDark = stringResource(R.string.home_panel_dark)
+                val panelHidden = stringResource(R.string.home_panel_hidden)
+                SubheadTitle(stringResource(R.string.home_settings_text_backing))
                 MBrowserSelectField(
-                    label = "Плашка под текстом",
-                    options = listOf("Из темы", "Светлая", "Тёмная", "Скрыта"),
-                    selected = cust.homeTextPanelStyle,
-                    onSelect = { styleName ->
-                        viewModel.profiles.updateCustomization { copy(homeTextPanelStyle = styleName, homeConfigured = true) }
+                    label = stringResource(R.string.home_settings_panel_style),
+                    options = listOf(
+                        HomeTextPanelStyles.FROM_THEME,
+                        HomeTextPanelStyles.LIGHT,
+                        HomeTextPanelStyles.DARK,
+                        HomeTextPanelStyles.HIDDEN,
+                    ),
+                    selected = selectedPanelStyle,
+                    optionLabel = { styleKey ->
+                        when (styleKey) {
+                            HomeTextPanelStyles.FROM_THEME -> panelFromTheme
+                            HomeTextPanelStyles.LIGHT -> panelLight
+                            HomeTextPanelStyles.DARK -> panelDark
+                            else -> panelHidden
+                        }
+                    },
+                    onSelect = { styleKey ->
+                        viewModel.profiles.updateCustomization { copy(homeTextPanelStyle = styleKey, homeConfigured = true) }
                     },
                 )
-                if (cust.homeTextPanelStyle != "Скрыта") {
+                if (selectedPanelStyle != HomeTextPanelStyles.HIDDEN) {
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Непрозрачность плашки: ${cust.homeTextPanelOpacity.coerceIn(0, 100)}%",
+                        text = stringResource(R.string.home_panel_opacity, cust.homeTextPanelOpacity.coerceIn(0, 100)),
                         style = MaterialTheme.typography.bodySmall,
                         color = c.inkSecondary,
                     )
@@ -307,26 +334,26 @@ fun HomeSettingsSubScreen(
             }
             item { HomeSettingsLivePreviewCard(state = state) }
             item {
-                SubheadTitle("Разделы стартовой")
+                SubheadTitle(stringResource(R.string.home_settings_sections))
                 HorizontalDivider(thickness = 1.dp, color = c.divider)
-                MBrowserToggleRow("Закреплённые сайты", checked = cust.showHomePinnedWidget) { v ->
+                MBrowserToggleRow(stringResource(R.string.home_pinned_sites), checked = cust.showHomePinnedWidget) { v ->
                     viewModel.profiles.updateCustomization { copy(showHomePinnedWidget = v, homeConfigured = true) }
                 }
-                MBrowserToggleRow("Продолжить чтение", checked = cust.showRecentOnNewTab) { v ->
+                MBrowserToggleRow(stringResource(R.string.home_continue_reading), checked = cust.showRecentOnNewTab) { v ->
                     viewModel.profiles.updateCustomization { copy(showRecentOnNewTab = v, homeConfigured = true) }
                 }
-                MBrowserToggleRow("Часы и дата", checked = cust.showHomeClockWidget) { v ->
+                MBrowserToggleRow(stringResource(R.string.home_settings_clock_date), checked = cust.showHomeClockWidget) { v ->
                     viewModel.profiles.updateCustomization { copy(showHomeClockWidget = v, homeConfigured = true) }
                 }
-                MBrowserToggleRow("Статистика защиты", checked = cust.showShieldStatsOnNewTab) { v ->
+                MBrowserToggleRow(stringResource(R.string.home_settings_shield_stats), checked = cust.showShieldStatsOnNewTab) { v ->
                     viewModel.profiles.updateCustomization { copy(showShieldStatsOnNewTab = v, homeConfigured = true) }
                 }
             }
             item {
                 MBrowserActionsRow {
-                    MBrowserPrimaryButton(label = "Готово", onClick = { viewModel.profiles.saveHomeSettings() })
+                    MBrowserPrimaryButton(label = stringResource(R.string.common_done), onClick = { viewModel.profiles.saveHomeSettings() })
                     MBrowserTextButton(
-                        label = "Посмотреть стартовую",
+                        label = stringResource(R.string.home_settings_preview_btn),
                         onClick = {
                             viewModel.profiles.markHomeConfigured()
                             viewModel.tabs.openNewTabHome()
@@ -340,7 +367,7 @@ fun HomeSettingsSubScreen(
     if (showBgPicker) {
         val recentDownloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
         MBrowserAttachmentPickerSheet(
-            title = "Фон стартовой страницы",
+            title = stringResource(R.string.home_wallpaper_desc),
             allowMultiple = false,
             initialTab = AttachmentPickerTab.GALLERY,
             allowGallery = true,
@@ -355,7 +382,7 @@ fun HomeSettingsSubScreen(
                 val uri = items.firstOrNull()?.uri
                 if (uri != null) {
                     viewModel.profiles.updateCustomization {
-                        copy(homeWallpaperPreset = "Своё изображение", homeConfigured = true)
+                        copy(homeWallpaperPreset = HomeWallpaperPresets.CUSTOM_IMAGE, homeConfigured = true)
                     }
                     viewModel.profiles.setHomeBackgroundImageFromUri(uri)
                 }
@@ -375,40 +402,67 @@ private fun HomeBackgroundImageSettingsCard(
     val c = MBrowserColors
     val cust = state.customization
     val presets = listOfNotNull(
-        "Берег",
-        "Контуры",
-        if (!cust.homeBackgroundImagePath.isNullOrBlank()) "Своё изображение" else null,
+        HomeWallpaperPresets.COAST,
+        HomeWallpaperPresets.CONTOURS,
+        if (!cust.homeBackgroundImagePath.isNullOrBlank()) HomeWallpaperPresets.CUSTOM_IMAGE else null,
     )
+    val selectedPreset = HomeWallpaperPresets.normalize(cust.homeWallpaperPreset)
+        .takeIf { it in presets } ?: HomeWallpaperPresets.COAST
+    val presetCoast = stringResource(R.string.home_preset_coast)
+    val presetContours = stringResource(R.string.home_preset_contours)
+    val presetCustom = stringResource(R.string.home_preset_custom_image)
     MBrowserSelectField(
-        label = "Фоновый рисунок",
+        label = stringResource(R.string.home_wallpaper_pattern),
         options = presets,
-        selected = cust.homeWallpaperPreset.takeIf { it in presets } ?: "Берег",
+        selected = selectedPreset,
+        optionLabel = { key ->
+            when (key) {
+                HomeWallpaperPresets.COAST -> presetCoast
+                HomeWallpaperPresets.CONTOURS -> presetContours
+                else -> presetCustom
+            }
+        },
         onSelect = { p ->
             viewModel.profiles.updateCustomization { copy(homeWallpaperPreset = p, homeConfigured = true) }
         },
     )
     Spacer(Modifier.height(10.dp))
     MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
-        MBrowserSecondaryButton(label = "Выбрать свой рисунок", icon = MBrowserIcons.Image, onClick = onOpenBgPicker)
+        MBrowserSecondaryButton(
+            label = stringResource(R.string.home_choose_custom_image),
+            icon = MBrowserIcons.Image,
+            onClick = onOpenBgPicker,
+        )
     }
     Text(
-        text = cust.homeBackgroundImagePath?.let { File(it).name } ?: "Можно выбрать изображение с устройства.",
+        text = cust.homeBackgroundImagePath?.let { File(it).name }
+            ?: stringResource(R.string.home_choose_custom_image_hint),
         style = MaterialTheme.typography.bodySmall,
         color = c.inkSecondary,
         modifier = Modifier.padding(top = 4.dp),
     )
     Spacer(Modifier.height(10.dp))
+    val posTop = stringResource(R.string.home_pos_top)
+    val posCenter = stringResource(R.string.home_pos_center)
+    val posBottom = stringResource(R.string.home_pos_bottom)
     MBrowserSelectField(
-        label = "Положение",
-        options = listOf("Сверху", "По центру", "Снизу"),
-        selected = cust.homeWallpaperPosition,
+        label = stringResource(R.string.home_bg_position),
+        options = listOf(HomeWallpaperPositions.TOP, HomeWallpaperPositions.CENTER, HomeWallpaperPositions.BOTTOM),
+        selected = HomeWallpaperPositions.normalize(cust.homeWallpaperPosition),
+        optionLabel = { pos ->
+            when (pos) {
+                HomeWallpaperPositions.TOP -> posTop
+                HomeWallpaperPositions.CENTER -> posCenter
+                else -> posBottom
+            }
+        },
         onSelect = { pos ->
             viewModel.profiles.updateCustomization { copy(homeWallpaperPosition = pos, homeConfigured = true) }
         },
     )
     Spacer(Modifier.height(10.dp))
     Text(
-        text = "Затемнение: ${(cust.homeBackgroundDimAlpha * 100).toInt()}%",
+        text = stringResource(R.string.home_bg_dim, (cust.homeBackgroundDimAlpha * 100).toInt()),
         style = MaterialTheme.typography.bodySmall,
         color = c.inkSecondary,
     )
@@ -431,7 +485,8 @@ private fun HomeSettingsLivePreviewCard(state: MBrowserUiState) {
         else -> c.canvas
     }
     val reference = cust.homeBackgroundImagePath.takeIf {
-        cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE && cust.homeWallpaperPreset == "Своё изображение"
+        cust.homeBackgroundType == HomeBackgroundType.IMAGE_FILE &&
+            HomeWallpaperPresets.normalize(cust.homeWallpaperPreset) == HomeWallpaperPresets.CUSTOM_IMAGE
     }
     val previewWidth = with(LocalDensity.current) {
         LocalConfiguration.current.screenWidthDp.coerceAtMost(640).dp.roundToPx()
@@ -439,19 +494,20 @@ private fun HomeSettingsLivePreviewCard(state: MBrowserUiState) {
     val bmp by produceState<ImageBitmap?>(null, reference, previewWidth) {
         value = loadSampledBitmap(previewWidth, path = reference)?.asImageBitmap()
     }
-    val panelHidden = cust.homeTextPanelStyle == "Скрыта"
+    val panelStyle = HomeTextPanelStyles.normalize(cust.homeTextPanelStyle)
+    val panelHidden = panelStyle == HomeTextPanelStyles.HIDDEN
     val alpha = cust.homeTextPanelOpacity.coerceIn(0, 100) / 100f
     val lightPanelBase = if (c.isHighContrast) MBrowserTokens.LightHcCanvas else MBrowserTokens.LightCanvas
     val darkPanelBase = if (c.isHighContrast) MBrowserTokens.DarkHcCanvas else MBrowserTokens.DarkCanvas
-    val panelBg = when (cust.homeTextPanelStyle) {
-        "Светлая" -> lightPanelBase.copy(alpha = alpha)
-        "Тёмная" -> darkPanelBase.copy(alpha = alpha)
-        "Скрыта" -> Color.Transparent
+    val panelBg = when (panelStyle) {
+        HomeTextPanelStyles.LIGHT -> lightPanelBase.copy(alpha = alpha)
+        HomeTextPanelStyles.DARK -> darkPanelBase.copy(alpha = alpha)
+        HomeTextPanelStyles.HIDDEN -> Color.Transparent
         else -> c.canvas.copy(alpha = alpha)
     }
-    val panelInk = when (cust.homeTextPanelStyle) {
-        "Светлая" -> if (c.isHighContrast) MBrowserTokens.LightHcInk else MBrowserTokens.LightInk
-        "Тёмная" -> if (c.isHighContrast) MBrowserTokens.DarkHcInk else MBrowserTokens.DarkInk
+    val panelInk = when (panelStyle) {
+        HomeTextPanelStyles.LIGHT -> if (c.isHighContrast) MBrowserTokens.LightHcInk else MBrowserTokens.LightInk
+        HomeTextPanelStyles.DARK -> if (c.isHighContrast) MBrowserTokens.DarkHcInk else MBrowserTokens.DarkInk
         else -> c.ink
     }
 
@@ -470,7 +526,7 @@ private fun HomeSettingsLivePreviewCard(state: MBrowserUiState) {
             if (preview != null) {
                 Image(
                     bitmap = preview,
-                    contentDescription = "Предпросмотр фона стартовой",
+                    contentDescription = stringResource(R.string.home_bg_preview_desc),
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),
                 )
@@ -488,7 +544,7 @@ private fun HomeSettingsLivePreviewCard(state: MBrowserUiState) {
                 .let { if (!panelHidden) it.padding(horizontal = 12.dp, vertical = 8.dp) else it },
         ) {
             Text(
-                text = "Новая вкладка",
+                text = stringResource(R.string.nav_new_tab),
                 style = MaterialTheme.typography.titleMedium.copy(fontFamily = FontFamily.Serif),
                 color = panelInk,
             )

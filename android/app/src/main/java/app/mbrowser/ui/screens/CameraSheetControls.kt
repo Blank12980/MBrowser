@@ -39,12 +39,14 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mbrowser.R
 import app.mbrowser.data.CameraLocationMode
 import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.engine.CameraMetadataEngine
@@ -66,19 +68,26 @@ internal fun CameraPermissionGate(
         Spacer(Modifier.height(4.dp))
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             StatusBox(
-                title = "Нужен доступ к камере",
-                detail = "Разрешите приложению использовать камеру, " +
-                    "чтобы снимать фото и видео без перехода на другой экран.",
+                title = stringResource(R.string.cam_permission_title),
+                detail = stringResource(R.string.cam_permission_sub),
                 tone = SemanticTone.NEUTRAL,
             )
-            MBrowserPrimaryButton(label = "Разрешить камеру", icon = MBrowserIcons.Camera, onClick = onRequestPermission)
+            MBrowserPrimaryButton(
+                label = stringResource(R.string.cam_allow_btn),
+                icon = MBrowserIcons.Camera,
+                onClick = onRequestPermission,
+            )
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            CameraCircleButton(icon = MBrowserIcons.ChevronLeft, contentDescription = "Назад к галерее", onClick = onBackToGallery)
+            CameraCircleButton(
+                icon = MBrowserIcons.ChevronLeft,
+                contentDescription = stringResource(R.string.cam_back_to_gallery),
+                onClick = onBackToGallery,
+            )
         }
     }
 }
@@ -123,14 +132,16 @@ internal fun BoxScope.CameraViewfinderTopBar(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                 ) {
                     Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(Color.White))
+                    val mutedSuffix = if (!hasAudioPermission) stringResource(R.string.cam_muted_suffix) else ""
                     Text(
-                        text = formatRecordingDuration(recordingSeconds) + if (!hasAudioPermission) " · без звука" else "",
+                        text = formatRecordingDuration(recordingSeconds) + mutedSuffix,
                         color = Color.White,
                         style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
                     )
                 }
             } else {
                 val locLabel = CameraMetadataEngine.summarizeCameraPrivacy(activePrivacy)
+                val locDesc = stringResource(R.string.cam_meta_loc_line, locLabel)
                 val hasLocation = activePrivacy.locationMode != CameraLocationMode.NONE &&
                     CameraMetadataEngine.resolveEffectiveLocation(activePrivacy) != null
                 Row(
@@ -141,7 +152,7 @@ internal fun BoxScope.CameraViewfinderTopBar(
                         .background(Color.Black.copy(alpha = 0.62f))
                         .border(1.dp, if (hasLocation) c.accent.copy(alpha = 0.75f) else Color.White.copy(alpha = 0.24f), CircleShape)
                         .clickable(onClick = onOpenLocationSheet)
-                        .semantics { contentDescription = "Место в метаданных: $locLabel" }
+                        .semantics { contentDescription = locDesc }
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -174,7 +185,11 @@ internal fun BoxScope.CameraViewfinderTopBar(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (capturedMediaCount > 1 && allowMultiple) "Прикрепить ($capturedMediaCount)" else "Прикрепить",
+                        text = if (capturedMediaCount > 1 && allowMultiple) {
+                            stringResource(R.string.cam_attach_count, capturedMediaCount)
+                        } else {
+                            stringResource(R.string.cam_attach)
+                        },
                         color = c.onAccent,
                         style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                     )
@@ -234,7 +249,7 @@ private fun CameraLatestMediaPill(
                 latestThumb?.let { bmp ->
                     Image(
                         bitmap = bmp.asImageBitmap(),
-                        contentDescription = if (latestMedia.isVideo) "Видео" else "Снимок",
+                        contentDescription = stringResource(if (latestMedia.isVideo) R.string.cam_video else R.string.cam_snapshot),
                         contentScale = ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),
                     )
@@ -262,16 +277,22 @@ private fun CameraLatestMediaPill(
             }
             Column(modifier = Modifier.padding(end = 6.dp)) {
                 Text(
-                    text = when {
-                        latestMedia.isVideo -> "Видео (MP4)"
-                        isUncompressed -> "Без сжатия"
-                        else -> "Сжато (удерж.)"
-                    },
+                    text = stringResource(
+                        when {
+                            latestMedia.isVideo -> R.string.cam_video_mp4
+                            isUncompressed -> R.string.cam_no_compression
+                            else -> R.string.cam_compressed_hold
+                        },
+                    ),
                     color = Color.White,
                     style = MaterialTheme.typography.labelMedium.copy(fontSize = 12.sp),
                 )
                 Text(
-                    text = if (allowMultiple) "Галерея · $capturedMediaCount" else "Открыть в галерее",
+                    text = if (allowMultiple) {
+                        stringResource(R.string.cam_gallery_count, capturedMediaCount)
+                    } else {
+                        stringResource(R.string.cam_open_gallery)
+                    },
                     color = Color.White.copy(alpha = 0.72f),
                     style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                 )
@@ -281,7 +302,14 @@ private fun CameraLatestMediaPill(
         if (!latestMedia.isVideo) {
             DropdownMenu(expanded = showPreviewMenu, onDismissRequest = { onSetShowPreviewMenu(false) }, containerColor = c.surface) {
                 DropdownMenuItem(
-                    text = { Text(if (isUncompressed) "Применить сжатие" else "Отменить сжатие", color = c.ink) },
+                    text = {
+                        Text(
+                            stringResource(
+                                if (isUncompressed) R.string.cam_apply_compression else R.string.cam_cancel_compression,
+                            ),
+                            color = c.ink,
+                        )
+                    },
                     onClick = {
                         onToggleUncompressed()
                         onSetShowPreviewMenu(false)
@@ -289,7 +317,7 @@ private fun CameraLatestMediaPill(
                 )
                 if (hasEditLatestPhoto) {
                     DropdownMenuItem(
-                        text = { Text("Редактировать фото", color = c.ink) },
+                        text = { Text(stringResource(R.string.cam_edit_photo), color = c.ink) },
                         onClick = {
                             onSetShowPreviewMenu(false)
                             onEditLatestPhoto()
@@ -339,7 +367,10 @@ internal fun BoxScope.CameraViewfinderBottomControls(
                     .padding(3.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                listOf(CameraCaptureMode.PHOTO to "Фото", CameraCaptureMode.VIDEO to "Видео").forEach { (mode, label) ->
+                listOf(
+                    CameraCaptureMode.PHOTO to stringResource(R.string.cam_mode_photo),
+                    CameraCaptureMode.VIDEO to stringResource(R.string.cam_video),
+                ).forEach { (mode, label) ->
                     val selected = captureMode == mode
                     Box(
                         modifier = Modifier
@@ -365,12 +396,19 @@ internal fun BoxScope.CameraViewfinderBottomControls(
         Box(modifier = Modifier.fillMaxWidth()) {
             CameraCircleButton(
                 icon = MBrowserIcons.ChevronLeft,
-                contentDescription = "Назад к галерее",
+                contentDescription = stringResource(R.string.cam_back_to_gallery),
                 enabled = !isRecording,
                 modifier = Modifier.align(Alignment.BottomStart),
                 onClick = onBackToGallery,
             )
 
+            val shutterDesc = stringResource(
+                when {
+                    captureMode == CameraCaptureMode.PHOTO -> R.string.cam_take_photo
+                    isRecording -> R.string.cam_stop_video
+                    else -> R.string.cam_start_video
+                },
+            )
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
@@ -378,13 +416,7 @@ internal fun BoxScope.CameraViewfinderBottomControls(
                     .clip(CircleShape)
                     .border(3.dp, Color.White, CircleShape)
                     .clickable(enabled = cameraReady && !isCapturing, onClick = onShutterClick)
-                    .semantics {
-                        contentDescription = when {
-                            captureMode == CameraCaptureMode.PHOTO -> "Сделать фото"
-                            isRecording -> "Остановить запись видео"
-                            else -> "Начать запись видео"
-                        }
-                    }
+                    .semantics { contentDescription = shutterDesc }
                     .padding(if (isRecording) 20.dp else 6.dp),
                 contentAlignment = Alignment.Center,
             ) {
@@ -414,11 +446,13 @@ internal fun BoxScope.CameraViewfinderBottomControls(
                             CameraFlashMode.ON -> MBrowserIcons.FlashOn
                             CameraFlashMode.AUTO -> MBrowserIcons.FlashAuto
                         },
-                        contentDescription = when (flashMode) {
-                            CameraFlashMode.OFF -> "Вспышка выключена"
-                            CameraFlashMode.ON -> "Вспышка включена"
-                            CameraFlashMode.AUTO -> "Автовспышка"
-                        },
+                        contentDescription = stringResource(
+                            when (flashMode) {
+                                CameraFlashMode.OFF -> R.string.cam_flash_off
+                                CameraFlashMode.ON -> R.string.cam_flash_on
+                                CameraFlashMode.AUTO -> R.string.cam_flash_auto
+                            },
+                        ),
                         enabled = hasFlash,
                         highlighted = hasFlash && flashMode != CameraFlashMode.OFF,
                         accentColor = c.accent,
@@ -427,14 +461,16 @@ internal fun BoxScope.CameraViewfinderBottomControls(
                     if (canSwitchCamera && !isRecording) {
                         CameraCircleButton(
                             icon = MBrowserIcons.SwitchCamera,
-                            contentDescription = "Переключить камеру",
+                            contentDescription = stringResource(R.string.cam_switch_camera),
                             onClick = onSwitchCamera,
                         )
                     }
                 }
                 CameraCircleButton(
                     icon = MBrowserIcons.Close,
-                    contentDescription = if (showCameraControls) "Скрыть настройки камеры" else "Показать настройки камеры",
+                    contentDescription = stringResource(
+                        if (showCameraControls) R.string.cam_hide_settings else R.string.cam_show_settings,
+                    ),
                     onClick = onToggleCameraControls,
                 )
             }

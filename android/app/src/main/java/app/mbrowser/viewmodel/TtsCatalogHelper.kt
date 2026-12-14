@@ -1,12 +1,14 @@
 package app.mbrowser.viewmodel
 
 import android.net.Uri
+import app.mbrowser.R
 import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.AiModelRole
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.TtsModelConfig
 import app.mbrowser.data.TtsVoice
 import app.mbrowser.data.voicesForTtsModel
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.LOCAL_PIPER_TTS_MODEL_ID
 import app.mbrowser.engine.book.LocalTtsSynthesizer
 import app.mbrowser.engine.book.ResolvedBookTtsPipeline
@@ -55,7 +57,11 @@ class TtsCatalogHelper internal constructor(
                     m.copy(ttsConfig = m.ttsConfig.copy(defaultVoiceEntityId = null))
                 } else m
             }
-            st.copy(ttsVoices = nextVoices, aiModels = nextModels, statusBanner = "Голос «${saved.name}» сохранён")
+            st.copy(
+                ttsVoices = nextVoices,
+                aiModels = nextModels,
+                statusBanner = appStr(R.string.tts_voice_saved_named, "Voice \"%1\$s\" saved", saved.name),
+            )
         }
         persistence.persistActiveProfile()
         return saved
@@ -69,7 +75,11 @@ class TtsCatalogHelper internal constructor(
                     m.copy(ttsConfig = m.ttsConfig.copy(defaultVoiceEntityId = null))
                 } else m
             }
-            st.copy(ttsVoices = nextVoices, aiModels = nextModels, statusBanner = "Голос удалён")
+            st.copy(
+                ttsVoices = nextVoices,
+                aiModels = nextModels,
+                statusBanner = appStr(R.string.tts_voice_deleted, "Voice deleted"),
+            )
         }
         persistence.persistActiveProfile()
     }
@@ -128,7 +138,7 @@ class TtsCatalogHelper internal constructor(
         } ?: installed.first()
         val model = buildLocalPiperModelConfig()
         val endpoint = TtsEndpointConfig(
-            providerName = "Piper Офлайн",
+            providerName = appStr(R.string.tts_piper_offline_provider, "Piper Offline"),
             baseUrl = "local://piper",
             apiKey = "",
             modelId = model.modelId,

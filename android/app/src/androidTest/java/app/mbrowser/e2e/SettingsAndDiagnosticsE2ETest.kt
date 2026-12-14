@@ -5,6 +5,7 @@ import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.test.filters.LargeTest
 import app.mbrowser.MainActivity
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserTestTags
 import org.junit.Rule
 import org.junit.Test
@@ -22,22 +23,22 @@ class SettingsAndDiagnosticsE2ETest {
         composeRule.waitForBrowserReady()
         composeRule.openSettingsHub()
 
-        composeRule.scrollAndClickSettingsRow("Профили")
+        composeRule.scrollAndClickSettingsRow(R.string.screen_profiles)
         composeRule.waitForTag(MBrowserTestTags.PROFILES_SUBSCREEN)
         composeRule.clickNavigateBack()
         composeRule.waitForTag(MBrowserTestTags.SETTINGS_HUB_SCREEN)
 
-        composeRule.scrollAndClickSettingsRow("Оформление")
+        composeRule.scrollAndClickSettingsRow(R.string.screen_appearance)
         composeRule.waitForTag(MBrowserTestTags.APPEARANCE_SUBSCREEN)
         composeRule.clickNavigateBack()
         composeRule.waitForTag(MBrowserTestTags.SETTINGS_HUB_SCREEN)
 
-        composeRule.scrollAndClickSettingsRow("Приватность")
+        composeRule.scrollAndClickSettingsRow(R.string.screen_privacy)
         composeRule.waitForTag(MBrowserTestTags.PRIVACY_PROXY_SCREEN)
         composeRule.clickNavigateBack()
         composeRule.waitForTag(MBrowserTestTags.SETTINGS_HUB_SCREEN)
 
-        composeRule.scrollAndClickSettingsRow("Данные и память")
+        composeRule.scrollAndClickSettingsRow(R.string.screen_data_memory)
         composeRule.waitForTag(MBrowserTestTags.DATA_MEMORY_SCREEN)
         composeRule.onNodeWithTag(MBrowserTestTags.DATA_MEMORY_SCREEN, useUnmergedTree = true).assertIsDisplayed()
         composeRule.clickNavigateBack()

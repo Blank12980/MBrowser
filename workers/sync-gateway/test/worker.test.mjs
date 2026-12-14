@@ -146,3 +146,60 @@ test("PUT -> GET -> 304 -> If-Match 412 -> DELETE roundtrip", async () => {
   const afterDel = await worker.fetch(new Request(url, { headers }), env);
   assert.equal(afterDel.status, 404);
 });
+
+test("enforces configured token, method allowlist, body size, and delete precondition", async () => {
+  const kv = createMemoryKv();
+  const env = {
+    MBROWSER_SYNC_KV: kv,
+    SYNC_BEARER_TOKEN: "top-secret-sync-token",
+  };
+  const headers = { Authorization: "Bearer top-secret-sync-token" };
+  const url = "https://sync.example/v1/slots/slot_security";
+
+  const misconfigured = await worker.fetch(
+    new Request(url, { method: "GET", headers }),
+    { MBROWSER_SYNC_KV: kv, SYNC_BEARER_TOKEN: "" },
+  );
+  assert.equal(misconfigured.status, 503);
+
+  const badMethod = await worker.fetch(
+    new Request(url, { method: "POST", headers, body: makeMbvkBytes("ignored") }),
+    env,
+  );
+  assert.equal(badMethod.status, 405);
+
+  const tooShortPut = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers,
+      body: new Uint8Array([0x4d, 0x42, 0x56, 0x4b]),
+    }),
+    env,
+  );
+  assert.equal(tooShortPut.status, 400);
+
+  const put1 = await worker.fetch(
+    new Request(url, { method: "PUT", headers, body: makeMbvkBytes("v1") }),
+    env,
+  );
+  assert.equal(put1.status, 200);
+
+  const staleDelete = await worker.fetch(
+    new Request(url, {
+      method: "DELETE",
+      headers: { ...headers, "If-Match": "stale-revision" },
+    }),
+    env,
+  );
+  assert.equal(staleDelete.status, 412);
+
+  const meta1 = await put1.json();
+  const validDelete = await worker.fetch(
+    new Request(url, {
+      method: "DELETE",
+      headers: { ...headers, "If-Match": meta1.revision },
+    }),
+    env,
+  );
+  assert.equal(validDelete.status, 204);
+});

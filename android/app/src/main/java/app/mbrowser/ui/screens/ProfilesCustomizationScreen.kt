@@ -39,8 +39,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.graphics.asImageBitmap
+import app.mbrowser.R
 import app.mbrowser.data.BrowserProfile
 import app.mbrowser.data.ThemePreference
 import app.mbrowser.ui.theme.MBrowserActionsRow
@@ -86,8 +88,8 @@ fun ProfilesSubScreen(
         ) {
             item {
                 SectionIntroHeader(
-                    title = "Профили",
-                    lead = "Каждый профиль хранит собственные вкладки, историю, модели и настройки.",
+                    title = stringResource(R.string.screen_profiles),
+                    lead = stringResource(R.string.profiles_lead),
                 )
             }
             item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
@@ -108,7 +110,7 @@ fun ProfilesSubScreen(
                     } else {
                         Image(
                             bitmap = image.asImageBitmap(),
-                            contentDescription = "Аватар профиля ${prof.name}",
+                            contentDescription = stringResource(R.string.profile_avatar_desc, prof.name),
                             modifier = Modifier.size(40.dp).clip(CircleShape),
                             contentScale = ContentScale.Crop,
                         )
@@ -116,7 +118,7 @@ fun ProfilesSubScreen(
                     Column(Modifier.weight(1f)) {
                         RuleListRow(
                             title = prof.name,
-                            detail = if (isActive) "Активный профиль" else prof.homepageUrl,
+                            detail = if (isActive) stringResource(R.string.profiles_active_label) else prof.homepageUrl,
                             active = isActive,
                             showChevron = !isActive,
                             onClick = if (isActive) null else ({ viewModel.profiles.switchProfile(prof.id) }),
@@ -125,7 +127,7 @@ fun ProfilesSubScreen(
                     if (state.profiles.size > 1) {
                         MBrowserIconButton(
                             icon = MBrowserIcons.Trash,
-                            contentDescription = "Удалить профиль ${prof.name}",
+                            contentDescription = stringResource(R.string.profiles_delete_named_desc, prof.name),
                             onClick = { deletingProfile = prof },
                         )
                     }
@@ -134,11 +136,11 @@ fun ProfilesSubScreen(
             item {
                 MBrowserActionsRow {
                     MBrowserPrimaryButton(
-                        label = "Новый профиль",
+                        label = stringResource(R.string.profiles_new_action),
                         icon = MBrowserIcons.Plus,
                         onClick = { showNewProfile = true },
                     )
-                    MBrowserSecondaryButton("Настроить аватар", onClick = { showAvatarSheet = true })
+                    MBrowserSecondaryButton(stringResource(R.string.profiles_edit_avatar), onClick = { showAvatarSheet = true })
                 }
             }
         }
@@ -153,8 +155,8 @@ fun ProfilesSubScreen(
             Color(0xFF20251F) to Color(0xFFA2DDD4),
             Color(0xFF922E2C) to Color(0xFFFDFCF8),
         )
-        MBrowserBottomSheet(title = "Аватар профиля", onDismiss = { showAvatarSheet = false }) {
-            Text("Готовые монограммы", style = MaterialTheme.typography.labelLarge, color = c.ink)
+        MBrowserBottomSheet(title = stringResource(R.string.profiles_avatar_title), onDismiss = { showAvatarSheet = false }) {
+            Text(stringResource(R.string.profiles_monograms), style = MaterialTheme.typography.labelLarge, color = c.ink)
             Row(
                 modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -178,7 +180,7 @@ fun ProfilesSubScreen(
             }
             MBrowserActionsRow {
                 MBrowserSecondaryButton(
-                    label = "Выбрать с устройства",
+                    label = stringResource(R.string.profiles_pick_from_device),
                     onClick = {
                         showAvatarSheet = false
                         avatarPicker.launch(arrayOf("image/*"))
@@ -186,7 +188,7 @@ fun ProfilesSubScreen(
                 )
                 if (!state.activeTab.incognito) {
                     MBrowserTextButton(
-                        label = "Создать с ассистентом",
+                        label = stringResource(R.string.profiles_create_with_ai),
                         onClick = {
                             showAvatarSheet = false
                             viewModel.agent.openAvatarAgent()
@@ -195,7 +197,7 @@ fun ProfilesSubScreen(
                 }
                 if (!state.activeProfile.avatarPath.isNullOrBlank()) {
                     MBrowserTextButton(
-                        label = "Сбросить",
+                        label = stringResource(R.string.common_reset),
                         onClick = {
                             showAvatarSheet = false
                             viewModel.profiles.clearProfileAvatar()
@@ -208,16 +210,16 @@ fun ProfilesSubScreen(
 
     if (showNewProfile) {
         var name by remember { mutableStateOf("") }
-        MBrowserBottomSheet(title = "Новый профиль", onDismiss = { showNewProfile = false }) {
+        MBrowserBottomSheet(title = stringResource(R.string.profiles_new_action), onDismiss = { showNewProfile = false }) {
             MBrowserTextField(
-                label = "Название профиля",
+                label = stringResource(R.string.profiles_name_label),
                 value = name,
                 onValueChange = { name = it },
-                placeholder = "Например, Учёба",
+                placeholder = stringResource(R.string.profiles_name_hint),
             )
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Создать",
+                    label = stringResource(R.string.profiles_create_btn),
                     enabled = name.isNotBlank(),
                     onClick = {
                         viewModel.profiles.createProfile(name, "https://www.google.com", ThemePreference.SYSTEM)
@@ -229,21 +231,21 @@ fun ProfilesSubScreen(
     }
 
     deletingProfile?.let { targetProf ->
-        MBrowserBottomSheet(title = "Удалить профиль?", onDismiss = { deletingProfile = null }) {
+        MBrowserBottomSheet(title = stringResource(R.string.profiles_delete_title), onDismiss = { deletingProfile = null }) {
             StatusBox(
                 title = targetProf.name,
-                detail = "Будут удалены вкладки, история, закладки, пароли и кэш этого профиля.",
+                detail = stringResource(R.string.profiles_delete_detail),
                 tone = SemanticTone.WARNING,
             )
             MBrowserActionsRow {
                 MBrowserDangerButton(
-                    label = "Удалить профиль",
+                    label = stringResource(R.string.profiles_delete_confirm),
                     onClick = {
                         viewModel.profiles.deleteProfile(targetProf.id)
                         deletingProfile = null
                     },
                 )
-                MBrowserTextButton(label = "Отмена", onClick = { deletingProfile = null })
+                MBrowserTextButton(label = stringResource(R.string.common_cancel), onClick = { deletingProfile = null })
             }
         }
     }

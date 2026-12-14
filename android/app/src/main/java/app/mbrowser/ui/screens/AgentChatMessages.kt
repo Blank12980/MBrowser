@@ -30,10 +30,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.AgentAttachment
 import app.mbrowser.data.AgentChatMessage
 import app.mbrowser.ui.theme.EmptyStateView
@@ -53,6 +55,7 @@ import app.mbrowser.ui.theme.StatusBox
 import app.mbrowser.viewmodel.AgentLiveReply
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
+import androidx.compose.ui.platform.LocalLocale
 import java.util.Locale
 
 @Composable
@@ -72,21 +75,37 @@ internal fun AgentMessagesPane(
     val c = MBrowserColors
     val starterActions = if (offlineAgentSelected) {
         listOf(
-            Triple("Вкладки", "Покажи вкладки", "chat"),
-            Triple("История", "Открой историю", "chat"),
-            Triple("Коротко о странице", "Кратко перескажи текущую страницу.", "summarize"),
+            Triple(
+                stringResource(R.string.screen_tabs),
+                stringResource(R.string.ag_chip_tabs_prompt),
+                "chat",
+            ),
+            Triple(
+                stringResource(R.string.lib_tab_history),
+                stringResource(R.string.ag_chip_history_prompt),
+                "chat",
+            ),
+            Triple(
+                stringResource(R.string.ag_chip_summarize_title),
+                stringResource(R.string.ag_chip_summarize_prompt),
+                "summarize",
+            ),
         )
     } else {
         listOf(
-            Triple("Проверить факты", "Проверь достоверность ключевых фактов и утверждений на текущей странице.", "fact_check"),
             Triple(
-                "Переписать код страницы",
-                "Перепиши стили/код страницы: сделай чистую читаемую вёрстку и убери лишние блоки.",
+                stringResource(R.string.ag_chip_factcheck_title),
+                stringResource(R.string.ag_chip_factcheck_prompt),
+                "fact_check",
+            ),
+            Triple(
+                stringResource(R.string.ag_chip_rewrite_title),
+                stringResource(R.string.ag_chip_rewrite_prompt),
                 "modify_code",
             ),
             Triple(
-                "Просмотреть источники",
-                "Найди и покажи первоисточники и связанные публикации по теме страницы.",
+                stringResource(R.string.ag_chip_sources_title),
+                stringResource(R.string.ag_chip_sources_prompt),
                 "search_sources",
             ),
         )
@@ -130,20 +149,19 @@ internal fun AgentMessagesPane(
             item {
                 EmptyStateView(
                     icon = MBrowserIcons.Agent,
-                    title = "Чем помочь?",
-                    detail = if (hostDomain.isNotBlank()) {
-                        "Задайте вопрос по странице или попросите пояснить фрагмент."
-                    } else {
-                        "Введите вопрос, чтобы начать разговор."
-                    },
+                    title = stringResource(R.string.ag_empty_title),
+                    detail = stringResource(
+                        if (hostDomain.isNotBlank()) R.string.ag_empty_page_sub else R.string.ag_empty_sub,
+                    ),
                 )
                 if (hostDomain.isNotBlank() && state.agentUsePageContext) {
+                    val quickPrompt = stringResource(R.string.ag_quick_summarize_prompt)
                     MBrowserActionsRow(modifier = Modifier.padding(top = 4.dp)) {
                         MBrowserSecondaryButton(
-                            label = "Кратко о странице",
+                            label = stringResource(R.string.ag_quick_summarize_btn),
                             onClick = {
                                 viewModel.agent.runAgentTask(
-                                    "Сделай структурированный краткий пересказ текущей страницы.",
+                                    quickPrompt,
                                     explicitMode = "summarize",
                                 )
                             },
@@ -191,14 +209,14 @@ internal fun AgentMessagesPane(
         state.agentLastError?.takeIf { !state.isAgentBusy }?.let { err ->
             item {
                 StatusBox(
-                    title = "Не удалось завершить запрос",
+                    title = stringResource(R.string.ag_request_failed),
                     detail = err,
                     tone = SemanticTone.ERROR,
                 )
                 if (state.agentMessages.any { it.isUser }) {
                     MBrowserActionsRow {
                         MBrowserPrimaryButton(
-                            label = "Повторить",
+                            label = stringResource(R.string.common_retry),
                             onClick = viewModel.agent::retryAgentTask,
                         )
                     }
@@ -219,13 +237,13 @@ private fun AgentSourcesBanner(
         if (hostDomain.isNotBlank()) {
             if (state.agentUsePageContext) {
                 RuleListRow(
-                    title = "Страница",
+                    title = stringResource(R.string.ag_ctx_page),
                     detail = hostDomain,
                     showChevron = false,
                     trailing = {
                         MBrowserIconButton(
                             icon = MBrowserIcons.Close,
-                            contentDescription = "Убрать страницу",
+                            contentDescription = stringResource(R.string.ag_ctx_remove_page),
                             onClick = { viewModel.agent.setAgentUsePageContext(false) },
                         )
                     },
@@ -233,7 +251,7 @@ private fun AgentSourcesBanner(
             } else {
                 MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                     MBrowserTextButton(
-                        label = "Добавить страницу",
+                        label = stringResource(R.string.ag_ctx_add_page),
                         onClick = { viewModel.agent.setAgentUsePageContext(true) },
                     )
                 }
@@ -241,13 +259,13 @@ private fun AgentSourcesBanner(
         }
         state.pendingQuote?.let { q ->
             RuleListRow(
-                title = "Цитата",
+                title = stringResource(R.string.ag_ctx_quote),
                 detail = q.text,
                 showChevron = false,
                 trailing = {
                     MBrowserIconButton(
                         icon = MBrowserIcons.Close,
-                        contentDescription = "Убрать цитату",
+                        contentDescription = stringResource(R.string.ag_ctx_remove_quote),
                         onClick = { viewModel.agent.clearPendingAgentContext() },
                     )
                 },
@@ -255,13 +273,13 @@ private fun AgentSourcesBanner(
         }
         state.pendingAttachment?.let { att ->
             RuleListRow(
-                title = "Вложение",
+                title = stringResource(R.string.ag_ctx_attachment),
                 detail = "${att.filename} · ${formatAttachmentBytes(att.sizeBytes)}",
                 showChevron = false,
                 trailing = {
                     MBrowserIconButton(
                         icon = MBrowserIcons.Close,
-                        contentDescription = "Убрать вложение",
+                        contentDescription = stringResource(R.string.ag_ctx_remove_attachment),
                         onClick = { viewModel.agent.clearPendingAgentContext() },
                     )
                 },
@@ -272,11 +290,7 @@ private fun AgentSourcesBanner(
         val offlineSelected = state.agentSelectedModelId == app.mbrowser.engine.agent.OFFLINE_AGENT_ID
         if (hasSelectedSources) {
             Text(
-                text = if (offlineSelected) {
-                    "Обработка локально на устройстве без отправки данных в облако."
-                } else {
-                    "Выбранные материалы будут отправлены провайдеру."
-                },
+                text = stringResource(if (offlineSelected) R.string.ag_notice_local else R.string.ag_notice_cloud),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
                 modifier = Modifier.padding(top = 4.dp),
@@ -345,7 +359,7 @@ private fun AssistantChatMessageBlock(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             MBrowserMark(Modifier.size(28.dp))
-            Text("Ассистент", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text(stringResource(R.string.ag_role_assistant), style = MaterialTheme.typography.titleMedium, color = c.ink)
         }
         AgentRunDetails(msg.reasoningText, msg.reasoningTokens, msg.toolEvents)
         if (msg.text.isNotBlank()) {
@@ -360,11 +374,11 @@ private fun AssistantChatMessageBlock(
             if (firstImg != null && !state.activeTab.incognito) {
                 MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                     MBrowserTextButton(
-                        label = "Сохранить в загрузки",
+                        label = stringResource(R.string.ag_save_to_downloads),
                         icon = MBrowserIcons.Download,
                         onClick = { viewModel.pointText.saveAgentImageToDownloads(firstImg) },
                     )
-                    MBrowserTextButton(label = "На аватар профиля", onClick = { onPickAvatar(firstImg) })
+                    MBrowserTextButton(label = stringResource(R.string.ag_set_profile_avatar), onClick = { onPickAvatar(firstImg) })
                 }
             }
         }
@@ -389,7 +403,7 @@ private fun AssistantChatMessageBlock(
         if (domPatchPreview.isNotBlank()) {
             val expanded = expandedPatchId == msg.id
             MBrowserControlledDisclosure(
-                title = "Предлагаемая правка страницы",
+                title = stringResource(R.string.ag_proposed_page_edit),
                 expanded = expanded,
                 onToggle = { onTogglePatch(if (expanded) null else msg.id) },
             ) {
@@ -397,13 +411,13 @@ private fun AssistantChatMessageBlock(
             }
             MBrowserActionsRow(modifier = Modifier.padding(vertical = 2.dp)) {
                 MBrowserSecondaryButton(
-                    label = if (msg.domPatchApplied) "Отменить изменения" else "Применить к странице",
+                    label = stringResource(if (msg.domPatchApplied) R.string.ag_revert_edit else R.string.ag_apply_to_page),
                     onClick = {
                         if (msg.domPatchApplied) viewModel.agent.applyOrUndoAgentPatch(msg, remove = true)
                         else onPendingPatch(msg)
                     },
                 )
-                MBrowserTextButton(label = "Новый чат", onClick = onNewChat)
+                MBrowserTextButton(label = stringResource(R.string.ag_new_chat), onClick = onNewChat)
             }
         }
     }
@@ -422,12 +436,16 @@ private fun AgentLiveReplyItem(
             kotlinx.coroutines.delay(250L)
         }
     }
-    val elapsedSec = String.format(Locale.US, "%.1f с", ((nowMs - live.startedAtMs).coerceAtLeast(0L)) / 1000f)
+    val elapsedSec = String.format(
+        LocalLocale.current.platformLocale,
+        stringResource(R.string.ag_elapsed_s),
+        ((nowMs - live.startedAtMs).coerceAtLeast(0L)) / 1000f,
+    )
     val liveMetrics = listOfNotNull(
         elapsedSec,
-        live.ttftMs?.let { "Первый текст · ${it} мс" },
+        live.ttftMs?.let { stringResource(R.string.ag_first_token_ms, it.toInt()) },
         if (live.inputTokens != null || live.outputTokens != null) {
-            "${live.inputTokens ?: 0}→${live.outputTokens ?: 0} ток."
+            stringResource(R.string.ag_tokens_io, live.inputTokens ?: 0, live.outputTokens ?: 0)
         } else null,
     ).joinToString(" · ")
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -481,7 +499,7 @@ private fun AgentLiveReplyItem(
         }
         MBrowserActionsRow {
             MBrowserSecondaryButton(
-                label = "Остановить",
+                label = stringResource(R.string.common_stop),
                 icon = MBrowserIcons.Stop,
                 onClick = viewModel.agent::abortAgentTask,
             )

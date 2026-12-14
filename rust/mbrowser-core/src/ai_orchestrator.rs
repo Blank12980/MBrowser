@@ -7,9 +7,11 @@ use once_cell::sync::Lazy;
 use reqwest::{multipart, Client, Proxy};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
 
@@ -513,7 +515,7 @@ pub fn lookup_model_benchmarks(model_name: &str, role: &str) -> ModelBenchmarkIn
             cached_cost_per_1m: 0.05,
             median_ttft_ms: 360,
             median_tps: 135.0,
-            source: "Локальный справочник (Qwen)".into(),
+            source: crate::i18n::tr("Local catalog (Qwen)", "Локальный справочник (Qwen)").into(),
         };
     }
     if lower.contains("llama") {
@@ -532,7 +534,7 @@ pub fn lookup_model_benchmarks(model_name: &str, role: &str) -> ModelBenchmarkIn
             cached_cost_per_1m: 0.05,
             median_ttft_ms: 290,
             median_tps: 170.0,
-            source: "Локальный справочник (Llama)".into(),
+            source: crate::i18n::tr("Local catalog (Llama)", "Локальный справочник (Llama)").into(),
         };
     }
     if lower.contains("grok") {
@@ -551,7 +553,7 @@ pub fn lookup_model_benchmarks(model_name: &str, role: &str) -> ModelBenchmarkIn
             cached_cost_per_1m: 0.75,
             median_ttft_ms: 420,
             median_tps: 112.0,
-            source: "Локальный справочник (xAI)".into(),
+            source: crate::i18n::tr("Local catalog (xAI)", "Локальный справочник (xAI)").into(),
         };
     }
     if lower.contains("mistral") || lower.contains("mixtral") {
@@ -570,7 +572,7 @@ pub fn lookup_model_benchmarks(model_name: &str, role: &str) -> ModelBenchmarkIn
             cached_cost_per_1m: 0.10,
             median_ttft_ms: 340,
             median_tps: 145.0,
-            source: "Локальный справочник (Mistral)".into(),
+            source: crate::i18n::tr("Local catalog (Mistral)", "Локальный справочник (Mistral)").into(),
         };
     }
 
@@ -589,7 +591,7 @@ pub fn lookup_model_benchmarks(model_name: &str, role: &str) -> ModelBenchmarkIn
         cached_cost_per_1m: 0.125,
         median_ttft_ms: 460,
         median_tps: 110.0,
-        source: "Локальный справочник (офлайн)".into(),
+        source: crate::i18n::tr("Local catalog (offline)", "Локальный справочник (офлайн)").into(),
     }
 }
 
@@ -634,21 +636,23 @@ pub fn fetch_model_benchmarks_online(
     let models = match cached_models {
         Some(list) => Some(list),
         None => TOKIO_RT.block_on(async {
-            let client = Client::builder()
-                .timeout(Duration::from_secs(6))
-                .build()
-                .ok()?;
-            let client = if let Some(uri) = proxy_uri
+            let trimmed_proxy = proxy_uri
                 .map(str::trim)
-                .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("direct"))
-            {
+                .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("direct"));
+            let client = if let Some(uri) = trimmed_proxy {
+                let proxy = Proxy::all(uri).ok()?;
                 Client::builder()
+                    .no_proxy()
                     .timeout(Duration::from_secs(6))
-                    .proxy(Proxy::all(uri).ok()?)
+                    .proxy(proxy)
                     .build()
-                    .unwrap_or(client)
+                    .ok()?
             } else {
-                client
+                Client::builder()
+                    .no_proxy()
+                    .timeout(Duration::from_secs(6))
+                    .build()
+                    .ok()?
             };
             let resp = client
                 .get("https://openrouter.ai/api/v1/models")
@@ -813,6 +817,7 @@ fn new_http_client(proxy_uri: Option<&str>, translation: bool) -> Result<Client,
 #[derive(PartialEq, Eq)]
 struct HttpPoolKey {
     scope: String,
+    incognito: bool,
     origin: String,
     proxy: Option<String>,
     translation: bool,
@@ -826,16 +831,24 @@ pub(crate) fn model_http_client(
     translation: bool,
 ) -> Result<Client, reqwest::Error> {
     let proxy = model.proxy_uri.as_deref().map(str::trim);
-    let scope = model
+    let raw_scope = model
         .connection_scope
         .as_deref()
+        .map(str::trim)
         .filter(|scope| !scope.is_empty())
         .unwrap_or("default");
+    let incognito = raw_scope.starts_with("incog");
+    let effective_scope = if incognito {
+        format!("{raw_scope}:{}", model.id)
+    } else {
+        raw_scope.to_string()
+    };
     let Ok(url) = reqwest::Url::parse(model.base_url.trim()) else {
         return new_http_client(proxy, translation);
     };
     let key = HttpPoolKey {
-        scope: scope.into(),
+        scope: effective_scope,
+        incognito,
         origin: url.origin().ascii_serialization(),
         proxy: proxy.map(str::to_owned),
         translation,
@@ -875,11 +888,246 @@ fn now_id(prefix: &str) -> String {
 }
 
 pub(crate) fn proxy_label(proxy_uri: &Option<String>) -> String {
-    proxy_uri
-        .as_deref()
-        .filter(|s| !s.trim().is_empty())
-        .unwrap_or("direct")
-        .to_string()
+    let Some(raw) = proxy_uri.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return "direct".to_string();
+    };
+    if raw.eq_ignore_ascii_case("direct") {
+        return "direct".to_string();
+    }
+    if let Ok(mut parsed) = reqwest::Url::parse(raw) {
+        let _ = parsed.set_username("");
+        let _ = parsed.set_password(None);
+        return parsed.to_string();
+    }
+    if let Some((_, tail)) = raw.rsplit_once('@') {
+        if let Some((scheme, _)) = raw.split_once("://") {
+            return format!("{scheme}://{tail}");
+        }
+        return tail.to_string();
+    }
+    raw.to_string()
+}
+
+pub(crate) fn generate_turn_nonce() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let pid = std::process::id();
+    let stack_hint = &seq as *const u64 as usize;
+    let mut hasher = Sha256::new();
+    hasher.update(nanos.to_le_bytes());
+    hasher.update(seq.to_le_bytes());
+    hasher.update(pid.to_le_bytes());
+    hasher.update(stack_hint.to_le_bytes());
+    let digest = hasher.finalize();
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+pub(crate) fn redact_secrets(input: &str) -> String {
+    if input.is_empty() {
+        return String::new();
+    }
+    let mut out = String::with_capacity(input.len());
+    let chars: Vec<char> = input.chars().collect();
+    let len = chars.len();
+    let mut i = 0usize;
+    while i < len {
+        // 1) Bearer / Basic headers
+        if matches_ascii_ci(&chars, i, "bearer ") || matches_ascii_ci(&chars, i, "basic ") {
+            let prefix_len = if matches_ascii_ci(&chars, i, "bearer ") { 7 } else { 6 };
+            let prefix: String = chars[i..i + prefix_len].iter().collect();
+            out.push_str(&prefix);
+            i += prefix_len;
+            while i < len && !chars[i].is_whitespace() && !matches!(chars[i], ',' | ';' | '"' | '\'' | ')') {
+                i += 1;
+            }
+            out.push_str("[REDACTED]");
+            continue;
+        }
+        // 2) JWT tokens (eyJ... . eyJ... . sig)
+        if chars[i] == 'e' && matches_ascii(&chars, i, "eyJ") {
+            let end = scan_token_chars(&chars, i);
+            let candidate: String = chars[i..end].iter().collect();
+            if candidate.split('.').count() == 3 && candidate.len() >= 24 {
+                out.push_str("[REDACTED_JWT]");
+                i = end;
+                continue;
+            }
+        }
+        // 3) Prefixed API keys (sk-, AIza, ghp_, gho_, AKIA, xoxb/p/a/r/s-)
+        if is_api_key_prefix(&chars, i) {
+            let mut end = i;
+            while end < len && (chars[end].is_ascii_alphanumeric() || matches!(chars[end], '_' | '-')) {
+                end += 1;
+            }
+            if end - i >= 16 {
+                out.push_str("[REDACTED_KEY]");
+                i = end;
+                continue;
+            }
+        }
+        // 4) Sensitive query parameters
+        if matches!(chars[i], '?' | '&') {
+            if let Some(eq_rel) = find_sensitive_query_param(&chars, i + 1) {
+                let prefix: String = chars[i..=i + 1 + eq_rel].iter().collect();
+                out.push_str(&prefix);
+                out.push_str("[REDACTED]");
+                i = i + 1 + eq_rel + 1;
+                while i < len && !matches!(chars[i], '&' | '#' | '"' | '\'' | ')') && !chars[i].is_whitespace() {
+                    i += 1;
+                }
+                continue;
+            }
+        }
+        out.push(chars[i]);
+        i += 1;
+    }
+    out
+}
+
+fn matches_ascii(chars: &[char], idx: usize, pat: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    idx + p.len() <= chars.len() && chars[idx..idx + p.len()] == p[..]
+}
+
+fn matches_ascii_ci(chars: &[char], idx: usize, pat: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    idx + p.len() <= chars.len()
+        && chars[idx..idx + p.len()]
+            .iter()
+            .zip(p.iter())
+            .all(|(a, b)| a.to_ascii_lowercase() == b.to_ascii_lowercase())
+}
+
+fn scan_token_chars(chars: &[char], start: usize) -> usize {
+    let mut end = start;
+    while end < chars.len()
+        && (chars[end].is_ascii_alphanumeric() || matches!(chars[end], '_' | '-' | '.'))
+    {
+        end += 1;
+    }
+    end
+}
+
+fn is_api_key_prefix(chars: &[char], idx: usize) -> bool {
+    let is_start = idx == 0 || !chars[idx - 1].is_ascii_alphanumeric();
+    if !is_start {
+        return false;
+    }
+    matches_ascii(chars, idx, "sk-")
+        || matches_ascii(chars, idx, "AIza")
+        || matches_ascii(chars, idx, "ghp_")
+        || matches_ascii(chars, idx, "gho_")
+        || matches_ascii(chars, idx, "AKIA")
+        || matches_ascii(chars, idx, "xoxb-")
+        || matches_ascii(chars, idx, "xoxp-")
+        || matches_ascii(chars, idx, "xoxa-")
+        || matches_ascii(chars, idx, "xoxr-")
+        || matches_ascii(chars, idx, "xoxs-")
+}
+
+fn find_sensitive_query_param(chars: &[char], start: usize) -> Option<usize> {
+    let mut eq = start;
+    while eq < chars.len() && eq - start <= 24 && chars[eq] != '=' {
+        if !chars[eq].is_ascii_alphanumeric() && chars[eq] != '_' && chars[eq] != '-' {
+            return None;
+        }
+        eq += 1;
+    }
+    if eq >= chars.len() || chars[eq] != '=' {
+        return None;
+    }
+    let name: String = chars[start..eq].iter().collect::<String>().to_ascii_lowercase();
+    if matches!(
+        name.as_str(),
+        "token" | "key" | "secret" | "auth" | "password" | "passwd" | "session" | "sig" | "access_token" | "api_key"
+    ) {
+        Some(eq - start)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn public_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(ip) => {
+            let [a, b, c, _] = ip.octets();
+            !(a == 0
+                || a == 10
+                || a == 127
+                || a >= 224
+                || a == 100 && (64..128).contains(&b)
+                || a == 169 && b == 254
+                || a == 172 && (16..32).contains(&b)
+                || a == 192 && (b == 168 || b == 0 || b == 88 && c == 99)
+                || a == 198 && (b == 18 || b == 19 || b == 51 && c == 100)
+                || a == 203 && b == 0 && c == 113)
+        }
+        std::net::IpAddr::V6(ip) => {
+            if let Some(mapped_v4) = ip.to_ipv4_mapped() {
+                return public_ip(std::net::IpAddr::V4(mapped_v4));
+            }
+            if ip.is_loopback() || ip.is_unspecified() || ip.is_multicast() {
+                return false;
+            }
+            let s = ip.segments();
+            (0x2000..0x4000).contains(&s[0])
+                && s[0] != 0x2002
+                && !(s[0] == 0x2001 && (s[1] <= 0x01ff || s[1] == 0xdb8))
+                && s[0] != 0x3fff
+        }
+    }
+}
+
+fn is_disallowed_internal_host(host: &str) -> bool {
+    let lower = host.trim_end_matches('.').to_ascii_lowercase();
+    lower.is_empty()
+        || !lower.contains('.')
+        || lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".home.arpa")
+        || lower.ends_with(".corp")
+        || lower.ends_with(".intranet")
+        || lower.ends_with(".lan")
+        || lower.parse::<std::net::IpAddr>().is_ok()
+        || lower.starts_with("0x")
+        || lower.chars().all(|ch| ch.is_ascii_digit() || ch == '.')
+}
+
+pub(crate) fn validate_public_https_url(raw: &str) -> Result<(reqwest::Url, String), String> {
+    let url = reqwest::Url::parse(raw)
+        .map_err(|_| crate::i18n::tr("Invalid page URL", "Неверный адрес страницы"))?;
+    let domain = url
+        .domain()
+        .filter(|host| !host.ends_with('.'))
+        .map(str::to_owned)
+        .ok_or_else(|| crate::i18n::tr("A public domain is required", "Нужен публичный домен"))?;
+    if is_disallowed_internal_host(&domain) {
+        return Err(crate::i18n::tr("Site address is not public", "Адрес сайта не является публичным").into());
+    }
+    if url.scheme() != "https"
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return Err(crate::i18n::tr("Only public HTTPS pages are allowed", "Доступны публичные страницы HTTPS").into());
+    }
+    Ok((url, domain))
+}
+
+pub(crate) fn is_public_source_url(raw: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(raw) else {
+        return false;
+    };
+    if !matches!(url.scheme(), "https" | "http") || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    url.domain().is_some_and(|host| !is_disallowed_internal_host(host))
 }
 
 pub(crate) fn effective_provider_label(model: &AiModelEntry, bench: &ModelBenchmarkInfo) -> String {
@@ -1302,7 +1550,7 @@ async fn run_decision_gate(
                             Ok(r) => Some(r),
                             Err(e) => {
                                 ttft_ms = req_start.elapsed().as_millis().max(1) as u64;
-                                err_msg = Some(e.to_string());
+                                err_msg = Some(e.without_url().to_string());
                                 None
                             }
                         }
@@ -1315,7 +1563,7 @@ async fn run_decision_gate(
                 Ok(resp) => Some(resp),
                 Err(e) => {
                     ttft_ms = req_start.elapsed().as_millis().max(1) as u64;
-                    err_msg = Some(e.to_string());
+                    err_msg = Some(e.without_url().to_string());
                     None
                 }
             };
@@ -1355,10 +1603,17 @@ async fn run_decision_gate(
                                     allow = parsed["proceed"].as_bool().unwrap_or(heuristic_pass);
                                     reasoning = parsed["reason"].as_str().filter(|s| !s.trim().is_empty())
                                         .map(String::from)
-                                        .unwrap_or_else(|| suggested_mode.as_ref().map(|mode| format!("Маршрут: {mode}"))
-                                            .unwrap_or_else(|| if allow { "Перевод нужен".into() } else { "Перевод пропущен".into() }));
+                                        .unwrap_or_else(|| suggested_mode.as_ref().map(|mode| format!("{}: {mode}", crate::i18n::tr("Route", "Маршрут")))
+                                            .unwrap_or_else(|| if allow {
+                                                crate::i18n::tr("Translation needed", "Перевод нужен").into()
+                                            } else {
+                                                crate::i18n::tr("Translation skipped", "Перевод пропущен").into()
+                                            }));
                                 } else {
-                                    err_msg = Some("Модель вернула решение вне объявленных вариантов".into());
+                                    err_msg = Some(crate::i18n::tr(
+                                        "Model returned a decision outside declared options",
+                                        "Модель вернула решение вне объявленных вариантов",
+                                    ).into());
                                 }
                                 let usage = &val["usage"];
                                 input_tokens = usage["input_tokens"].as_u64().or_else(|| usage["prompt_tokens"].as_u64()).unwrap_or(0) as u32;
@@ -1377,7 +1632,7 @@ async fn run_decision_gate(
             }
         }
         Err(e) => {
-            err_msg = Some(e.to_string());
+            err_msg = Some(e.without_url().to_string());
         }
     }
 
@@ -1466,7 +1721,7 @@ async fn call_chat_completion(
         return Err("API key or Base URL not configured for model".into());
     }
 
-    let client = model_http_client(model, false).map_err(|e| e.to_string())?;
+    let client = model_http_client(model, false).map_err(|e| e.without_url().to_string())?;
     let endpoint = api_endpoint(&model.base_url, "chat/completions");
 
     let mut body = json!({
@@ -1500,7 +1755,7 @@ async fn call_chat_completion(
         .json(&body)
         .send()
         .await
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.without_url().to_string())?;
     if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) {
         strip_reasoning_params(&mut body);
         req_start = Instant::now();
@@ -1512,7 +1767,7 @@ async fn call_chat_completion(
             .json(&body)
             .send()
             .await
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| e.without_url().to_string())?;
     }
     let headers_ms = req_start.elapsed().as_millis() as u64;
     let body_started = Instant::now();
@@ -1523,7 +1778,7 @@ async fn call_chat_completion(
         return Err(format!("HTTP {code}: {}", err_body.chars().take(180).collect::<String>()));
     }
 
-    let payload: Value = resp.json().await.map_err(|e| e.to_string())?;
+    let payload: Value = resp.json().await.map_err(|e| e.without_url().to_string())?;
     let total_duration_ms = started.elapsed().as_millis().max(1) as u64;
 
     let msg = &payload["choices"][0]["message"];
@@ -1548,7 +1803,7 @@ async fn call_chat_completion(
         if let Some(data_url) = normalized_url {
             let kb = (data_url.len() as f64 * 0.75) / 1024.0;
             response_images.push(PromptImageRef {
-                label: "Сгенерированное изображение".into(),
+                label: crate::i18n::tr("Generated image", "Сгенерированное изображение").into(),
                 data_url,
                 compressed_kb: kb,
             });
@@ -1597,15 +1852,15 @@ async fn call_chat_completion(
         total_duration_ms,
         stage_timings: vec![
             StageTiming {
-                stage: "Подготовка запроса".into(),
+                stage: crate::i18n::tr("Preparing request", "Подготовка запроса").into(),
                 duration_ms: preparation_ms,
             },
             StageTiming {
-                stage: "Ожидание заголовков HTTP".into(),
+                stage: crate::i18n::tr("Waiting for HTTP headers", "Ожидание заголовков HTTP").into(),
                 duration_ms: headers_ms,
             },
             StageTiming {
-                stage: "Чтение и разбор ответа".into(),
+                stage: crate::i18n::tr("Reading and parsing response", "Чтение и разбор ответа").into(),
                 duration_ms: decode_ms,
             },
         ],
@@ -2036,7 +2291,10 @@ pub fn translate_images_overlay_parallel_with_options(
                                         success_log = Some(log);
                                         break;
                                     }
-                                    last_err = "Модель вернула неверный формат перевода изображения".into();
+                                    last_err = crate::i18n::tr(
+                                        "Model returned an invalid image translation format",
+                                        "Модель вернула неверный формат перевода изображения",
+                                    ).into();
                                 }
                                 Err(e) => {
                                     let is_429 = e.contains("429");
@@ -2168,22 +2426,29 @@ async fn request_openrouter_image(
         .json(&payload)
         .send()
         .await
-        .map_err(|error| (0, error.to_string()))?;
+        .map_err(|error| (0, error.without_url().to_string()))?;
     let status = response.status();
-    let data = response.text().await.map_err(|error| (status.as_u16(), error.to_string()))?;
+    let data = response.text().await.map_err(|error| (status.as_u16(), error.without_url().to_string()))?;
     if !status.is_success() {
         return Err((status.as_u16(), format!("HTTP {status}: {}", data.chars().take(400).collect::<String>())));
     }
     let value: Value = serde_json::from_str(&data).map_err(|error| (status.as_u16(), error.to_string()))?;
     let reference = extract_image_ref_from_chat_json(&value)
-        .ok_or_else(|| (status.as_u16(), "OpenRouter не вернул изображение".to_string()))?;
-    let bytes = resolve_extracted_image_bytes(client, &reference).await.map_err(|error| (status.as_u16(), error))?;
+        .ok_or_else(|| (status.as_u16(), crate::i18n::tr("OpenRouter did not return an image", "OpenRouter не вернул изображение").to_string()))?;
+    let bytes = resolve_extracted_image_bytes(client, &reference, model.proxy_uri.as_deref())
+        .await
+        .map_err(|error| (status.as_u16(), error))?;
     let input = value["usage"]["input_tokens"].as_u64().unwrap_or(0) as u32;
     let output = value["usage"]["output_tokens"].as_u64().unwrap_or(0) as u32;
     Ok((bytes, input, output))
 }
 
-async fn resolve_extracted_image_bytes(client: &Client, ref_str: &str) -> Result<Vec<u8>, String> {
+async fn resolve_extracted_image_bytes(
+    _client: &Client,
+    ref_str: &str,
+    proxy_uri: Option<&str>,
+) -> Result<Vec<u8>, String> {
+    const MAX_EXTRACTED_IMAGE_BYTES: usize = 16 * 1024 * 1024;
     let trimmed = ref_str.trim();
     if trimmed.starts_with("data:") {
         if let Some((_, b64_part)) = trimmed.split_once("base64,") {
@@ -2193,19 +2458,57 @@ async fn resolve_extracted_image_bytes(client: &Client, ref_str: &str) -> Result
         }
     }
     if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
-        let resp = client
-            .get(trimmed)
+        let (parsed_url, domain) = validate_public_https_url(trimmed)?;
+        let effective_proxy = proxy_uri
+            .map(str::trim)
+            .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("direct"));
+        let bounded_client = if let Some(proxy) = effective_proxy {
+            Client::builder()
+                .no_proxy()
+                .proxy(Proxy::all(proxy).map_err(|e| e.without_url().to_string())?)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(20))
+                .build()
+                .map_err(|e| e.without_url().to_string())?
+        } else {
+            let addrs: Vec<_> = tokio::net::lookup_host((domain.as_str(), 443))
+                .await
+                .map_err(|_| crate::i18n::tr("Failed to resolve image address", "Не удалось разрешить адрес изображения").to_string())?
+                .collect();
+            if addrs.is_empty() || addrs.iter().any(|addr| !public_ip(addr.ip())) {
+                return Err(crate::i18n::tr("Image address is not public", "Адрес изображения не является публичным").to_string());
+            }
+            Client::builder()
+                .no_proxy()
+                .resolve_to_addrs(&domain, &addrs)
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(Duration::from_secs(20))
+                .build()
+                .map_err(|e| e.without_url().to_string())?
+        };
+        let mut resp = bounded_client
+            .get(parsed_url)
             .send()
             .await
-            .map_err(|e| format!("Failed downloading generated image URL: {e}"))?;
+            .map_err(|e| format!("Failed downloading generated image URL: {}", e.without_url()))?;
         if !resp.status().is_success() {
             return Err(format!("Generated image URL HTTP {}", resp.status()));
         }
-        return resp
-            .bytes()
+        if resp.content_length().is_some_and(|len| len > MAX_EXTRACTED_IMAGE_BYTES as u64) {
+            return Err("Generated image exceeds 16 MiB limit".to_string());
+        }
+        let mut out = Vec::new();
+        while let Some(chunk) = resp
+            .chunk()
             .await
-            .map(|b| b.to_vec())
-            .map_err(|e| format!("Failed reading generated image bytes: {e}"));
+            .map_err(|e| format!("Failed reading generated image bytes: {}", e.without_url()))?
+        {
+            if out.len().saturating_add(chunk.len()) > MAX_EXTRACTED_IMAGE_BYTES {
+                return Err("Generated image exceeds 16 MiB limit".to_string());
+            }
+            out.extend_from_slice(&chunk);
+        }
+        return Ok(out);
     }
     B64.decode(trimmed)
         .map_err(|_| "Response did not contain decodable image bytes".to_string())
@@ -2242,7 +2545,7 @@ async fn request_image_via_chat(
         .json(&body)
         .send()
         .await
-        .map_err(|e| (0u16, e.to_string()))?;
+        .map_err(|e| (0u16, e.without_url().to_string()))?;
     if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) {
         strip_reasoning_params(&mut body);
         resp = client
@@ -2253,7 +2556,7 @@ async fn request_image_via_chat(
             .json(&body)
             .send()
             .await
-            .map_err(|e| (0u16, e.to_string()))?;
+            .map_err(|e| (0u16, e.without_url().to_string()))?;
     }
 
     let status_u16 = resp.status().as_u16();
@@ -2265,16 +2568,19 @@ async fn request_image_via_chat(
         ));
     }
 
-    let val: Value = resp.json().await.map_err(|e| (0u16, e.to_string()))?;
+    let val: Value = resp.json().await.map_err(|e| (0u16, e.without_url().to_string()))?;
     let in_tok = val["usage"]["prompt_tokens"].as_u64().unwrap_or(0) as u32;
     let out_tok = val["usage"]["completion_tokens"].as_u64().unwrap_or(0) as u32;
     let img_ref = extract_image_ref_from_chat_json(&val).ok_or_else(|| {
         (
             200u16,
-            "Модель не вернула сгенерированное изображение в ответе".to_string(),
+            crate::i18n::tr(
+                "Model did not return a generated image",
+                "Модель не вернула сгенерированное изображение в ответе",
+            ).to_string(),
         )
     })?;
-    let bytes = resolve_extracted_image_bytes(client, &img_ref)
+    let bytes = resolve_extracted_image_bytes(client, &img_ref, active.proxy_uri.as_deref())
         .await
         .map_err(|e| (200u16, e))?;
     Ok((bytes, in_tok, out_tok))
@@ -2311,7 +2617,7 @@ async fn request_image_via_edits(
         .multipart(form)
         .send()
         .await
-        .map_err(|e| (0u16, e.to_string()))?;
+        .map_err(|e| (0u16, e.without_url().to_string()))?;
 
     let status_u16 = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -2322,10 +2628,10 @@ async fn request_image_via_edits(
         ));
     }
 
-    let val: Value = resp.json().await.map_err(|e| (0u16, e.to_string()))?;
+    let val: Value = resp.json().await.map_err(|e| (0u16, e.without_url().to_string()))?;
     let img_ref = extract_image_ref_from_chat_json(&val)
-        .ok_or_else(|| (200u16, "API не вернул data[0].b64_json или url".to_string()))?;
-    let bytes = resolve_extracted_image_bytes(client, &img_ref)
+        .ok_or_else(|| (200u16, crate::i18n::tr("API did not return data[0].b64_json or url", "API не вернул data[0].b64_json или url").to_string()))?;
+    let bytes = resolve_extracted_image_bytes(client, &img_ref, active.proxy_uri.as_deref())
         .await
         .map_err(|e| (200u16, e))?;
     Ok((bytes, 0, 0))
@@ -2388,7 +2694,10 @@ pub fn translate_images_redraw_parallel_with_options(
                 let raw_bytes = B64.decode(&item.data_base64).unwrap_or_default();
                 let original_bytes = raw_bytes.len() as u64;
                 if raw_bytes.is_empty() {
-                    let err_text = "Не удалось загрузить исходное изображение со страницы".to_string();
+                    let err_text = crate::i18n::tr(
+                        "Failed to load source image from page",
+                        "Не удалось загрузить исходное изображение со страницы",
+                    ).to_string();
                     let log = AiRequestTelemetry {
                         id: now_id("err"),
                         timestamp_ms: chrono::Utc::now().timestamp_millis(),
@@ -2556,7 +2865,7 @@ pub fn translate_images_redraw_parallel_with_options(
                                     }
                                 }
                                 Err(e) => {
-                                    err_msg = e.to_string();
+                                    err_msg = e.without_url().to_string();
                                 }
                             }
                         }
@@ -2617,7 +2926,12 @@ pub fn translate_images_redraw_parallel_with_options(
                             &fmt_post,
                         );
                         if post_comp.width == 0 || post_comp.height == 0 {
-                            (String::new(), 0, "error".to_string(), Some("Провайдер вернул неподдерживаемое изображение".into()))
+                            (
+                                String::new(),
+                                0,
+                                "error".to_string(),
+                                Some(crate::i18n::tr("Provider returned an unsupported image", "Провайдер вернул неподдерживаемое изображение").into()),
+                            )
                         } else {
                             let len = post_comp.bytes.len() as u64;
                             let url = format!("data:{};base64,{}", post_comp.mime_type, B64.encode(&post_comp.bytes));
@@ -2628,7 +2942,12 @@ pub fn translate_images_redraw_parallel_with_options(
                     }
                 })
                 .await
-                .unwrap_or_else(|_| (String::new(), 0u64, "error".to_string(), Some("Ошибка обработки изображения".into())));
+                .unwrap_or_else(|_| (
+                    String::new(),
+                    0u64,
+                    "error".to_string(),
+                    Some(crate::i18n::tr("Image processing error", "Ошибка обработки изображения").into()),
+                ));
                 let post_ms = post_start.elapsed().as_millis() as u64;
 
                 let log = AiRequestTelemetry {
@@ -2666,7 +2985,7 @@ pub fn translate_images_redraw_parallel_with_options(
                     },
                     response_images: if status == "success" && !final_data_url.is_empty() {
                         vec![PromptImageRef {
-                            label: format!("{} (результат)", item.id),
+                            label: format!("{} ({})", item.id, crate::i18n::tr("result", "результат")),
                             data_url: final_data_url.clone(),
                             compressed_kb: (final_len as f64) / 1024.0,
                         }]
@@ -2751,7 +3070,7 @@ pub fn transcribe_audio_asr(
         let mut used_model = asr_model.clone();
 
         if audio_bytes.is_empty() {
-            last_err = "Аудиоданные пусты или недоступны".into();
+            last_err = crate::i18n::tr("Audio data is empty or unavailable", "Аудиоданные пусты или недоступны").into();
         } else {
             let mime = infer_audio_mime(&filename);
             let mut candidates: Vec<&AiModelEntry> = Vec::with_capacity(max_retries as usize + 2);
@@ -2793,7 +3112,7 @@ pub fn transcribe_audio_asr(
                                         last_err.clear();
                                         break;
                                     }
-                                    Err(e) => last_err = format!("Ошибка разбора ответа ASR: {e}"),
+                                    Err(e) => last_err = format!("{}: {e}", crate::i18n::tr("Failed to parse ASR response", "Ошибка разбора ответа ASR")),
                                 }
                             }
                             Ok(resp) => last_err = format!("HTTP {}", resp.status()),
@@ -2873,7 +3192,7 @@ pub fn synthesize_speech_tts(text: String, tts_model: AiModelEntry) -> TtsRespon
                     }
                 }
                 Ok(resp) => err_msg = Some(format!("HTTP {}", resp.status())),
-                Err(e) => err_msg = Some(e.to_string()),
+                Err(e) => err_msg = Some(e.without_url().to_string()),
             }
         }
 
@@ -2996,7 +3315,10 @@ pub(crate) fn parse_ddg_html_results(html: &str) -> Vec<(String, String, String)
         if href.is_empty() || title.is_empty() {
             continue;
         }
-        let window_end = (cursor + 1200).min(html.len());
+        let mut window_end = (cursor + 1200).min(html.len());
+        while window_end > cursor && !html.is_char_boundary(window_end) {
+            window_end -= 1;
+        }
         let snippet = if let Some(s_rel) = html[cursor..window_end].find("result__snippet") {
             let s_pos = cursor + s_rel;
             if let Some(gt) = html[s_pos..].find('>') {

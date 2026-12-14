@@ -21,6 +21,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
+import androidx.test.platform.app.InstrumentationRegistry
 import app.mbrowser.data.ThemePreference
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -188,7 +189,9 @@ class MBrowserComponentsUiTest {
         assertEquals(1, bannerUndoCount)
 
         composeRule.onNodeWithText("Контент нижнего листа").assertIsDisplayed()
-        composeRule.onNodeWithContentDescription("Закрыть").performClick()
+        composeRule.onNodeWithContentDescription(
+            InstrumentationRegistry.getInstrumentation().targetContext.getString(app.mbrowser.core.designsystem.R.string.action_close),
+        ).performClick()
         assertFalse(showSheet)
         assertFalse(bannerDismissed)
     }

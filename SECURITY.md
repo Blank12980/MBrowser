@@ -1,0 +1,25 @@
+# Security Policy & Architecture
+
+## Supported Versions
+
+| Version | Supported |
+| --- | --- |
+| `1.3.x` | Yes |
+| `< 1.3.0` | No (upgrade to latest release) |
+
+## Security Architecture Highlights
+
+- **Zero Telemetry & Offline-First Design:** MBrowser includes no analytics SDKs or background telemetry. All browsing, bookmarks, downloads, OCR, translation, and local LLM features run strictly on-device unless the user explicitly configures a cloud AI provider or self-hosted E2EE sync gateway.
+- **Secret Storage (`SecureVault`):** API keys, site passwords, proxy credentials, OPDS passwords, and sync secrets are encrypted with Android Keystore (`AES-256-GCM`, 12-byte random IV) inside `noBackupFilesDir` using atomic file writes (`AtomicFile` + `fd.sync()`).
+- **Backup & E2EE Sync (`MBE2` / `MBVK`):** Optional encrypted SAF folder backups and Cloudflare Workers sync blobs use `PBKDF2-HMAC-SHA256` (210,000 iterations) + `AES-256-GCM` with authenticated header metadata (AAD) and a 12-character minimum passphrase for new encrypted exports.
+- **Network & Proxy Isolation:** Per-site SOCKS5/HTTP routing with `proxyDNS` and fail-closed Kill Switch enforced across GeckoView (`mbrowser_ext`), downloads, OPDS, and AI requests. Loopback services (`OfflinePageHttpServer`, `LocalDubbingStreamServer`) bind strictly to `127.0.0.1` with per-instance random tokens and strict header limits.
+- **AI Agent Security Model:**
+  - Untrusted web pages, DOM summaries, fetched pages, and attachments are wrapped in per-turn nonce-tagged delimiters (`<untrusted_* nonce="...">`), stripped of visually hidden DOM nodes, and redacted for Bearer tokens, JWTs, API keys, and sensitive URL query parameters.
+  - Arbitrary page-origin `eval(domPatchJs)` is disabled; page modifications use declarative `dom_ops` and allowlist-validated CSS bound to `(tabId, documentId, url)`.
+  - Dual-zone taint tracking restricts unconfirmed outbound web fetches when private context and untrusted content coexist, and blocks multi-step read-to-exfiltrate chains in the Offline Agent.
+  - Native C++ (`offline_llm.cpp`) uses an explicit session handle registry, bounded inputs, and lock-free atomic cancellation.
+- **Supply Chain & SBOM:** Automated dependency auditing and CycloneDX 1.5 SBOM generation cover Gradle/Android, Cargo/Rust (`cargo-audit` / `cargo-deny`), WebExtension/Worker npm packages, C++ `llama.cpp` archive hashes, and SHA-256-pinned ML models.
+
+## Reporting a Vulnerability
+
+Please report security vulnerabilities responsibly by opening a private security advisory on GitHub (`Blank12980/MBrowser` → **Security → Advisories → Report a vulnerability**) or contacting the maintainer directly before public disclosure. Include steps to reproduce, affected version/ABI, and impact assessment.

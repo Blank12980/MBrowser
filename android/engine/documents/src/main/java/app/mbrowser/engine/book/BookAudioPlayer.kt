@@ -12,6 +12,8 @@ import android.media.AudioTrack
 import android.os.Handler
 import android.os.Looper
 import androidx.core.content.ContextCompat
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import java.io.File
 import java.io.FileInputStream
 import java.util.concurrent.CopyOnWriteArrayList
@@ -221,7 +223,7 @@ class BookAudioPlayer(
         val gen = sessionGen.incrementAndGet()
         stopWorkerAndReleaseTrack()
         if (!requestFocus()) {
-            onPlaybackError("Не удалось получить аудиофокус")
+            onPlaybackError(docStr(R.string.doc_audio_focus_failed, "Failed to obtain audio focus"))
             return
         }
         registerNoisyReceiverIfNeeded()
@@ -287,7 +289,7 @@ class BookAudioPlayer(
                 applySpeedIfNeeded(track, currentSpeed)
             }
         }.onFailure {
-            onPlaybackError("Не удалось возобновить воспроизведение")
+            onPlaybackError(docStr(R.string.doc_audio_resume_failed, "Failed to resume playback"))
             return
         }
         isPlayingState = true
@@ -435,7 +437,8 @@ class BookAudioPlayer(
 
     private fun handlePlaybackLoopFailure(gen: Long, failure: Throwable) {
         if (!isSessionActive(gen)) return
-        val msg = failure.message?.takeIf { it.isNotBlank() } ?: "Ошибка воспроизведения аудио"
+        val msg = failure.message?.takeIf { it.isNotBlank() }
+            ?: docStr(R.string.doc_audio_playback_error, "Audio playback error")
         handler.post {
             if (sessionGen.get() == gen) {
                 isPlayingState = false

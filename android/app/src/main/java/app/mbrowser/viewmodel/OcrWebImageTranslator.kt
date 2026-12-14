@@ -3,11 +3,13 @@ package app.mbrowser.viewmodel
 import android.app.ActivityManager
 import android.content.Context
 import android.net.Uri
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
 import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.translation.CapturedPipelineImage
 import app.mbrowser.engine.translation.ImageJobInput
@@ -216,7 +218,12 @@ internal class OcrWebImageTranslator(
                     completedTextBlocks = progress.completedBlocks,
                     cachedTextBlocks = progress.cachedBlocks,
                     activeTextWorkers = progress.activeWorkers,
-                    currentDetail = "Текст: ${progress.completedBlocks}/${progress.totalBlocks}",
+                    currentDetail = appStr(
+                        R.string.tr_text_blocks_progress,
+                        "Text: %1\$d/%2\$d",
+                        progress.completedBlocks,
+                        progress.totalBlocks,
+                    ),
                 )
             }
         }
@@ -244,7 +251,7 @@ internal class OcrWebImageTranslator(
                         imageUrl = job.imageUrl,
                         stage = ImageTranslationStage.QUEUED,
                         progress = ImageTranslationStage.QUEUED.defaultProgress,
-                        detail = "В очереди: ${idx + 1} из ${jobs.size}",
+                        detail = appStr(R.string.tr_queued_of, "Queued: %1\$d of %2\$d", idx + 1, jobs.size),
                         queuePosition = idx + 1,
                         queueTotal = jobs.size,
                     )
@@ -385,17 +392,19 @@ internal class OcrWebImageTranslator(
 
     private suspend fun processSingleOcrJob(ctx: OcrBatchContext, job: OcrImageJob) {
         currentCoroutineContext().ensureActive()
-        check(state.value.activeProfileId == ctx.tab.profileId) { "Профиль изменился" }
+        check(state.value.activeProfileId == ctx.tab.profileId) {
+            appStr(R.string.tr_profile_changed, "Profile changed")
+        }
         runCatching { executeOcrJobBody(ctx, job) }.onFailure { err ->
             when (err) {
                 is CancellationException -> throw err
                 is OutOfMemoryError -> {
                     OfflineMlRuntimePool.evictHeavyOnMemoryPressure()
-                    markOcrJobFailed(ctx, job, "Недостаточно памяти")
+                    markOcrJobFailed(ctx, job, appStr(R.string.tr_out_of_memory, "Not enough memory"))
                 }
                 else -> {
                     ctx.firstFatalError.compareAndSet(null, err)
-                    markOcrJobFailed(ctx, job, err.message ?: "Ошибка перевода")
+                    markOcrJobFailed(ctx, job, err.message ?: appStr(R.string.tr_translation_error, "Translation error"))
                 }
             }
         }
@@ -410,7 +419,13 @@ internal class OcrWebImageTranslator(
     private suspend fun executeOcrJobBody(ctx: OcrBatchContext, job: OcrImageJob) {
         val isHttpUrl = job.imageUrl.startsWith("http://", true) || job.imageUrl.startsWith("https://", true)
         val urlKey = if (isHttpUrl) pageTranslationCache.urlRenderKey(job.imageUrl, ctx.pipelineSig) else null
-        reportStage(ctx, job, ImageTranslationStage.CHECKING_CACHE, CHECK_CACHE_PCT, "Проверяем кэш…")
+        reportStage(
+            ctx,
+            job,
+            ImageTranslationStage.CHECKING_CACHE,
+            CHECK_CACHE_PCT,
+            appStr(R.string.tr_checking_cache, "Checking cache…"),
+        )
         if (urlKey != null && applyCachedResult(ctx, job, urlKey, null)) return
 
         val capture = captureOcrJobImage(ctx, job) ?: return
@@ -425,11 +440,19 @@ internal class OcrWebImageTranslator(
     }
 
     private suspend fun captureOcrJobImage(ctx: OcrBatchContext, job: OcrImageJob): CapturedImage? {
-        reportStage(ctx, job, ImageTranslationStage.CAPTURING, CAPTURE_PCT, "Загружаем изображение…")
+        reportStage(
+            ctx,
+            job,
+            ImageTranslationStage.CAPTURING,
+            CAPTURE_PCT,
+            appStr(R.string.tr_loading_image, "Loading image…"),
+        )
         val capture = ctx.captureSem.withPermit {
             captureHelper.captureImage(job.imageId, job.imageUrl, ctx.tab, ctx.documentId, ctx.documentUrl, ctx.offlineCapture)
         }
-        if (capture == null) markOcrJobFailed(ctx, job, "Не удалось получить изображение")
+        if (capture == null) {
+            markOcrJobFailed(ctx, job, appStr(R.string.tr_fetch_image_failed, "Could not load image"))
+        }
         return capture
     }
 
@@ -438,7 +461,13 @@ internal class OcrWebImageTranslator(
         job: OcrImageJob,
         capture: CapturedImage,
     ): List<app.mbrowser.engine.translation.ImageTextRegion>? {
-        reportStage(ctx, job, ImageTranslationStage.OCR, OCR_PCT, "Распознаём текст (${ctx.effectiveOcr.label})…")
+        reportStage(
+            ctx,
+            job,
+            ImageTranslationStage.OCR,
+            OCR_PCT,
+            appStr(R.string.tr_recognizing_text_engine, "Recognizing text (%1\$s)…", ctx.effectiveOcr.label),
+        )
         val found = ctx.ocrSem.withPermit {
             currentCoroutineContext().ensureActive()
             val bitmap = decodeOcrBitmap(capture.bytes, ctx.cfg.maxImageDimensionPx) ?: return@withPermit null
@@ -449,7 +478,9 @@ internal class OcrWebImageTranslator(
                 bitmap.recycle()
             }
         }
-        if (found == null) markOcrJobFailed(ctx, job, "Формат изображения не поддерживается")
+        if (found == null) {
+            markOcrJobFailed(ctx, job, appStr(R.string.tr_image_format_unsupported, "Image format not supported"))
+        }
         return found
     }
 
@@ -459,7 +490,13 @@ internal class OcrWebImageTranslator(
             if (urlKey != null) pageTranslationCache.storeOverlay(ctx.cache, urlKey, emptyList())
         }
         ctx.processedAny.set(true)
-        reportStage(ctx, job, ImageTranslationStage.NO_TEXT, FULL_PCT, "Текст на изображении не найден")
+        reportStage(
+            ctx,
+            job,
+            ImageTranslationStage.NO_TEXT,
+            FULL_PCT,
+            appStr(R.string.tr_no_text_on_image, "No text found on image"),
+        )
         recordDone(ctx, noText = true)
     }
 
@@ -473,7 +510,12 @@ internal class OcrWebImageTranslator(
     ) {
         val regions = found.map { it.atSource(ctx.documentId, ctx.documentId, job.imageId) }
         ctx.recognized.addAndGet(regions.size)
-        val label = "Переводим ${regions.size} текстовых блоков (${ctx.kind.label})…"
+        val label = appStr(
+            R.string.tr_translating_regions,
+            "Translating %1\$d text blocks (%2\$s)…",
+            regions.size,
+            ctx.kind.label,
+        )
         reportStage(ctx, job, ImageTranslationStage.TRANSLATING, TRANSLATE_PCT, label)
         val reply = ctx.translateSem.withPermit {
             translationEngine.translate(
@@ -492,7 +534,13 @@ internal class OcrWebImageTranslator(
         val overlayBlocks = regions.mapNotNull { item -> translatedMap[item.block.id]?.let(item::overlay) }
         if (overlayBlocks.isEmpty()) {
             ctx.processedAny.set(true)
-            reportStage(ctx, job, ImageTranslationStage.NO_TEXT, FULL_PCT, "Нет переводимого текста")
+            reportStage(
+                ctx,
+                job,
+                ImageTranslationStage.NO_TEXT,
+                FULL_PCT,
+                appStr(R.string.tr_no_translatable_text, "No translatable text"),
+            )
             recordDone(ctx, noText = true)
             return
         }
@@ -511,40 +559,76 @@ internal class OcrWebImageTranslator(
         mirrorKey: String? = null,
     ): Boolean {
         if (ctx.composeImages || job.isSvgOrBg) {
-            val cachedRedraw = pageTranslationCache.lookupRedraw(ctx.cache, key) ?: return false
-            if (mirrorKey != null) pageTranslationCache.storeRedraw(ctx.cache, mirrorKey, cachedRedraw)
-            reportStage(ctx, job, ImageTranslationStage.APPLYING, CACHE_APPLY_PCT, "Применяем перевод из кэша…")
-            val swapped = geckoEngine.requestTabCommand("swapImageSrc", ctx.tab.id, timeoutMs = SWAP_TIMEOUT_MS) {
-                if (capture != null) capture.message(this, true)
-                else {
-                    put("imageId", job.imageId).put("imageUrl", job.imageUrl)
-                    put("documentId", ctx.documentId).put("documentUrl", ctx.documentUrl).put("showTranslated", true)
-                }
-                put("dataUrl", cachedRedraw)
-            }
-            if (swapped?.optBoolean("ok") == true) {
-                ctx.cached.incrementAndGet()
-                ctx.processedAny.set(true)
-                reportStage(ctx, job, ImageTranslationStage.DONE, FULL_PCT, "Переведено из кэша")
-                recordDone(ctx, fromCache = true, detail = "Фото ${job.index + 1}/${ctx.totalJobs}: из кэша")
-                return true
-            }
-            return false
+            return applyCachedRedraw(ctx, job, key, capture, mirrorKey)
         }
         val cachedOverlay = pageTranslationCache.lookupOverlay(ctx.cache, key) ?: return false
         if (mirrorKey != null) pageTranslationCache.storeOverlay(ctx.cache, mirrorKey, cachedOverlay)
         if (cachedOverlay.isNotEmpty()) {
-            reportStage(ctx, job, ImageTranslationStage.APPLYING, CACHE_APPLY_PCT, "Применяем слои из кэша…")
+            reportStage(
+                ctx,
+                job,
+                ImageTranslationStage.APPLYING,
+                CACHE_APPLY_PCT,
+                appStr(R.string.tr_applying_cached_overlays, "Applying cached overlays…"),
+            )
             sendOverlays(ctx, capture?.imageId ?: job.imageId, capture?.sourceUrl ?: job.imageUrl, capture?.version, cachedOverlay)
-            reportStage(ctx, job, ImageTranslationStage.DONE, FULL_PCT, "Переведено из кэша (${cachedOverlay.size} блок.)")
-            recordDone(ctx, fromCache = true, detail = "Фото ${job.index + 1}/${ctx.totalJobs}: из кэша")
+            reportStage(
+                ctx,
+                job,
+                ImageTranslationStage.DONE,
+                FULL_PCT,
+                appStr(R.string.tr_cached_blocks_count, "Translated from cache (%1\$d blocks)", cachedOverlay.size),
+            )
+            recordDone(
+                ctx,
+                fromCache = true,
+                detail = appStr(R.string.tr_photo_from_cache, "Photo %1\$d/%2\$d: cached", job.index + 1, ctx.totalJobs),
+            )
         } else {
-            reportStage(ctx, job, ImageTranslationStage.NO_TEXT, FULL_PCT, "Текст не найден (кэш)")
+            reportStage(ctx, job, ImageTranslationStage.NO_TEXT, FULL_PCT, appStr(R.string.tr_no_text_cached, "No text found (cache)"))
             recordDone(ctx, fromCache = true, noText = true)
         }
         ctx.cached.incrementAndGet()
         ctx.processedAny.set(true)
         return true
+    }
+
+    private suspend fun applyCachedRedraw(
+        ctx: OcrBatchContext,
+        job: OcrImageJob,
+        key: String,
+        capture: CapturedImage?,
+        mirrorKey: String?,
+    ): Boolean {
+        val cachedRedraw = pageTranslationCache.lookupRedraw(ctx.cache, key) ?: return false
+        if (mirrorKey != null) pageTranslationCache.storeRedraw(ctx.cache, mirrorKey, cachedRedraw)
+        reportStage(
+            ctx,
+            job,
+            ImageTranslationStage.APPLYING,
+            CACHE_APPLY_PCT,
+            appStr(R.string.tr_applying_cached_translation, "Applying cached translation…"),
+        )
+        val swapped = geckoEngine.requestTabCommand("swapImageSrc", ctx.tab.id, timeoutMs = SWAP_TIMEOUT_MS) {
+            if (capture != null) capture.message(this, true)
+            else {
+                put("imageId", job.imageId).put("imageUrl", job.imageUrl)
+                put("documentId", ctx.documentId).put("documentUrl", ctx.documentUrl).put("showTranslated", true)
+            }
+            put("dataUrl", cachedRedraw)
+        }
+        if (swapped?.optBoolean("ok") == true) {
+            ctx.cached.incrementAndGet()
+            ctx.processedAny.set(true)
+            reportStage(ctx, job, ImageTranslationStage.DONE, FULL_PCT, appStr(R.string.tr_translated_from_cache, "Translated from cache"))
+            recordDone(
+                ctx,
+                fromCache = true,
+                detail = appStr(R.string.tr_photo_from_cache, "Photo %1\$d/%2\$d: cached", job.index + 1, ctx.totalJobs),
+            )
+            return true
+        }
+        return false
     }
 
     private suspend fun composeAndSwap(
@@ -557,7 +641,13 @@ internal class OcrWebImageTranslator(
         bytesKey: String,
         urlKey: String?,
     ): Boolean {
-        reportStage(ctx, job, ImageTranslationStage.COMPOSING, COMPOSE_PCT, "Отрисовываем перевод на изображении…")
+        reportStage(
+            ctx,
+            job,
+            ImageTranslationStage.COMPOSING,
+            COMPOSE_PCT,
+            appStr(R.string.tr_rendering_on_image, "Rendering translation onto image…"),
+        )
         val dataUrl = pageTranslationCache.lookupRedraw(ctx.cache, bytesKey) ?: ctx.composeSem.withPermit {
             decodeOriginalTranslationBitmap(capture.bytes)?.let { bitmap ->
                 val rendered = try {
@@ -574,15 +664,30 @@ internal class OcrWebImageTranslator(
         }
         if (dataUrl != null) {
             currentCoroutineContext().ensureActive()
-            reportStage(ctx, job, ImageTranslationStage.APPLYING, APPLY_PCT, "Обновляем изображение на странице…")
+            reportStage(
+                ctx,
+                job,
+                ImageTranslationStage.APPLYING,
+                APPLY_PCT,
+                appStr(R.string.tr_updating_page_image, "Updating image on page…"),
+            )
             val swapped = geckoEngine.requestTabCommand("swapImageSrc", ctx.tab.id, timeoutMs = SWAP_LONG_TIMEOUT_MS) {
                 capture.message(this, showTranslated = true)
                 put("dataUrl", dataUrl)
             }
             if (swapped?.optBoolean("ok") == true) {
                 ctx.processedAny.set(true)
-                reportStage(ctx, job, ImageTranslationStage.DONE, FULL_PCT, "Изображение переведено (${overlayBlocks.size} блок.)")
-                recordDone(ctx, detail = "Переведено фото ${job.index + 1}/${ctx.totalJobs}")
+                reportStage(
+                    ctx,
+                    job,
+                    ImageTranslationStage.DONE,
+                    FULL_PCT,
+                    appStr(R.string.tr_image_translated_blocks, "Image translated (%1\$d blocks)", overlayBlocks.size),
+                )
+                recordDone(
+                    ctx,
+                    detail = appStr(R.string.tr_photo_translated_count, "Translated photo %1\$d/%2\$d", job.index + 1, ctx.totalJobs),
+                )
                 return true
             }
         }
@@ -599,13 +704,28 @@ internal class OcrWebImageTranslator(
         bytesKey: String,
         urlKey: String?,
     ) {
-        reportStage(ctx, job, ImageTranslationStage.APPLYING, OVERLAY_APPLY_PCT, "Накладываем слои перевода…")
+        reportStage(
+            ctx,
+            job,
+            ImageTranslationStage.APPLYING,
+            OVERLAY_APPLY_PCT,
+            appStr(R.string.tr_applying_translation_overlays, "Applying translation overlays…"),
+        )
         pageTranslationCache.storeOverlay(ctx.cache, bytesKey, overlayBlocks)
         if (urlKey != null) pageTranslationCache.storeOverlay(ctx.cache, urlKey, overlayBlocks)
         sendOverlays(ctx, imageId, sourceUrl, version, overlayBlocks)
         ctx.processedAny.set(true)
-        reportStage(ctx, job, ImageTranslationStage.DONE, FULL_PCT, "Изображение переведено (${overlayBlocks.size} блок.)")
-        recordDone(ctx, detail = "Переведено фото ${job.index + 1}/${ctx.totalJobs}")
+        reportStage(
+            ctx,
+            job,
+            ImageTranslationStage.DONE,
+            FULL_PCT,
+            appStr(R.string.tr_image_translated_blocks, "Image translated (%1\$d blocks)", overlayBlocks.size),
+        )
+        recordDone(
+            ctx,
+            detail = appStr(R.string.tr_photo_translated_count, "Translated photo %1\$d/%2\$d", job.index + 1, ctx.totalJobs),
+        )
     }
 
     private suspend fun sendOverlays(

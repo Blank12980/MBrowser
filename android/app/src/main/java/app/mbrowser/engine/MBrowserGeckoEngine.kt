@@ -51,6 +51,8 @@ class MBrowserGeckoEngine(
         val requestsCamera: Boolean,
         val requestsMicrophone: Boolean,
         val onDecision: (Boolean) -> Unit,
+        val originKey: String = host,
+        val isIncognito: Boolean = false,
     )
 
     data class ContentPermissionRequest(
@@ -60,11 +62,14 @@ class MBrowserGeckoEngine(
         val title: String,
         val detail: String,
         val onDecision: (Boolean) -> Unit,
+        val originKey: String = host,
+        val isIncognito: Boolean = false,
     )
 
     companion object {
         const val EXTRA_SHORTCUT_PROFILE_ID = "app.mbrowser.EXTRA_SHORTCUT_PROFILE_ID"
         const val EXTRA_SHORTCUT_INCOGNITO = "app.mbrowser.EXTRA_SHORTCUT_INCOGNITO"
+        const val EXTRA_SHORTCUT_TOKEN = "app.mbrowser.EXTRA_SHORTCUT_TOKEN"
     }
 
     var onAdsBlocked: ((events: List<BlockedTrackerEvent>, count: Int) -> Unit)? = null
@@ -82,7 +87,7 @@ class MBrowserGeckoEngine(
     var onRequestAndroidPermissions: ((permissions: Array<String>, callback: GeckoSession.PermissionDelegate.Callback) -> Unit)? = null
     var onMediaPermissionRequest: ((MediaPermissionRequest) -> Unit)? = null
     var onContentPermissionRequest: ((ContentPermissionRequest) -> Unit)? = null
-    var onCredentialsSubmitted: ((host: String, username: String, password: String) -> Unit)? = null
+    var onCredentialsSubmitted: ((tabId: String, pageUrl: String, host: String, username: String, password: String) -> Unit)? = null
     var onOfflineScroll: ((tabId: String, scrollPct: Int, scrollY: Int) -> Unit)? = null
     var onArchiveProgress: ((tabId: String, operationId: String, completed: Int, total: Int) -> Unit)? = null
     var onPageScrollDirection: ((tabId: String, direction: String, scrollY: Int) -> Unit)? = null
@@ -271,6 +276,18 @@ class MBrowserGeckoEngine(
 
     fun updateSitePermissions(perms: List<SitePermissionEntry>) {
         sharedState.latestSitePermissions = perms.associateBy { it.host.lowercase() }
+    }
+
+    fun setIncognitoSitePermission(originKey: String, update: SitePermissionEntry.() -> SitePermissionEntry) {
+        val clean = originKey.trim().lowercase()
+        if (clean.isEmpty()) return
+        sharedState.incognitoSitePermissions.compute(clean) { key, prev ->
+            (prev ?: SitePermissionEntry(host = key)).update()
+        }
+    }
+
+    fun clearIncognitoSitePermissions() {
+        sharedState.incognitoSitePermissions.clear()
     }
 
     fun getOrCreateSession(tab: BrowserTabState, fingerprint: FingerprintConfig): GeckoSession =

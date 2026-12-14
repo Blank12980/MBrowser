@@ -49,13 +49,16 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import app.mbrowser.R
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.PdfBookmark
 import app.mbrowser.engine.PdfOutlineEntry
 import app.mbrowser.engine.PdfViewerSession
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -80,8 +83,8 @@ private const val DEFAULT_PAGE_ASPECT_RATIO = 0.707f
 
 internal fun copyPdfTextToClipboard(context: Context, text: String, onNotify: (String) -> Unit) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("PDF текст", text))
-    onNotify("Текст скопирован")
+    cm.setPrimaryClip(ClipData.newPlainText(appStr(R.string.pdf_clipboard_label, "PDF text"), text))
+    onNotify(appStr(R.string.pdf_text_copied, "Text copied"))
 }
 
 internal suspend fun sharePdfDocument(
@@ -99,7 +102,7 @@ internal suspend fun sharePdfDocument(
         } else null
     }
     if (file == null || !file.isFile) {
-        onNotify("Не удалось подготовить PDF для отправки")
+        onNotify(appStr(R.string.pdf_share_failed, "Failed to prepare PDF for sharing"))
         return
     }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -120,11 +123,11 @@ internal fun printPdfDocument(
     val file = activeSession?.activeFile
     val mgr = context.getSystemService(Context.PRINT_SERVICE) as? PrintManager ?: return
     if (file == null && source.bytes == null && source.uri == null) {
-        onNotify("Печать недоступна для этого файла")
+        onNotify(appStr(R.string.pdf_print_unavailable, "Printing is unavailable for this file"))
         return
     }
     val adapter = buildPdfPrintAdapter(context, file, source, activeSession?.pageCount)
-    mgr.print(source.name.ifBlank { "PDF документ" }, adapter, null)
+    mgr.print(source.name.ifBlank { appStr(R.string.pdf_document_title, "PDF document") }, adapter, null)
 }
 
 private fun buildPdfPrintAdapter(
@@ -158,7 +161,7 @@ private fun buildPdfPrintAdapter(
         callback: WriteResultCallback?,
     ) {
         if (destination == null) {
-            callback?.onWriteFailed("Нет дескриптора печати")
+            callback?.onWriteFailed(appStr(R.string.pdf_print_no_fd, "Missing print file descriptor"))
             return
         }
         runCatching {
@@ -173,7 +176,7 @@ private fun buildPdfPrintAdapter(
             }
             callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
         }.onFailure { err ->
-            callback?.onWriteFailed(err.message ?: "Ошибка печати")
+            callback?.onWriteFailed(err.message ?: appStr(R.string.pdf_print_failed, "Print error"))
         }
     }
 }
@@ -193,15 +196,19 @@ internal fun PdfNavigationSheet(
 ) {
     val c = MBrowserColors
     var navTab by remember { mutableIntStateOf(if (outlineEntries.isNotEmpty()) 0 else 1) }
-    MBrowserBottomSheet(title = "Навигация по PDF", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.pdf_nav_title), onDismiss = onDismiss) {
         ActionTabRow(
-            tabs = listOf("Оглавление", "Страницы (${activeSession.pageCount})", "Закладки (${bookmarks.size})"),
+            tabs = listOf(
+                stringResource(R.string.pdf_tab_toc),
+                stringResource(R.string.pdf_tab_pages_count, activeSession.pageCount),
+                stringResource(R.string.pdf_tab_bookmarks_count, bookmarks.size),
+            ),
             selectedIndex = navTab,
             onSelect = { navTab = it },
         )
         if (navTab == 0) {
             if (outlineEntries.isEmpty()) {
-                Text("В этом PDF нет встроенного оглавления.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                Text(stringResource(R.string.pdf_no_toc), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
             } else {
                 Column(modifier = Modifier.fillMaxWidth().heightIn(max = 360.dp)) {
                     LazyColumn {
@@ -230,7 +237,11 @@ internal fun PdfNavigationSheet(
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text("стр. ${item.pageIndex + 1}", style = MaterialTheme.typography.labelSmall, color = c.inkSecondary)
+                                Text(
+                                    text = stringResource(R.string.pdf_page_short, item.pageIndex + 1),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.inkSecondary,
+                                )
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = c.divider)
                         }
@@ -276,7 +287,7 @@ internal fun PdfNavigationSheet(
                             thumb?.let { bmp ->
                                 Image(
                                     bitmap = bmp.asImageBitmap(),
-                                    contentDescription = "Миниатюра ${pIdx + 1}",
+                                    contentDescription = stringResource(R.string.pdf_thumb_desc, pIdx + 1),
                                     modifier = Modifier.fillMaxSize(),
                                     contentScale = ContentScale.Crop,
                                     colorFilter = colorFilter.toComposeColorFilter(),
@@ -297,24 +308,23 @@ internal fun PdfNavigationSheet(
             Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (annotationsCount > 0) {
                     Text(
-                        "Сохранено аннотаций в документе: $annotationsCount",
+                        stringResource(R.string.pdf_annotations_saved, annotationsCount),
                         style = MaterialTheme.typography.labelMedium,
                         color = c.accent,
                     )
                 }
                 if (onToggleBookmark != null) {
                     MBrowserPrimaryButton(
-                        label = if (isBookmarkedHere) {
-                            "Убрать закладку со стр. ${currentPageIndex + 1}"
-                        } else {
-                            "Поставить закладку на стр. ${currentPageIndex + 1}"
-                        },
+                        label = stringResource(
+                            if (isBookmarkedHere) R.string.pdf_unbookmark_page_n else R.string.pdf_bookmark_page_n,
+                            currentPageIndex + 1,
+                        ),
                         onClick = onToggleBookmark,
                     )
                 }
                 if (bookmarks.isEmpty()) {
                     Text(
-                        "Закладок пока нет. Нажмите на иконку закладки на верхней панели.",
+                        stringResource(R.string.pdf_no_bookmarks_yet),
                         style = MaterialTheme.typography.bodySmall,
                         color = c.inkSecondary,
                     )
@@ -334,16 +344,24 @@ internal fun PdfNavigationSheet(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
                                 Text(
-                                    text = bm.label.ifBlank { "Страница ${bm.pageIndex + 1}" },
+                                    text = bm.label.ifBlank { stringResource(R.string.pdf_page_n, bm.pageIndex + 1) },
                                     modifier = Modifier.weight(1f),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = c.ink,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                 )
-                                Text("стр. ${bm.pageIndex + 1}", style = MaterialTheme.typography.labelSmall, color = c.inkSecondary)
+                                Text(
+                                    text = stringResource(R.string.pdf_page_short, bm.pageIndex + 1),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = c.inkSecondary,
+                                )
                                 if (onDeleteBookmark != null) {
-                                    MBrowserIconButton(MBrowserIcons.Trash, "Удалить закладку", onClick = { onDeleteBookmark(bm.id) })
+                                    MBrowserIconButton(
+                                        MBrowserIcons.Trash,
+                                        stringResource(R.string.pdf_delete_bookmark),
+                                        onClick = { onDeleteBookmark(bm.id) },
+                                    )
                                 }
                             }
                             HorizontalDivider(thickness = 0.5.dp, color = c.divider)
@@ -363,16 +381,16 @@ internal fun PdfNoteInputSheet(
     onAddNote: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    MBrowserBottomSheet(title = "Заметка на стр. ${pageIndex + 1}", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.pdf_note_on_page, pageIndex + 1), onDismiss = onDismiss) {
         MBrowserTextField(
-            label = "Текст заметки",
+            label = stringResource(R.string.doc_note_text_label),
             value = noteDraft,
             onValueChange = onNoteDraftChange,
-            placeholder = "Введите комментарий",
+            placeholder = stringResource(R.string.doc_note_comment_hint),
         )
         MBrowserActionsRow {
-            MBrowserSecondaryButton("Отмена", onClick = onDismiss)
-            MBrowserPrimaryButton("Добавить", enabled = noteDraft.isNotBlank(), onClick = onAddNote)
+            MBrowserSecondaryButton(stringResource(R.string.common_cancel), onClick = onDismiss)
+            MBrowserPrimaryButton(stringResource(R.string.common_add), enabled = noteDraft.isNotBlank(), onClick = onAddNote)
         }
     }
 }
@@ -389,8 +407,8 @@ internal fun PdfMarkdownResultSheet(
     MBrowserBottomSheet(title = title, onDismiss = onDismiss) {
         SelectionContainer { Text(text = body, style = MaterialTheme.typography.bodySmall, color = c.ink) }
         MBrowserActionsRow {
-            MBrowserSecondaryButton("Копировать", icon = MBrowserIcons.Copy, onClick = onCopy)
-            MBrowserPrimaryButton("В чат ИИ", icon = MBrowserIcons.Agent, onClick = onAskAi)
+            MBrowserSecondaryButton(stringResource(R.string.common_copy), icon = MBrowserIcons.Copy, onClick = onCopy)
+            MBrowserPrimaryButton(stringResource(R.string.pdf_to_ai_chat), icon = MBrowserIcons.Agent, onClick = onAskAi)
         }
     }
 }
@@ -405,14 +423,14 @@ internal fun PdfTranslationSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
-    MBrowserBottomSheet(title = "Перевод выделенного текста", onDismiss = onDismiss) {
-        SubheadTitle("Оригинал")
+    MBrowserBottomSheet(title = stringResource(R.string.pdf_selection_translation), onDismiss = onDismiss) {
+        SubheadTitle(stringResource(R.string.dock_original))
         SelectionContainer { Text(sourceText, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary) }
-        SubheadTitle("Перевод")
+        SubheadTitle(stringResource(R.string.tr_sheet_title))
         if (translationBusy) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = c.accent)
-                Text("Переводим...", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                Text(stringResource(R.string.pt_translating_dots), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
             }
         } else {
             SelectionContainer {
@@ -421,12 +439,12 @@ internal fun PdfTranslationSheet(
         }
         MBrowserActionsRow {
             MBrowserSecondaryButton(
-                label = "Копировать перевод",
+                label = stringResource(R.string.pdf_copy_translation),
                 icon = MBrowserIcons.Copy,
                 enabled = !translationBusy && !translationResult.isNullOrBlank(),
                 onClick = onCopyTranslation,
             )
-            MBrowserPrimaryButton("В чат ИИ", icon = MBrowserIcons.Agent, onClick = onAskAi)
+            MBrowserPrimaryButton(stringResource(R.string.pdf_to_ai_chat), icon = MBrowserIcons.Agent, onClick = onAskAi)
         }
     }
 }
@@ -444,11 +462,11 @@ internal fun PdfFileMenuSheet(
     onOpenOcrSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    MBrowserBottomSheet(title = "Меню файла", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.pdf_file_menu), onDismiss = onDismiss) {
         MBrowserRuleList {
             if (onAddToLibrary != null) {
                 RuleListRow(
-                    title = if (isInLibrary) "В библиотеке" else "Добавить в библиотеку",
+                    title = stringResource(if (isInLibrary) R.string.doc_in_library else R.string.doc_add_to_library),
                     leadingIcon = MBrowserIcons.Book,
                     active = isInLibrary,
                     onClick = {
@@ -458,7 +476,7 @@ internal fun PdfFileMenuSheet(
                 )
             }
             RuleListRow(
-                title = "Фильтр чтения",
+                title = stringResource(R.string.doc_reading_filter),
                 detail = colorFilter.label,
                 leadingIcon = MBrowserIcons.Filter,
                 onClick = {
@@ -467,7 +485,7 @@ internal fun PdfFileMenuSheet(
                 },
             )
             RuleListRow(
-                title = "На весь экран",
+                title = stringResource(R.string.pdf_fullscreen_short),
                 leadingIcon = MBrowserIcons.Fullscreen,
                 onClick = {
                     onDismiss()
@@ -475,7 +493,7 @@ internal fun PdfFileMenuSheet(
                 },
             )
             RuleListRow(
-                title = "Печать",
+                title = stringResource(R.string.pdf_print),
                 leadingIcon = MBrowserIcons.Print,
                 onClick = {
                     onDismiss()
@@ -483,7 +501,7 @@ internal fun PdfFileMenuSheet(
                 },
             )
             RuleListRow(
-                title = "Поделиться PDF",
+                title = stringResource(R.string.pdf_share),
                 leadingIcon = MBrowserIcons.Share,
                 onClick = {
                     onDismiss()
@@ -491,7 +509,7 @@ internal fun PdfFileMenuSheet(
                 },
             )
             RuleListRow(
-                title = "OCR движок",
+                title = stringResource(R.string.pdf_ocr_engine),
                 leadingIcon = MBrowserIcons.TextScan,
                 showBottomDivider = false,
                 onClick = {

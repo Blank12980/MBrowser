@@ -8,10 +8,9 @@ import android.graphics.pdf.PdfRenderer
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
-import android.system.ErrnoException
-import android.system.OsConstants
 import android.util.LruCache
 import androidx.core.content.getSystemService
+import app.mbrowser.engine.documents.R
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
@@ -35,11 +34,20 @@ private const val MAX_BOUND_HEIGHT_PX = 3800
 private const val DEFAULT_PAGE_ASPECT_RATIO = 0.707f
 private const val MIN_PAGE_ASPECT_RATIO = 0.25f
 private const val MAX_PAGE_ASPECT_RATIO = 4.0f
+private const val MAX_PDF_FILE_BYTES = 150L * 1024L * 1024L
+private const val PDF_COPY_BUF_BYTES = 32 * 1024
 
 class PdfPasswordRequiredException(
     val wrongPassword: Boolean = false,
     cause: Throwable? = null,
-) : Exception(if (wrongPassword) "Неверный пароль PDF" else "PDF защищён паролем", cause)
+) : Exception(
+    if (wrongPassword) {
+        docStr(R.string.doc_pdf_wrong_pw, "Wrong PDF password")
+    } else {
+        docStr(R.string.doc_pdf_protected, "PDF is password-protected")
+    },
+    cause,
+)
 
 class PdfViewerSession(
     private val pfd: ParcelFileDescriptor,
@@ -85,7 +93,9 @@ class PdfViewerSession(
     }
 
     suspend fun renderPage(index: Int, targetWidthPx: Int = 1440, cache: Boolean = true): Bitmap = withContext(Dispatchers.IO) {
-        check(index in 0 until pageCount) { "Некорректная страница PDF: $index" }
+        check(index in 0 until pageCount) {
+            docStr(R.string.doc_pdf_bad_page, "Invalid PDF page: %1\$d", index)
+        }
         val key = "$index@$targetWidthPx"
         if (cache) bitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
 
@@ -162,8 +172,8 @@ suspend fun openPdfViewer(
             createSessionFromFile(sessionFile, null, null, extraTempFiles)
         } else {
             val rawBytes = source.bytes
-            checkNotNull(rawBytes) { "Не удалось открыть PDF" }
-            check(rawBytes.isNotEmpty()) { "PDF-файл пуст" }
+            checkNotNull(rawBytes) { docStr(R.string.doc_pdf_open_failed, "Failed to open PDF") }
+            check(rawBytes.isNotEmpty()) { docStr(R.string.doc_pdf_empty, "PDF file is empty") }
             val pfd = openInMemoryPdfDescriptor(context, rawBytes)
             openDescriptorSession(pfd, null, effectivePassword = null, decryptionTempFile = null, extraTempFiles)
         }
@@ -177,19 +187,35 @@ suspend fun openPdfViewer(
 
 private fun copyPdfUriToTempFile(context: Context, uri: android.net.Uri): File {
     val tmp = File(context.cacheDir, "pdf_src_${UUID.randomUUID()}.pdf")
-    var copiedBytes = 0L
     val stream = context.contentResolver.openInputStream(uri)
-        ?: error("Не удалось открыть PDF")
-    stream.use { input ->
-        tmp.outputStream().use { out ->
-            copiedBytes = input.copyTo(out)
+        ?: error(docStr(R.string.doc_pdf_open_failed, "Failed to open PDF"))
+    var copiedBytes = 0L
+    var succeeded = false
+    try {
+        copiedBytes = stream.use { input -> copyBoundedPdfStream(input, tmp) }
+        check(copiedBytes > 0L) { docStr(R.string.doc_pdf_empty, "PDF file is empty") }
+        succeeded = true
+        return tmp
+    } finally {
+        if (!succeeded) runCatching { tmp.delete() }
+    }
+}
+
+private fun copyBoundedPdfStream(input: java.io.InputStream, dest: File): Long {
+    var copiedBytes = 0L
+    val buf = ByteArray(PDF_COPY_BUF_BYTES)
+    dest.outputStream().use { out ->
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) break
+            copiedBytes += read
+            if (copiedBytes > MAX_PDF_FILE_BYTES) {
+                error(docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit"))
+            }
+            out.write(buf, 0, read)
         }
     }
-    if (copiedBytes <= 0L) {
-        runCatching { tmp.delete() }
-        error("PDF-файл пуст")
-    }
-    return tmp
+    return copiedBytes
 }
 
 private fun openEncryptedPdfSession(
@@ -206,7 +232,7 @@ private fun openEncryptedPdfSession(
         val doc = when {
             sourceFile != null -> PDDocument.load(sourceFile, password)
             rawBytes != null -> PDDocument.load(rawBytes, password)
-            else -> error("Не удалось открыть PDF")
+            else -> error(docStr(R.string.doc_pdf_open_failed, "Failed to open PDF"))
         }
         doc.use {
             if (it.isEncrypted) {
@@ -286,5 +312,5 @@ private fun openInMemoryPdfDescriptor(context: Context, bytes: ByteArray): Parce
             override fun onRelease() {}
         },
         android.os.Handler(android.os.Looper.getMainLooper()),
-    ) ?: throw ErrnoException("openProxyFileDescriptor", OsConstants.EIO)
+    )
 }

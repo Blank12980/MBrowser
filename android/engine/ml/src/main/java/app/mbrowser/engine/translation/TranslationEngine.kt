@@ -1,6 +1,9 @@
 package app.mbrowser.engine.translation
 
+import androidx.annotation.StringRes
 import app.mbrowser.data.PageTranslationCache
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.engine.ocr.NormalizedRect
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.RustBridge
@@ -30,36 +33,46 @@ import org.json.JSONObject
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
-enum class TranslationStage(val label: String) {
-    QUEUED("Перевод в очереди"),
-    EXTRACTING("Читаем содержимое страницы"),
-    OCR("Распознаём текст на изображениях"),
-    ANALYZING("Упорядочиваем распознанные блоки"),
-    TRANSLATING("Переводим текст"),
-    COMPOSING("Применяем перевод"),
-    WAITING("Ждём содержимое страницы"),
-    READY("Перевод готов"),
-    FAILED("Ошибка перевода"),
-    CANCELLED("Перевод остановлен"),
+enum class TranslationStage(
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    QUEUED(R.string.ml_stage_queued, "Translation queued"),
+    EXTRACTING(R.string.ml_stage_extracting, "Reading page content"),
+    OCR(R.string.ml_stage_ocr, "Recognizing text in images"),
+    ANALYZING(R.string.ml_stage_analyzing, "Ordering recognized blocks"),
+    TRANSLATING(R.string.ml_stage_translating, "Translating text"),
+    COMPOSING(R.string.ml_stage_composing, "Applying translation"),
+    WAITING(R.string.ml_stage_waiting, "Waiting for page content"),
+    READY(R.string.ml_stage_ready, "Translation ready"),
+    FAILED(R.string.ml_stage_failed, "Translation failed"),
+    CANCELLED(R.string.ml_stage_cancelled, "Translation stopped");
+
+    val label: String
+        get() = mlStr(labelRes, fallbackLabel)
 }
 
 enum class ImageTranslationStage(
     val wire: String,
-    val label: String,
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
     val defaultProgress: Int,
     val stepIndex: Int,
 ) {
-    QUEUED("queued", "В очереди на перевод", 5, 0),
-    CHECKING_CACHE("checking_cache", "Проверка кэша", 12, 0),
-    CAPTURING("capturing", "Загрузка изображения", 24, 1),
-    OCR("ocr", "Распознавание текста (OCR)", 44, 2),
-    ANALYZING("analyzing", "Разбор текстовых блоков", 56, 2),
-    TRANSLATING("translating", "Перевод текста", 72, 3),
-    COMPOSING("composing", "Отрисовка перевода на фото", 88, 4),
-    APPLYING("applying", "Применение на странице", 96, 4),
-    DONE("done", "Изображение переведено", 100, 5),
-    NO_TEXT("no_text", "Текст на изображении не найден", 100, 5),
-    FAILED("failed", "Не удалось перевести", 0, -1);
+    QUEUED("queued", R.string.ml_img_stage_queued, "Queued for translation", 5, 0),
+    CHECKING_CACHE("checking_cache", R.string.ml_img_stage_cache, "Checking cache", 12, 0),
+    CAPTURING("capturing", R.string.ml_img_stage_capturing, "Loading image", 24, 1),
+    OCR("ocr", R.string.ml_img_stage_ocr, "Recognizing text (OCR)", 44, 2),
+    ANALYZING("analyzing", R.string.ml_img_stage_analyzing, "Analyzing text blocks", 56, 2),
+    TRANSLATING("translating", R.string.ml_img_stage_translating, "Translating text", 72, 3),
+    COMPOSING("composing", R.string.ml_img_stage_composing, "Rendering translated image", 88, 4),
+    APPLYING("applying", R.string.ml_img_stage_applying, "Applying on page", 96, 4),
+    DONE("done", R.string.ml_img_stage_done, "Image translated", 100, 5),
+    NO_TEXT("no_text", R.string.ml_img_stage_no_text, "No text found in image", 100, 5),
+    FAILED("failed", R.string.ml_img_stage_failed, "Translation failed", 0, -1);
+
+    val label: String
+        get() = mlStr(labelRes, fallbackLabel)
 
     val isInFlight: Boolean
         get() = this != DONE && this != NO_TEXT && this != FAILED
@@ -369,11 +382,17 @@ class TranslationEngine(
         settings: TranslationSettings,
         modelJson: String?,
     ) {
-        check(blocks.map { it.id }.toSet().size == blocks.size) { "Блоки перевода имеют повторяющиеся ID" }
-        check(kind != TranslationEngineKind.LEGACY) { "Выберите движок ядра перевода" }
+        check(blocks.map { it.id }.toSet().size == blocks.size) {
+            mlStr(R.string.ml_eng_dup_ids, "Translation blocks contain duplicate IDs")
+        }
+        check(kind != TranslationEngineKind.LEGACY) {
+            mlStr(R.string.ml_eng_pick_engine, "Select a translation core engine")
+        }
         if (kind == TranslationEngineKind.LLM) {
-            check(!settings.offlineOnly) { "В офлайн-режиме выберите локальный движок перевода" }
-            checkNotNull(modelJson) { "Добавьте LLM в разделе «Модели ИИ»" }
+            check(!settings.offlineOnly) {
+                mlStr(R.string.ml_eng_offline_local_only, "In offline mode, select a local translation engine")
+            }
+            checkNotNull(modelJson) { mlStr(R.string.ml_eng_add_llm, "Add an LLM under AI Models") }
         }
     }
 
@@ -478,7 +497,9 @@ class TranslationEngine(
                 } else {
                     rawFresh
                 }
-                check(fresh.size == item.source.size && fresh.none(String::isBlank)) { "Получен неполный батч перевода" }
+                check(fresh.size == item.source.size && fresh.none(String::isBlank)) {
+                    mlStr(R.string.ml_eng_incomplete_batch, "Received incomplete translation batch")
+                }
                 if (useCache) cache.storeBatch(scope, item.cacheKey, fresh)
                 accumulator.commitGroup(item.group, fresh, fromCache = false)
             } finally {
@@ -503,12 +524,14 @@ class TranslationEngine(
             }
         }
         TranslationEngineKind.HY_MT2 -> {
-            val gguf = checkNotNull(models?.installedHyMt2ModelFile()) { "Скачайте Hy-MT2-1.8B GGUF в разделе «Модели»" }
+            val gguf = checkNotNull(models?.installedHyMt2ModelFile()) {
+                mlStr(R.string.ml_eng_dl_hymt2, "Download Hy-MT2-1.8B GGUF under Models")
+            }
             LocalSlmTranslator.translateWithHyMt2(item.source, target, gguf)
         }
         TranslationEngineKind.LLM ->
             translateLlmBatchWithRetry(item, target, settings, checkNotNull(modelElement), accumulator, onLogs)
-        TranslationEngineKind.LEGACY -> error("Выберите движок ядра перевода")
+        TranslationEngineKind.LEGACY -> error(mlStr(R.string.ml_eng_pick_engine, "Select a translation core engine"))
     }
 
     private suspend fun translateLlmBatchWithRetry(
@@ -545,7 +568,7 @@ class TranslationEngine(
                 if (mapped.size == item.source.size && mapped.none(String::isBlank)) {
                     translatedTexts = mapped
                 } else {
-                    lastError = "Получен неполный батч перевода"
+                    lastError = mlStr(R.string.ml_eng_incomplete_batch, "Received incomplete translation batch")
                 }
             } else {
                 lastError = response.error
@@ -553,7 +576,9 @@ class TranslationEngine(
             attempt++
             if (translatedTexts == null && attempt < MAX_LLM_ATTEMPTS) delay(LLM_RETRY_DELAY_MS)
         }
-        return checkNotNull(translatedTexts) { lastError ?: "Ошибка перевода батча" }
+        return checkNotNull(translatedTexts) {
+            lastError ?: mlStr(R.string.ml_eng_batch_err, "Batch translation error")
+        }
     }
 
     private suspend fun translateMlKitWithFallback(

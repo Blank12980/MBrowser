@@ -38,7 +38,11 @@ class FileDownloadService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val manager = getSystemService(NotificationManager::class.java)
         manager?.createNotificationChannel(
-            NotificationChannel(CHANNEL_ID, "Загрузки", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(
+                CHANNEL_ID,
+                appStr(R.string.downloads_channel_name, "Downloads"),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
         )
         val initial = DownloadRuntimeRegistry.activeDownloads.value.values.toList()
         val notification = buildAggregateNotification(initial)
@@ -89,13 +93,14 @@ class FileDownloadService : Service() {
         val single = active.singleOrNull()
         val hasPrivate = active.any { it.notificationPrivate }
         val detail = when {
-            active.isEmpty() -> "Завершение загрузок"
+            active.isEmpty() -> appStr(R.string.download_fgs_finishing, "Finishing downloads")
             single != null && !single.notificationPrivate -> {
                 val pct = downloadProgress(single)?.let { " · ${(it * PERCENT_SCALE).toInt()}%" }.orEmpty()
                 "${single.filename}$pct"
             }
-            hasPrivate && active.size == 1 -> "Скачивание приватного файла"
-            else -> "Активных загрузок: ${active.size}"
+            hasPrivate && active.size == 1 ->
+                appStr(R.string.download_fgs_private_file, "Downloading private file")
+            else -> appStr(R.string.download_fgs_active_count, "Active downloads: %1\$d", active.size)
         }
         val percent = single?.let(::downloadProgress)?.let { (it * PERCENT_SCALE).toInt() }
         val openIntent = PendingIntent.getActivity(
@@ -106,7 +111,7 @@ class FileDownloadService : Service() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_download_notification)
-            .setContentTitle("Скачивание файлов")
+            .setContentTitle(appStr(R.string.download_fgs_title, "Downloading files"))
             .setContentText(detail)
             .setContentIntent(openIntent)
             .setCategory(Notification.CATEGORY_PROGRESS)

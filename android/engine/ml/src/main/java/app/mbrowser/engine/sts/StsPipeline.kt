@@ -1,6 +1,9 @@
 package app.mbrowser.engine.sts
 
+import androidx.annotation.StringRes
 import app.mbrowser.engine.book.TtsEndpointConfig
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.engine.translation.ModelTranslator
 import app.mbrowser.engine.translation.TranslationBlock
 import app.mbrowser.engine.translation.TranslationEngineKind
@@ -19,11 +22,17 @@ import kotlinx.coroutines.sync.withPermit
 import java.io.Closeable
 import java.io.File
 
-enum class StsMode(val label: String) {
-    CLOUD("Облачный"),
-    HYBRID("Гибридный"),
-    OFFLINE("Офлайн"),
-    TRANSCRIBE_ONLY("Транскрибация"),
+enum class StsMode(
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    CLOUD(R.string.ml_sts_mode_cloud, "Cloud"),
+    HYBRID(R.string.ml_sts_mode_hybrid, "Hybrid"),
+    OFFLINE(R.string.ml_sts_mode_offline, "Offline"),
+    TRANSCRIBE_ONLY(R.string.ml_sts_mode_transcribe, "Transcription");
+
+    val label: String
+        get() = mlStr(labelRes, fallbackLabel)
 }
 
 data class StsOptions(
@@ -70,7 +79,9 @@ internal class StsPipeline(
 
     private suspend fun render(batch: List<Phrase>) = coroutineScope {
         val lines = translation.withPermit { engine.translate(batch) }
-        check(lines.size == batch.size) { "Неполный перевод реплик" }
+        check(lines.size == batch.size) {
+            mlStr(R.string.ml_sts_incomplete_lines, "Incomplete line translation")
+        }
         lines.mapIndexedNotNull { index, line ->
             line?.let { entry ->
                 async {
@@ -97,7 +108,7 @@ internal class StsPipeline(
             it.copy(offset = it.offset - length, text = if (it.offset >= length) it.text else "")
         }
         check((carry.lastOrNull()?.end ?: 0) < MAX_DELAY) {
-            "Озвучка слишком длинная. Выберите более быстрый голос"
+            mlStr(R.string.ml_sts_dub_too_long, "Dubbing is too long. Choose a faster voice")
         }
         return clips.filter { it.offset < length }
     }
@@ -133,7 +144,7 @@ internal class SpeechModels(
 
     private fun missingModelMessage(id: String): String {
         val label = store.packages.firstOrNull { it.id == id }?.displayTitle ?: id
-        return "Установите «$label» в каталоге моделей перевода"
+        return mlStr(R.string.ml_sts_install_pack, "Install \"%1\$s\" in the translation model catalog", label)
     }
 
     fun prepare(): StsPipeline {
@@ -144,7 +155,9 @@ internal class SpeechModels(
         val offlineCapable = options.mode == StsMode.OFFLINE || options.mode == StsMode.TRANSCRIBE_ONLY
         require((network == null) == offlineCapable)
         if (options.mode == StsMode.OFFLINE) {
-            check(options.source != "auto") { "Для офлайн-перевода укажите исходный язык" }
+            check(options.source != "auto") {
+                mlStr(R.string.ml_sts_source_needed, "Specify source language for offline translation")
+            }
             require(options.target == "ru" && options.voice in setOf("dmitri", "irina"))
             val id = "marian-${options.source}-ru"
             model(id)

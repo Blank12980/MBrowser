@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.core.data.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -57,7 +58,9 @@ class HttpFileTransfer(
     private data class Validator(val header: String, val value: String)
     private data class Resource(val url: URL, val size: Long, val validator: Validator)
     private class RangeChanged : IOException()
-    private class Throttled(val delayMs: Long, code: Int) : IOException("Сервер вернул HTTP $code")
+    private class Throttled(val delayMs: Long, code: Int) : IOException(
+        dataStr(R.string.transfer_err_http, "Server returned HTTP %1\$d", code),
+    )
 
     private val connections = Semaphore(DEFAULT_MAX_CONNECTIONS)
     private val interactiveConnection = Semaphore(1)
@@ -71,7 +74,7 @@ class HttpFileTransfer(
         onProgress: (Progress) -> Unit = {},
     ): Progress = withContext(Dispatchers.IO) {
         check(destination.parentFile?.let { it.isDirectory || it.mkdirs() } == true) {
-            "Не удалось создать каталог загрузки"
+            dataStr(R.string.transfer_err_mkdir, "Failed to create download directory")
         }
         val partial = File(destination.parentFile, "${destination.name}.mbrowser-part")
         val checkpoint = File(partial.path + ".ranges")
@@ -110,7 +113,9 @@ class HttpFileTransfer(
         val resource = probeTransferResource(source, partial, checkpoint, options, expectedBytes, progress)
         resource.full?.let { return it }
         val remote = checkNotNull(resource.resource)
-        check(expectedBytes == null || remote.size == expectedBytes) { "Размер файла отличается от ожидаемого" }
+        check(expectedBytes == null || remote.size == expectedBytes) {
+            dataStr(R.string.transfer_err_size_mismatch, "File size differs from expected")
+        }
 
         val chunkSize = computeChunkSize(remote.size)
         val count = (1 + (remote.size - 1) / chunkSize).toInt()
@@ -167,7 +172,9 @@ class HttpFileTransfer(
                     }
                     HTTP_PARTIAL -> parsePartialProbe(conn)
                     HTTP_RANGE_UNSATISFIABLE -> throw RangeChanged()
-                    else -> throw IOException("Сервер вернул HTTP $status")
+                    else -> throw IOException(
+                        dataStr(R.string.transfer_err_http, "Server returned HTTP %1\$d", status),
+                    )
                 }
             }
         }
@@ -302,7 +309,9 @@ class HttpFileTransfer(
         remote: Resource,
     ) {
         if (status == HTTP_OK || status == HTTP_RANGE_UNSATISFIABLE) throw RangeChanged()
-        if (status != HTTP_PARTIAL) throw IOException("Сервер вернул HTTP $status")
+        if (status != HTTP_PARTIAL) {
+            throw IOException(dataStr(R.string.transfer_err_http, "Server returned HTTP %1\$d", status))
+        }
         val returnedValidator = conn.getHeaderField(remote.validator.header)?.trim()
         val matchesRange = readRange(conn) == Range(start, end, remote.size)
         val matchesLocation = conn.url.resourceLocation() == remote.url.resourceLocation()
@@ -371,7 +380,9 @@ class HttpFileTransfer(
     ): Progress = retry(allowThrottleRetry = true) {
         withConnectionSlot(options) {
             request(source, options) { conn, status ->
-                if (status != HTTP_OK) throw IOException("Сервер вернул HTTP $status")
+                if (status != HTTP_OK) {
+                    throw IOException(dataStr(R.string.transfer_err_http, "Server returned HTTP %1\$d", status))
+                }
                 copyFull(conn, partial, expectedBytes, options, progress)
             }
         }
@@ -385,9 +396,11 @@ class HttpFileTransfer(
         progress: ProgressReporter,
     ): Progress {
         val declared = conn.contentLengthLong.takeIf { it >= 0 }
-        check(identityEncoding(conn)) { "Сервер вернул неожиданное кодирование файла" }
+        check(identityEncoding(conn)) {
+            dataStr(R.string.transfer_err_encoding, "Server returned unexpected content encoding")
+        }
         check(expectedBytes == null || declared == null || declared == expectedBytes) {
-            "Размер файла отличается от ожидаемого"
+            dataStr(R.string.transfer_err_size_mismatch, "File size differs from expected")
         }
         val size = expectedBytes ?: declared
         progress.emit(Progress(0, size ?: 0, false), force = true)
@@ -409,7 +422,9 @@ class HttpFileTransfer(
     ): Long {
         val buffer = ByteArray(COPY_BUFFER_BYTES)
         val written = conn.inputStream.use { input -> readStreamToFile(input, file, expected, options, network, buffer, progress) }
-        if (expected != null && written != expected) throw EOFException("Файл получен не полностью")
+        if (expected != null && written != expected) {
+            throw EOFException(dataStr(R.string.transfer_err_incomplete, "File download incomplete"))
+        }
         return written
     }
 
@@ -427,7 +442,9 @@ class HttpFileTransfer(
             ensureBodyTransferActive(options, network)
             val read = input.read(buffer)
             if (read < 0) break
-            if (expected != null && read > expected - written) throw IOException("Сервер прислал лишние данные")
+            if (expected != null && read > expected - written) {
+                throw IOException(dataStr(R.string.transfer_err_excess_data, "Server sent more data than expected"))
+            }
             file.write(buffer, 0, read)
             written += read
             progress(written)
@@ -437,15 +454,15 @@ class HttpFileTransfer(
 
     private fun ensureBodyTransferActive(options: Options, network: SecondaryNetwork?) {
         if (Thread.currentThread().isInterrupted) throw InterruptedException()
-        if (options.unmeteredOnly && isMetered()) throw IOException(UNMETERED_REQUIRED)
+        if (options.unmeteredOnly && isMetered()) throw IOException(unmeteredRequiredMessage())
         if (network != null && (!network.available() || interactive())) {
-            throw IOException("Дополнительная сеть недоступна")
+            throw IOException(dataStr(R.string.net_secondary_unavailable, "Secondary network is unavailable"))
         }
     }
 
     private suspend fun <T> withConnectionSlot(options: Options, block: () -> T): T {
         suspend fun connect() = connections.withPermit {
-            if (options.unmeteredOnly && isMetered()) throw IOException(UNMETERED_REQUIRED)
+            if (options.unmeteredOnly && isMetered()) throw IOException(unmeteredRequiredMessage())
             runInterruptible { block() }
         }
         return if (interactive() || isMetered()) interactiveConnection.withPermit { connect() } else connect()
@@ -486,7 +503,7 @@ class HttpFileTransfer(
                 conn.disconnect()
             }
         }
-        throw IOException("Слишком много перенаправлений")
+        throw IOException(dataStr(R.string.transfer_err_redirects, "Too many redirects"))
     }
 
     private fun openHttpRequestConnection(
@@ -497,10 +514,14 @@ class HttpFileTransfer(
         network: SecondaryNetwork?,
     ): HttpURLConnection {
         if (Thread.currentThread().isInterrupted) throw InterruptedException()
-        check(url.protocol in ALLOWED_PROTOCOLS) { "Допустимы только ссылки HTTP и HTTPS" }
+        check(url.protocol in ALLOWED_PROTOCOLS) {
+            dataStr(R.string.transfer_err_http_schemes, "Only HTTP and HTTPS links are supported")
+        }
         options.checkDestination?.invoke(url.toString())
         val networkBlocked = network != null && (url.protocol != "https" || !network.available() || interactive())
-        if (networkBlocked) throw IOException("Дополнительная сеть недоступна")
+        if (networkBlocked) {
+            throw IOException(dataStr(R.string.net_secondary_unavailable, "Secondary network is unavailable"))
+        }
         return (network?.open?.invoke(url) ?: url.openConnection(options.proxy) as HttpURLConnection).apply {
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
@@ -518,9 +539,11 @@ class HttpFileTransfer(
 
     private fun resolveNextRedirect(current: URL, conn: HttpURLConnection): URL {
         val location = conn.getHeaderField("Location")?.takeIf(String::isNotBlank)
-            ?: throw IOException("Сервер вернул пустое перенаправление")
+            ?: throw IOException(dataStr(R.string.transfer_err_empty_redirect, "Server returned an empty redirect"))
         val next = URL(current, location)
-        if (current.protocol == "https" && next.protocol != "https") throw IOException("Перенаправление на HTTP")
+        if (current.protocol == "https" && next.protocol != "https") {
+            throw IOException(dataStr(R.string.transfer_err_redirect_http, "Redirected to HTTP"))
+        }
         return next
     }
 
@@ -538,7 +561,7 @@ class HttpFileTransfer(
                 delay(wait)
             }
         }
-        error("Исчерпаны попытки загрузки")
+        error(dataStr(R.string.transfer_err_retries, "Download retries exhausted"))
     }
 
     private fun readRange(conn: HttpURLConnection): Range? {
@@ -686,7 +709,10 @@ class HttpFileTransfer(
         const val HTTP_TOO_MANY = 429
         const val HTTP_UNAVAILABLE = 503
         const val RANGE_TOTAL_GROUP = 3
-        const val UNMETERED_REQUIRED = "Для загрузки модели нужна нетарифицируемая сеть"
+        private fun unmeteredRequiredMessage(): String = dataStr(
+            R.string.transfer_err_unmetered,
+            "An unmetered network is required to download this model",
+        )
         val ALLOWED_PROTOCOLS = setOf("https", "http")
         val REDIRECTS = setOf(301, 302, 303, 307, 308)
         val CONTENT_RANGE = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)

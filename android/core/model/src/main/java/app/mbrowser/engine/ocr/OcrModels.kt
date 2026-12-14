@@ -1,12 +1,47 @@
 package app.mbrowser.engine.ocr
 
+import app.mbrowser.data.biStr
 import kotlinx.serialization.Serializable
 
-enum class OcrEngineKind(val wire: String, val label: String, val description: String) {
-    AUTO("AUTO", "Авто", "PaddleOCR → Tesseract 5 → Xiaomi-OCR-0"),
-    PADDLE_OCR("PADDLE_OCR", "PaddleOCR", "Быстрый локальный нейронный OCR (PP-OCRv5/v4 ONNX)"),
-    TESSERACT_5("TESSERACT_5", "Tesseract 5", "Классический офлайн OCR (traineddata)"),
-    XIAOMI_OCR_0("XIAOMI_OCR_0", "Xiaomi-OCR-0", "VLM-парсер документов (Markdown, формулы, таблицы)");
+enum class OcrEngineKind(
+    val wire: String,
+    private val enLabel: String,
+    private val ruLabel: String,
+    private val enDescription: String,
+    private val ruDescription: String,
+) {
+    AUTO(
+        "AUTO",
+        "Auto",
+        "Авто",
+        "PaddleOCR → Tesseract 5 → Xiaomi-OCR-0",
+        "PaddleOCR → Tesseract 5 → Xiaomi-OCR-0",
+    ),
+    PADDLE_OCR(
+        "PADDLE_OCR",
+        "PaddleOCR",
+        "PaddleOCR",
+        "Fast local neural OCR (PP-OCRv5/v4 ONNX)",
+        "Быстрый локальный нейронный OCR (PP-OCRv5/v4 ONNX)",
+    ),
+    TESSERACT_5(
+        "TESSERACT_5",
+        "Tesseract 5",
+        "Tesseract 5",
+        "Classic offline OCR (traineddata)",
+        "Классический офлайн OCR (traineddata)",
+    ),
+    XIAOMI_OCR_0(
+        "XIAOMI_OCR_0",
+        "Xiaomi-OCR-0",
+        "Xiaomi-OCR-0",
+        "VLM document parser (Markdown, formulas, tables)",
+        "VLM-парсер документов (Markdown, формулы, таблицы)",
+    ),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
+    val description: String get() = biStr(enDescription, ruDescription)
 
     companion object {
         fun fromWire(value: String): OcrEngineKind =

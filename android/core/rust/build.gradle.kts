@@ -21,6 +21,28 @@ detekt {
     config.setFrom(rootProject.file("config/detekt.yml"))
 }
 
+kover {
+    reports {
+        filters {
+            excludes {
+                classes(
+                    "*.BuildConfig",
+                    "*.R",
+                    "*.R$*",
+                    "*\$serializer",
+                    "*$\$serializer",
+                    "*ComposableSingletons*",
+                )
+            }
+        }
+        verify {
+            rule("Minimum :core:rust line coverage") {
+                minBound(8)
+            }
+        }
+    }
+}
+
 dependencies {
     implementation(libs.kotlinx.coroutines.core)
     implementation(libs.kotlinx.serialization.json)

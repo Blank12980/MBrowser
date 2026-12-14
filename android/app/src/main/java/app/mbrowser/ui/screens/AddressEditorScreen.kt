@@ -45,10 +45,12 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.SearchEngineEntry
 import app.mbrowser.ui.theme.LocalKeyboardOverlaysContent
 import app.mbrowser.ui.theme.MBrowserActionsRow
@@ -173,12 +175,12 @@ fun AddressEditorScreen(
             }
     ) {
         MBrowserCompactTopBar(
-            title = "Поиск или адрес",
+            title = stringResource(R.string.addr_search_or_url),
             onBack = closeEditor,
             trailing = {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Settings,
-                    contentDescription = "Настройки поисковиков",
+                    contentDescription = stringResource(R.string.screen_search_settings),
                     onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.SEARCH_SETTINGS) },
                     iconSize = 20.dp,
                 )
@@ -254,7 +256,11 @@ fun AddressEditorScreen(
                     item {
                         MBrowserRuleList {
                             RuleListRow(
-                                title = if (looksLikeUrl) "Перейти по адресу" else "Искать в ${effectiveEngine.name}",
+                                title = if (looksLikeUrl) {
+                                    stringResource(R.string.addr_open_url_action)
+                                } else {
+                                    stringResource(R.string.addr_search_in_engine, effectiveEngine.name)
+                                },
                                 detail = query,
                                 leadingIcon = if (looksLikeUrl) MBrowserIcons.Globe else MBrowserIcons.Search,
                                 active = true,
@@ -285,8 +291,8 @@ fun AddressEditorScreen(
                     item {
                         MBrowserRuleList {
                             RuleListRow(
-                                title = "Вставить из буфера",
-                                detail = "Вставить скопированную ссылку или текст",
+                                title = stringResource(R.string.addr_paste_clipboard),
+                                detail = stringResource(R.string.addr_paste_clipboard_detail),
                                 leadingIcon = MBrowserIcons.Copy,
                                 showBottomDivider = false,
                                 onClick = { pasteFromClipboard(true) },
@@ -296,7 +302,7 @@ fun AddressEditorScreen(
                 }
 
                 if (matchingTabs.isNotEmpty()) {
-                    item { SubheadTitle("Открытые вкладки") }
+                    item { SubheadTitle(stringResource(R.string.addr_open_tabs)) }
                     items(matchingTabs, key = { "tab-${it.id}" }) { tab ->
                         val domain = runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("").ifBlank { tab.url }
                         RuleListRow(
@@ -310,7 +316,7 @@ fun AddressEditorScreen(
                 }
 
                 if (matchingBookmarks.isNotEmpty()) {
-                    item { SubheadTitle("Закладки") }
+                    item { SubheadTitle(stringResource(R.string.lib_tab_bookmarks)) }
                     items(matchingBookmarks, key = { "bm-${it.id}" }) { bm ->
                         val host = runCatching { Uri.parse(bm.url).host.orEmpty() }.getOrDefault("").ifBlank { bm.url }
                         val tagHint = if (bm.tags.isNotEmpty()) " · #${bm.tags.take(2).joinToString(" #")}" else ""
@@ -324,7 +330,7 @@ fun AddressEditorScreen(
                 }
 
                 if (matchingDownloads.isNotEmpty() || matchingReading.isNotEmpty()) {
-                    item { SubheadTitle("Файлы и офлайн") }
+                    item { SubheadTitle(stringResource(R.string.addr_files_and_offline)) }
                     items(matchingReading, key = { "rl-${it.id}" }) { rl ->
                         val domain = runCatching { Uri.parse(rl.url).host.orEmpty() }.getOrDefault("").ifBlank { rl.url }
                         val sizeText = formatFileSizeRu(rl.offlineSizeKb.toLong() * 1024L)
@@ -336,7 +342,7 @@ fun AddressEditorScreen(
                             trailing = {
                                 Icon(
                                     imageVector = MBrowserIcons.Check,
-                                    contentDescription = "Сохранено",
+                                    contentDescription = stringResource(R.string.addr_saved_badge),
                                     tint = c.positive,
                                     modifier = Modifier.size(20.dp),
                                 )
@@ -370,7 +376,7 @@ fun AddressEditorScreen(
                 }
 
                 if (matchingHistory.isNotEmpty()) {
-                    item { SubheadTitle("История") }
+                    item { SubheadTitle(stringResource(R.string.lib_tab_history)) }
                     items(matchingHistory, key = { "hist-${it.id}" }) { h ->
                         RuleListRow(
                             title = h.title.ifBlank { h.host },
@@ -434,7 +440,7 @@ private fun AddressEditorDock(
             MBrowserTextField(
                 value = addressInput,
                 onValueChange = onValueChange,
-                placeholder = "Поиск в ${effectiveEngine.name} или адрес",
+                placeholder = stringResource(R.string.addr_search_in_engine_or_url, effectiveEngine.name),
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
                 keyboardActions = KeyboardActions(onGo = { onNavigate() }),
@@ -453,7 +459,7 @@ private fun AddressEditorDock(
                     {
                         MBrowserIconButton(
                             icon = MBrowserIcons.Close,
-                            contentDescription = "Очистить",
+                            contentDescription = stringResource(R.string.common_clear),
                             onClick = { onValueChange("") },
                             iconSize = 18.dp,
                         )
@@ -461,16 +467,16 @@ private fun AddressEditorDock(
                 } else null,
             )
             MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
-                MBrowserTextButton(label = "Отмена", onClick = onBack)
+                MBrowserTextButton(label = stringResource(R.string.common_cancel), onClick = onBack)
                 if (hasClipboard && addressInput.isBlank()) {
                     MBrowserTextButton(
-                        label = "Вставить",
+                        label = stringResource(R.string.addr_paste_short),
                         icon = MBrowserIcons.Copy,
                         onClick = onPasteClipboard,
                     )
                 }
                 MBrowserPrimaryButton(
-                    label = "Перейти",
+                    label = stringResource(R.string.addr_go),
                     enabled = addressInput.isNotBlank(),
                     onClick = onNavigate,
                     modifier = Modifier.testTag(MBrowserTestTags.ADDRESS_EDITOR_SUBMIT),

@@ -41,6 +41,8 @@
   &nbsp;·&nbsp;
   <a href="DEPLOY.md">Релизы и деплой</a>
   &nbsp;·&nbsp;
+  <a href="SECURITY.md">Безопасность и SBOM</a>
+  &nbsp;·&nbsp;
   <a href="CHANGELOG.md">История изменений</a>
 </p>
 
@@ -105,7 +107,7 @@
 
 ### Веб-движок и редакционный интерфейс
 - **Mozilla GeckoView без телеметрии** и встроенное WebExtension `mbrowser_ext` для контроля сетевых маршрутов, фильтрации заголовков/cookie, работы с DOM и устойчивой подгрузки длинных лент изображений при чтении манги.
-- **Дизайн-система ([DESIGN.md](DESIGN.md))**: 5 тем (Системная, Светлая, Светлая повышенного контраста WCAG AAA, Тёмная, Тёмная OLED повышенного контраста), 6 акцентных пресетов и ввод произвольного HEX с автоматической проверкой контраста.
+- **Двуязычный EN / RU интерфейс и дизайн-система ([DESIGN.md](DESIGN.md))**: английский язык по умолчанию и русский (`values/` + `values-ru/`) с мгновенным переключением без пересоздания сессий (`AppLocaleManager`), 5 тем (Системная, Светлая, Светлая WCAG AAA, Тёмная, Тёмная OLED), 6 акцентных пресетов и ввод произвольного HEX с проверкой контраста.
 - **Профили, навигация и системные возможности Android**: раздельные профили с динамическими ярлыками запуска, коллекции обычных и приватных вкладок, закрепление, сон, заморозка, группы, отмена закрытия («Вернуть»), поиск по странице, посайтовый масштаб, pull-to-refresh, режим чтения, Picture-in-Picture, печать, Android Autofill, подсказки поисковых систем, управление медиа в шторке (`MediaSession`), приём `SEND`/`PROCESS_TEXT` интентов и сворачиваемая нижняя панель.
 - **Центр обновлений (GitHub Releases)**: проверка актуальных и предварительных сборок напрямую через GitHub Releases без телеметрии, подбор APK по ABI устройства, докачка через foreground-сервис и прокси, автоматическая сверка `SHA256SUMS.txt` и подписи APK, просмотр списка изменений и запуск системного установщика.
 - **Резервная копия и облачная E2EE-синхронизация**: полный экспорт/импорт через Android SAF с поточным шифрованием `MBE2` / `MBVK` (`PBKDF2-HMAC-SHA256` + `AES-256-GCM`) и переносом между `debug`/`release`, а также опциональная сквозная E2EE-синхронизация закладок, списка чтения, каталогов OPDS, прогресса книг, правил прокси/AdBlock и паролей через собственный Cloudflare Worker ([workers/sync-gateway](workers/sync-gateway/)).
@@ -117,8 +119,9 @@
 - **Прокси для сайта и встроенный профиль Tor (Orbot).** Удерживайте HTTP- или HTTPS-ссылку и выберите «Прокси для сайта». В **Приватность → Прокси** доступен пресет `Tor (Orbot SOCKS5)` (`127.0.0.1:9050`) с проверкой локального порта без утечки DNS, запуском Orbot, Kill Switch и усилением анти-фингерпринта в одно касание. Подготовлено объявление `ACCESS_LOCAL_NETWORK` для Android 17.
 - **Kill Switch, анти-фингерпринтинг, биометрия и камера**: Kill Switch блокирует утечки мимо назначенного прокси; вход в приложение можно защитить биометрией или системным PIN (`BiometricPrompt`); метаданные EXIF JPEG и MP4 `©xyz` очищаются или подменяются, секреты хранятся в Android Keystore (`SecureVault`).
 
-### ИИ-ассистент и полностью локальный офлайн-агент
-- **Офлайн-агент 2.0 на устройстве (`llama.cpp` + `Qwen3.5-0.8B` GGUF)**: посимвольная потоковая генерация через JNI, работа с вложениями/документами и расширенный набор инструментов (вкладки, история, закладки, офлайн-копии, поиск по книге, прокрутка, перевод страницы, режим чтения, переключение прокси и темы).
+### ИИ-ассистент и поддержка нескольких локальных LLM
+- **Несколько локальных GGUF LLM (`llama.cpp` 0.1.155)**: каталог из 7 проверенных моделей с HTTPS + SHA-256 (`Qwen3.5-0.8B/2B`, `Qwen3-1.7B/4B`, `Llama-3.2-1B`, `Gemma-3-1B`, `Phi-4-mini`), импорт `.gguf` через SAF, загрузка по проверенному публичному HTTPS + SHA-256, потоковая инспекция заголовка `GgufHeaderInspector` (GGUF v2/v3) и тонкая настройка параметров для каждой модели (`ctxSize`, потоки, `maxTokens`, temperature, `topP`, `repeatPenalty`).
+- **Усиленная безопасность ИИ-агента**: декларативные CSS и типизированные `dom_ops`-правки по белому списку без произвольного `eval`, привязка к `documentId`, редактирование секретов/учётных данных прокси, структурная изоляция промптов и двухуровневый taint-гейт подтверждения сетевых переходов, защита от SSRF и реестр JNI-дескрипторов в `offline_llm.cpp` с атомарной отменой (см. [SECURITY.md](SECURITY.md)).
 - **Облачные OpenAI-совместимые провайдеры**: встроенные пресеты для **OpenRouter**, **OpenAI**, **Google Gemini**, **Anthropic (OpenAI-compat)**, **DeepSeek**, **Fish Audio** и любых пользовательских endpoint-ов.
 - **Гибкая маршрутизация по задачам**: раздельное назначение основной и резервной моделей для перевода текста, перевода изображений, генерации, ассистента, Decision Gate, ASR и TTS.
 - **Прозрачная телеметрия ИИ**: сводка расходов и экономии, токены (включая кэшированные), TTFT, скорость, тайминги стадий, инспектор сообщений, вложений, вызовов инструментов и reasoning.
@@ -363,11 +366,11 @@ bash build-apk.sh
 cd rust/mbrowser-core && cargo test --locked
 ```
 
-### Проверки CI
+### Проверки CI и безопасность цепочки поставок
 
-GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт, тесты и V8-покрытие WebExtension (`webextension-check`, Node 22 + ESLint 9 + `node:test`), тесты Python-утилит (`python-tools-check`, `pytest`), изолированную задачу `detekt` (`verifyUiModularity` + нулевой baseline Detekt по всем 7 Gradle-модулям), а в основном контуре `build` — Rust-тесты, multi-module Android Lint, JVM и Robolectric Compose UI-тесты, контроль покрытия Kover (`minBound(28)`) и инструментальные `@SmallTest` + `@LargeTest` E2E-тесты на эмуляторе API 36.
+GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт, тесты и V8-покрытие WebExtension (`webextension-check`, Node 22 + ESLint 9 + `node:test`), тесты Python-утилит моделей и SBOM (`python-tools-check`, `pytest`), изолированную задачу `detekt` (`verifyUiModularity`, `verifyLocalizationParity` и нулевой baseline Detekt по всем 7 Gradle-модулям), а в основном контуре `build` — Rust-тесты, multi-module Android Lint, JVM и Robolectric Compose UI-тесты, контроль покрытия Kover (`minBound(33)` для корня + пороговые правила по каждому из 7 модулей) и инструментальные `@SmallTest` + `@LargeTest` E2E-тесты на эмуляторе API 36. Отдельный workflow [`supply-chain.yml`](.github/workflows/supply-chain.yml) выполняет `cargo-audit`, `cargo-deny`, `npm audit`, генерацию объединённого **CycloneDX 1.5 SBOM** (`cyclonedxBom` + `tools/sbom/merge_sbom.py`) и сканирование `osv-scanner` (см. [SECURITY.md](SECURITY.md)).
 
-Из каталога `android` запустите `./gradlew verifyUiModularity detekt lintDebug test testDebugUnitTest :koverVerify` (в Windows используйте `.\gradlew.bat`), а для WebExtension в `webextension/` — `npm ci && npm run lint && npm run test:coverage`. Подробный справочник команд находится в [PASSPORT.md](PASSPORT.md).
+Из каталога `android` запустите `./gradlew verifyUiModularity verifyLocalizationParity detekt lintDebug test testDebugUnitTest :koverVerify` (в Windows используйте `.\gradlew.bat`), а для WebExtension в `webextension/` — `npm ci && npm run lint && npm run test:coverage`. Подробный справочник команд находится в [PASSPORT.md](PASSPORT.md).
 
 `security-crypto:1.1.0` служит для чтения формата старых версий. При обновлении приложение переносит данные в хранилище Android Keystore и удаляет старое после записи нового. Подготовка к `targetSdk 37` включает поддержку разрешения `ACCESS_LOCAL_NETWORK` для LAN-адресов, прокси и локальных сервисов на Android 17.
 
@@ -377,7 +380,9 @@ GitHub Actions запускает проверки гигиены репозит
 
 ```text
 MBrowser/
-├── .github/workflows/build-apk.yml   # Сборка, Detekt, WebExtension check, Kover, эмулятор и 16 KiB
+├── .github/workflows/
+│   ├── build-apk.yml                 # Сборка, Detekt, паритет локализации, Kover, эмулятор и 16 KiB
+│   └── supply-chain.yml              # cargo-audit, cargo-deny, npm audit, CycloneDX 1.5 SBOM и osv-scanner
 ├── android/
 │   ├── core/                         # :core:rust, :core:model, :core:data, :core:designsystem
 │   ├── engine/                       # :engine:documents и :engine:ml
@@ -386,10 +391,13 @@ MBrowser/
 ├── workers/sync-gateway/             # Опциональный шаблон Cloudflare Worker + KV для E2EE-синхронизации
 ├── rust/mbrowser-core/               # Нативное ядро на Rust (libmbrowser_core.so)
 │   └── src/                          # AdGuard/uBlock, прокси, кэш/ZIP, FMM-ретушь, G2P, OCR/перевод, AI, JNI
-├── tools/translation/                # Утилиты экспорта и валидации MarianMT ONNX и каталога моделей
+├── tools/
+│   ├── sbom/                         # Генератор объединённого CycloneDX 1.5 SBOM и тесты
+│   └── translation/                  # Утилиты экспорта и валидации MarianMT ONNX и каталога моделей
 ├── docs/                             # Ассеты бренда и скриншоты интерфейса
 ├── README.md                         # Документация на английском (основная)
 ├── README.ru.md                      # Документация на русском
+├── SECURITY.md                       # Модель безопасности, защита агента и политика SBOM
 ├── ARCHITECTURE.md                   # Архитектура 7 модулей, контракты и схемы хранения
 ├── CHANGELOG.md                      # История релизов и изменений
 ├── DEPLOY.md                         # Релизная сборка, подпись, 16 KiB и откат

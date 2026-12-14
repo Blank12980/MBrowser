@@ -31,8 +31,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.ModelTransferProgress
 import app.mbrowser.engine.translation.TranslationModelPackage
 import app.mbrowser.engine.translation.TranslationModelStore
@@ -105,9 +108,9 @@ internal fun LazyListScope.translationModelCatalogItems(
         item {
             EmptyStateView(
                 icon = MBrowserIcons.Search,
-                title = "Ничего не найдено",
-                detail = "Измените поисковый запрос или выберите другую категорию моделей.",
-                actionLabel = "Сбросить фильтр",
+                title = appStr(R.string.tr_nothing_found_title, "Nothing found"),
+                detail = appStr(R.string.tr_nothing_found_sub, "Change your search query or pick a different model category."),
+                actionLabel = appStr(R.string.help_reset_filter, "Reset filter"),
                 onAction = {
                     onSearchQueryChange("")
                     onCatalogFilterChange(ModelCatalogFilter.ALL)
@@ -127,7 +130,7 @@ private fun LazyListScope.catalogPackageItems(
     viewModel: MBrowserViewModel,
     onRequestImportZip: (String) -> Unit,
 ) {
-    item { SubheadTitle("Офлайн-пакеты (${filteredPackages.size})") }
+    item { SubheadTitle(appStr(R.string.tr_offline_packs_count, "Offline packs (%1\$d)", filteredPackages.size)) }
     items(filteredPackages, key = { it.id }) { pack ->
         val isInstalled = pack.id in installedIds
         TranslationPackageCard(
@@ -158,15 +161,17 @@ private fun CatalogMetricsAndWifiCard(
     MBrowserRichMetricGrid(
         items = listOf(
             MetricTileData(
-                label = "Локальные пакеты",
+                label = stringResource(R.string.tr_local_packs_label),
                 value = "$installedCount",
-                caption = if (installedBytes > 0L) formatFileSizeRu(installedBytes) else "не скачаны",
+                caption = if (installedBytes > 0L) {
+                    formatFileSizeRu(installedBytes)
+                } else stringResource(R.string.tr_not_downloaded_lower),
                 icon = MBrowserIcons.Archive,
             ),
             MetricTileData(
-                label = "Языки ML Kit",
+                label = stringResource(R.string.tr_mlkit_langs_label),
                 value = "$installedMlKitCount",
-                caption = if (settings.mlKitWifiOnly) "только по Wi‑Fi" else "любая сеть",
+                caption = stringResource(if (settings.mlKitWifiOnly) R.string.tr_wifi_only_lower else R.string.tr_any_network_lower),
                 icon = MBrowserIcons.Lang,
             ),
         ),
@@ -174,8 +179,8 @@ private fun CatalogMetricsAndWifiCard(
     Spacer(Modifier.height(10.dp))
     MBrowserRuleList {
         MBrowserToggleRow(
-            title = "Загружать языки ML Kit только по Wi‑Fi",
-            subtitle = "Экономит мобильный трафик при скачивании пакетов Google",
+            title = stringResource(R.string.tr_mlkit_wifi_title),
+            subtitle = stringResource(R.string.tr_mlkit_wifi_sub),
             checked = settings.mlKitWifiOnly,
             showBottomDivider = false,
             onCheckedChange = { viewModel.translation.updateTranslationSettings(settings.copy(mlKitWifiOnly = it)) },
@@ -213,7 +218,7 @@ private fun CatalogFilterChipsRow(
                 contentAlignment = Alignment.Center,
             ) {
                 Text(
-                    text = f.label,
+                    text = f.labelRes?.let { stringResource(it) } ?: "Google ML Kit",
                     style = MaterialTheme.typography.bodySmall.copy(
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
                     ),
@@ -234,7 +239,7 @@ private fun CatalogSearchFieldCard(
     MBrowserTextField(
         value = searchQuery,
         onValueChange = onSearchQueryChange,
-        placeholder = "Найти модель, язык или OCR-пакет",
+        placeholder = stringResource(R.string.tr_search_model_label),
         leading = {
             Icon(
                 imageVector = MBrowserIcons.Search,
@@ -247,7 +252,7 @@ private fun CatalogSearchFieldCard(
             {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Close,
-                    contentDescription = "Очистить поиск",
+                    contentDescription = stringResource(R.string.tr_clear_search_desc),
                     onClick = { onSearchQueryChange("") },
                 )
             }
@@ -284,9 +289,9 @@ private fun CatalogMlKitLanguagesBlock(
     viewModel: MBrowserViewModel,
     c: MBrowserExtendedColors,
 ) {
-    SubheadTitle("Языки Google ML Kit (${filteredMlKitCodes.size})")
+    SubheadTitle(stringResource(R.string.tr_mlkit_count, filteredMlKitCodes.size))
     Text(
-        text = "Для неанглийских пар используется английский как промежуточный язык.",
+        text = stringResource(R.string.tr_mlkit_pivot_note),
         style = MaterialTheme.typography.bodySmall,
         color = c.inkSecondary,
         modifier = Modifier.padding(bottom = 8.dp),
@@ -352,16 +357,19 @@ private fun TranslationPackageCard(
             }
             Spacer(Modifier.size(8.dp))
             when {
-                transfer != null -> StatusTag(transfer.percent?.let { "$it%" } ?: "Загрузка", SemanticTone.NEUTRAL)
-                selected && installed -> StatusTag("Выбран", SemanticTone.POSITIVE)
-                installed -> StatusTag("Установлен", SemanticTone.POSITIVE)
-                pending -> StatusTag("Пауза", SemanticTone.NEUTRAL)
-                updateAvailable -> StatusTag("Обновление", SemanticTone.WARNING)
+                transfer != null -> StatusTag(
+                    transfer.percent?.let { "$it%" } ?: stringResource(R.string.tr_status_downloading),
+                    SemanticTone.NEUTRAL,
+                )
+                selected && installed -> StatusTag(stringResource(R.string.tr_status_selected), SemanticTone.POSITIVE)
+                installed -> StatusTag(stringResource(R.string.tr_status_installed), SemanticTone.POSITIVE)
+                pending -> StatusTag(stringResource(R.string.tr_status_paused), SemanticTone.NEUTRAL)
+                updateAvailable -> StatusTag(stringResource(R.string.tr_status_updating), SemanticTone.WARNING)
                 else -> StatusTag(pack.category.label, SemanticTone.NEUTRAL)
             }
         }
         Text(
-            text = "${formatFileSizeRu(pack.bytes)} · ${pack.licenseLabel} · файлов: ${pack.files.size}",
+            text = stringResource(R.string.tr_pack_spec, formatFileSizeRu(pack.bytes), pack.licenseLabel, pack.files.size),
             style = MaterialTheme.typography.labelMedium,
             color = c.inkSecondary,
         )
@@ -369,7 +377,7 @@ private fun TranslationPackageCard(
             ModelDownloadProgressTelemetry(transfer = transfer)
             MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                 MBrowserSecondaryButton(
-                    label = if (transfer.isImport) "Остановить" else "Приостановить",
+                    label = stringResource(if (transfer.isImport) R.string.common_stop else R.string.common_pause),
                     onClick = onPause,
                 )
             }
@@ -379,28 +387,32 @@ private fun TranslationPackageCard(
                     if (pack.runtime in setOf("tflite", "marian")) {
                         if (selected) {
                             MBrowserSecondaryButton(
-                                label = "Выбран",
+                                label = stringResource(R.string.tr_status_selected),
                                 icon = MBrowserIcons.Check,
                                 enabled = false,
                                 onClick = {},
                             )
                         } else {
-                            MBrowserPrimaryButton(label = "Выбрать", onClick = onSelect)
+                            MBrowserPrimaryButton(label = stringResource(R.string.tr_select_btn), onClick = onSelect)
                         }
                     }
-                    MBrowserDangerButton(label = "Удалить", icon = MBrowserIcons.Trash, onClick = onDelete)
+                    MBrowserDangerButton(label = stringResource(R.string.common_delete), icon = MBrowserIcons.Trash, onClick = onDelete)
                 } else {
                     MBrowserPrimaryButton(
-                        label = when {
-                            pending -> "Продолжить"
-                            updateAvailable -> "Обновить"
-                            else -> "Скачать"
-                        },
+                        label = stringResource(
+                            when {
+                                pending -> R.string.common_resume
+                                updateAvailable -> R.string.common_refresh
+                                else -> R.string.common_download
+                            },
+                        ),
                         icon = MBrowserIcons.Download,
                         enabled = online,
                         onClick = onDownload,
                     )
-                    val importText = if (pack.archiveUrl?.endsWith(".tar.bz2") == true) "Импорт TAR.BZ2 или ZIP" else "Импорт ZIP"
+                    val importText = stringResource(
+                        if (pack.archiveUrl?.endsWith(".tar.bz2") == true) R.string.tr_import_tar_zip else R.string.tr_import_zip,
+                    )
                     MBrowserSecondaryButton(label = importText, icon = MBrowserIcons.File, onClick = onImport)
                 }
             }
@@ -450,21 +462,21 @@ private fun MlKitLanguageRow(
                     Text(text = displayName, style = MaterialTheme.typography.titleMedium, color = c.ink)
                     Text(
                         text = when {
-                            code == "en" -> "Встроен в систему"
+                            code == "en" -> stringResource(R.string.tr_bundled_system)
                             transfer != null -> transfer.phase.label
-                            installed -> "Готов к офлайн-переводу"
-                            else -> "Не скачан"
+                            installed -> stringResource(R.string.tr_ready_offline_tr)
+                            else -> stringResource(R.string.tr_not_downloaded_cap)
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = if (installed) c.positive else c.inkSecondary,
                     )
                 }
                 when {
-                    code == "en" -> StatusTag("Встроен", SemanticTone.POSITIVE)
+                    code == "en" -> StatusTag(stringResource(R.string.tr_bundled_short), SemanticTone.POSITIVE)
                     transfer != null -> Unit
-                    installed -> MBrowserDangerButton(label = "Удалить", onClick = onDelete)
+                    installed -> MBrowserDangerButton(label = stringResource(R.string.common_delete), onClick = onDelete)
                     else -> MBrowserTextButton(
-                        label = "Скачать",
+                        label = stringResource(R.string.common_download),
                         icon = MBrowserIcons.Download,
                         enabled = online,
                         onClick = onDownload,

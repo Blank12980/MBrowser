@@ -2,6 +2,8 @@ package app.mbrowser.engine.book
 
 import app.mbrowser.engine.attr
 import app.mbrowser.engine.decodeText
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import app.mbrowser.engine.elements
 import app.mbrowser.engine.readableHtmlText
 import org.json.JSONArray
@@ -94,7 +96,10 @@ object OpdsParser {
             "cbz" in typeLower || hrefLower.endsWith(".cbz") -> "CBZ"
             "cbr" in typeLower || hrefLower.endsWith(".cbr") -> "CBR"
             "djvu" in typeLower || hrefLower.endsWith(".djvu") -> "DJVU"
-            else -> link.title.ifBlank { typeLower.substringAfter('/').uppercase(Locale.ROOT).ifBlank { "ФАЙЛ" } }
+            else -> link.title.ifBlank {
+                typeLower.substringAfter('/').uppercase(Locale.ROOT)
+                    .ifBlank { docStr(R.string.doc_opds_file_upper, "FILE") }
+            }
         }
     }
 

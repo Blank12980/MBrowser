@@ -3,6 +3,8 @@ package app.mbrowser.engine.translation
 import android.graphics.Bitmap
 import app.mbrowser.data.ConcurrencyAndCacheSettings
 import app.mbrowser.data.PageTranslationCache
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.engine.ocr.NormalizedRect
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.OcrLine
@@ -383,7 +385,8 @@ private object OfflineDualGearRunner {
         val urlKey = if (job.imageUrl.startsWith("http", true)) {
             host.cache.urlRenderKey(job.imageUrl, state.signature)
         } else null
-        host.onImageStage(job, ImageTranslationStage.CHECKING_CACHE, PCT_CACHE_CHECK, "Проверяем кэш…", state.total)
+        val checkingCacheLabel = mlStr(R.string.ml_pipe_checking_cache, "Checking cache…")
+        host.onImageStage(job, ImageTranslationStage.CHECKING_CACHE, PCT_CACHE_CHECK, checkingCacheLabel, state.total)
         if (urlKey != null && PipelineHelpers.tryServeFromCache(host, state.imgCache, job, null, urlKey, state.total)) {
             state.cachedCount.incrementAndGet()
             return@withPermit
@@ -399,11 +402,13 @@ private object OfflineDualGearRunner {
 
     private suspend fun captureUncachedOffline(state: OfflineRunState, job: ImageJobInput): CapturedPipelineImage? {
         val host = state.host
-        host.onImageStage(job, ImageTranslationStage.CAPTURING, PCT_CAPTURING, "Загрузка изображения…", state.total)
+        val capLabel = mlStr(R.string.ml_pipe_capturing, "Loading image…")
+        host.onImageStage(job, ImageTranslationStage.CAPTURING, PCT_CAPTURING, capLabel, state.total)
         val capture = host.captureImage(job.imageId, job.imageUrl)
         if (capture == null) {
             state.failedIds += job.imageId
-            host.onImageStage(job, ImageTranslationStage.FAILED, 0, "Не удалось получить изображение", state.total)
+            val errLabel = mlStr(R.string.ml_pipe_capture_err, "Failed to capture image")
+            host.onImageStage(job, ImageTranslationStage.FAILED, 0, errLabel, state.total)
             host.onImageCompleted(failed = true)
         }
         return capture
@@ -417,19 +422,22 @@ private object OfflineDualGearRunner {
         urlKey: String?,
     ) {
         val host = state.host
-        host.onImageStage(job, ImageTranslationStage.OCR, PCT_OFFLINE_OCR, "Sobel + детектор + Crop OCR…", state.total)
+        val ocrLabel = mlStr(R.string.ml_pipe_offline_ocr, "Sobel + detector + Crop OCR…")
+        host.onImageStage(job, ImageTranslationStage.OCR, PCT_OFFLINE_OCR, ocrLabel, state.total)
         val regions = PipelineLocalVision.detectAndOcrImageLocal(
             host, job, capture.bytes, state.detDir, state.dbDetDir, state.recDir,
         )
         when {
             regions == null -> {
                 state.failedIds += job.imageId
-                host.onImageStage(job, ImageTranslationStage.FAILED, 0, "Формат не поддерживается", state.total)
+                val fmtErr = mlStr(R.string.ml_pipe_fmt_unsupported, "Format not supported")
+                host.onImageStage(job, ImageTranslationStage.FAILED, 0, fmtErr, state.total)
                 host.onImageCompleted(failed = true)
             }
             regions.isEmpty() -> {
                 PipelineHelpers.storeEmptyResult(host.cache, state.imgCache, job, bytesKey, urlKey, host.composeImages)
-                host.onImageStage(job, ImageTranslationStage.NO_TEXT, PCT_DONE, "Текст не найден", state.total)
+                val noTextLabel = mlStr(R.string.ml_pipe_no_text, "No text found")
+                host.onImageStage(job, ImageTranslationStage.NO_TEXT, PCT_DONE, noTextLabel, state.total)
                 host.onImageCompleted(noText = true)
             }
             else -> {
@@ -448,9 +456,8 @@ private object OfflineDualGearRunner {
         urlKey: String?,
     ) {
         val host = state.host
-        host.onImageStage(
-            job, ImageTranslationStage.TRANSLATING, PCT_OFFLINE_TRANSLATE, "Черновой перевод + очистка…", state.total,
-        )
+        val draftCleanLabel = mlStr(R.string.ml_pipe_draft_clean, "Draft translation + cleanup…")
+        host.onImageStage(job, ImageTranslationStage.TRANSLATING, PCT_OFFLINE_TRANSLATE, draftCleanLabel, state.total)
         val compose = host.composeImages || job.isSvgOrBg
         val fullBmp = if (compose) decodeOriginalTranslationBitmap(capture.bytes) else null
         var cleanCanvas: PreparedCleanCanvas? = null
@@ -465,13 +472,15 @@ private object OfflineDualGearRunner {
                 )
                 cleanCanvas?.close()
                 cleanCanvas = null
-                host.onImageStage(job, ImageTranslationStage.DONE, PCT_DONE, "Готово (${trMap.size} бл.)", state.total)
-                host.onImageCompleted(detail = "Фото ${job.index + 1}/${state.total}")
+                val doneLabel = mlStr(R.string.ml_pipe_done_blocks, "Done (%1\$d blk)", trMap.size)
+                val photoDetail = mlStr(R.string.ml_pipe_photo_progress, "Photo %1\$d/%2\$d", job.index + 1, state.total)
+                host.onImageStage(job, ImageTranslationStage.DONE, PCT_DONE, doneLabel, state.total)
+                host.onImageCompleted(detail = photoDetail)
             } else {
                 cleanCanvas?.spillToDisk()
                 state.workItems += PreparedImageWork(job, capture, bytesKey, urlKey, regions, cleanCanvas, trMap)
                 cleanCanvas = null
-                val msg = "Черновик готов · полировка Hy-MT2…"
+                val msg = mlStr(R.string.ml_pipe_draft_polish, "Draft ready · Hy-MT2 polish…")
                 host.onImageStage(job, ImageTranslationStage.TRANSLATING, PCT_GEAR2_WAIT, msg, state.total)
             }
         } catch (err: IOException) {
@@ -491,7 +500,8 @@ private object OfflineDualGearRunner {
     ) {
         cleanCanvas?.close()
         state.failedIds += job.imageId
-        state.host.onImageStage(job, ImageTranslationStage.FAILED, 0, message ?: "Ошибка перевода", state.total)
+        val fallbackErr = message ?: mlStr(R.string.ml_pipe_err, "Translation error")
+        state.host.onImageStage(job, ImageTranslationStage.FAILED, 0, fallbackErr, state.total)
         state.host.onImageCompleted(failed = true)
     }
 
@@ -556,9 +566,10 @@ private object OfflineDualGearRunner {
             PipelineHelpers.persistRenderedCache(
                 host, state.imgCache, w.regions, w.draftMap, w.cleanCanvas, w.bytesKey, w.urlKey, compose, preEncoded,
             )
-            val msg = "Офлайн-каскад готов (${w.draftMap.size} бл.)"
+            val msg = mlStr(R.string.ml_pipe_offline_cascade_done, "Offline cascade ready (%1\$d blk)", w.draftMap.size)
+            val photoDetail = mlStr(R.string.ml_pipe_photo_progress, "Photo %1\$d/%2\$d", w.job.index + 1, state.total)
             host.onImageStage(w.job, ImageTranslationStage.DONE, PCT_DONE, msg, state.total)
-            host.onImageCompleted(detail = "Фото ${w.job.index + 1}/${state.total}")
+            host.onImageCompleted(detail = photoDetail)
         }
     }
 }
@@ -675,7 +686,8 @@ private object HybridAtlasSomRunner {
         val urlKey = if (job.imageUrl.startsWith("http", true)) {
             host.cache.urlRenderKey(job.imageUrl, state.signature)
         } else null
-        host.onImageStage(job, ImageTranslationStage.CHECKING_CACHE, PCT_CACHE_CHECK, "Проверяем кэш…", state.total)
+        val checkCacheLabel = mlStr(R.string.ml_pipe_checking_cache, "Checking cache…")
+        host.onImageStage(job, ImageTranslationStage.CHECKING_CACHE, PCT_CACHE_CHECK, checkCacheLabel, state.total)
         if (urlKey != null && PipelineHelpers.tryServeFromCache(host, state.imgCache, job, null, urlKey, state.total)) {
             state.cachedCount.incrementAndGet()
             return@withPermit
@@ -692,11 +704,13 @@ private object HybridAtlasSomRunner {
 
     private suspend fun captureForHybrid(state: HybridRunState, job: ImageJobInput): CapturedPipelineImage? {
         val host = state.host
-        host.onImageStage(job, ImageTranslationStage.CAPTURING, PCT_CAPTURING, "Загрузка изображения…", state.total)
+        val capLabel = mlStr(R.string.ml_pipe_capturing, "Loading image…")
+        host.onImageStage(job, ImageTranslationStage.CAPTURING, PCT_CAPTURING, capLabel, state.total)
         val capture = host.captureImage(job.imageId, job.imageUrl)
         if (capture == null) {
             state.failedIds += job.imageId
-            host.onImageStage(job, ImageTranslationStage.FAILED, 0, "Не удалось получить изображение", state.total)
+            val errLabel = mlStr(R.string.ml_pipe_capture_err, "Failed to capture image")
+            host.onImageStage(job, ImageTranslationStage.FAILED, 0, errLabel, state.total)
             host.onImageCompleted(failed = true)
         }
         return capture
@@ -710,13 +724,15 @@ private object HybridAtlasSomRunner {
         urlKey: String?,
     ) {
         val host = state.host
-        host.onImageStage(job, ImageTranslationStage.OCR, PCT_HYBRID_OCR, "Sobel + детектор баблов…", state.total)
+        val hybridOcrLabel = mlStr(R.string.ml_pipe_hybrid_ocr, "Sobel + bubble detector…")
+        host.onImageStage(job, ImageTranslationStage.OCR, PCT_HYBRID_OCR, hybridOcrLabel, state.total)
         val extracted = PipelineLocalVision.extractHybridCropsForImage(
             host, capture, state.detDir, state.dbDetDir, state.recDir,
         )
         if (extracted == null) {
             state.failedIds += job.imageId
-            host.onImageStage(job, ImageTranslationStage.FAILED, 0, "Формат изображения не поддерживается", state.total)
+            val unsupportedLabel = mlStr(R.string.ml_pipe_img_fmt_unsupported, "Unsupported image format")
+            host.onImageStage(job, ImageTranslationStage.FAILED, 0, unsupportedLabel, state.total)
             host.onImageCompleted(failed = true)
             return
         }
@@ -724,11 +740,13 @@ private object HybridAtlasSomRunner {
         if (extracted.isEmpty() || fullBmp == null) {
             if (extracted.isNotEmpty()) {
                 state.failedIds += job.imageId
-                host.onImageStage(job, ImageTranslationStage.FAILED, 0, "Ошибка декода изображения", state.total)
+                val decErr = mlStr(R.string.ml_pipe_img_decode_err, "Image decode failed")
+                host.onImageStage(job, ImageTranslationStage.FAILED, 0, decErr, state.total)
                 host.onImageCompleted(failed = true)
             } else {
                 PipelineHelpers.storeEmptyResult(host.cache, state.imgCache, job, bytesKey, urlKey, host.composeImages)
-                host.onImageStage(job, ImageTranslationStage.NO_TEXT, PCT_DONE, "Текст не обнаружен", state.total)
+                val noTextLabel = mlStr(R.string.ml_pipe_img_no_text, "No text detected")
+                host.onImageStage(job, ImageTranslationStage.NO_TEXT, PCT_DONE, noTextLabel, state.total)
                 host.onImageCompleted(noText = true)
             }
             return
@@ -771,7 +789,8 @@ private object HybridAtlasSomRunner {
         if (imgRegions.isEmpty()) {
             fullBmp.recycle()
             PipelineHelpers.storeEmptyResult(host.cache, state.imgCache, job, bytesKey, urlKey, host.composeImages)
-            host.onImageStage(job, ImageTranslationStage.NO_TEXT, PCT_DONE, "Текст не обнаружен", state.total)
+            val noTextLabel = mlStr(R.string.ml_pipe_img_no_text, "No text detected")
+            host.onImageStage(job, ImageTranslationStage.NO_TEXT, PCT_DONE, noTextLabel, state.total)
             host.onImageCompleted(noText = true)
             return@coroutineScope
         }
@@ -807,9 +826,8 @@ private object HybridAtlasSomRunner {
         state.items += item
         state.finalizeLocks[job.imageId] = Mutex()
         imgCropIds.forEach { state.cropToItem[it] = item }
-        host.onImageStage(
-            job, ImageTranslationStage.TRANSLATING, PCT_HYBRID_VLM, "SoM-атлас + потоковый VLM…", state.total,
-        )
+        val vlmStageLabel = mlStr(R.string.ml_pipe_hybrid_vlm, "SoM atlas + streaming VLM…")
+        host.onImageStage(job, ImageTranslationStage.TRANSLATING, PCT_HYBRID_VLM, vlmStageLabel, state.total)
     }
 
     private suspend fun streamAtlasesAndFinalize(
@@ -921,7 +939,7 @@ private object HybridFinalizeHelper {
         try {
             if (trMap.isEmpty()) {
                 state.failedIds += item.job.imageId
-                val msg = "Перевод не получен от VLM"
+                val msg = mlStr(R.string.ml_pipe_vlm_no_result, "No translation received from VLM")
                 host.onImageStage(item.job, ImageTranslationStage.FAILED, 0, msg, state.total)
                 host.onImageCompleted(failed = true)
             } else {
@@ -932,9 +950,10 @@ private object HybridFinalizeHelper {
                 PipelineHelpers.persistRenderedCache(
                     host, state.imgCache, item.regions, trMap, canvas, item.bytesKey, item.urlKey, compose, enc,
                 )
-                val msg = "Гибрид готов (${trMap.size} бл.)"
+                val msg = mlStr(R.string.ml_pipe_hybrid_done, "Hybrid ready (%1\$d blk)", trMap.size)
+                val photoDetail = mlStr(R.string.ml_pipe_photo_progress, "Photo %1\$d/%2\$d", item.job.index + 1, state.total)
                 host.onImageStage(item.job, ImageTranslationStage.DONE, PCT_DONE, msg, state.total)
-                host.onImageCompleted(detail = "Фото ${item.job.index + 1}/${state.total}")
+                host.onImageCompleted(detail = photoDetail)
             }
         } finally {
             canvas?.close()
@@ -1252,8 +1271,10 @@ private object PipelineHelpers {
             if (secondaryUrlKey != null) host.cache.storeRedraw(imgCache, secondaryUrlKey, redraw)
             served = host.swapImage(capture, redraw)
             if (served) {
-                host.onImageStage(job, ImageTranslationStage.DONE, PCT_DONE, "Переведено из кэша", total)
-                host.onImageCompleted(fromCache = true, detail = "Фото ${job.index + 1}/$total: из кэша")
+                val cachedLabel = mlStr(R.string.ml_pipe_from_cache, "Translated from cache")
+                val cachedDetail = mlStr(R.string.ml_pipe_photo_cached, "Photo %1\$d/%2\$d: cached", job.index + 1, total)
+                host.onImageStage(job, ImageTranslationStage.DONE, PCT_DONE, cachedLabel, total)
+                host.onImageCompleted(fromCache = true, detail = cachedDetail)
             }
         }
         return served
@@ -1271,12 +1292,15 @@ private object PipelineHelpers {
         val overlays = host.cache.lookupOverlay(imgCache, cacheKey) ?: return false
         if (secondaryUrlKey != null) host.cache.storeOverlay(imgCache, secondaryUrlKey, overlays)
         if (overlays.isEmpty()) {
-            host.onImageStage(job, ImageTranslationStage.NO_TEXT, PCT_DONE, "Текст не найден (кэш)", total)
+            val noTextCached = mlStr(R.string.ml_pipe_no_text_cached, "No text found (cached)")
+            host.onImageStage(job, ImageTranslationStage.NO_TEXT, PCT_DONE, noTextCached, total)
             host.onImageCompleted(fromCache = true, noText = true)
         } else {
             host.applyOverlays(capture, overlays)
-            host.onImageStage(job, ImageTranslationStage.DONE, PCT_DONE, "Переведено из кэша", total)
-            host.onImageCompleted(fromCache = true, detail = "Фото ${job.index + 1}/$total: из кэша")
+            val cachedLabel = mlStr(R.string.ml_pipe_from_cache, "Translated from cache")
+            val cachedDetail = mlStr(R.string.ml_pipe_photo_cached, "Photo %1\$d/%2\$d: cached", job.index + 1, total)
+            host.onImageStage(job, ImageTranslationStage.DONE, PCT_DONE, cachedLabel, total)
+            host.onImageCompleted(fromCache = true, detail = cachedDetail)
         }
         return true
     }

@@ -1,79 +1,137 @@
 package app.mbrowser.engine.translation
 
+import app.mbrowser.data.biStr
 import app.mbrowser.engine.ocr.NormalizedRect
 import kotlinx.serialization.Serializable
 
 @Serializable
-enum class TranslationPipelineMode(val label: String, val shortLabel: String, val subtitle: String) {
+enum class TranslationPipelineMode(
+    private val enLabel: String,
+    private val ruLabel: String,
+    private val enShortLabel: String,
+    private val ruShortLabel: String,
+    private val enSubtitle: String,
+    private val ruSubtitle: String,
+) {
     HYBRID(
-        label = "Гибридный (основной)",
-        shortLabel = "Гибрид",
-        subtitle = "Локальная разметка и очистка + быстрый потоковый ИИ · авто-офлайн при сбое",
+        enLabel = "Hybrid (recommended)",
+        ruLabel = "Гибридный (основной)",
+        enShortLabel = "Hybrid",
+        ruShortLabel = "Гибрид",
+        enSubtitle = "Local layout detection & cleanup + fast streaming AI · auto-offline fallback",
+        ruSubtitle = "Локальная разметка и очистка + быстрый потоковый ИИ · авто-офлайн при сбое",
     ),
     OFFLINE(
-        label = "Офлайн-каскад (на устройстве)",
-        shortLabel = "Офлайн",
-        subtitle = "Без сети: мгновенный черновик + фоновая полировка Hy-MT2 со словарём серии",
+        enLabel = "Offline cascade (on-device)",
+        ruLabel = "Офлайн-каскад (на устройстве)",
+        enShortLabel = "Offline",
+        ruShortLabel = "Офлайн",
+        enSubtitle = "No network: instant draft + background Hy-MT2 polish with series glossary",
+        ruSubtitle = "Без сети: мгновенный черновик + фоновая полировка Hy-MT2 со словарём серии",
     ),
     CUSTOM(
-        label = "Ручная настройка",
-        shortLabel = "Свой",
-        subtitle = "Отдельный выбор движков, OCR и ретуши для каждой операции",
+        enLabel = "Manual setup",
+        ruLabel = "Ручная настройка",
+        enShortLabel = "Custom",
+        ruShortLabel = "Свой",
+        enSubtitle = "Choose engines, OCR, and inpainting separately per operation",
+        ruSubtitle = "Отдельный выбор движков, OCR и ретуши для каждой операции",
     ),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
+    val shortLabel: String get() = biStr(enShortLabel, ruShortLabel)
+    val subtitle: String get() = biStr(enSubtitle, ruSubtitle)
 }
 
 @Serializable
-enum class TranslationEngineKind(val label: String) {
-    LEGACY("Действующий режим"),
-    ML_KIT("Google ML Kit"),
-    MARIAN("MarianMT / OPUS-MT"),
-    NLLB("NLLB-200"),
-    HY_MT2("Hy-MT2-1.8B · локальная SLM"),
-    LLM("LLM · пакетный перевод"),
+enum class TranslationEngineKind(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    LEGACY("Active mode", "Действующий режим"),
+    ML_KIT("Google ML Kit", "Google ML Kit"),
+    MARIAN("MarianMT / OPUS-MT", "MarianMT / OPUS-MT"),
+    NLLB("NLLB-200", "NLLB-200"),
+    HY_MT2("Hy-MT2-1.8B · local SLM", "Hy-MT2-1.8B · локальная SLM"),
+    LLM("LLM · batch translation", "LLM · пакетный перевод"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
-enum class TranslationOcr(val label: String) {
-    PADDLE("PaddleOCR"),
-    PADDLE_TINY("PP-OCRv6 Tiny · быстрый"),
-    TESSERACT("Tesseract"),
-    ML_KIT("Google ML Kit OCR"),
-    MANGA("Manga OCR"),
-    PADDLE_VL("PaddleOCR-VL"),
+enum class TranslationOcr(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    PADDLE("PaddleOCR", "PaddleOCR"),
+    PADDLE_TINY("PP-OCRv6 Tiny · fast", "PP-OCRv6 Tiny · быстрый"),
+    TESSERACT("Tesseract", "Tesseract"),
+    ML_KIT("Google ML Kit OCR", "Google ML Kit OCR"),
+    MANGA("Manga OCR", "Manga OCR"),
+    PADDLE_VL("PaddleOCR-VL", "PaddleOCR-VL"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
-enum class TranslationRetouch(val label: String) {
-    AUTO("Авто"),
-    OVERLAY("Наложение"),
-    FILL("Однотонная заливка"),
-    TELEA("OpenCV Telea"),
-    NAVIER_STOKES("OpenCV Navier–Stokes"),
-    MIGAN("MI-GAN · быстрая нейро-очистка"),
-    LAMA("LaMa"),
+enum class TranslationRetouch(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    AUTO("Auto", "Авто"),
+    OVERLAY("Overlay", "Наложение"),
+    FILL("Solid background fill", "Однотонная заливка"),
+    TELEA("OpenCV Telea", "OpenCV Telea"),
+    NAVIER_STOKES("OpenCV Navier–Stokes", "OpenCV Navier–Stokes"),
+    MIGAN("MI-GAN · fast neural cleanup", "MI-GAN · быстрая нейро-очистка"),
+    LAMA("LaMa", "LaMa"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
-enum class TranslationComposition(val label: String) {
-    PAGE_MODE("По режиму страницы"),
-    OVERLAY("Слой поверх изображения"),
-    BITMAP("Текст внутри изображения"),
+enum class TranslationComposition(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    PAGE_MODE("Follow page mode", "По режиму страницы"),
+    OVERLAY("Layer over image", "Слой поверх изображения"),
+    BITMAP("Text baked into image", "Текст внутри изображения"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
-enum class ComicSoundEffects(val label: String) {
-    KEEP_ORIGINAL("Оставлять оригинал"),
-    TRANSLATE("Переводить на месте"),
-    SUBTITLE("Добавлять подпись"),
+enum class ComicSoundEffects(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    KEEP_ORIGINAL("Keep original", "Оставлять оригинал"),
+    TRANSLATE("Translate in place", "Переводить на месте"),
+    SUBTITLE("Add caption", "Добавлять подпись"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable
-enum class TranslationContentProfile(val label: String) {
-    WEB("Веб"),
-    BOOKS("Книги"),
-    DOCUMENTS("Документы"),
-    COMICS("Манга"),
-    MANHWA("Манхва"),
+enum class TranslationContentProfile(
+    private val enLabel: String,
+    private val ruLabel: String,
+) {
+    WEB("Web", "Веб"),
+    BOOKS("Books", "Книги"),
+    DOCUMENTS("Documents", "Документы"),
+    COMICS("Manga", "Манга"),
+    MANHWA("Manhwa", "Манхва"),
+    ;
+
+    val label: String get() = biStr(enLabel, ruLabel)
 }
 
 @Serializable

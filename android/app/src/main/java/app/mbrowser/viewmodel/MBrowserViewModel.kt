@@ -7,11 +7,13 @@ import android.net.Uri
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import app.mbrowser.R
 import app.mbrowser.data.AppLogEntry
 import app.mbrowser.data.BlockedTrackerEvent
 import app.mbrowser.data.CustomizationConfig
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.MBrowserRepository
+import app.mbrowser.data.NewTabTitleUtil.isDefaultNewTabTitle
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.ReaderPreferences
@@ -24,6 +26,7 @@ import app.mbrowser.engine.HttpFileTransfer
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.TabPreviewStore
 import app.mbrowser.engine.WebPromptRequest
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.OcrModelStore
 import app.mbrowser.engine.secondaryDownloadNetwork
@@ -151,6 +154,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
         onUpdateCustomization = { block -> profiles.updateCustomization(block) },
         onOpenUrlInBrowser = { url -> tabs.navigateToInput(url) },
+        isPasswordsUnlocked = { integrations.isPasswordsAccessAllowed() },
     )
     val appUpdateState: StateFlow<AppUpdateUiState> = updates.appUpdateState
     val dataBackupState: StateFlow<DataBackupUiState> = updates.dataBackupState
@@ -346,7 +350,6 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
 
     private val agentActionsHandler = AgentActionsHandler(
         state = stateHolder,
-        persistence = persistencePort,
         geckoEngine = geckoEngine,
         settingsHooks = object : AgentSettingsHooks {
             override fun updateCustomization(update: CustomizationConfig.() -> CustomizationConfig) = profiles.updateCustomization(update)
@@ -367,6 +370,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         ),
         offlineModelTitle = { translation.offlineAgentPack.displayTitle },
         scope = viewModelScope,
+        onLocalLlmActivity = { maintenance.markLocalLlmActivity() },
     )
 
     val agent: AiAgentCoordinator = AiAgentCoordinator(
@@ -381,6 +385,8 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         offlineModelFile = { translation.offlineAgentModelFile() },
         isOfflineModelInstalled = { translation.isOfflineAgentInstalled() },
         scope = viewModelScope,
+        resolveLocalLlm = { id -> translation.localLlms.resolveModel(id) },
+        defaultLocalLlm = { translation.localLlms.defaultAgentModel() },
     )
 
     val mediaFind: BrowserMediaFindCoordinator = createMediaFindCoordinator(stateHolder, geckoEngine)
@@ -395,6 +401,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         geckoEngine = geckoEngine,
         engineBinder = { engineBinder },
         tabs = { tabs },
+        isPasswordsUnlocked = { integrations.isPasswordsAccessAllowed() },
         scope = viewModelScope,
     )
     val cloudSync: CloudSyncCoordinator = createCloudSyncCoordinator(level3Deps)
@@ -468,12 +475,17 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         val profileState = bundle.state
         val activeTab = bundle.tab
         val offlineFile = bundle.offlineFile
-        if (activeTab.title != "Новая вкладка") engineBinder.setPreloadedSession(activeTab.id, bundle.sessionState)
+        if (!isDefaultNewTabTitle(activeTab.title)) engineBinder.setPreloadedSession(activeTab.id, bundle.sessionState)
         if (offlineFile != null) geckoEngine.offline.prepareOfflineFile(activeTab.id, offlineFile)
         stateHolder.value = initialState
 
         engineBinder.recordInitialAdBlockRules(stateHolder.value.adBlockConfig)
-        diagnostics.log("Интерфейс", "INFO", "Сессия браузера запущена", mapOf("profile" to activeProf.name))
+        diagnostics.log(
+            appStr(R.string.common_ui, "UI"),
+            "INFO",
+            appStr(R.string.vm_session_started, "Browser session started"),
+            mapOf("profile" to activeProf.name),
+        )
         engineBinder.syncEngineConfig()
         _startupPhase.value = StartupPhase.READY
         _ready.value = true

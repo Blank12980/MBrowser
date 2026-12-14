@@ -32,9 +32,10 @@ class OfflineAgentCommandTest {
 
     @Test
     fun compactPromptKeepsTheGoalAndTheLatestResultOnly() {
+        val fixedNonce = "0123456789abcdef0123456789abcdef"
         val observations = listOf("tabs: " + "a".repeat(700), "history: " + "b".repeat(700))
         fun prompt(compact: Boolean) =
-            offlinePrompt("Найди Kotlin", "chat", "User: привет", "x".repeat(5_000), observations, compact)
+            offlinePrompt("Найди Kotlin", "chat", "User: привет", "x".repeat(5_000), observations, compact, fixedNonce)
         val full = prompt(compact = false)
         val compact = prompt(compact = true)
         assertTrue(compact.payload.length < full.payload.length / 2)
@@ -69,6 +70,42 @@ class OfflineAgentCommandTest {
         assertEquals("Kotlin", directOfflineCommand("Найди в закладках Kotlin")?.text)
         assertEquals("море", directOfflineCommand("Найди в книге море")?.text)
         assertEquals("дракон", directOfflineCommand("Поиск по книге дракон")?.text)
+    }
+
+    @Test
+    fun englishDirectCommandsMatchAndExtractArguments() {
+        assertEquals(OfflineAction.SHOW_HISTORY, directOfflineCommand("Show history!")?.validated())
+        assertEquals(OfflineAction.TABS, directOfflineCommand("Show tabs")?.validated())
+        assertEquals(OfflineAction.NEW_TAB, directOfflineCommand("Open new tab?")?.validated())
+        assertEquals(OfflineAction.BACK, directOfflineCommand("Go back")?.validated())
+        assertEquals(OfflineAction.FORWARD, directOfflineCommand("Go forward")?.validated())
+        assertEquals(OfflineAction.READER_MODE, directOfflineCommand("Enable reader mode!")?.validated())
+        assertEquals(OfflineAction.TRANSLATE_PAGE, directOfflineCommand("Translate this page")?.validated())
+        assertEquals(OfflineAction.TOGGLE_PROXY, directOfflineCommand("Toggle proxy")?.validated())
+
+        val allBookmarks = directOfflineCommand("Show bookmarks")
+        assertEquals(OfflineAction.BOOKMARKS, allBookmarks?.validated())
+        assertEquals("*", allBookmarks?.text)
+
+        val bmSearch = directOfflineCommand("Search in bookmarks Kotlin")
+        assertEquals(OfflineAction.BOOKMARKS, bmSearch?.validated())
+        assertEquals("Kotlin", bmSearch?.text)
+
+        val histSearch = directOfflineCommand("Open history and find architecture docs")
+        assertEquals(OfflineAction.HISTORY, histSearch?.validated())
+        assertEquals("architecture docs", histSearch?.text)
+
+        val inHistory = directOfflineCommand("Search in history Rust")
+        assertEquals(OfflineAction.HISTORY, inHistory?.validated())
+        assertEquals("Rust", inHistory?.text)
+
+        val inSaved = directOfflineCommand("Find in saved pages Compose")
+        assertEquals(OfflineAction.SAVED, inSaved?.validated())
+        assertEquals("Compose", inSaved?.text)
+
+        val inBook = directOfflineCommand("Search in book horizon")
+        assertEquals(OfflineAction.SEARCH_BOOK, inBook?.validated())
+        assertEquals("horizon", inBook?.text)
     }
 
     @Test

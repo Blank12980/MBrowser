@@ -36,8 +36,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.book.ComicExportFormat
 import app.mbrowser.engine.book.ComicReadingMode
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -132,7 +134,7 @@ internal fun ComicZoomablePageViewport(
         val ratio = image.width.toFloat() / image.height.coerceAtLeast(1)
         Image(
             bitmap = image.asImageBitmap(),
-            contentDescription = "Страница ${pageIndex + 1}",
+            contentDescription = stringResource(R.string.pdf_page_n, pageIndex + 1),
             modifier = Modifier.fillMaxWidth().aspectRatio(ratio),
             contentScale = ContentScale.Fit,
             colorFilter = composeFilter,
@@ -216,7 +218,7 @@ internal fun ComicWebtoonStrip(
                 val ratio = currentBmp.width.toFloat() / currentBmp.height.coerceAtLeast(1)
                 Image(
                     bitmap = currentBmp.asImageBitmap(),
-                    contentDescription = "Страница ${idx + 1}",
+                    contentDescription = stringResource(R.string.pdf_page_n, idx + 1),
                     modifier = Modifier.fillMaxWidth().aspectRatio(ratio),
                     contentScale = ContentScale.FillWidth,
                     colorFilter = composeFilter,
@@ -239,9 +241,9 @@ internal fun ComicExportFormatSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
-    MBrowserBottomSheet(title = "Формат экспорта CBZ", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.comic_export_format_title), onDismiss = onDismiss) {
         Text(
-            "Все переведённые страницы из кэша будут включены сразу, остальные переведутся перед упаковкой.",
+            stringResource(R.string.comic_export_format_sub),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
@@ -274,7 +276,7 @@ internal fun ComicFileMenuSheet(
     onEnterFullscreen: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    MBrowserBottomSheet(title = "Настройки комикса", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.comic_settings_title), onDismiss = onDismiss) {
         MBrowserRuleList {
             ComicReadingMode.entries.forEach { mode ->
                 RuleListRow(
@@ -289,7 +291,7 @@ internal fun ComicFileMenuSheet(
             }
             if (hasAddToLibrary) {
                 RuleListRow(
-                    title = if (isInLibrary) "В библиотеке" else "Добавить в библиотеку",
+                    title = stringResource(if (isInLibrary) R.string.doc_in_library else R.string.doc_add_to_library),
                     leadingIcon = MBrowserIcons.Book,
                     active = isInLibrary,
                     onClick = {
@@ -299,7 +301,7 @@ internal fun ComicFileMenuSheet(
                 )
             }
             RuleListRow(
-                title = "Фильтр чтения",
+                title = stringResource(R.string.doc_reading_filter),
                 detail = colorFilter.label,
                 leadingIcon = MBrowserIcons.Filter,
                 onClick = {
@@ -308,7 +310,7 @@ internal fun ComicFileMenuSheet(
                 },
             )
             RuleListRow(
-                title = "Очистить кэш перевода страниц",
+                title = stringResource(R.string.comic_clear_cache),
                 leadingIcon = MBrowserIcons.Trash,
                 onClick = {
                     onClearTranslationCache()
@@ -316,7 +318,7 @@ internal fun ComicFileMenuSheet(
                 },
             )
             RuleListRow(
-                title = "На весь экран",
+                title = stringResource(R.string.pdf_fullscreen_short),
                 leadingIcon = MBrowserIcons.Fullscreen,
                 showBottomDivider = false,
                 onClick = {

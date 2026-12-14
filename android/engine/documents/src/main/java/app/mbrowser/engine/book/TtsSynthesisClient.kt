@@ -3,6 +3,8 @@ package app.mbrowser.engine.book
 import app.mbrowser.engine.HttpProxyCredentials
 import app.mbrowser.engine.ProxyHttpExecutor
 import app.mbrowser.engine.ProxyHttpStreamResponse
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import app.mbrowser.rust.AiRequestTelemetryDto
 import kotlinx.coroutines.CancellationException
 import java.io.ByteArrayOutputStream
@@ -167,12 +169,12 @@ object TtsSynthesisClient {
         voiceOverride: String?,
     ): StreamExecutionParams {
         val cleanText = text.trim()
-        check(cleanText.isNotEmpty()) { "Пустой текст для синтеза речи" }
+        check(cleanText.isNotEmpty()) { docStr(R.string.doc_tts_err_empty, "Empty text for speech synthesis") }
         val cleanBase = config.baseUrl.trim().trimEnd('/')
         check(cleanBase.startsWith("http://", true) || cleanBase.startsWith("https://", true)) {
-            "Некорректный Base URL TTS-провайдера"
+            docStr(R.string.doc_tts_err_url, "Invalid TTS provider Base URL")
         }
-        check(config.apiKey.isNotBlank()) { "Не указан API-ключ TTS-модели" }
+        check(config.apiKey.isNotBlank()) { docStr(R.string.doc_tts_err_key, "TTS model API key not specified") }
         val rawFormat = config.apiFormat.trim().lowercase(Locale.ROOT)
         val initialFormat = resolveApiFormat(config)
         val effectiveVoice = voiceOverride?.trim()?.takeIf { it.isNotEmpty() } ?: config.voiceId.trim()
@@ -216,7 +218,7 @@ object TtsSynthesisClient {
         started: Long,
         ttftMs: Long,
     ): TtsSynthesisException {
-        val errMsg = failure.message ?: "Ошибка TTS синтеза"
+        val errMsg = failure.message ?: docStr(R.string.doc_tts_err_generic, "TTS synthesis error")
         val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
         val errLog = TtsRequestSpecBuilder.buildTelemetry(
             featureTag = featureTag,
@@ -313,14 +315,23 @@ object TtsSynthesisClient {
         if (contentType.startsWith("application/json") || contentType.startsWith("text/")) {
             val detail = formatHttpError(streamResponse.statusCode, readBoundedText(streamResponse))
                 .removePrefix("TTS HTTP ${streamResponse.statusCode}: ")
-            error("TTS-сервер вернул не аудио ($contentType): $detail")
+            error(
+                docStr(
+                    R.string.doc_tts_err_not_audio,
+                    "TTS server returned non-audio (%1\$s): %2\$s",
+                    contentType,
+                    detail,
+                ),
+            )
         }
         onStreamReady(mime, ext)
         val out = ByteArrayOutputStream(INITIAL_AUDIO_BUFFER_BYTES)
         val buf = ByteArray(AUDIO_READ_CHUNK_BYTES)
         var readCount = streamResponse.bodyStream.read(buf)
         while (readCount >= 0) {
-            if (shouldCancel() || Thread.currentThread().isInterrupted) throw InterruptedIOException("Синтез речи отменён")
+            if (shouldCancel() || Thread.currentThread().isInterrupted) {
+                throw InterruptedIOException(docStr(R.string.doc_tts_err_cancelled, "Speech synthesis cancelled"))
+            }
             if (readCount > 0) {
                 onFirstByteMs((System.currentTimeMillis() - started).coerceAtLeast(1L))
                 out.write(buf, 0, readCount)
@@ -328,7 +339,9 @@ object TtsSynthesisClient {
             }
             readCount = streamResponse.bodyStream.read(buf)
         }
-        return out.toByteArray().also { check(it.isNotEmpty()) { "TTS-сервер вернул пустой аудиопоток" } }
+        return out.toByteArray().also {
+            check(it.isNotEmpty()) { docStr(R.string.doc_tts_err_empty_audio, "TTS server returned empty audio stream") }
+        }
     }
 
     private fun executePostStream(spec: TtsRequestSpec, config: TtsEndpointConfig) =

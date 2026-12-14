@@ -2,6 +2,8 @@ package app.mbrowser.engine.book
 
 import android.content.Context
 import app.mbrowser.engine.DocumentSection
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,18 +38,28 @@ internal object BookNarrationMediaSync {
             BookNarrationServiceBridge.stop(appContext)
             return
         }
-        val chapterTitle = sections.getOrNull(st.sectionIndex)?.title?.takeIf { it.isNotBlank() } ?: "Глава ${st.sectionIndex + 1}"
+        val chapterTitle = sections.getOrNull(st.sectionIndex)?.title?.takeIf { it.isNotBlank() }
+            ?: docStr(R.string.doc_chapter_num, "Chapter %1\$d", st.sectionIndex + 1)
         val detail = buildString {
-            append("Чанк ${st.chunkIndex + 1}/${st.totalChunksInSection.coerceAtLeast(1)}")
+            append(
+                docStr(
+                    R.string.doc_chunk_progress,
+                    "Chunk %1\$d/%2\$d",
+                    st.chunkIndex + 1,
+                    st.totalChunksInSection.coerceAtLeast(1),
+                ),
+            )
             if (st.bufferedAheadMs >= BUFFER_BADGE_MIN_MS) {
                 val sec = st.bufferedAheadMs / MILLIS_PER_SECOND
-                append(" · Запас +${sec / SECONDS_PER_MINUTE}:${String.format(Locale.US, "%02d", sec % SECONDS_PER_MINUTE)}")
+                val secPart = String.format(Locale.US, "%02d", sec % SECONDS_PER_MINUTE)
+                append(docStr(R.string.doc_buffer_ahead, " · Buffer +%1\$d:%2\$s", sec / SECONDS_PER_MINUTE, secPart))
             }
             if (st.sleepTimerOption == SleepTimerOption.END_OF_CHAPTER) {
-                append(" · Сон: конец главы")
+                append(docStr(R.string.doc_sleep_chapter_end, " · Sleep: end of chapter"))
             } else if (st.sleepTimerRemainingMs > 0L) {
                 val sec = st.sleepTimerRemainingMs / MILLIS_PER_SECOND
-                append(" · Сон ${sec / SECONDS_PER_MINUTE}:${String.format(Locale.US, "%02d", sec % SECONDS_PER_MINUTE)}")
+                val secPart = String.format(Locale.US, "%02d", sec % SECONDS_PER_MINUTE)
+                append(docStr(R.string.doc_sleep_remaining, " · Sleep %1\$d:%2\$s", sec / SECONDS_PER_MINUTE, secPart))
             }
         }
         BookNarrationServiceBridge.updatePlayback(
@@ -148,7 +160,12 @@ internal class BookNarrationReserveManager(
         }
         val st = state.value
         val pipeline = resolvePipeline(st.selectedTtsModelId, st.selectedVoiceEntityId) ?: run {
-            state.update { it.copy(phase = BookNarrationPhase.ERROR, errorMessage = "Добавьте модель TTS в разделе «Модели ИИ»") }
+            state.update {
+                it.copy(
+                    phase = BookNarrationPhase.ERROR,
+                    errorMessage = docStr(R.string.doc_tts_add_model, "Add a TTS model under AI Models"),
+                )
+            }
             return
         }
         val plans = chunksForSection(targetSectionIndex, pipeline)
@@ -165,7 +182,12 @@ internal class BookNarrationReserveManager(
                 for (batch in plans.chunked(MARKUP_BATCH_SIZE)) {
                     val failure = runPregenBatch(batch, pipeline, useMarkup, profKey, targetSectionIndex, completedCount)
                     if (failure != null) {
-                        state.update { it.copy(errorMessage = failure.message ?: "Ошибка фоновой озвучки") }
+                        state.update {
+                            it.copy(
+                                errorMessage = failure.message
+                                    ?: docStr(R.string.doc_bg_narration_error, "Background narration error"),
+                            )
+                        }
                         return@launch
                     }
                 }

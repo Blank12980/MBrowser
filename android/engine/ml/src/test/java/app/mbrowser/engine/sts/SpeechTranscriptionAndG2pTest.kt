@@ -57,7 +57,7 @@ class SpeechTranscriptionAndG2pTest {
 
         val md = TranscriptFormatter.toMarkdown("Лекция", cues, "en")
         assertTrue(md.startsWith("# Лекция"))
-        assertTrue(md.contains("Язык: `en`"))
+        assertTrue(md.contains("Language: `en`"))
         assertTrue(md.contains("**[01:05]** Вторая минута."))
     }
 

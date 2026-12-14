@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import android.util.Base64
 import android.webkit.MimeTypeMap
+import app.mbrowser.R
 import app.mbrowser.data.AgentAttachment
 import app.mbrowser.data.AgentChatQuote
 import app.mbrowser.data.AiRoutingFeature
@@ -16,6 +17,7 @@ import app.mbrowser.data.PointTextTranslationState
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.resolveEffectiveTtsVoice
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.TtsEndpointConfig
 import app.mbrowser.engine.book.TtsSynthesisClient
 import app.mbrowser.engine.book.TtsSynthesisException
@@ -145,7 +147,12 @@ class PointTextAudioCoordinator internal constructor(
                     copy(translatedText = text, showingTranslated = true, cached = true, loading = false, errorMessage = null)
                 }
             }.onFailure { error ->
-                updatePointText { copy(loading = false, errorMessage = error.message ?: "Не удалось перевести фрагмент") }
+                updatePointText {
+                    copy(
+                        loading = false,
+                        errorMessage = error.message ?: appStr(R.string.point_snippet_translate_failed, "Could not translate fragment"),
+                    )
+                }
             }
         }
     }
@@ -160,7 +167,7 @@ class PointTextAudioCoordinator internal constructor(
         val (llm, fallback) = aiResolver.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION, snapshot)
         val (decision, _) = aiResolver.resolveFeatureModels(AiRoutingFeature.DECISION_GATE, snapshot)
         if (llm == null) {
-            val errMsg = "Добавьте LLM модель в разделе «Модели ИИ»"
+            val errMsg = appStr(R.string.point_add_llm_model, "Add an LLM model in AI Models")
             state.update { cur ->
                 cur.copy(
                     pointTextState = cur.pointTextState?.copy(loading = false, errorMessage = errMsg),
@@ -226,18 +233,23 @@ class PointTextAudioCoordinator internal constructor(
         val err = resp.error ?: resp.logs.firstOrNull { !it.errorMessage.isNullOrBlank() }?.errorMessage
         state.update { cur ->
             val curPt = cur.pointTextState ?: return@update cur
-            cur.copy(
-                aiLogs = AiModelsCoordinator.prependAiLogs(resp.logs, cur.aiLogs, tab.incognito),
+            AiModelsCoordinator.appendLogsToState(cur, resp.logs, tab.incognito).copy(
                 pointTextState = curPt.copy(
                     translatedText = translated ?: curPt.translatedText,
                     showingTranslated = translated != null,
                     cached = translated != null,
                     loading = false,
-                    errorMessage = if (translated == null) (err ?: "Ошибка перевода фрагмента") else null,
+                    errorMessage = if (translated == null) {
+                        err ?: appStr(R.string.point_snippet_translate_error, "Fragment translation error")
+                    } else {
+                        null
+                    },
                 ),
             )
         }
-        if (resp.logs.isNotEmpty() && state.value.activeProfileId == tab.profileId) persistence.persistActiveProfile()
+        if (!tab.incognito && resp.logs.isNotEmpty() && state.value.activeProfileId == tab.profileId) {
+            persistence.persistActiveProfile()
+        }
     }
 
     private fun updatePointText(transform: PointTextTranslationState.() -> PointTextTranslationState) {
@@ -257,10 +269,20 @@ class PointTextAudioCoordinator internal constructor(
                 put("id", id)
                 put("translatedText", translated)
             }
-            state.update { it.copy(pointTextState = st.copy(appliedInPage = true), statusBanner = "Перевод подставлен на страницу") }
+            state.update {
+                it.copy(
+                    pointTextState = st.copy(appliedInPage = true),
+                    statusBanner = appStr(R.string.point_translation_applied, "Translation applied to page"),
+                )
+            }
         } else {
             geckoEngine.sendTabCommand("restoreSelectedText", tabId) { put("id", id) }
-            state.update { it.copy(pointTextState = st.copy(appliedInPage = false), statusBanner = "Восстановлен исходный текст") }
+            state.update {
+                it.copy(
+                    pointTextState = st.copy(appliedInPage = false),
+                    statusBanner = appStr(R.string.point_original_restored, "Original text restored"),
+                )
+            }
         }
     }
 
@@ -282,8 +304,11 @@ class PointTextAudioCoordinator internal constructor(
         val offlineReady = offlineTranscribeBytes != null && isOfflineTranscribeReady()
         if (asr == null && !offlineReady) {
             state.setStatus(
-                if (stNow.translationSettings.offlineOnly) "Установите модель SenseVoice для офлайн-транскрибации"
-                else "Добавьте ASR модель в разделе «Модели ИИ» или установите SenseVoice",
+                if (stNow.translationSettings.offlineOnly) {
+                    appStr(R.string.point_install_sensevoice, "Install SenseVoice model for offline transcription")
+                } else {
+                    appStr(R.string.point_add_asr_or_sensevoice, "Add an ASR model in AI Models or install SenseVoice")
+                },
             )
             return
         }
@@ -302,12 +327,26 @@ class PointTextAudioCoordinator internal constructor(
         val (bytes, inferredMime) = fetchAudioBytes(audioState.audioUrl, tab)
         if (bytes.isEmpty()) {
             val urlPreview = audioState.audioUrl.take(MAX_ERR_URL_CHARS)
-            publishTranscriptResult(tab, audioState, "Не удалось скачать аудио с учётом прокси/сессии ($urlPreview)")
+            publishTranscriptResult(
+                tab,
+                audioState,
+                appStr(
+                    R.string.point_audio_download_failed,
+                    "Could not download audio via proxy/session (%1\$s)",
+                    urlPreview,
+                ),
+            )
             return
         }
         if (asr == null && offlineTranscribeBytes != null) {
-            val localText = offlineTranscribeBytes.invoke(bytes).getOrElse { it.message ?: "Не удалось распознать аудио локально" }
-            publishTranscriptResult(tab, audioState, localText.ifBlank { "Речь не обнаружена" })
+            val localText = offlineTranscribeBytes.invoke(bytes).getOrElse {
+                it.message ?: appStr(R.string.point_audio_transcribe_local_failed, "Could not transcribe audio locally")
+            }
+            publishTranscriptResult(
+                tab,
+                audioState,
+                localText.ifBlank { appStr(R.string.point_no_speech_detected, "No speech detected") },
+            )
             return
         }
         val activeAsr = checkNotNull(asr)
@@ -322,15 +361,18 @@ class PointTextAudioCoordinator internal constructor(
         val errDetail = resp.logs.firstOrNull { !it.errorMessage.isNullOrBlank() }?.errorMessage
         state.update { st ->
             if (st.activeProfileId != tab.profileId) return@update st
-            st.copy(
-                aiLogs = AiModelsCoordinator.prependAiLogs(resp.logs, st.aiLogs, tab.incognito),
+            AiModelsCoordinator.appendLogsToState(st, resp.logs, tab.incognito).copy(
                 audioTranscriptState = audioState.copy(
                     loading = false,
-                    transcript = resp.transcript.ifBlank { errDetail ?: "Не удалось получить транскрипт" },
+                    transcript = resp.transcript.ifBlank {
+                        errDetail ?: appStr(R.string.point_transcript_failed, "Could not obtain transcript")
+                    },
                 ),
             )
         }
-        if (resp.logs.isNotEmpty() && state.value.activeProfileId == tab.profileId) persistence.persistActiveProfile()
+        if (!tab.incognito && resp.logs.isNotEmpty() && state.value.activeProfileId == tab.profileId) {
+            persistence.persistActiveProfile()
+        }
     }
 
     private fun publishTranscriptResult(
@@ -404,13 +446,18 @@ class PointTextAudioCoordinator internal constructor(
             )
             state.update { st ->
                 if (st.activeProfileId != tab.profileId) return@update st
-                st.copy(
-                    aiLogs = AiModelsCoordinator.prependAiLogs(logs, st.aiLogs, tab.incognito),
+                AiModelsCoordinator.appendLogsToState(st, logs, tab.incognito).copy(
                     audioTranscriptState = audioState.copy(ttsAudioBase64 = b64.takeIf { it.isNotBlank() }),
-                    statusBanner = if (b64.isNotBlank()) "Аудио озвучено через TTS модель" else "Ошибка TTS синтеза",
+                    statusBanner = if (b64.isNotBlank()) {
+                        appStr(R.string.point_tts_spoken, "Audio spoken via TTS model")
+                    } else {
+                        appStr(R.string.point_tts_error, "TTS synthesis error")
+                    },
                 )
             }
-            if (logs.isNotEmpty() && state.value.activeProfileId == tab.profileId) persistence.persistActiveProfile()
+            if (!tab.incognito && logs.isNotEmpty() && state.value.activeProfileId == tab.profileId) {
+                persistence.persistActiveProfile()
+            }
         }
     }
 
@@ -456,7 +503,7 @@ class PointTextAudioCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             val saved = runCatching {
                 val (bytes, mime) = PublicMediaStore.decodeImageDataUrlOrBase64(dataUrl)
-                    ?: error("Не удалось декодировать изображение")
+                    ?: error(appStr(R.string.point_decode_image_failed, "Could not decode image"))
                 val ext = imageExtensionFromMime(mime)
                 val safeBase = label.substringBeforeLast('.')
                     .replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").trim('_').take(MAX_LABEL_CHARS).ifBlank { "ai_log_image" }
@@ -468,15 +515,19 @@ class PointTextAudioCoordinator internal constructor(
                 DownloadTaskEntry(
                     id = id, filename = filename, sourceUrl = "ai-log://image", localPath = outFile.absolutePath,
                     kind = "image", downloadedBytes = bytes.size.toLong(), totalBytes = bytes.size.toLong(),
-                    resumable = false, completed = true, summary = "Изображение из журнала ИИ", notificationPrivate = incognito,
+                    resumable = false, completed = true,
+                    summary = appStr(R.string.ai_log_image_label, "Image from AI log"),
+                    notificationPrivate = incognito,
                 )
             }
             if (state.value.activeProfileId != profileId) return@launch
             saved.onSuccess { entry ->
                 upsertDownload(entry)
-                state.setStatus("Сохранено в загрузки и Галерею: ${entry.filename}")
+                state.setStatus(
+                    appStr(R.string.ai_image_saved_downloads_gallery, "Saved to Downloads and Gallery: %1\$s", entry.filename),
+                )
             }.onFailure { err ->
-                state.setStatus(err.message ?: "Не удалось сохранить изображение")
+                state.setStatus(err.message ?: appStr(R.string.ai_image_save_failed, "Could not save image"))
             }
         }
     }
@@ -485,7 +536,7 @@ class PointTextAudioCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             val decoded = PublicMediaStore.decodeImageDataUrlOrBase64(dataUrl)
             if (decoded == null) {
-                state.setStatus("Не удалось подготовить изображение")
+                state.setStatus(appStr(R.string.point_prepare_image_failed, "Could not prepare image"))
                 return@launch
             }
             val (bytes, mime) = decoded
@@ -503,8 +554,11 @@ class PointTextAudioCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             val saved = runCatching {
                 val bytes = attachment.memoryBytes ?: File(attachment.localPath).takeIf(File::isFile)?.readBytes()
-                check(bytes != null && bytes.isNotEmpty()) { "Изображение недоступно" }
-                val ext = attachment.filename.substringAfterLast('.', "webp").ifBlank { "webp" }
+                check(bytes != null && bytes.isNotEmpty()) {
+                    appStr(R.string.ai_image_unavailable, "Image unavailable")
+                }
+                val rawExt = attachment.filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+                val ext = if (rawExt in ALLOWED_IMAGE_EXTS) rawExt else "png"
                 val safeBase = attachment.filename.substringBeforeLast('.')
                     .replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").ifBlank { "ai_image" }
                 val id = "dl-${UUID.randomUUID()}"
@@ -513,17 +567,22 @@ class PointTextAudioCoordinator internal constructor(
                 DownloadTaskEntry(
                     id = id, filename = outFile.name, sourceUrl = "agent://generated", localPath = outFile.absolutePath,
                     kind = "image", downloadedBytes = bytes.size.toLong(), totalBytes = bytes.size.toLong(),
-                    resumable = false, completed = true, summary = "Изображение от ассистента", notificationPrivate = incognito,
+                    resumable = false, completed = true,
+                    summary = appStr(R.string.ai_assistant_image_label, "Image from assistant"),
+                    notificationPrivate = incognito,
                 )
             }
             if (state.value.activeProfileId != profileId) return@launch
             saved.onSuccess { entry ->
                 state.update { st ->
-                    st.copy(downloads = listOf(entry) + st.downloads, statusBanner = "Сохранено в загрузки · ${entry.filename}")
+                    st.copy(
+                        downloads = listOf(entry) + st.downloads,
+                        statusBanner = appStr(R.string.ai_image_saved_downloads, "Saved to Downloads · %1\$s", entry.filename),
+                    )
                 }
                 persistence.persistActiveProfile()
             }.onFailure { err ->
-                state.setStatus(err.message ?: "Не удалось сохранить изображение")
+                state.setStatus(err.message ?: appStr(R.string.ai_image_save_failed, "Could not save image"))
             }
         }
     }
@@ -545,5 +604,6 @@ class PointTextAudioCoordinator internal constructor(
         const val MAX_SAFE_BASE = 32
         const val MILLIS_PER_SEC = 1000L
         val AUDIO_EXTS = setOf("mp3", "wav", "ogg", "opus", "m4a", "mp4", "webm", "flac")
+        val ALLOWED_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp")
     }
 }

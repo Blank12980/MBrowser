@@ -86,12 +86,12 @@ impl Outcome {
 
 pub(crate) fn translate(batch: Batch, mut stop: watch::Receiver<bool>) -> Outcome {
     if *stop.borrow() {
-        return Outcome::failed("Перевод отменён");
+        return Outcome::failed(crate::i18n::tr("Translation cancelled", "Перевод отменён"));
     }
     TOKIO_RT.block_on(async {
         tokio::select! {
             biased;
-            _ = stop.changed() => Outcome::failed("Перевод отменён"),
+            _ = stop.changed() => Outcome::failed(crate::i18n::tr("Translation cancelled", "Перевод отменён")),
             response = send_batch(batch) => response,
         }
     })
@@ -103,7 +103,7 @@ async fn send_batch(batch: Batch) -> Outcome {
     }
     let mut ids = HashSet::new();
     if batch.items.iter().any(|item| item.id.is_empty() || item.text.trim().is_empty() || !ids.insert(&item.id)) {
-        return Outcome::failed("Некорректные блоки перевода");
+        return Outcome::failed(crate::i18n::tr("Invalid translation blocks", "Некорректные блоки перевода"));
     }
     let started = Instant::now();
     let mut usage = Value::Null;
@@ -147,7 +147,8 @@ async fn send_batch(batch: Batch) -> Outcome {
 
 async fn request(batch: &Batch, usage: &mut Value) -> Result<Vec<TranslatedBlockResult>, String> {
     let model = &batch.model;
-    let client = model_http_client(model, true).map_err(|_| "Не удалось настроить подключение")?;
+    let client = model_http_client(model, true)
+        .map_err(|_| crate::i18n::tr("Failed to configure connection", "Не удалось настроить подключение"))?;
     let endpoint = api_endpoint(&model.base_url, "chat/completions");
     let user = json!({ "batchId": batch.batch_id, "targetLanguage": batch.target_language, "items": batch.items });
     let mut body = json!({
@@ -178,26 +179,34 @@ async fn request(batch: &Batch, usage: &mut Value) -> Result<Vec<TranslatedBlock
     }
     let mut response = client.post(endpoint).bearer_auth(&model.api_key).json(&body)
         .timeout(Duration::from_millis(batch.timeout_ms.clamp(1_000, 120_000)))
-        .send().await.map_err(|_| "Связь с провайдером перевода прервана")?;
+        .send().await.map_err(|_| crate::i18n::tr("Connection to translation provider lost", "Связь с провайдером перевода прервана"))?;
     if !response.status().is_success() {
-        return Err(format!("Провайдер перевода вернул HTTP {}", response.status().as_u16()));
+        return Err(format!(
+            "{} {}",
+            crate::i18n::tr("Translation provider returned HTTP", "Провайдер перевода вернул HTTP"),
+            response.status().as_u16()
+        ));
     }
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "Ответ перевода оборвался")? {
+    while let Some(chunk) = response.chunk().await
+        .map_err(|_| crate::i18n::tr("Translation response truncated", "Ответ перевода оборвался"))?
+    {
         if bytes.len() + chunk.len() > MAX_RESPONSE_BYTES {
-            return Err("Ответ перевода превышает допустимый объём".into());
+            return Err(crate::i18n::tr("Translation response exceeds size limit", "Ответ перевода превышает допустимый объём").into());
         }
         bytes.extend_from_slice(&chunk);
     }
-    let payload: Value = serde_json::from_slice(&bytes).map_err(|_| "Провайдер вернул некорректный JSON")?;
+    let payload: Value = serde_json::from_slice(&bytes)
+        .map_err(|_| crate::i18n::tr("Provider returned invalid JSON", "Провайдер вернул некорректный JSON"))?;
     *usage = payload["usage"].clone();
     let choice = &payload["choices"][0];
     if let Some(reason) = choice["finish_reason"].as_str() {
         if reason != "stop" {
-            return Err("Провайдер вернул незавершённый перевод".into());
+            return Err(crate::i18n::tr("Provider returned an incomplete translation", "Провайдер вернул незавершённый перевод").into());
         }
     }
-    let content = choice["message"]["content"].as_str().ok_or("В ответе провайдера нет перевода")?;
+    let content = choice["message"]["content"].as_str()
+        .ok_or_else(|| crate::i18n::tr("Provider response contained no translation", "В ответе провайдера нет перевода"))?;
     validate_reply(batch, content)
 }
 
@@ -206,20 +215,28 @@ fn read_tokens(usage: &Value, key: &str) -> u32 {
 }
 
 fn validate_reply(batch: &Batch, content: &str) -> Result<Vec<TranslatedBlockResult>, String> {
-    let reply: Reply = serde_json::from_str(content).map_err(|_| "Неверный формат батча перевода")?;
+    let reply: Reply = serde_json::from_str(content)
+        .map_err(|_| crate::i18n::tr("Invalid translation batch format", "Неверный формат батча перевода"))?;
     if reply.batch_id != batch.batch_id || reply.items.len() != batch.items.len() {
-        return Err("Провайдер вернул неполный батч перевода".into());
+        return Err(crate::i18n::tr("Provider returned an incomplete translation batch", "Провайдер вернул неполный батч перевода").into());
     }
     let mut translated = HashMap::with_capacity(reply.items.len());
     for item in reply.items {
         if item.text.trim().is_empty() || translated.insert(item.id, item.text).is_some() {
-            return Err("В ответе перевода есть пустой блок или повторяющийся ID".into());
+            return Err(crate::i18n::tr(
+                "Translation response has an empty block or duplicate ID",
+                "В ответе перевода есть пустой блок или повторяющийся ID",
+            ).into());
         }
     }
     batch.items.iter().map(|source| {
-        let text = translated.remove(&source.id).ok_or("Провайдер изменил ID блока перевода")?;
+        let text = translated.remove(&source.id)
+            .ok_or_else(|| crate::i18n::tr("Provider modified a translation block ID", "Провайдер изменил ID блока перевода"))?;
         if protected_fragments(&text) != protected_fragments(&source.text) {
-            return Err("Провайдер изменил защищённый фрагмент текста".into());
+            return Err(crate::i18n::tr(
+                "Provider altered a protected text fragment",
+                "Провайдер изменил защищённый фрагмент текста",
+            ).into());
         }
         Ok(TranslatedBlockResult { id: source.id.clone(), translated_text: text })
     }).collect()

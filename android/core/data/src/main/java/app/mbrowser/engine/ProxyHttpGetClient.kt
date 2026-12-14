@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.core.data.R
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -72,17 +73,18 @@ object ProxyHttpGetClient {
     ): ProxyHttpGetResponse {
         var currentUrl = url.trim()
         require(currentUrl.startsWith("http://", true) || currentUrl.startsWith("https://", true)) {
-            "Поддерживаются только HTTP/HTTPS адреса"
+            dataStr(R.string.transfer_err_http_schemes, "Only HTTP and HTTPS links are supported")
         }
         var pinnedRoute: Pair<Proxy, HttpProxyCredentials?>? = null
+        var activeHeaders = headers
         for (hop in 0..maxRedirects) {
             val route = pinnedRoute ?: resolveProxy(currentUrl)
-            if (pinFirstProxy) pinnedRoute = route
+            if (pinFirstProxy && route.first != Proxy.NO_PROXY) pinnedRoute = route
             val (proxy, proxyCredentials) = route
             val parsedUrl = URL(currentUrl)
             val response = performSingleGet(
                 parsedUrl = parsedUrl,
-                headers = headers,
+                headers = activeHeaders,
                 proxy = proxy,
                 proxyCredentials = proxyCredentials,
                 connectTimeoutMs = connectTimeoutMs,
@@ -92,13 +94,29 @@ object ProxyHttpGetClient {
             if (response.statusCode in redirectCodes) {
                 val location = response.headers["location"]?.takeIf { it.isNotBlank() } ?: return response
                 val next = resolveSafeRedirect(currentUrl, location) ?: return response
+                if (!isSameHttpOrigin(parsedUrl, URL(next))) {
+                    activeHeaders = activeHeaders.filterKeys { key ->
+                        val lower = key.lowercase(Locale.ROOT)
+                        lower != "authorization" && lower != "proxy-authorization" && lower != "cookie"
+                    }
+                }
                 currentUrl = next
                 continue
             }
             return response
         }
-        throw IOException("Превышен лимит перенаправлений ($maxRedirects)")
+        throw IOException(
+            dataStr(R.string.proxy_get_redirects, "Redirect limit exceeded (%1\$d)", maxRedirects),
+        )
     }
+
+    private fun isSameHttpOrigin(a: URL, b: URL): Boolean =
+        a.protocol.equals(b.protocol, ignoreCase = true) &&
+            a.host.equals(b.host, ignoreCase = true) &&
+            effectiveUrlPort(a) == effectiveUrlPort(b)
+
+    private fun effectiveUrlPort(url: URL): Int =
+        if (url.port > 0) url.port else url.defaultPort
 
     private fun performSingleGet(
         parsedUrl: URL,
@@ -143,7 +161,7 @@ object ProxyHttpGetClient {
     ) {
         headers.forEach { (k, v) ->
             require('\r' !in k && '\n' !in k && '\r' !in v && '\n' !in v) {
-                "Недопустимый HTTP-заголовок"
+                dataStr(R.string.proxy_err_header_bad, "Invalid HTTP header")
             }
             val cleanKey = k.trim()
             val cleanVal = v.trim()
@@ -180,7 +198,9 @@ object ProxyHttpGetClient {
             val read = input.read(buf)
             if (read < 0) return out.toByteArray()
             if (read > maxBytes - out.size()) {
-                throw IOException("Ответ сервера превышает лимит $maxBytes байт")
+                throw IOException(
+                    dataStr(R.string.proxy_get_max_bytes, "Server response exceeds %1\$d byte limit", maxBytes),
+                )
             }
             out.write(buf, 0, read)
         }

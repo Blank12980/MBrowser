@@ -2,6 +2,7 @@ package app.mbrowser.viewmodel
 
 import android.net.Uri
 import android.os.SystemClock
+import app.mbrowser.R
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
@@ -9,6 +10,7 @@ import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.DomBlockInput
 import app.mbrowser.engine.translation.ImageJobInput
 import app.mbrowser.engine.translation.ImageTranslationStage
@@ -156,7 +158,14 @@ class WebPageTranslationCoordinator internal constructor(
                     st.copy(tabs = st.tabs.map { if (it.id == tab.id) it.copy(translationShowingOriginal = showOriginal) else it })
                 }
             } else {
-                state.update { it.copy(statusBanner = "Перевод недоступен для текущей версии страницы") }
+                state.update {
+                    it.copy(
+                        statusBanner = appStr(
+                            R.string.web_tr_unavailable_version,
+                            "Translation unavailable for this version of the page",
+                        ),
+                    )
+                }
             }
         }
     }
@@ -201,14 +210,23 @@ class WebPageTranslationCoordinator internal constructor(
                         OfflineMlRuntimePool.evictHeavyOnMemoryPressure()
                         finishPageTranslation(
                             tab,
-                            error = "Недостаточно памяти для перевода. Попробуйте перевести меньше элементов.",
+                            error = appStr(
+                                R.string.web_tr_oom_retry_less,
+                                "Not enough memory for translation. Try translating fewer elements.",
+                            ),
                         )
                     }
                     else -> {
                         ensureActive()
                         val customEngine = textEngine != TranslationEngineKind.LEGACY || imageEngine != TranslationEngineKind.LEGACY
                         val detail = if (customEngine) failure.message else null
-                        finishPageTranslation(tab, error = detail ?: "Не удалось обработать перевод. Повторите попытку.")
+                        finishPageTranslation(
+                            tab,
+                            error = detail ?: appStr(
+                                R.string.web_tr_process_failed,
+                                "Could not process translation. Please try again.",
+                            ),
+                        )
                     }
                 }
             }
@@ -268,7 +286,7 @@ class WebPageTranslationCoordinator internal constructor(
                     startedAtMs = elapsedRealtimeMs(),
                     engineLabel = textEngineLabel,
                     imageEngineLabel = imageEngineLabel,
-                    currentDetail = "Сканируем текст и изображения на странице…",
+                    currentDetail = appStr(R.string.web_tr_scanning_page, "Scanning text and images on page…"),
                 ),
                 imageTranslationStatuses = emptyMap(),
                 tabs = st.tabs.map {
@@ -315,7 +333,13 @@ class WebPageTranslationCoordinator internal constructor(
         val documentId = extracted?.optString("documentId").orEmpty()
         val documentUrl = extracted?.optString("url").orEmpty()
         if (documentId.isBlank() || documentUrl.isBlank()) {
-            finishPageTranslation(tab, error = "Вкладка ещё загружается или не поддерживает перевод. Повторите попытку.")
+            finishPageTranslation(
+                tab,
+                error = appStr(
+                    R.string.web_tr_tab_loading_or_unsupported,
+                    "Tab is still loading or does not support translation. Please try again.",
+                ),
+            )
             return
         }
         val blocksJson = extracted?.optJSONArray("blocks")
@@ -363,9 +387,9 @@ class WebPageTranslationCoordinator internal constructor(
                 totalTextBlocks = blocksCount,
                 totalImages = imagesCount,
                 currentDetail = buildString {
-                    if (blocksCount > 0) append("Текстовых блоков: $blocksCount")
+                    if (blocksCount > 0) append(appStr(R.string.web_tr_text_blocks_count, "Text blocks: %1\$d", blocksCount))
                     if (blocksCount > 0 && imagesCount > 0) append(" · ")
-                    if (imagesCount > 0) append("Изображений: $imagesCount")
+                    if (imagesCount > 0) append(appStr(R.string.web_tr_images_count, "Images: %1\$d", imagesCount))
                 },
             )
         }
@@ -375,7 +399,11 @@ class WebPageTranslationCoordinator internal constructor(
         val watchText = textEngine != TranslationEngineKind.LEGACY
         val watchImages = mode != TranslationMode.MODE_A_TEXT_CHUNKS
         if (watchText || watchImages) {
-            finishPageTranslation(tab, banner = "Перевод включён · ждём содержимое страницы", stage = TranslationStage.WAITING)
+            finishPageTranslation(
+                tab,
+                banner = appStr(R.string.web_tr_waiting_content, "Translation active · waiting for page content"),
+                stage = TranslationStage.WAITING,
+            )
             if (watchText) {
                 geckoEngine.sendTabCommand("watchTextTranslation", tab.id) {
                     put("enabled", true)
@@ -384,7 +412,10 @@ class WebPageTranslationCoordinator internal constructor(
             }
             if (watchImages) enablePageImageWatch(tab.id, images)
         } else {
-            finishPageTranslation(tab, error = "На странице не найдено содержимое для перевода.")
+            finishPageTranslation(
+                tab,
+                error = appStr(R.string.web_tr_no_content_found, "No translatable content found on page."),
+            )
         }
     }
 
@@ -428,9 +459,9 @@ class WebPageTranslationCoordinator internal constructor(
         )
         if (mode != TranslationMode.MODE_A_TEXT_CHUNKS) enablePageImageWatch(tab.id, images, pipeRes.failedImageIds.toSet())
         val banner = when {
-            pipeRes.cachedCount > 0 && !pipeRes.requested -> "Перевод из кэша"
-            pipeRes.cachedCount > 0 -> "Перевод готов (часть из кэша)"
-            else -> "Перевод готов"
+            pipeRes.cachedCount > 0 && !pipeRes.requested -> appStr(R.string.web_tr_from_cache_short, "Translated from cache")
+            pipeRes.cachedCount > 0 -> appStr(R.string.web_tr_ready_partial_cache, "Translation ready (partially cached)")
+            else -> appStr(R.string.web_tr_ready, "Translation ready")
         }
         finishPageTranslation(tab, pipeRes.error, banner, pipeRes.logs)
         refreshCacheStats()
@@ -489,9 +520,9 @@ class WebPageTranslationCoordinator internal constructor(
         val noLogs = result.logs.isEmpty() && imageResult.logs.isEmpty()
         val hasCache = result.cacheHits > 0 || imageResult.cachedCount > 0
         val banner = when {
-            hasCache && !imageResult.requested && noLogs -> "Перевод из кэша"
-            hasCache -> "Перевод готов (часть из кэша)"
-            else -> "Перевод готов"
+            hasCache && !imageResult.requested && noLogs -> appStr(R.string.web_tr_from_cache_short, "Translated from cache")
+            hasCache -> appStr(R.string.web_tr_ready_partial_cache, "Translation ready (partially cached)")
+            else -> appStr(R.string.web_tr_ready, "Translation ready")
         }
         finishPageTranslation(tab, imageResult.error, banner, imageResult.logs)
         refreshCacheStats()

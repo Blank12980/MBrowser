@@ -1,5 +1,7 @@
 package app.mbrowser.engine.sts
 
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -22,7 +24,9 @@ internal object SpeechTiming {
     private const val SEARCH_STEP = 4
 
     fun fit(raw: FloatArray, source: Phrase, next: Int?, earliest: Int, text: String): Dub =
-        checkNotNull(fitOrNull(raw, source, next, earliest, text)) { "Синтезатор вернул тишину" }
+        checkNotNull(fitOrNull(raw, source, next, earliest, text)) {
+            mlStr(R.string.ml_synth_silence, "Synthesizer returned silence")
+        }
 
     fun fitOrNull(raw: FloatArray, source: Phrase, next: Int?, earliest: Int, text: String): Dub? {
         val start = max(source.offset, earliest)

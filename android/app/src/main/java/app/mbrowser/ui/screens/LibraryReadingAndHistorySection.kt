@@ -28,8 +28,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
+import app.mbrowser.data.HistoryClearPeriod
 import app.mbrowser.data.HistoryEntry
 import app.mbrowser.data.ReadingListEntry
 import app.mbrowser.data.consecutiveVisits
@@ -58,6 +61,7 @@ import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
+import androidx.compose.ui.platform.LocalLocale
 import java.util.Locale
 
 private const val BYTES_IN_KB = 1024L
@@ -73,7 +77,8 @@ internal fun ReadingListSection(
     onSelectTab: (Int) -> Unit,
 ) {
     val c = MBrowserColors
-    val dateFmt = remember { SimpleDateFormat("d MMMM", Locale.forLanguageTag("ru")) }
+    val locale = LocalLocale.current.platformLocale
+    val dateFmt = remember(locale) { SimpleDateFormat("d MMMM", locale) }
     var actionTarget by remember { mutableStateOf<ReadingListEntry?>(null) }
     var pendingExportItem by remember { mutableStateOf<ReadingListEntry?>(null) }
 
@@ -87,18 +92,21 @@ internal fun ReadingListSection(
         }
     }
 
+    val todayLabel = stringResource(R.string.history_today)
+    val earlierLabel = stringResource(R.string.history_earlier)
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = hPad),
         contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
     ) {
-        item { SectionIntroHeader("Библиотека") }
+        item { SectionIntroHeader(stringResource(R.string.screen_library)) }
         item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
         item {
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Сохранить текущую страницу",
+                    label = stringResource(R.string.offline_save_current_page),
                     icon = MBrowserIcons.Archive,
                     onClick = { viewModel.downloads.saveActivePageToReadingList() },
                 )
@@ -108,8 +116,8 @@ internal fun ReadingListSection(
             item {
                 EmptyStateView(
                     icon = MBrowserIcons.Archive,
-                    title = "Офлайн-копий пока нет",
-                    detail = "Откройте страницу и сохраните её из меню.",
+                    title = stringResource(R.string.offline_empty_title),
+                    detail = stringResource(R.string.offline_empty_sub),
                 )
             }
         } else {
@@ -123,9 +131,9 @@ internal fun ReadingListSection(
                 }
                 val sizeFormatted = formatFileSizeRu(item.offlineSizeKb.toLong() * BYTES_IN_KB)
                 val detail = if (exists) {
-                    "$domain · $sizeFormatted · HTML · прочитано ${item.savedScrollPct}%"
+                    stringResource(R.string.offline_item_detail_ok, domain, sizeFormatted, item.savedScrollPct)
                 } else {
-                    "$domain · ${dateFmt.format(Date(item.savedAtMs))} · недоступна"
+                    stringResource(R.string.offline_item_detail_missing, domain, dateFmt.format(Date(item.savedAtMs)))
                 }
                 RuleListRow(
                     title = item.title,
@@ -140,13 +148,15 @@ internal fun ReadingListSection(
                         ) {
                             Icon(
                                 imageVector = if (exists) MBrowserIcons.Check else MBrowserIcons.ExclamationCircle,
-                                contentDescription = if (exists) "Сохранено" else "Файл недоступен",
+                                contentDescription = stringResource(
+                                    if (exists) R.string.addr_saved_badge else R.string.offline_file_unavailable,
+                                ),
                                 tint = if (exists) c.positive else c.warning,
                                 modifier = Modifier.size(20.dp),
                             )
                             MBrowserIconButton(
                                 icon = MBrowserIcons.More,
-                                contentDescription = "Действия с «${item.title}»",
+                                contentDescription = stringResource(R.string.offline_item_actions_desc, item.title),
                                 onClick = { actionTarget = item },
                                 iconSize = 18.dp,
                             )
@@ -160,14 +170,14 @@ internal fun ReadingListSection(
     actionTarget?.let { item ->
         val exists = item.offlineHtmlPath.isNotBlank() && File(item.offlineHtmlPath).exists()
         MBrowserBottomSheet(
-            title = "Офлайн-страница",
+            title = stringResource(R.string.offline_sheet_title),
             onDismiss = { actionTarget = null },
         ) {
             Text(item.title, style = MaterialTheme.typography.titleMedium, color = c.ink)
             Text(item.url, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Открыть",
+                    label = stringResource(R.string.common_open),
                     onClick = {
                         viewModel.downloads.openOfflineReadingItemInBrowser(item)
                         actionTarget = null
@@ -175,7 +185,7 @@ internal fun ReadingListSection(
                 )
                 if (exists) {
                     MBrowserSecondaryButton(
-                        label = "Экспортировать в архив",
+                        label = stringResource(R.string.offline_export_archive),
                         icon = MBrowserIcons.Archive,
                         onClick = {
                             val safe = item.title
@@ -188,7 +198,7 @@ internal fun ReadingListSection(
                         },
                     )
                     MBrowserTextButton(
-                        label = "Поделиться архивом",
+                        label = stringResource(R.string.offline_share_archive),
                         icon = MBrowserIcons.Share,
                         onClick = {
                             viewModel.library.shareOfflineReadingArchive(item)
@@ -197,7 +207,7 @@ internal fun ReadingListSection(
                     )
                 }
                 MBrowserDangerButton(
-                    label = "Удалить",
+                    label = stringResource(R.string.common_delete),
                     onClick = {
                         viewModel.library.removeReadingItem(item.id)
                         actionTarget = null
@@ -225,7 +235,7 @@ internal fun HistorySection(
     val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.US) }
     val dateFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.US) }
     var filter by rememberSaveable { mutableStateOf("") }
-    var period by remember { mutableStateOf("Сегодня") }
+    var period by remember { mutableStateOf(HistoryClearPeriod.TODAY) }
     var showDeleteSelection by remember { mutableStateOf(false) }
 
     val groups = remember(state.history, filter) {
@@ -248,35 +258,38 @@ internal fun HistorySection(
         onSelectionChanged(if (ids.all { it in selectedIds }) selectedIds - ids else selectedIds + ids)
     }
 
+    val todayLabel = stringResource(R.string.history_today)
+    val earlierLabel = stringResource(R.string.history_earlier)
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = hPad),
         contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
     ) {
-        item { SectionIntroHeader("Библиотека") }
+        item { SectionIntroHeader(stringResource(R.string.screen_library)) }
         item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
         item {
             Spacer(Modifier.height(12.dp))
             MBrowserTextField(
-                label = "Поиск по истории",
+                label = stringResource(R.string.history_search_label),
                 value = filter,
                 onValueChange = { filter = it },
-                placeholder = "Название или домен",
+                placeholder = stringResource(R.string.history_search_hint),
             )
         }
         if (selectedIds.isNotEmpty()) {
             item {
                 val distinctCount = state.history.filter { it.id in selectedIds }.distinctBy { it.url }.size
-                SubheadTitle("Выбрано ссылок · $distinctCount")
+                SubheadTitle(stringResource(R.string.history_selected_links, distinctCount))
                 MBrowserActionsRow {
                     MBrowserTextButton(
-                        label = "Поделиться",
+                        label = stringResource(R.string.common_share),
                         icon = MBrowserIcons.Share,
                         onClick = { viewModel.library.shareHistoryItems(selectedIds) },
                     )
-                    MBrowserTextButton(label = "Удалить", onClick = { showDeleteSelection = true })
-                    MBrowserTextButton(label = "Отмена", onClick = { onSelectionChanged(emptySet()) })
+                    MBrowserTextButton(label = stringResource(R.string.common_delete), onClick = { showDeleteSelection = true })
+                    MBrowserTextButton(label = stringResource(R.string.common_cancel), onClick = { onSelectionChanged(emptySet()) })
                 }
             }
         }
@@ -284,17 +297,15 @@ internal fun HistorySection(
             item {
                 EmptyStateView(
                     icon = MBrowserIcons.History,
-                    title = if (state.history.isEmpty()) "История пуста" else "Совпадений нет",
-                    detail = if (state.history.isEmpty()) {
-                        "Здесь появятся посещённые сайты обычных вкладок."
-                    } else {
-                        "Попробуйте другое слово."
-                    },
+                    title = stringResource(if (state.history.isEmpty()) R.string.history_empty_title else R.string.bm_no_matches),
+                    detail = stringResource(
+                        if (state.history.isEmpty()) R.string.history_empty_sub else R.string.history_filter_empty_sub,
+                    ),
                 )
             }
         } else {
             val (today, earlier) = groups.partition { it.first().visitedAtMs >= startOfToday }
-            listOf("Сегодня" to today, "Ранее" to earlier).forEach { (label, entries) ->
+            listOf(todayLabel to today, earlierLabel to earlier).forEach { (label, entries) ->
                 if (entries.isNotEmpty()) {
                     item {
                         SubheadTitle(label)
@@ -330,43 +341,58 @@ internal fun HistorySection(
     }
 
     if (showDeleteSelection) {
-        MBrowserBottomSheet(title = "Удалить выбранные посещения?", onDismiss = { showDeleteSelection = false }) {
+        MBrowserBottomSheet(title = stringResource(R.string.history_delete_selected_q), onDismiss = { showDeleteSelection = false }) {
             MBrowserActionsRow {
                 MBrowserDangerButton(
-                    label = "Удалить",
+                    label = stringResource(R.string.common_delete),
                     onClick = {
                         viewModel.library.deleteHistoryItems(selectedIds)
                         onSelectionChanged(emptySet())
                         showDeleteSelection = false
                     },
                 )
-                MBrowserTextButton(label = "Отмена", onClick = { showDeleteSelection = false })
+                MBrowserTextButton(label = stringResource(R.string.common_cancel), onClick = { showDeleteSelection = false })
             }
         }
     }
 
     if (showClearSheet) {
-        MBrowserBottomSheet(title = "Очистка истории", onDismiss = onDismissClearSheet) {
+        val lastHourLabel = stringResource(R.string.history_period_hour)
+        val todayLabel = stringResource(R.string.history_today)
+        val allTimeLabel = stringResource(R.string.history_period_all)
+        MBrowserBottomSheet(title = stringResource(R.string.history_clear_title), onDismiss = onDismissClearSheet) {
             MBrowserSelectField(
-                label = "Период",
-                options = listOf("Последний час", "Сегодня", "Всё время"),
+                label = stringResource(R.string.history_period_label),
+                options = HistoryClearPeriod.entries,
                 selected = period,
+                optionLabel = { p ->
+                    when (p) {
+                        HistoryClearPeriod.LAST_HOUR -> lastHourLabel
+                        HistoryClearPeriod.TODAY -> todayLabel
+                        HistoryClearPeriod.ALL -> allTimeLabel
+                    }
+                },
                 onSelect = { period = it },
             )
             StatusBox(
-                title = "Удаление необратимо",
-                detail = "Закладки и загруженные файлы сохранятся.",
+                title = stringResource(R.string.history_irreversible_title),
+                detail = stringResource(R.string.history_irreversible_sub),
                 tone = SemanticTone.WARNING,
             )
             MBrowserActionsRow {
                 MBrowserDangerButton(
-                    label = "Очистить историю",
+                    label = stringResource(R.string.history_clear_title),
                     onClick = {
-                        viewModel.library.clearHistoryByPeriod(period)
+                        val wire = when (period) {
+                            HistoryClearPeriod.LAST_HOUR -> "last_hour"
+                            HistoryClearPeriod.TODAY -> "today"
+                            HistoryClearPeriod.ALL -> "all"
+                        }
+                        viewModel.library.clearHistoryByPeriod(wire)
                         onDismissClearSheet()
                     },
                 )
-                MBrowserTextButton(label = "Отмена", onClick = onDismissClearSheet)
+                MBrowserTextButton(label = stringResource(R.string.common_cancel), onClick = onDismissClearSheet)
             }
         }
     }

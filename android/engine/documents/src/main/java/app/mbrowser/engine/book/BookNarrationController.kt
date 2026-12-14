@@ -2,6 +2,8 @@ package app.mbrowser.engine.book
 
 import android.content.Context
 import app.mbrowser.engine.DocumentSection
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import app.mbrowser.rust.AiRequestTelemetryDto
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -223,7 +225,11 @@ class BookNarrationController(
                 startFrom(nextNonEmpty, 0)
             } else {
                 _state.update {
-                    it.copy(visible = true, phase = BookNarrationPhase.ERROR, errorMessage = "В этой главе нет текста для озвучки")
+                    it.copy(
+                        visible = true,
+                        phase = BookNarrationPhase.ERROR,
+                        errorMessage = docStr(R.string.doc_chapter_no_text, "This chapter has no text to narrate"),
+                    )
                 }
             }
             return

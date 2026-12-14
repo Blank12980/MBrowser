@@ -21,12 +21,15 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.engine.DocumentSection
 import app.mbrowser.engine.LocalDocumentWriters
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.supportsLocalDocument
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.EmptyStateView
@@ -72,21 +75,21 @@ internal fun DownloadsSection(
             .padding(horizontal = hPad),
         contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
     ) {
-        item { SectionIntroHeader("Библиотека") }
+        item { SectionIntroHeader(stringResource(R.string.screen_library)) }
         item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
         item {
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Добавить ссылку",
+                    label = stringResource(R.string.dl_add_link),
                     icon = MBrowserIcons.Plus,
                     onClick = { showAddDownload = true },
                 )
                 MBrowserSecondaryButton(
-                    label = "Открыть файл",
+                    label = stringResource(R.string.dl_open_file),
                     onClick = { picker.launch(arrayOf("*/*")) },
                 )
                 MBrowserTextButton(
-                    label = "Новый документ",
+                    label = stringResource(R.string.dl_new_doc),
                     icon = MBrowserIcons.Pencil,
                     onClick = { showNewDocument = true },
                 )
@@ -96,8 +99,8 @@ internal fun DownloadsSection(
             item {
                 EmptyStateView(
                     icon = MBrowserIcons.Download,
-                    title = "Загрузок пока нет",
-                    detail = "Сохранённые архивы и файлы появятся здесь.",
+                    title = stringResource(R.string.dl_empty_title),
+                    detail = stringResource(R.string.dl_empty_sub),
                 )
             }
         } else {
@@ -132,16 +135,16 @@ internal fun DownloadsSection(
     }
 
     if (showAddDownload) {
-        MBrowserBottomSheet(title = "Новая загрузка", onDismiss = { showAddDownload = false }) {
+        MBrowserBottomSheet(title = stringResource(R.string.dl_new_download), onDismiss = { showAddDownload = false }) {
             MBrowserTextField(
-                label = "Адрес файла",
+                label = stringResource(R.string.dl_file_url_label),
                 value = downloadUrl,
                 onValueChange = { downloadUrl = it },
                 placeholder = "https://atlas.example/map.pdf",
             )
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Начать загрузку",
+                    label = stringResource(R.string.dl_start_download),
                     enabled = downloadUrl.isNotBlank(),
                     onClick = {
                         viewModel.downloads.startDownload(downloadUrl)
@@ -167,19 +170,23 @@ private fun DownloadItemActionsSheet(
     val c = MBrowserColors
     val sizeSummary = if (item.totalBytes > 0L) formatFileSizeRu(item.totalBytes) else formatFileSizeRu(item.downloadedBytes)
     val extLabel = fileExtensionLabel(item.filename, item.kind)
-    MBrowserBottomSheet(title = "Действия с файлом", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.dl_file_actions), onDismiss = onDismiss) {
         Text(item.filename, style = MaterialTheme.typography.titleMedium, color = c.ink)
         Text("$sizeSummary · $extLabel", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
         item.summary?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary) }
         item.failedMessage?.let { err ->
-            StatusBox(title = "Ошибка загрузки", detail = err, tone = SemanticTone.ERROR)
+            StatusBox(title = stringResource(R.string.download_notif_failed), detail = err, tone = SemanticTone.ERROR)
         }
         MBrowserActionsRow {
             val canPauseOrResume = item.kind == "file" && (item.resumable || item.paused)
             if (item.failedMessage != null) {
-                val retryLabel = if (item.kind == "file" && item.resumable && item.downloadedBytes > 0) {
-                    "Продолжить"
-                } else "Повторить"
+                val retryLabel = stringResource(
+                    if (item.kind == "file" && item.resumable && item.downloadedBytes > 0) {
+                        R.string.common_resume
+                    } else {
+                        R.string.common_retry
+                    },
+                )
                 MBrowserPrimaryButton(
                     label = retryLabel,
                     icon = MBrowserIcons.Refresh,
@@ -190,7 +197,7 @@ private fun DownloadItemActionsSheet(
                 )
             } else if (!item.completed && canPauseOrResume) {
                 MBrowserSecondaryButton(
-                    label = if (item.paused) "Продолжить" else "Приостановить",
+                    label = stringResource(if (item.paused) R.string.common_resume else R.string.tabs_suspend),
                     onClick = {
                         viewModel.downloads.toggleDownloadPause(item)
                         onDismiss()
@@ -199,7 +206,7 @@ private fun DownloadItemActionsSheet(
             }
             if (item.completed) {
                 MBrowserSecondaryButton(
-                    label = "Открыть файл",
+                    label = stringResource(R.string.dl_open_file),
                     onClick = {
                         viewModel.downloads.openDownloadedArchiveInBrowser(item)
                         onDismiss()
@@ -207,7 +214,7 @@ private fun DownloadItemActionsSheet(
                 )
                 if (supportsLocalDocument(item.filename)) {
                     MBrowserTextButton(
-                        label = "Добавить в библиотеку",
+                        label = stringResource(R.string.dl_add_to_library),
                         icon = MBrowserIcons.Book,
                         onClick = {
                             viewModel.docs.addDownloadToLibrary(item)
@@ -216,7 +223,7 @@ private fun DownloadItemActionsSheet(
                     )
                 }
                 MBrowserTextButton(
-                    label = "Отправить в чат",
+                    label = stringResource(R.string.dl_send_in_chat),
                     icon = MBrowserIcons.Share,
                     onClick = {
                         viewModel.downloads.shareDownloadedFile(item)
@@ -224,7 +231,7 @@ private fun DownloadItemActionsSheet(
                     },
                 )
                 MBrowserTextButton(
-                    label = "Вложить в ИИ-чат",
+                    label = stringResource(R.string.dl_attach_to_ai),
                     icon = MBrowserIcons.Agent,
                     onClick = {
                         viewModel.pointText.sendDownloadFileToAgent(item)
@@ -233,7 +240,7 @@ private fun DownloadItemActionsSheet(
                 )
             }
             MBrowserDangerButton(
-                label = "Удалить",
+                label = stringResource(R.string.common_delete),
                 onClick = {
                     viewModel.downloads.removeDownload(item.id)
                     onDismiss()
@@ -248,42 +255,48 @@ private fun NewLocalDocumentSheet(
     viewModel: MBrowserViewModel,
     onDismiss: () -> Unit,
 ) {
-    MBrowserBottomSheet(title = "Новый документ", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.dl_new_doc), onDismiss = onDismiss) {
         RuleListRow(
-            title = "Markdown-документ (.md)",
-            detail = "Заголовки, списки, код и предпросмотр",
-            leadingIcon = MBrowserIcons.File,
-            onClick = {
-                onDismiss()
-                viewModel.docs.openNewLocalDocument("Документ.md", "# Заголовок\n\n")
-            },
-        )
-        RuleListRow(
-            title = "Текстовая заметка (.txt)",
-            detail = "Простой текстовый документ",
-            leadingIcon = MBrowserIcons.File,
-            onClick = {
-                onDismiss()
-                viewModel.docs.openNewLocalDocument("Заметка.txt", "")
-            },
-        )
-        RuleListRow(
-            title = "Таблица (.csv)",
-            detail = "Строки и колонки с просмотром сетки",
-            leadingIcon = MBrowserIcons.File,
-            onClick = {
-                onDismiss()
-                viewModel.docs.openNewLocalDocument("Таблица.csv", "Колонка 1,Колонка 2\nЗначение 1,Значение 2\n")
-            },
-        )
-        RuleListRow(
-            title = "JSON-файл (.json)",
-            detail = "Структурированные данные с форматированием",
+            title = stringResource(R.string.newdoc_md_title),
+            detail = stringResource(R.string.newdoc_md_sub),
             leadingIcon = MBrowserIcons.File,
             onClick = {
                 onDismiss()
                 viewModel.docs.openNewLocalDocument(
-                    "Данные.json",
+                    appStr(R.string.newdoc_md_filename, "Document.md"),
+                    appStr(R.string.newdoc_md_starter, "# Heading\n\n"),
+                )
+            },
+        )
+        RuleListRow(
+            title = stringResource(R.string.newdoc_txt_title),
+            detail = stringResource(R.string.newdoc_txt_sub),
+            leadingIcon = MBrowserIcons.File,
+            onClick = {
+                onDismiss()
+                viewModel.docs.openNewLocalDocument(appStr(R.string.newdoc_txt_filename, "Note.txt"), "")
+            },
+        )
+        RuleListRow(
+            title = stringResource(R.string.newdoc_csv_title),
+            detail = stringResource(R.string.newdoc_csv_sub),
+            leadingIcon = MBrowserIcons.File,
+            onClick = {
+                onDismiss()
+                viewModel.docs.openNewLocalDocument(
+                    appStr(R.string.newdoc_csv_filename, "Table.csv"),
+                    appStr(R.string.newdoc_csv_starter, "Column 1,Column 2\nValue 1,Value 2\n"),
+                )
+            },
+        )
+        RuleListRow(
+            title = stringResource(R.string.newdoc_json_title),
+            detail = stringResource(R.string.newdoc_json_sub),
+            leadingIcon = MBrowserIcons.File,
+            onClick = {
+                onDismiss()
+                viewModel.docs.openNewLocalDocument(
+                    appStr(R.string.newdoc_json_filename, "Data.json"),
                     """
                     {
                       "key": "value"
@@ -293,59 +306,63 @@ private fun NewLocalDocumentSheet(
             },
         )
         RuleListRow(
-            title = "Веб-страница (.html)",
-            detail = "HTML-разметка с живым предпросмотром",
+            title = stringResource(R.string.newdoc_html_title),
+            detail = stringResource(R.string.newdoc_html_sub),
             leadingIcon = MBrowserIcons.Code,
             onClick = {
                 onDismiss()
+                val htmlHeading = appStr(R.string.newdoc_html_heading, "Heading")
+                val htmlBody = appStr(R.string.newdoc_html_body, "Document text")
                 val starterHtml = """
                     <!DOCTYPE html>
                     <html>
                     <body>
-                      <h1>Заголовок</h1>
-                      <p>Текст документа</p>
+                      <h1>$htmlHeading</h1>
+                      <p>$htmlBody</p>
                     </body>
                     </html>
                 """.trimIndent() + "\n"
-                viewModel.docs.openNewLocalDocument("Страница.html", starterHtml)
+                viewModel.docs.openNewLocalDocument(appStr(R.string.newdoc_html_filename, "Page.html"), starterHtml)
             },
         )
         RuleListRow(
-            title = "Документ Word (.docx)",
-            detail = "OOXML-документ с разделами",
+            title = stringResource(R.string.newdoc_docx_title),
+            detail = stringResource(R.string.newdoc_docx_sub),
             leadingIcon = MBrowserIcons.File,
             onClick = {
                 onDismiss()
-                val bytes = LocalDocumentWriters.writeDocxBytes(
-                    listOf(DocumentSection("Новый документ", "Начните ввод текста здесь.")),
-                )
-                viewModel.docs.openNewLocalDocument("Документ.docx", "", initialBytes = bytes)
+                val docTitle = appStr(R.string.dl_new_doc, "New document")
+                val docHint = appStr(R.string.newdoc_docx_starter, "Start typing here.")
+                val bytes = LocalDocumentWriters.writeDocxBytes(listOf(DocumentSection(docTitle, docHint)))
+                viewModel.docs.openNewLocalDocument(appStr(R.string.newdoc_docx_filename, "Document.docx"), "", initialBytes = bytes)
             },
         )
         RuleListRow(
-            title = "Таблица Excel (.xlsx)",
-            detail = "Книга с листами и ячейками",
+            title = stringResource(R.string.newdoc_xlsx_title),
+            detail = stringResource(R.string.newdoc_xlsx_sub),
             leadingIcon = MBrowserIcons.Table,
             onClick = {
                 onDismiss()
-                val sheetRows = listOf(listOf("Заголовок 1", "Заголовок 2"), listOf("", ""))
+                val col1 = appStr(R.string.newdoc_xlsx_col1, "Header 1")
+                val col2 = appStr(R.string.newdoc_xlsx_col2, "Header 2")
+                val sheetName = appStr(R.string.newdoc_xlsx_sheet1, "Sheet 1")
                 val bytes = LocalDocumentWriters.writeXlsxBytes(
-                    listOf(DocumentSection("Лист 1", rows = sheetRows)),
+                    listOf(DocumentSection(sheetName, rows = listOf(listOf(col1, col2), listOf("", "")))),
                 )
-                viewModel.docs.openNewLocalDocument("Таблица.xlsx", "", initialBytes = bytes)
+                viewModel.docs.openNewLocalDocument(appStr(R.string.newdoc_xlsx_filename, "Spreadsheet.xlsx"), "", initialBytes = bytes)
             },
         )
         RuleListRow(
-            title = "Презентация (.pptx)",
-            detail = "Слайды 16:9 с редактированием",
+            title = stringResource(R.string.newdoc_pptx_title),
+            detail = stringResource(R.string.newdoc_pptx_sub),
             leadingIcon = MBrowserIcons.Layout,
             showBottomDivider = false,
             onClick = {
                 onDismiss()
-                val bytes = LocalDocumentWriters.writePptxBytes(
-                    listOf(DocumentSection("Титульный слайд", "Подзаголовок презентации")),
-                )
-                viewModel.docs.openNewLocalDocument("Презентация.pptx", "", initialBytes = bytes)
+                val slideTitle = appStr(R.string.newdoc_pptx_slide_title, "Title slide")
+                val slideSub = appStr(R.string.newdoc_pptx_slide_sub, "Presentation subtitle")
+                val bytes = LocalDocumentWriters.writePptxBytes(listOf(DocumentSection(slideTitle, slideSub)))
+                viewModel.docs.openNewLocalDocument(appStr(R.string.newdoc_pptx_filename, "Presentation.pptx"), "", initialBytes = bytes)
             },
         )
     }

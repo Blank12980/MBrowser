@@ -16,6 +16,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import app.mbrowser.MainActivity
+import app.mbrowser.R
 import app.mbrowser.engine.SpeechFixture
 import app.mbrowser.ui.theme.MBrowserTestTags
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -33,16 +34,21 @@ class SpeechOnPageE2ETest {
 
     @Test
     fun browserMenuOpensOfflineFormAndSpeechCatalog() {
+        val chooseFileLabel = e2eString(R.string.dub_choose_file)
+        val offlineLabel = e2eString(R.string.tr_mode_offline)
+        val catalogBtnLabel = e2eString(R.string.dub_model_catalog_btn)
+        val translationScreenTitle = e2eString(R.string.screen_translation_settings)
+        val speechTabLabel = e2eString(R.string.tr_tab_speech)
         compose.waitForBrowserReady()
         compose.openBrowserMenu()
         compose.onNodeWithTag(MBrowserTestTags.MENU_TRANSLATE_TILE, useUnmergedTree = true).performClick()
-        compose.waitForText("Выбрать файл")
-        compose.onNodeWithText("Офлайн").assertExists()
-        compose.onNodeWithText("Каталог моделей").performScrollTo().performClick()
-        compose.waitForText("Перевод и распознавание")
+        compose.waitForText(chooseFileLabel)
+        compose.onNodeWithText(offlineLabel).assertExists()
+        compose.onNodeWithText(catalogBtnLabel).performScrollTo().performClick()
+        compose.waitForText(translationScreenTitle)
         val catalog = compose.onNode(hasScrollToIndexAction())
-        catalog.performScrollToNode(hasText("Речь"))
-        compose.onNodeWithText("Речь").performScrollTo().performClick()
+        catalog.performScrollToNode(hasText(speechTabLabel))
+        compose.onNodeWithText(speechTabLabel).performScrollTo().performClick()
         catalog.performScrollToNode(hasText("SenseVoice · INT8"))
         compose.onNodeWithText("SenseVoice · INT8").assertIsDisplayed()
     }
@@ -60,8 +66,9 @@ class SpeechOnPageE2ETest {
             runBlocking {
                 withTimeout(30_000) {
                     SpeechFixture.process(compose.activity) { processor ->
+                        val readyLabel = e2eString(R.string.dub_translation_ready)
                         session.play(processor) { status ->
-                            if (status == "Перевод готов") {
+                            if (status == readyLabel) {
                                 sent = true
                                 tapPage()
                             }

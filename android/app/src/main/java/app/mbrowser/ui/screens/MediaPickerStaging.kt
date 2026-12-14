@@ -17,8 +17,10 @@ import android.util.LruCache
 import android.util.Size
 import android.webkit.MimeTypeMap
 import androidx.core.content.ContextCompat
+import app.mbrowser.R
 import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.engine.CameraMetadataEngine
+import app.mbrowser.engine.appStr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -184,24 +186,31 @@ private fun finalizeStagedPickedAttachment(
     cameraCapturedUris: Set<Uri>,
     cameraPrivacyConfig: CameraPrivacyConfig,
 ): PickedAttachmentItem? {
-    if (isStaticImage && !keepOriginal) {
-        val compressed = compressImageFile(rawTmp, dir, idx, filename)
-        if (compressed != null && compressed.isFile && compressed.length() > 0L) {
-            if (uri in cameraCapturedUris) {
-                CameraMetadataEngine.applyPhotoMetadataToFile(compressed, cameraPrivacyConfig)
+    val compressedItem = if (isStaticImage && !keepOriginal) {
+        compressImageFile(rawTmp, dir, idx, filename)
+            ?.takeIf { it.isFile && it.length() > 0L }
+            ?.let { compressed ->
+                val metaOk = uri !in cameraCapturedUris ||
+                    CameraMetadataEngine.applyPhotoMetadataToFile(compressed, cameraPrivacyConfig)
+                if (metaOk) {
+                    PickedAttachmentItem(uri = Uri.fromFile(compressed), isImage = true, uncompressed = false)
+                } else {
+                    compressed.delete()
+                    return null
+                }
             }
-            return PickedAttachmentItem(uri = Uri.fromFile(compressed), isImage = true, uncompressed = false)
-        }
-    }
+    } else null
+    if (compressedItem != null) return compressedItem
     val dest = File(dir, "${System.currentTimeMillis()}_${idx}_$filename")
     rawTmp.copyTo(dest, overwrite = true)
-    if (!dest.isFile || dest.length() == 0L) return null
-    return PickedAttachmentItem(
-        uri = Uri.fromFile(dest),
-        isImage = !isVideo && (isStaticImage || isGif || mime.startsWith("image/", ignoreCase = true)),
-        uncompressed = true,
-        isVideo = isVideo,
-    )
+    return if (dest.isFile && dest.length() > 0L) {
+        PickedAttachmentItem(
+            uri = Uri.fromFile(dest),
+            isImage = !isVideo && (isStaticImage || isGif || mime.startsWith("image/", ignoreCase = true)),
+            uncompressed = true,
+            isVideo = isVideo,
+        )
+    } else null
 }
 
 private fun buildExifTransformMatrix(orientation: Int): Matrix = Matrix().apply {
@@ -349,8 +358,8 @@ internal fun queryGalleryPhotos(context: Context, limit: Int = DEFAULT_GALLERY_Q
                     GalleryPhotoItem(
                         id = id,
                         uri = uri,
-                        displayName = name.ifBlank { "Фото $id" },
-                        bucketName = bucket.ifBlank { "Галерея" },
+                        displayName = name.ifBlank { appStr(R.string.media_photo_numbered, "Photo %1\$s", id) },
+                        bucketName = bucket.ifBlank { appStr(R.string.media_tab_gallery, "Gallery") },
                         dateModifiedSec = date,
                     )
                 )

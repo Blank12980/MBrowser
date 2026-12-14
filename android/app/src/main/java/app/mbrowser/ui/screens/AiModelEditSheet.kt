@@ -14,6 +14,8 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.R
 import app.mbrowser.data.AiApiKey
 import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.AiModelMetadata
@@ -22,6 +24,7 @@ import app.mbrowser.data.AiProvider
 import app.mbrowser.data.FISH_AUDIO_DEFAULT_SKILL_MD
 import app.mbrowser.data.TtsModelConfig
 import app.mbrowser.data.voicesForTtsModel
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
@@ -104,19 +107,21 @@ internal fun ModelEditSheet(
         }
     }
 
+    val effortLow = stringResource(R.string.ai_effort_low)
     val reasoningOptions = listOf(
-        "low" to "Низкий (по умолчанию)",
-        "medium" to "Средний",
-        "high" to "Высокий",
-        "none" to "Выкл",
-        "auto" to "Авто (провайдер)",
+        "low" to effortLow,
+        "medium" to stringResource(R.string.ai_effort_medium),
+        "high" to stringResource(R.string.ai_effort_high),
+        "none" to stringResource(R.string.ai_effort_off),
+        "auto" to stringResource(R.string.ai_effort_auto),
     )
-    val routeOptions = listOf("" to "Наследовать", "direct" to "Прямой") +
+    val inheritLabel = stringResource(R.string.site_inherit)
+    val routeOptions = listOf("" to inheritLabel, "direct" to stringResource(R.string.proxy_route_direct_label)) +
         state.proxyProfiles.filter { it.id != "direct" }.map { it.id to it.name }
 
-    MBrowserBottomSheet(title = "Настройка модели", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.ai_model_config_title), onDismiss = onDismiss) {
         MBrowserSelectField(
-            label = "Ключ",
+            label = stringResource(R.string.ai_key_label),
             options = state.aiApiKeys.map { it.label },
             selected = selectedKey?.label ?: "",
             onSelect = { chosen ->
@@ -131,33 +136,40 @@ internal fun ModelEditSheet(
             )
         }
         MBrowserSelectField(
-            label = "Роль",
-            options = AiModelRole.entries.map { it.label },
-            selected = role.label,
-            onSelect = { chosen ->
-                role = AiModelRole.entries.firstOrNull { it.label == chosen } ?: AiModelRole.LLM
-            },
+            label = stringResource(R.string.ai_role_label),
+            options = AiModelRole.entries,
+            selected = role,
+            optionLabel = { it.label },
+            onSelect = { role = it },
         )
-        MBrowserTextField(label = "Название модели", value = displayName, onValueChange = { displayName = it })
         MBrowserTextField(
-            label = "Идентификатор модели",
+            label = stringResource(R.string.ai_model_name_label),
+            value = displayName,
+            onValueChange = { displayName = it },
+        )
+        MBrowserTextField(
+            label = stringResource(R.string.ai_model_id_label),
             value = modelId,
             onValueChange = { modelId = it },
-            placeholder = if (role == AiModelRole.TTS) "fish-audio/s3-pro:free, s1 или tts-1" else "google/gemini-2.5-flash",
+            placeholder = if (role == AiModelRole.TTS) {
+                stringResource(R.string.ai_tts_id_hint)
+            } else "google/gemini-2.5-flash",
+        )
+        val primaryRoleLabel = stringResource(R.string.ai_role_primary)
+        val fallbackRoleLabel = stringResource(R.string.ai_role_fallback)
+        MBrowserSelectField(
+            label = stringResource(R.string.ai_priority_label),
+            options = listOf(1, 2),
+            selected = priority,
+            optionLabel = { p -> if (p == 1) primaryRoleLabel else fallbackRoleLabel },
+            onSelect = { priority = it },
         )
         MBrowserSelectField(
-            label = "Приоритет",
-            options = listOf("Основная", "Резервная"),
-            selected = if (priority == 1) "Основная" else "Резервная",
-            onSelect = { chosen -> priority = if (chosen == "Основная") 1 else 2 },
-        )
-        MBrowserSelectField(
-            label = "Маршрут",
-            options = routeOptions.map { it.second },
-            selected = routeOptions.firstOrNull { it.first == proxyOverride }?.second ?: "Наследовать",
-            onSelect = { chosen ->
-                proxyOverride = routeOptions.firstOrNull { it.second == chosen }?.first ?: ""
-            },
+            label = stringResource(R.string.loader_route),
+            options = routeOptions.map { it.first },
+            selected = proxyOverride,
+            optionLabel = { key -> routeOptions.firstOrNull { it.first == key }?.second ?: inheritLabel },
+            onSelect = { proxyOverride = it },
         )
         if (role == AiModelRole.TTS) {
             TtsModelConfigFields(
@@ -202,22 +214,22 @@ internal fun ModelEditSheet(
             )
         } else {
             MBrowserTextField(
-                label = "Подпровайдер (опционально)",
+                label = stringResource(R.string.ai_subprovider_opt),
                 value = preferredSubProvider,
                 onValueChange = { preferredSubProvider = it },
             )
             if (role == AiModelRole.LLM || role == AiModelRole.DECISION || role == AiModelRole.IMAGE_GENERATE) {
                 MBrowserSelectField(
-                    label = "Уровень рассуждения (Reasoning)",
+                    label = stringResource(R.string.ai_reasoning_level),
                     options = reasoningOptions.map { it.second },
-                    selected = reasoningOptions.firstOrNull { it.first == reasoningEffort }?.second ?: "Низкий (по умолчанию)",
+                    selected = reasoningOptions.firstOrNull { it.first == reasoningEffort }?.second ?: effortLow,
                     onSelect = { chosen ->
                         reasoningEffort = reasoningOptions.firstOrNull { it.second == chosen }?.first ?: "low"
                     },
                 )
             }
             MBrowserToggleRow(
-                title = "Поддержка Vision",
+                title = stringResource(R.string.ai_vision_support),
                 checked = supportsVision,
                 onCheckedChange = { supportsVision = it },
                 showBottomDivider = false,
@@ -225,11 +237,11 @@ internal fun ModelEditSheet(
         }
         editingModel?.let { edited ->
             val latestModel = state.aiModels.firstOrNull { it.id == edited.id } ?: edited
-            StatusBox(title = "Бенчмарки и цены", detail = buildModelBenchmarkSummary(latestModel))
+            StatusBox(title = stringResource(R.string.ai_benchmarks_pricing), detail = buildModelBenchmarkSummary(latestModel))
         }
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Сохранить",
+                label = stringResource(R.string.common_save),
                 enabled = selectedKeyId.isNotBlank() && modelId.isNotBlank(),
                 onClick = {
                     val finalTtsConfig = if (role == AiModelRole.TTS) {
@@ -274,7 +286,7 @@ internal fun ModelEditSheet(
             )
             editingModel?.let { edited ->
                 MBrowserSecondaryButton(
-                    label = "Обновить бенчмарки",
+                    label = stringResource(R.string.ai_refresh_benchmarks),
                     onClick = { viewModel.aiModels.refreshModelBenchmarks(edited.id) },
                 )
             }
@@ -325,32 +337,35 @@ private fun TtsModelConfigFields(
     onAddVoiceForModel: (String) -> Unit,
 ) {
     val c = MBrowserColors
+    val ttsAutoLabel = stringResource(R.string.ai_tts_auto_rec)
     val ttsFormatOptions = listOf(
-        "auto" to "Авто (рекомендуется)",
+        "auto" to ttsAutoLabel,
         "openai" to "OpenAI / OpenRouter (/audio/speech)",
-        "fish_audio" to "Fish Audio напрямую (api.fish.audio)",
+        "fish_audio" to stringResource(R.string.ai_tts_fish_direct),
         "elevenlabs" to "ElevenLabs",
     )
-    val llmOptions = listOf("" to "Автовыбор (LLM)") +
+    val autoLlmLabel = stringResource(R.string.ai_auto_select_llm)
+    val llmOptions = listOf("" to autoLlmLabel) +
         state.aiModels.filter { it.enabled && it.role == AiModelRole.LLM }.map { it.id to it.displayName }
+    val chunkMediumLabel = stringResource(R.string.ai_chunk_medium)
     val chunkSizeOptions = listOf(
-        (200 to 450) to "Короткие (200–450 симв.)",
-        (250 to 600) to "Средние (250–600 симв.)",
-        (500 to 1000) to "Длинные (500–1000 симв.)",
+        (200 to 450) to stringResource(R.string.ai_chunk_short),
+        (250 to 600) to chunkMediumLabel,
+        (500 to 1000) to stringResource(R.string.ai_chunk_long),
     )
     val bufferAheadOptions = listOf(
-        1 to "1 минута",
-        2 to "2 минуты",
-        3 to "3 минуты (по умолчанию)",
-        5 to "5 минут",
-        10 to "10 минут",
-        15 to "15 минут",
+        1 to stringResource(R.string.ai_buf_1m),
+        2 to stringResource(R.string.ai_buf_2m),
+        3 to stringResource(R.string.ai_buf_3m),
+        5 to stringResource(R.string.ai_buf_5m),
+        10 to stringResource(R.string.ai_buf_10m),
+        15 to stringResource(R.string.ai_buf_15m),
     )
 
     MBrowserSelectField(
-        label = "API формат TTS",
+        label = stringResource(R.string.ai_tts_api_format),
         options = ttsFormatOptions.map { it.second },
-        selected = ttsFormatOptions.firstOrNull { it.first == ttsApiFormat }?.second ?: "Авто (рекомендуется)",
+        selected = ttsFormatOptions.firstOrNull { it.first == ttsApiFormat }?.second ?: ttsAutoLabel,
         onSelect = { chosen ->
             onTtsApiFormatChange(ttsFormatOptions.firstOrNull { it.second == chosen }?.first ?: "auto")
         },
@@ -358,8 +373,7 @@ private fun TtsModelConfigFields(
     val effectiveBaseUrl = selectedKey?.baseUrlOverride ?: selectedProv?.baseUrl.orEmpty()
     if ("openrouter.ai" in effectiveBaseUrl.lowercase() && ttsApiFormat == "fish_audio") {
         Text(
-            text = "Для OpenRouter автоматически используется совместимый эндпоинт /audio/speech " +
-                "(в том числе для моделей Fish Audio).",
+            text = stringResource(R.string.ai_tts_openrouter_note),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
@@ -368,7 +382,7 @@ private fun TtsModelConfigFields(
         editingModel?.let { voicesForTtsModel(state.ttsVoices, it.id) }.orEmpty()
     }
     if (compatibleVoices.isNotEmpty()) {
-        val noneOption = "Не выбран (или ID вручную)"
+        val noneOption = stringResource(R.string.ai_voice_not_selected)
         val voiceLabels = buildVoiceOptionLabels(compatibleVoices)
         val voiceOptions = listOf(noneOption) + compatibleVoices.map { voiceLabels.getValue(it.id) }
         val voiceSubtitles = compatibleVoices.associate { v ->
@@ -386,7 +400,7 @@ private fun TtsModelConfigFields(
         val selectedLabel = compatibleVoices.firstOrNull { it.id == ttsDefaultVoiceEntityId }
             ?.let { voiceLabels.getValue(it.id) } ?: noneOption
         MBrowserSelectField(
-            label = "Голос по умолчанию",
+            label = stringResource(R.string.ai_voice_default),
             options = voiceOptions,
             selected = selectedLabel,
             optionSubtitles = voiceSubtitles,
@@ -400,7 +414,7 @@ private fun TtsModelConfigFields(
     if (editingModel != null) {
         MBrowserActionsRow {
             MBrowserTextButton(
-                label = "Добавить голос для модели",
+                label = stringResource(R.string.ai_add_voice_for_model),
                 icon = MBrowserIcons.Plus,
                 onClick = { onAddVoiceForModel(editingModel.id) },
             )
@@ -408,56 +422,61 @@ private fun TtsModelConfigFields(
     }
     if (ttsDefaultVoiceEntityId.isBlank() || ttsVoiceId.isNotBlank()) {
         MBrowserTextField(
-            label = if (compatibleVoices.isNotEmpty()) "Голос / Reference ID (вручную)" else "Голос / Reference ID",
+            label = stringResource(
+                if (compatibleVoices.isNotEmpty()) R.string.ai_voice_ref_manual else R.string.ai_voice_ref_label,
+            ),
             value = ttsVoiceId,
             onValueChange = onTtsVoiceIdChange,
-            placeholder = "reference_id для Fish Audio или alloy для OpenAI",
+            placeholder = stringResource(R.string.ai_voice_ref_hint),
         )
     }
     StatusBox(
-        title = "Скилл разметки (*.md)",
+        title = stringResource(R.string.ai_tts_skill_label),
         detail = if (ttsSkillContent.isNotBlank()) {
-            "Файл: ${ttsSkillName.ifBlank { "tts_skill.md" }} (${ttsSkillContent.length} симв.) — " +
-                "текстовая модель будет расставлять теги и вызывать TTS как инструмент."
+            stringResource(
+                R.string.ai_tts_skill_attached,
+                ttsSkillName.ifBlank { "tts_skill.md" },
+                ttsSkillContent.length,
+            )
         } else {
-            "Скилл не прикреплён — текст будет отправляться напрямую без разметки тегами."
+            stringResource(R.string.ai_tts_skill_none)
         },
         tone = if (ttsSkillContent.isNotBlank()) SemanticTone.POSITIVE else SemanticTone.NEUTRAL,
     )
     MBrowserActionsRow {
-        MBrowserSecondaryButton(label = "Выбрать .md", icon = MBrowserIcons.File, onClick = onPickSkill)
+        MBrowserSecondaryButton(label = stringResource(R.string.ai_pick_md), icon = MBrowserIcons.File, onClick = onPickSkill)
         MBrowserTextButton(
-            label = if (ttsSkillContent.isNotBlank()) "Редактировать" else "Создать .md",
+            label = stringResource(if (ttsSkillContent.isNotBlank()) R.string.common_edit else R.string.ai_create_md),
             onClick = onOpenSkillEditor,
         )
-        MBrowserTextButton(label = "Шаблон Fish Audio", onClick = onApplyFishTemplate)
+        MBrowserTextButton(label = stringResource(R.string.ai_fish_template), onClick = onApplyFishTemplate)
         if (ttsSkillContent.isNotBlank()) {
-            MBrowserTextButton(label = "Убрать", onClick = onClearSkill)
+            MBrowserTextButton(label = stringResource(R.string.home_remove_item), onClick = onClearSkill)
         }
     }
     MBrowserSelectField(
-        label = "Текстовая модель для разметки (LLM)",
+        label = stringResource(R.string.ai_tts_llm_label),
         options = llmOptions.map { it.second },
-        selected = llmOptions.firstOrNull { it.first == ttsMarkupLlmId }?.second ?: "Автовыбор (LLM)",
+        selected = llmOptions.firstOrNull { it.first == ttsMarkupLlmId }?.second ?: autoLlmLabel,
         onSelect = { chosen ->
             onTtsMarkupLlmChange(llmOptions.firstOrNull { it.second == chosen }?.first ?: "")
         },
     )
     MBrowserSelectField(
-        label = "Размер чанка озвучки",
+        label = stringResource(R.string.ai_tts_chunk_size),
         options = chunkSizeOptions.map { it.second },
         selected = chunkSizeOptions.firstOrNull { it.first == (ttsChunkMin to ttsChunkMax) }?.second
-            ?: "Средние (250–600 симв.)",
+            ?: chunkMediumLabel,
         onSelect = { chosen ->
             val pair = chunkSizeOptions.firstOrNull { it.second == chosen }?.first ?: (250 to 600)
             onTtsChunkRangeChange(pair.first, pair.second)
         },
     )
     MBrowserSelectField(
-        label = "Запас предзагрузки озвучки",
+        label = stringResource(R.string.ai_tts_preload_buffer),
         options = bufferAheadOptions.map { it.second },
         selected = bufferAheadOptions.firstOrNull { it.first == ttsBufferAheadMinutes }?.second
-            ?: "$ttsBufferAheadMinutes мин",
+            ?: stringResource(R.string.ai_mins_short, ttsBufferAheadMinutes),
         onSelect = { chosen ->
             onTtsBufferAheadChange(bufferAheadOptions.firstOrNull { it.second == chosen }?.first ?: 3)
         },
@@ -476,36 +495,44 @@ private fun TtsSkillEditorSheet(
     var draftContent by remember(initialContent) {
         mutableStateOf(initialContent.ifBlank { FISH_AUDIO_DEFAULT_SKILL_MD })
     }
-    MBrowserBottomSheet(title = "Редактор скилла (*.md)", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.ai_skill_editor_title), onDismiss = onDismiss) {
         MBrowserTextField(
-            label = "Имя файла скилла",
+            label = stringResource(R.string.ai_skill_filename),
             value = draftName,
             onValueChange = { draftName = it },
             placeholder = "fish_audio_skill.md",
         )
         MBrowserTextField(
-            label = "Инструкция и теги Markdown",
+            label = stringResource(R.string.ai_skill_markdown),
             value = draftContent,
             onValueChange = { draftContent = it },
             singleLine = false,
         )
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Применить скилл",
+                label = stringResource(R.string.ai_apply_skill),
                 enabled = draftContent.isNotBlank(),
                 onClick = {
                     val (savedName, savedPath) = viewModel.aiModels.tts.saveTtsSkillMarkdown(draftName, draftContent)
                     onApply(savedName, savedPath, draftContent)
                 },
             )
-            MBrowserTextButton(label = "Отмена", onClick = onDismiss)
+            MBrowserTextButton(label = stringResource(R.string.common_cancel), onClick = onDismiss)
         }
     }
 }
 
 private fun buildModelBenchmarkSummary(model: AiModelConfig): String = buildString {
     val b = model.benchmark
-    appendLine("Источник: ${b.source} · Провайдер: ${b.provider} · Контекст: ${b.contextWindow}")
+    appendLine(
+        appStr(
+            R.string.ai_benchmark_meta,
+            "Source: %1\$s · Provider: %2\$s · Context: %3\$d",
+            b.source,
+            b.provider,
+            b.contextWindow,
+        ),
+    )
     val scoreLines = buildList {
         b.arenaElo?.let { add("Arena ELO: ${it.toInt()}") }
         b.mmluPro?.let { add("MMLU-Pro: ${String.format(Locale.US, "%.1f", it)}%") }
@@ -519,6 +546,15 @@ private fun buildModelBenchmarkSummary(model: AiModelConfig): String = buildStri
     val inCost = String.format(Locale.US, "%.2f", b.inputCostPer1m)
     val outCost = String.format(Locale.US, "%.2f", b.outputCostPer1m)
     val cacheCost = String.format(Locale.US, "%.3f", b.cachedCostPer1m)
-    append("Цены /1M: вх $$inCost, исх $$outCost, кэш $$cacheCost · ")
-    append("TTFT ${b.medianTtftMs} мс · ${b.medianTps.toInt()} т/с")
+    append(
+        appStr(
+            R.string.ai_pricing_line,
+            "Pricing /1M: in \$%1\$s, out \$%2\$s, cache \$%3\$s · TTFT %4\$d ms · %5\$d t/s",
+            inCost,
+            outCost,
+            cacheCost,
+            b.medianTtftMs,
+            b.medianTps.toInt(),
+        ),
+    )
 }

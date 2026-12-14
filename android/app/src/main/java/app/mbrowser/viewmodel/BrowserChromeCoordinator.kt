@@ -1,12 +1,14 @@
 package app.mbrowser.viewmodel
 
 import android.os.SystemClock
+import app.mbrowser.R
 import app.mbrowser.data.BrowserProfile
 import app.mbrowser.data.ChromeRevealMode
 import app.mbrowser.data.CustomizationConfig
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.LibraryBookEntry
 import app.mbrowser.data.PasswordVaultEntry
+import app.mbrowser.engine.appStr
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -72,7 +74,12 @@ class BrowserChromeCoordinator internal constructor(
         if (screen == MBrowserScreen.DEVELOPER_DIAGNOSTICS && state.value.diagnosticChecks.isEmpty()) {
             diagnosticsPort.runDiagnosticsChecks()
         }
-        diagnosticsPort.log("Интерфейс", "INFO", "Открыт экран", mapOf("screen" to screen.title))
+        diagnosticsPort.log(
+            appStr(R.string.common_ui, "UI"),
+            "INFO",
+            appStr(R.string.chrome_screen_opened, "Screen opened"),
+            mapOf("screen" to screen.title),
+        )
     }
 
     fun navigateBack() {
@@ -202,7 +209,11 @@ class BrowserChromeCoordinator internal constructor(
     fun cycleChromeRevealMode() {
         val next = ChromeVisibilityPolicy.nextRevealMode(state.value.customization.chromeRevealMode)
         updateCustomization { copy(chromeRevealMode = next) }
-        state.update { it.copy(statusBanner = "Возврат шапки: ${next.label}") }
+        state.update {
+            it.copy(
+                statusBanner = appStr(R.string.chrome_reveal_mode_status, "Toolbar reveal: %1\$s", next.label),
+            )
+        }
     }
 
     fun selectTabsCollection(collectionIndex: Int) {
@@ -218,15 +229,18 @@ class BrowserChromeCoordinator internal constructor(
             } else {
                 hiddenNow = !st.chromeHidden
                 val hint = when (st.customization.chromeRevealMode) {
-                    ChromeRevealMode.TRIPLE_TAP_ONLY -> "тройной тап или «Назад» вернут панель"
-                    ChromeRevealMode.MANUAL_ONLY -> "кнопка «Назад» вернёт панель"
+                    ChromeRevealMode.TRIPLE_TAP_ONLY ->
+                        appStr(R.string.chrome_hint_triple_or_back, "triple tap or Back restores toolbar")
+                    ChromeRevealMode.MANUAL_ONLY ->
+                        appStr(R.string.chrome_hint_back, "Back button restores toolbar")
                     ChromeRevealMode.DOUBLE_TAP_ONLY,
-                    ChromeRevealMode.SCROLL_OR_DOUBLE_TAP -> "двойное касание вернёт панель"
+                    ChromeRevealMode.SCROLL_OR_DOUBLE_TAP ->
+                        appStr(R.string.chrome_hint_double_tap, "double tap restores toolbar")
                 }
                 st.copy(
                     chromeHidden = true,
                     chromeManualHidden = true,
-                    statusBanner = "Шапка скрыта · $hint",
+                    statusBanner = appStr(R.string.chrome_hidden_status, "Toolbar hidden · %1\$s", hint),
                 )
             }
         }

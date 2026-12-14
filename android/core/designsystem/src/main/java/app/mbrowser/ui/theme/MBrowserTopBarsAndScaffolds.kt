@@ -41,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.core.designsystem.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -67,7 +69,7 @@ fun MBrowserCompactTopBar(
     ) {
         MBrowserIconButton(
             icon = MBrowserIcons.Back,
-            contentDescription = "Назад",
+            contentDescription = stringResource(R.string.nav_back),
             onClick = onBack,
             tint = contentColor,
         )

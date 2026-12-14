@@ -39,12 +39,15 @@ import androidx.compose.foundation.layout.navigationBars
 import android.app.Activity
 import android.os.Build
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserTextButton
 import app.mbrowser.ui.theme.MBrowserTokens
+import app.mbrowser.ui.theme.findActivity
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
@@ -67,7 +70,7 @@ fun BrowserScreen(
     val findState by viewModel.mediaFind.findState.collectAsStateWithLifecycle()
     val biometricState by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val activity = context as? Activity
+    val activity = context.findActivity()
     val isOffline = activeTab.isOffline
     val offlineOriginalUrl = activeTab.offlineSourceUrl
         ?: state.readingList.firstOrNull { it.id == activeTab.offlineEntryId }?.url
@@ -109,32 +112,38 @@ fun BrowserScreen(
         }
     }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(c.canvas),
-    ) {
-        if (!hideChromeForMedia) {
-            BrowserHeaderStrips(
-                state = state,
-                activeTab = activeTab,
-                isOffline = isOffline,
-                incogProxyName = incogProxyName,
-                offlineOriginalUrl = offlineOriginalUrl,
-                offlineItem = offlineItem,
-                viewModel = viewModel,
-                onOpenSiteInfo = onOpenSiteInfo,
+    if (incognitoLocked) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.canvas),
+        ) {
+            BiometricLockGate(
+                title = stringResource(R.string.tabs_private_locked_title),
+                subtitle = stringResource(R.string.browser_private_locked_detail),
+                onUnlock = { activity?.let(viewModel.integrations::unlockIncognito) },
             )
         }
-
-        Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-            if (incognitoLocked) {
-                BiometricLockGate(
-                    title = "Приватная вкладка защищена",
-                    subtitle = "Подтвердите биометрию или PIN, чтобы продолжить просмотр Инкогнито.",
-                    onUnlock = { activity?.let(viewModel.integrations::unlockIncognito) },
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(c.canvas),
+        ) {
+            if (!hideChromeForMedia) {
+                BrowserHeaderStrips(
+                    state = state,
+                    activeTab = activeTab,
+                    isOffline = isOffline,
+                    incogProxyName = incogProxyName,
+                    offlineOriginalUrl = offlineOriginalUrl,
+                    offlineItem = offlineItem,
+                    viewModel = viewModel,
+                    onOpenSiteInfo = onOpenSiteInfo,
                 )
-            } else {
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 BrowserMainViewportContent(
                     state = state,
                     activeTab = activeTab,
@@ -145,94 +154,94 @@ fun BrowserScreen(
                     viewModel = viewModel,
                     onOpenReaderSettings = onOpenReaderSettings,
                 )
-            }
 
-            state.activeTextSelection?.let { sel ->
-                TextSelectionActionsBar(
-                    selection = sel,
-                    visibleDockDp = visibleDockDp,
-                    overlayKeyboard = overlayKeyboard,
-                    onTranslate = { viewModel.pointText.openPointTextTranslation(sel.text) },
-                    onAskAgent = { viewModel.pointText.attachQuoteToAgent(sel.text) },
-                    onCopy = { viewModel.geckoEngine.selection.copyActiveSelection() },
-                    onPaste = { viewModel.geckoEngine.selection.pasteActiveSelection() },
-                    onClear = { viewModel.geckoEngine.selection.clearActiveSelection() },
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                )
-            }
-
-            val showPdfOcrChip = activeTab.isPdfPage && !state.showNewTabHome && !isOffline
-            if (showPdfOcrChip && !hideDock && !dockShouldHide) {
-                PdfOcrFloatingChip(
-                    onClick = viewModel.docs::openActiveWebPdfInViewer,
-                    modifier = Modifier.align(Alignment.TopEnd),
-                )
-            }
-
-            if (findState.visible && !hideChromeForMedia && !state.showNewTabHome) {
-                BrowserFindInPageBar(
-                    findState = findState,
-                    onQueryChange = viewModel.mediaFind::updateFindQuery,
-                    onPrev = viewModel.mediaFind::findPrevious,
-                    onNext = viewModel.mediaFind::findNext,
-                    onToggleCase = viewModel.mediaFind::toggleFindMatchCase,
-                    onClose = viewModel.mediaFind::closeFindInPage,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = visibleDockDp + 4.dp),
-                )
-            }
-
-            if (!hideDock) {
-                AnimatedBottomDockHost(
-                    dockShouldHide = dockShouldHide,
-                    dockHeightPx = dockHeightPx,
-                    onHeightChanged = { h -> if (h > 0 && h != dockHeightPx) dockHeightPx = h },
-                    onSettledVisibleChanged = { settled -> dockSettledVisible = settled },
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                ) {
-                    BottomBrowserDock(
-                        state = state,
-                        isOffline = isOffline,
-                        isLoading = loadStatus.isLoading,
-                        pageProgress = viewModel.pageProgress,
-                        translationProgress = viewModel.translationProgress,
+                state.activeTextSelection?.let { sel ->
+                    TextSelectionActionsBar(
+                        selection = sel,
+                        visibleDockDp = visibleDockDp,
                         overlayKeyboard = overlayKeyboard,
-                        onOpenAddressEditor = { viewModel.chrome.openAddressEditor() },
-                        onOpenSiteInfo = onOpenSiteInfo,
-                        onReloadOrStop = {
-                            if (loadStatus.isLoading) viewModel.tabs.stopLoadingActivePage()
-                            else viewModel.tabs.reloadActivePage()
-                        },
-                        onBack = viewModel.tabs::browserBack,
-                        onForward = { viewModel.geckoEngine.goForward(activeTab.id) },
-                        onOpenTabs = {
-                            viewModel.integrations.capturePreviewForTab(activeTab.id, activeTab.incognito)
-                            viewModel.chrome.selectTabsCollection(if (activeTab.incognito) 1 else 0)
-                            viewModel.chrome.navigateScreen(MBrowserScreen.TABS)
-                        },
-                        onOpenAgent = { viewModel.agent.openAgentSheet() },
-                        onOpenMenu = onOpenMenu,
-                        onToggleTranslationOriginal = { viewModel.pageTranslation.toggleActiveTabTranslationOriginal() },
-                        onOpenTranslator = onOpenTranslator,
-                        onAbortTranslation = { viewModel.pageTranslation.abortTranslation() },
-                        onHideTranslationBar = { viewModel.profiles.hideTranslationBar() },
+                        onTranslate = { viewModel.pointText.openPointTextTranslation(sel.text) },
+                        onAskAgent = { viewModel.pointText.attachQuoteToAgent(sel.text) },
+                        onCopy = { viewModel.geckoEngine.selection.copyActiveSelection() },
+                        onPaste = { viewModel.geckoEngine.selection.pasteActiveSelection() },
+                        onClear = { viewModel.geckoEngine.selection.clearActiveSelection() },
+                        modifier = Modifier.align(Alignment.BottomCenter),
                     )
                 }
-            }
-        }
 
-        val showOfflineFooter = isOffline && !state.showNewTabHome && state.missingOfflineEntry == null && !activeTab.readerMode
-        if (showOfflineFooter) {
-            OfflineFooterActions(
-                state = state,
-                activeTab = activeTab,
-                offlineOriginalUrl = offlineOriginalUrl,
-                offlineItem = offlineItem,
-                overlayKeyboard = overlayKeyboard,
-                viewModel = viewModel,
-                onOpenTranslator = onOpenTranslator,
-            )
+                val showPdfOcrChip = activeTab.isPdfPage && !state.showNewTabHome && !isOffline
+                if (showPdfOcrChip && !hideDock && !dockShouldHide) {
+                    PdfOcrFloatingChip(
+                        onClick = viewModel.docs::openActiveWebPdfInViewer,
+                        modifier = Modifier.align(Alignment.TopEnd),
+                    )
+                }
+
+                if (findState.visible && !hideChromeForMedia && !state.showNewTabHome) {
+                    BrowserFindInPageBar(
+                        findState = findState,
+                        onQueryChange = viewModel.mediaFind::updateFindQuery,
+                        onPrev = viewModel.mediaFind::findPrevious,
+                        onNext = viewModel.mediaFind::findNext,
+                        onToggleCase = viewModel.mediaFind::toggleFindMatchCase,
+                        onClose = viewModel.mediaFind::closeFindInPage,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(bottom = visibleDockDp + 4.dp),
+                    )
+                }
+
+                if (!hideDock) {
+                    AnimatedBottomDockHost(
+                        dockShouldHide = dockShouldHide,
+                        dockHeightPx = dockHeightPx,
+                        onHeightChanged = { h -> if (h > 0 && h != dockHeightPx) dockHeightPx = h },
+                        onSettledVisibleChanged = { settled -> dockSettledVisible = settled },
+                        modifier = Modifier.align(Alignment.BottomCenter),
+                    ) {
+                        BottomBrowserDock(
+                            state = state,
+                            isOffline = isOffline,
+                            isLoading = loadStatus.isLoading,
+                            pageProgress = viewModel.pageProgress,
+                            translationProgress = viewModel.translationProgress,
+                            overlayKeyboard = overlayKeyboard,
+                            onOpenAddressEditor = { viewModel.chrome.openAddressEditor() },
+                            onOpenSiteInfo = onOpenSiteInfo,
+                            onReloadOrStop = {
+                                if (loadStatus.isLoading) viewModel.tabs.stopLoadingActivePage()
+                                else viewModel.tabs.reloadActivePage()
+                            },
+                            onBack = viewModel.tabs::browserBack,
+                            onForward = { viewModel.geckoEngine.goForward(activeTab.id) },
+                            onOpenTabs = {
+                                viewModel.integrations.capturePreviewForTab(activeTab.id, activeTab.incognito)
+                                viewModel.chrome.selectTabsCollection(if (activeTab.incognito) 1 else 0)
+                                viewModel.chrome.navigateScreen(MBrowserScreen.TABS)
+                            },
+                            onOpenAgent = { viewModel.agent.openAgentSheet() },
+                            onOpenMenu = onOpenMenu,
+                            onToggleTranslationOriginal = { viewModel.pageTranslation.toggleActiveTabTranslationOriginal() },
+                            onOpenTranslator = onOpenTranslator,
+                            onAbortTranslation = { viewModel.pageTranslation.abortTranslation() },
+                            onHideTranslationBar = { viewModel.profiles.hideTranslationBar() },
+                        )
+                    }
+                }
+            }
+
+            val showOfflineFooter = isOffline && !state.showNewTabHome && state.missingOfflineEntry == null && !activeTab.readerMode
+            if (showOfflineFooter) {
+                OfflineFooterActions(
+                    state = state,
+                    activeTab = activeTab,
+                    offlineOriginalUrl = offlineOriginalUrl,
+                    offlineItem = offlineItem,
+                    overlayKeyboard = overlayKeyboard,
+                    viewModel = viewModel,
+                    onOpenTranslator = onOpenTranslator,
+                )
+            }
         }
     }
 }
@@ -343,12 +352,15 @@ private fun WebPageViewportLayer(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     Text(
-                        text = "Страница заморожена · скрипты и анимации остановлены",
+                        text = stringResource(R.string.nav_tab_frozen),
                         style = MaterialTheme.typography.bodySmall,
                         color = c.ink,
                         modifier = Modifier.weight(1f),
                     )
-                    MBrowserTextButton(label = "Разморозить", onClick = { viewModel.tabs.toggleFreezeActiveTab() })
+                    MBrowserTextButton(
+                        label = stringResource(R.string.menu_unfreeze),
+                        onClick = { viewModel.tabs.toggleFreezeActiveTab() },
+                    )
                 }
             }
         }
@@ -392,7 +404,7 @@ private fun PdfOcrFloatingChip(onClick: () -> Unit, modifier: Modifier = Modifie
         ) {
             Icon(MBrowserIcons.TextScan, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
             Text(
-                text = "Открыть PDF · OCR",
+                text = stringResource(R.string.browser_open_pdf_ocr),
                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
                 color = c.ink,
             )

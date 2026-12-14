@@ -33,9 +33,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.engine.translation.TranslationPipelineMode
@@ -119,7 +121,7 @@ fun TranslatorSheetDialog(
         )
     }
     val selectedLangLabel = TranslationLanguagePresets.firstOrNull { it.first.equals(lang, true) }?.second
-        ?: "Другой код ($lang)"
+        ?: stringResource(R.string.tr_other_code_named, lang)
     val handleSheetDismiss: () -> Unit = {
         if (!dubbingUi.saving) {
             if (dubbingUi.done) viewModel.dubbing.dismissInline()
@@ -128,11 +130,13 @@ fun TranslatorSheetDialog(
     }
 
     TranslatorSheetContainer(
-        title = when {
-            activeTab == TAB_PAGE && state.isTranslating -> "Идёт перевод"
-            activeTab == TAB_PAGE && !state.translationError.isNullOrBlank() -> "Ошибка перевода"
-            else -> "Перевод"
-        },
+        title = stringResource(
+            when {
+                activeTab == TAB_PAGE && state.isTranslating -> R.string.tr_sheet_translating
+                activeTab == TAB_PAGE && !state.translationError.isNullOrBlank() -> R.string.pt_translation_error
+                else -> R.string.tr_sheet_title
+            },
+        ),
         showSettingsAction = !(activeTab == TAB_PAGE && state.isTranslating),
         activeTab = activeTab,
         onSelectTab = { activeTab = it },
@@ -202,7 +206,7 @@ internal fun TranslatorSheetContainer(
             {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Settings,
-                    contentDescription = "Все настройки перевода",
+                    contentDescription = stringResource(R.string.tr_all_settings_btn),
                     onClick = onOpenTranslationSettings,
                 )
             }
@@ -216,7 +220,11 @@ internal fun TranslatorSheetContainer(
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             ActionTabRow(
-                tabs = listOf("Страница", "Речь", "Текст и файлы"),
+                tabs = listOf(
+                    stringResource(R.string.tr_tab_page),
+                    stringResource(R.string.tr_tab_speech),
+                    stringResource(R.string.tr_tab_text_files),
+                ),
                 selectedIndex = activeTab,
                 onSelect = onSelectTab,
             )
@@ -241,8 +249,8 @@ private fun TranslatorPageTabContent(
     if (state.showNewTabHome) {
         EmptyStateView(
             icon = MBrowserIcons.Globe,
-            title = "Страница не открыта",
-            detail = "Откройте сайт для перевода страницы или выберите вкладку «Речь» либо «Текст и файлы».",
+            title = stringResource(R.string.tr_no_page_title),
+            detail = stringResource(R.string.tr_no_page_sub),
         )
         return
     }
@@ -250,10 +258,14 @@ private fun TranslatorPageTabContent(
     val tab = state.activeTab
     val isOffline = tab.isOffline
     val sourceUrl = tab.offlineSourceUrl ?: tab.url
-    val sourceLabel = remember(sourceUrl, isOffline, tab.title) {
-        val domain = if (isOffline && !sourceUrl.startsWith("http")) tab.title
+    val sourceDomain = remember(sourceUrl, isOffline, tab.title) {
+        if (isOffline && !sourceUrl.startsWith("http")) tab.title
         else Uri.parse(sourceUrl).host.orEmpty().ifBlank { tab.title }
-        if (isOffline) "Офлайн-копия · $domain" else domain
+    }
+    val sourceLabel = if (isOffline) {
+        stringResource(R.string.tr_offline_copy_domain, sourceDomain)
+    } else {
+        sourceDomain
     }
     Row(
         modifier = Modifier
@@ -267,7 +279,7 @@ private fun TranslatorPageTabContent(
         Icon(if (isOffline) MBrowserIcons.Archive else MBrowserIcons.Globe, null, tint = c.accent, modifier = Modifier.size(21.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(sourceLabel, style = MaterialTheme.typography.titleMedium, color = c.ink)
-            Text("Исходная страница", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+            Text(stringResource(R.string.tr_source_page_fallback), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
         }
     }
 
@@ -278,10 +290,14 @@ private fun TranslatorPageTabContent(
             selectedLangLabel = selectedLangLabel,
         )
         !state.translationError.isNullOrBlank() -> {
-            Text("Язык → $selectedLangLabel", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text(
+                text = stringResource(R.string.pt_lang_arrow, selectedLangLabel),
+                style = MaterialTheme.typography.titleMedium,
+                color = c.ink,
+            )
             StatusBox(
-                title = "Перевод не завершён",
-                detail = "${state.translationError}\nСтраница доступна. Язык и режим сохранены для повторной попытки.",
+                title = stringResource(R.string.tr_incomplete_title),
+                detail = stringResource(R.string.tr_incomplete_detail, state.translationError),
                 tone = SemanticTone.ERROR,
             )
         }
@@ -313,12 +329,22 @@ private fun TranslatorSheetFooter(
     MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
         when {
             state.isTranslating -> {
-                MBrowserSecondaryButton("Остановить перевод", { viewModel.pageTranslation.abortTranslation() }, icon = MBrowserIcons.Stop)
-                MBrowserTextButton("В фоне", onClick = onDismiss)
+                MBrowserSecondaryButton(
+                    stringResource(R.string.tr_stop_translation),
+                    { viewModel.pageTranslation.abortTranslation() },
+                    icon = MBrowserIcons.Stop,
+                )
+                MBrowserTextButton(stringResource(R.string.tr_in_background), onClick = onDismiss)
             }
             !state.translationError.isNullOrBlank() -> {
-                MBrowserPrimaryButton("Повторить", onClick = { viewModel.pageTranslation.runPageTranslation(selectedMode, lang) })
-                MBrowserTextButton("Изменить параметры", onClick = { viewModel.pageTranslation.abortTranslation() })
+                MBrowserPrimaryButton(
+                    stringResource(R.string.common_retry),
+                    onClick = { viewModel.pageTranslation.runPageTranslation(selectedMode, lang) },
+                )
+                MBrowserTextButton(
+                    stringResource(R.string.tr_change_params),
+                    onClick = { viewModel.pageTranslation.abortTranslation() },
+                )
             }
             else -> {
                 val customUsesMlKit = pipelineMode == TranslationPipelineMode.CUSTOM && (
@@ -327,12 +353,14 @@ private fun TranslatorSheetFooter(
                             state.translationSettings.engine(true) == TranslationEngineKind.ML_KIT)
                     )
                 MBrowserPrimaryButton(
-                    label = if (customUsesMlKit) "Перевести с помощью Google" else "Перевести страницу",
+                    label = stringResource(
+                        if (customUsesMlKit) R.string.tr_translate_with_google else R.string.tr_translate_page_btn,
+                    ),
                     onClick = { viewModel.pageTranslation.runPageTranslation(selectedMode, lang) },
                 )
                 if (tab.translationMode != TranslationMode.OFF) {
                     MBrowserTextButton(
-                        label = "Оригинал",
+                        label = stringResource(R.string.dock_original),
                         onClick = { viewModel.pageTranslation.runPageTranslation(TranslationMode.OFF, lang); onDismiss() },
                     )
                 }
@@ -356,26 +384,34 @@ private fun TranslatorConfigBody(
 ) {
     val c = MBrowserColors
     val modes = listOf(
-        Triple(TranslationMode.MODE_A_TEXT_CHUNKS, "Только текст", MBrowserIcons.Text),
-        Triple(TranslationMode.MODE_B_TEXT_AND_BLOCKS, "С сохранением вёрстки", MBrowserIcons.Layout),
-        Triple(TranslationMode.MODE_C_TEXT_AND_IMAGE_GEN, "Текст и изображения", MBrowserIcons.Image),
+        Triple(TranslationMode.MODE_A_TEXT_CHUNKS, stringResource(R.string.tr_mode_text_only), MBrowserIcons.Text),
+        Triple(TranslationMode.MODE_B_TEXT_AND_BLOCKS, stringResource(R.string.tr_mode_keep_layout), MBrowserIcons.Layout),
+        Triple(TranslationMode.MODE_C_TEXT_AND_IMAGE_GEN, stringResource(R.string.tr_mode_text_images), MBrowserIcons.Image),
     )
 
+    val isPresetLang = TranslationLanguagePresets.any { it.first.equals(lang, true) }
+    val selectedLangCode = TranslationLanguagePresets.firstOrNull { it.first.equals(lang, true) }?.first ?: "__custom__"
+    val otherCodeLabel = stringResource(R.string.pt_other_code)
     MBrowserSelectField(
-        label = "Перевести на",
-        options = TranslationLanguagePresets.map { it.second } + "Другой код",
-        selected = if (TranslationLanguagePresets.any { it.first.equals(lang, true) }) selectedLangLabel else "Другой код",
-        onSelect = { label ->
-            val matched = TranslationLanguagePresets.firstOrNull { it.second == label }
-            if (matched != null) onLangChange(matched.first)
-            else if (TranslationLanguagePresets.any { it.first.equals(lang, true) }) onLangChange("fr")
+        label = stringResource(R.string.tr_translate_to_label),
+        options = TranslationLanguagePresets.map { it.first } + "__custom__",
+        selected = selectedLangCode,
+        optionLabel = { code -> if (code == "__custom__") otherCodeLabel else translationLanguageLabel(code) },
+        onSelect = { code ->
+            if (code != "__custom__") onLangChange(code)
+            else if (isPresetLang) onLangChange("fr")
         },
     )
-    if (TranslationLanguagePresets.none { it.first.equals(lang, true) }) {
-        MBrowserTextField(label = "Код языка (ISO)", value = lang, onValueChange = onLangChange, placeholder = "fr, es, zh")
+    if (!isPresetLang) {
+        MBrowserTextField(
+            label = stringResource(R.string.pt_lang_code_iso),
+            value = lang,
+            onValueChange = onLangChange,
+            placeholder = "fr, es, zh",
+        )
     }
 
-    Text("Способ перевода", style = MaterialTheme.typography.titleSmall, color = c.ink)
+    Text(stringResource(R.string.tr_mode_label), style = MaterialTheme.typography.titleSmall, color = c.ink)
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         listOf(
             TranslationPipelineMode.HYBRID to MBrowserIcons.Agent,
@@ -405,13 +441,20 @@ private fun TranslatorConfigBody(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f),
                 )
-                if (active) Icon(MBrowserIcons.Check, "Выбрано", tint = c.accent, modifier = Modifier.size(16.dp))
+                if (active) {
+                    Icon(
+                        MBrowserIcons.Check,
+                        stringResource(R.string.prompt_selected),
+                        tint = c.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
             }
         }
     }
     Text(pipelineMode.subtitle, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
 
-    Text("Что перевести", style = MaterialTheme.typography.titleSmall, color = c.ink)
+    Text(stringResource(R.string.tr_what_to_translate), style = MaterialTheme.typography.titleSmall, color = c.ink)
     modes.forEach { (mode, title, iconVec) ->
         val checked = selectedMode == mode
         val modeShape = RoundedCornerShape(14.dp)
@@ -449,12 +492,15 @@ private fun TranslatorConfigBody(
     }
     if (pipelineMode != TranslationPipelineMode.CUSTOM && missingCoreCount > 0 && !state.translationSettings.offlineOnly) {
         StatusBox(
-            title = "Ускорьте комиксы и изображения ($missingCoreCount/3)",
-            detail = "Скачайте компактный набор (~42 МБ): INT8-детектор облачков, Tiny OCR и нейро-очистку MI-GAN.",
+            title = stringResource(R.string.tr_speed_up_pack_title, missingCoreCount),
+            detail = stringResource(R.string.tr_speed_up_pack_sub),
             tone = SemanticTone.NEUTRAL,
         )
         MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-            MBrowserSecondaryButton("Скачать набор (~42 МБ)", onClick = { viewModel.translation.downloadRecommendedTranslationBundle() })
+            MBrowserSecondaryButton(
+                stringResource(R.string.tr_download_pack_btn),
+                onClick = { viewModel.translation.downloadRecommendedTranslationBundle() },
+            )
         }
     }
 

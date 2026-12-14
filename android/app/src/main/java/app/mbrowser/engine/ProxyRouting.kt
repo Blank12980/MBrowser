@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.R
 import app.mbrowser.data.ProxyProfile
 import app.mbrowser.data.ProxyProtocol
 import app.mbrowser.data.SiteProxyRule
@@ -8,7 +9,11 @@ import java.net.IDN
 import java.net.URI
 import java.net.URL
 
-internal const val PROXY_BLOCKED_MESSAGE = "Kill Switch заблокировал запрос. Проверьте профиль прокси и повторите загрузку."
+internal val PROXY_BLOCKED_MESSAGE: String
+    get() = appStr(
+        R.string.proxy_blocked_message,
+        "Kill Switch blocked the request. Check the proxy profile and retry.",
+    )
 
 internal fun normalizedProxyHost(raw: String): String? {
     val host = raw.trim().removeSuffix(".").lowercase()
@@ -45,11 +50,18 @@ private val LOOPBACK_HOSTS = setOf("127.0.0.1", "localhost", "[::1]")
 internal fun isValidProxyEndpoint(host: String, port: Int): Boolean =
     port in 1..65535 && normalizedProxyHost(host) != null
 
-internal class ProxyRouteBlocked : IOException(PROXY_BLOCKED_MESSAGE)
+internal class ProxyRouteBlocked : IOException() {
+    override val message: String get() = PROXY_BLOCKED_MESSAGE
+}
 
 internal data class ProxyRoute(val profile: ProxyProfile? = null, val blocked: Boolean = false) {
     val required: Boolean get() = blocked || profile != null
-    val label: String get() = if (blocked) "Заблокировано · Kill Switch" else profile?.name ?: "Прямой"
+    val label: String
+        get() = if (blocked) {
+            appStr(R.string.proxy_route_blocked_label, "Blocked · Kill Switch")
+        } else {
+            profile?.name ?: appStr(R.string.proxy_route_direct_label, "Direct")
+        }
 
     fun checkedProfile(): ProxyProfile? {
         if (blocked) throw ProxyRouteBlocked()

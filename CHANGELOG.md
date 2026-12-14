@@ -4,6 +4,20 @@
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-14
+
+### Security
+
+- Проведён сквозной аудит безопасности кодовой базы и устранены выявленные уязвимости: исправлено экранирование шаблонного скриптлета AdBlock в [`proxy_and_adblock.rs`](rust/mbrowser-core/src/proxy_and_adblock.rs) и `build_anti_fingerprint_script` в [`bookmarks_and_privacy.rs`](rust/mbrowser-core/src/bookmarks_and_privacy.rs), усилены проверки биометрических блокировок перед отключением/экспортом секретов, белые списки восстановления `BackupRestoreStaging` (защита `mbrowser_vault_v1`), проверка финального чанка и `isFinal` в `BackupChunkStream`, AAD по заголовку и контексту в `MBVK`/`MBE2` v2, стриппинг `Authorization`/`Cookie` при кросс-оригин редиректах, проверка обновлений расширений на эскалацию разрешений, изоляция инкогнито в Autofill и разрешениях сайтов, а также строгая валидация хостов/заголовков/метаданных (JPEG EXIF / MP4 `moov/meta`, `workers/sync-gateway`, Rust-парсеры).
+- Усилена безопасность облачного и офлайн ИИ-агентов: полностью удалён `eval(domPatchJs)` и превью-усечение, добавлен [`AgentPatchValidator`](android/core/data/src/main/java/app/mbrowser/engine/AgentPatchValidator.kt) для декларативного CSS и типизированных `dom_ops` с привязкой к `documentId`, [`AgentSecretRedactor`](android/core/data/src/main/java/app/mbrowser/engine/AgentSecretRedactor.kt) и структурные nonce-разделители промптов в [`agent_turn.rs`](rust/mbrowser-core/src/agent_turn.rs), двухуровневый taint-гейт подтверждения для `read_public_page` и сетевых действий офлайн-агента, отключение серверных веб-инструментов OpenRouter, SSRF-проверки + DNS-пининг изображений, изоляция инкогнито и очистка KV-кэша, а также реестр дескрипторов и атомарная отмена в [`offline_llm.cpp`](android/app/src/main/cpp/offline_llm.cpp).
+- Настроен автоматический аудит цепочки поставок и публикация объединённого **CycloneDX 1.5 SBOM**: добавлены [SECURITY.md](SECURITY.md), workflow [`.github/workflows/supply-chain.yml`](.github/workflows/supply-chain.yml) (`cargo-audit`, `cargo-deny`, `npm audit`, `osv-scanner`), конфигурация `rust/mbrowser-core/deny.toml`, Gradle-плагин `cyclonedx` и [`tools/sbom/merge_sbom.py`](tools/sbom/merge_sbom.py).
+
+### Added
+
+- Реализована поддержка нескольких локальных GGUF LLM поверх `llama.cpp`: модели и конфигурация инференса [`LocalLlmModels`](android/core/model/src/main/java/app/mbrowser/data/LocalLlmModels.kt), потоковый парсер заголовка [`GgufHeaderInspector`](android/engine/ml/src/main/java/app/mbrowser/engine/llm/GgufHeaderInspector.kt), [`LocalLlmStore`](android/engine/ml/src/main/java/app/mbrowser/engine/llm/LocalLlmStore.kt) и [`LocalLlmCoordinator`](android/app/src/main/java/app/mbrowser/viewmodel/LocalLlmCoordinator.kt) (7 моделей в курируемом каталоге с HTTPS + SHA-256, импорт через SAF, загрузка по проверенному HTTPS-URL, маршрутизация `local:<id>` и настройки `ctxSize`, потоков, `maxTokens`, temperature, `topP`, `repeatPenalty` на уровне каждой модели в UI).
+- Добавлена двуязычная локализация интерфейса с английским языком по умолчанию (`values/strings.xml`) и русским переводом (`values-ru/strings.xml`) во всех ресурсных модулях, мгновенным переключением языка без пересоздания `GeckoSession` ([`AppLocaleManager`](android/core/data/src/main/java/app/mbrowser/engine/AppLocaleManager.kt)) и Gradle-проверкой паритета ключей и спецификаторов формата `verifyLocalizationParity`.
+- Расширено тестовое покрытие критических модулей и порогов Kover (поднята корневая граница до `minBound(33)` и добавлены пороговые проверки `koverVerify` во всех 7 Gradle-модулях, а также регрессионные тесты в Kotlin, Rust, Python, WebExtension и Sync Worker).
+
 ## [1.3.1] - 2026-12-14
 
 ### Fixed

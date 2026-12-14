@@ -1,6 +1,8 @@
 package app.mbrowser.viewmodel
 
 import android.net.Uri
+import androidx.annotation.StringRes
+import app.mbrowser.R
 import app.mbrowser.data.ActiveTextSelection
 import app.mbrowser.data.AdBlockConfig
 import app.mbrowser.data.AgentAttachment
@@ -36,6 +38,7 @@ import app.mbrowser.data.OpdsCatalogEntry
 import app.mbrowser.data.OcrSettings
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.data.PasswordVaultEntry
+import app.mbrowser.data.PendingCredentialSave
 import app.mbrowser.data.PointImageContextState
 import app.mbrowser.data.PointLinkContextState
 import app.mbrowser.data.PointTextTranslationState
@@ -58,6 +61,7 @@ import app.mbrowser.engine.BackupSizeEstimate
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.LocalMediaSource
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.ImageTranslationStatus
 import app.mbrowser.engine.translation.TranslationProgressState
 import app.mbrowser.engine.translation.TranslationSettings
@@ -66,55 +70,74 @@ import app.mbrowser.rust.AgentToolEventDto
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.SiteStorageUsageDto
 
-enum class MBrowserScreen(val title: String) {
-    BROWSER("Обзор"),
-    ADDRESS_EDITOR("Ввод адреса"),
-    TABS("Вкладки"),
-    LIBRARY("Библиотека"),
-    PRIVACY("Приватность"),
-    SETTINGS_HUB("Настройки"),
-    PROFILES("Профили"),
-    APPEARANCE("Оформление"),
-    SEARCH_SETTINGS("Поисковые системы"),
-    HOME_SETTINGS("Стартовая страница"),
-    AI_HUB("ИИ и перевод"),
-    TRANSLATION_SETTINGS("Перевод и распознавание"),
-    DATA_MEMORY("Данные и память"),
-    BACKUP("Резервная копия и перенос"),
-    STORAGE("Лимиты и потоки"),
-    MODELS("Модели ИИ"),
-    EXTENSIONS("Расширения AMO"),
-    AI_STATS("Статистика ИИ"),
-    AI_REQUEST_DETAIL("Детали запроса ИИ"),
-    HELP_FAQ("Справка"),
-    UPDATES("Центр обновлений"),
-    DEVELOPER_HUB("Для разработчиков"),
-    DEVELOPER_LOGS("Журнал приложения"),
-    DEVELOPER_STRESS("Стресс-тест"),
-    DEVELOPER_DIAGNOSTICS("Диагностика"),
+enum class MBrowserScreen(
+    @param:StringRes val titleRes: Int,
+    private val fallbackTitle: String,
+) {
+    BROWSER(R.string.screen_browser, "Browse"),
+    ADDRESS_EDITOR(R.string.screen_address_editor, "Enter address"),
+    TABS(R.string.screen_tabs, "Tabs"),
+    LIBRARY(R.string.screen_library, "Library"),
+    PRIVACY(R.string.screen_privacy, "Privacy"),
+    SETTINGS_HUB(R.string.screen_settings_hub, "Settings"),
+    PROFILES(R.string.screen_profiles, "Profiles"),
+    APPEARANCE(R.string.screen_appearance, "Appearance"),
+    SEARCH_SETTINGS(R.string.screen_search_settings, "Search engines"),
+    HOME_SETTINGS(R.string.screen_home_settings, "Start page"),
+    AI_HUB(R.string.screen_ai_hub, "AI & Translation"),
+    TRANSLATION_SETTINGS(R.string.screen_translation_settings, "Translation & OCR"),
+    DATA_MEMORY(R.string.screen_data_memory, "Data & Memory"),
+    BACKUP(R.string.screen_backup, "Backup & Transfer"),
+    STORAGE(R.string.screen_storage, "Limits & Threads"),
+    MODELS(R.string.screen_models, "AI Models"),
+    EXTENSIONS(R.string.screen_extensions, "AMO Extensions"),
+    AI_STATS(R.string.screen_ai_stats, "AI Stats"),
+    AI_REQUEST_DETAIL(R.string.screen_ai_request_detail, "AI Request Details"),
+    HELP_FAQ(R.string.screen_help_faq, "Help"),
+    UPDATES(R.string.screen_updates, "Update Center"),
+    DEVELOPER_HUB(R.string.screen_developer_hub, "Developer"),
+    DEVELOPER_LOGS(R.string.screen_developer_logs, "App Log"),
+    DEVELOPER_STRESS(R.string.screen_developer_stress, "Stress Test"),
+    DEVELOPER_DIAGNOSTICS(R.string.screen_developer_diagnostics, "Diagnostics"),
+    ;
+
+    val title: String get() = appStr(titleRes, fallbackTitle)
 }
 
-enum class LibrarySubTab(val label: String) {
-    BOOKMARKS("Закладки"),
-    BOOKS("Книги"),
-    OPDS("OPDS"),
-    READING_LIST("Офлайн"),
-    HISTORY("История"),
-    DOWNLOADS("Загрузки"),
-    PASSWORDS("Пароли"),
+enum class LibrarySubTab(
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    BOOKMARKS(R.string.lib_tab_bookmarks, "Bookmarks"),
+    BOOKS(R.string.lib_tab_books, "Books"),
+    OPDS(R.string.lib_tab_opds, "OPDS"),
+    READING_LIST(R.string.lib_tab_offline, "Offline"),
+    HISTORY(R.string.lib_tab_history, "History"),
+    DOWNLOADS(R.string.lib_tab_downloads, "Downloads"),
+    PASSWORDS(R.string.lib_tab_passwords, "Passwords"),
+    ;
+
+    val label: String get() = appStr(labelRes, fallbackLabel)
 }
 
-enum class StartupPhase(val label: String, val progress: Float) {
-    PROFILE("Открываем профиль", 0.2f),
-    ENGINE("Настраиваем движок", 0.5f),
-    SESSION("Восстанавливаем вкладку", 0.8f),
-    READY("Готово", 1f),
+enum class StartupPhase(
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+    val progress: Float,
+) {
+    PROFILE(R.string.startup_opening_profile, "Opening profile", 0.2f),
+    ENGINE(R.string.startup_configuring_engine, "Configuring engine", 0.5f),
+    SESSION(R.string.startup_restoring_tab, "Restoring tab", 0.8f),
+    READY(R.string.startup_ready, "Ready", 1f),
+    ;
+
+    val label: String get() = appStr(labelRes, fallbackLabel)
 }
 
 data class AgentLiveReply(
     val conversationId: String,
     val text: String = "",
-    val phase: String = "Подготовка запроса",
+    val phase: String = appStr(R.string.agent_phase_preparing, "Preparing request"),
     val model: String = "",
     val reasoning: String = "",
     val reasoningTokens: Long? = null,
@@ -131,7 +154,7 @@ data class ArchiveProgress(
     val tabId: String,
     val profileId: String,
     val title: String,
-    val phase: String = "Снимок страницы",
+    val phase: String = appStr(R.string.archive_phase_snapshot, "Page snapshot"),
     val progress: Float = 0.1f,
 )
 
@@ -219,6 +242,7 @@ data class MBrowserUiState(
     val cacheTotalBytes: Long = 0L,
     val siteStorageUsage: List<SiteStorageUsageDto> = emptyList(),
     val aiLogs: List<AiRequestTelemetryDto> = emptyList(),
+    val privateAiLogs: List<AiRequestTelemetryDto> = emptyList(),
     val selectedAiLogId: String? = null,
     val logVisibility: AiLogVisibilityConfig = AiLogVisibilityConfig(),
     val readerPreferences: ReaderPreferences = ReaderPreferences(),
@@ -261,6 +285,7 @@ data class MBrowserUiState(
     val pendingWebFilePrompt: MBrowserGeckoEngine.WebFilePromptRequest? = null,
     val pendingMediaPermission: MBrowserGeckoEngine.MediaPermissionRequest? = null,
     val pendingContentPermission: ContentPermissionPromptState? = null,
+    val pendingCredentialSave: PendingCredentialSave? = null,
     val deviceStorageBreakdown: DeviceStorageBreakdown = DeviceStorageBreakdown(),
     val dataMemory: DataMemoryReport = DataMemoryReport(),
     val siteCachedImageHosts: List<String> = emptyList(),
@@ -299,6 +324,9 @@ data class MBrowserUiState(
 
     val currentSessionConversations: List<AgentConversation>
         get() = if (activeTab.incognito) privateAgentConversations else agentConversations
+
+    val visibleAiLogs: List<AiRequestTelemetryDto>
+        get() = if (activeTab.incognito) privateAiLogs else aiLogs
 
     val activeAgentConversation: AgentConversation?
         get() = currentSessionConversations.firstOrNull { it.id == activeAgentConversationId }

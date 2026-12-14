@@ -40,11 +40,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mbrowser.R
 import app.mbrowser.engine.DocumentFormat
 import app.mbrowser.engine.DocumentImage
 import app.mbrowser.engine.DocumentSection
@@ -155,8 +157,13 @@ internal fun RichBookAndOfficeViewer(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                BookReaderTheme.entries.forEach { t -> OfficeChip(t.label, active = wordTheme == t) { wordTheme = t } }
-                OfficeChip(if (wordSerifFont) "Шрифт: Serif" else "Шрифт: Sans", active = wordSerifFont) {
+                BookReaderTheme.entries.forEach { t ->
+                    OfficeChip(stringResource(t.labelRes), active = wordTheme == t) { wordTheme = t }
+                }
+                OfficeChip(
+                    stringResource(if (wordSerifFont) R.string.doc_font_serif else R.string.doc_font_sans),
+                    active = wordSerifFont,
+                ) {
                     wordSerifFont = !wordSerifFont
                     prefs.edit().putBoolean("serif", wordSerifFont).apply()
                 }
@@ -367,7 +374,11 @@ private fun RichWordEditSection(
     onEditableSectionsChange: (List<DocumentSection>) -> Unit,
 ) {
     val edIdx = safeIdx.coerceIn(0, (editableSections.size - 1).coerceAtLeast(0))
-    val cur = editableSections.getOrElse(edIdx) { DocumentSection(if (isPresentation) "Слайд 1" else "Раздел 1", "") }
+    val defaultSectionTitle = stringResource(
+        if (isPresentation) R.string.office_slide_n else R.string.doc_section_n,
+        1,
+    )
+    val cur = editableSections.getOrElse(edIdx) { DocumentSection(defaultSectionTitle, "") }
     Column(modifier = Modifier.fillMaxSize().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -375,18 +386,22 @@ private fun RichWordEditSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             editableSections.forEachIndexed { idx, _ ->
-                OfficeChip(label = if (isPresentation) "Слайд ${idx + 1}" else "Раздел ${idx + 1}", active = idx == edIdx) {
+                val chipLabel = stringResource(if (isPresentation) R.string.office_slide_n else R.string.doc_section_n, idx + 1)
+                OfficeChip(label = chipLabel, active = idx == edIdx) {
                     onSectionChange(idx)
                 }
             }
-            OfficeChip(if (isPresentation) "+ Слайд" else "+ Раздел", active = false) {
-                val newLabel = if (isPresentation) "Слайд ${editableSections.size + 1}" else "Новый раздел"
+            val addChipLabel = stringResource(if (isPresentation) R.string.office_add_slide else R.string.office_add_section)
+            val newSectionLabel = stringResource(R.string.office_new_section)
+            val nextSlideLabel = stringResource(R.string.office_slide_n, editableSections.size + 1)
+            OfficeChip(addChipLabel, active = false) {
+                val newLabel = if (isPresentation) nextSlideLabel else newSectionLabel
                 val next = editableSections + DocumentSection(newLabel, "")
                 onEditableSectionsChange(next)
                 onSectionChange(next.lastIndex)
             }
             if (editableSections.size > 1) {
-                OfficeChip("Удалить", active = false) {
+                OfficeChip(stringResource(R.string.common_delete), active = false) {
                     val next = editableSections.toMutableList().apply { removeAt(edIdx) }
                     onEditableSectionsChange(next)
                     onSectionChange(edIdx.coerceIn(0, next.lastIndex))
@@ -400,7 +415,7 @@ private fun RichWordEditSection(
                 next[edIdx] = cur.copy(title = newTitle)
                 onEditableSectionsChange(next)
             },
-            label = { Text(if (isPresentation) "Заголовок слайда" else "Заголовок раздела") },
+            label = { Text(stringResource(if (isPresentation) R.string.office_slide_title else R.string.office_section_title)) },
             singleLine = true,
             modifier = Modifier.fillMaxWidth(),
         )
@@ -411,7 +426,7 @@ private fun RichWordEditSection(
                 next[edIdx] = cur.copy(text = newText)
                 onEditableSectionsChange(next)
             },
-            label = { Text(if (isPresentation) "Текст слайда" else "Содержимое раздела") },
+            label = { Text(stringResource(if (isPresentation) R.string.office_slide_text else R.string.office_section_body)) },
             modifier = Modifier.weight(1f).fillMaxWidth(),
         )
     }
@@ -447,7 +462,7 @@ private fun RichPresentationSection(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
-                            text = slide.title.ifBlank { "Слайд ${idx + 1}" },
+                            text = slide.title.ifBlank { stringResource(R.string.office_slide_n, idx + 1) },
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             color = c.ink,
                             modifier = Modifier.weight(1f),

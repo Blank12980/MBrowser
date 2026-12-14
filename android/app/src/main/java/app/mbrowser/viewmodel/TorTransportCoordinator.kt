@@ -2,11 +2,13 @@ package app.mbrowser.viewmodel
 
 import android.content.Context
 import android.content.Intent
+import app.mbrowser.R
 import app.mbrowser.data.DefaultData
 import app.mbrowser.data.ProxyProfile
 import app.mbrowser.data.ProxyProtocol
 import app.mbrowser.engine.TorProbeResult
 import app.mbrowser.engine.TorTransportHelper
+import app.mbrowser.engine.appStr
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -16,7 +18,8 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
-private const val TOR_TEST_STATUS_ONLINE = "Tor подключён"
+private val TOR_TEST_STATUS_ONLINE: String
+    get() = appStr(R.string.tor_connected, "Tor connected")
 
 data class TorUiState(
     val orbotInstalled: Boolean = false,
@@ -76,9 +79,9 @@ class TorTransportCoordinator internal constructor(
                 proxyKillSwitch = true,
                 fingerprintConfig = hardenedFingerprint,
                 statusBanner = if (incognitoOnly) {
-                    "Tor (Orbot) включён для вкладок инкогнито"
+                    appStr(R.string.tor_enabled_incognito, "Tor (Orbot) enabled for Incognito tabs")
                 } else {
-                    "Tor (Orbot) активирован для всего браузера с Kill Switch"
+                    appStr(R.string.tor_enabled_global_killswitch, "Tor (Orbot) activated browser-wide with Kill Switch")
                 },
             )
         }
@@ -107,7 +110,7 @@ class TorTransportCoordinator internal constructor(
             st.copy(
                 globalProxyId = nextGlobal,
                 incognitoDefaultProxyId = nextIncognito,
-                statusBanner = "Маршрут Tor отключён",
+                statusBanner = appStr(R.string.tor_route_disabled, "Tor route disabled"),
             )
         }
         enginePort.syncBrowserTransport(state.value)
@@ -120,7 +123,7 @@ class TorTransportCoordinator internal constructor(
         val intent = TorTransportHelper.buildOrbotLaunchIntent(context)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { context.startActivity(intent) }
-            .onFailure { state.setStatus("Не удалось открыть Orbot") }
+            .onFailure { state.setStatus(appStr(R.string.tor_open_orbot_failed, "Could not open Orbot")) }
     }
 
     private fun ensureTorProfile(profiles: List<ProxyProfile>): List<ProxyProfile> {
@@ -147,7 +150,12 @@ class TorTransportCoordinator internal constructor(
                         profile.copy(
                             reachable = true,
                             latencyMs = latencyMs,
-                            testStatus = "$TOR_TEST_STATUS_ONLINE · ${latencyMs} мс",
+                            testStatus = appStr(
+                                R.string.tor_status_latency_ms,
+                                "%1\$s · %2\$d ms",
+                                TOR_TEST_STATUS_ONLINE,
+                                latencyMs,
+                            ),
                         )
                     } else {
                         profile

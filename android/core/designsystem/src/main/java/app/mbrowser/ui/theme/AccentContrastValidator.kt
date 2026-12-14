@@ -1,9 +1,11 @@
 package app.mbrowser.ui.theme
 
 import android.graphics.Color as AndroidColor
+import androidx.annotation.StringRes
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.toArgb
+import app.mbrowser.core.designsystem.R
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
@@ -41,6 +43,7 @@ data class AccentValidationResult(
     val onAccentColor: Color,
     val errorMessage: String? = null,
     val adjusted: Boolean = false,
+    @param:StringRes val errorMessageRes: Int? = null,
 )
 
 fun deriveAccentQuiet(accent: Color, base: MBrowserExtendedColors): Color =
@@ -124,7 +127,8 @@ object AccentContrastValidator {
                 valid = false,
                 accentColor = base.accent,
                 onAccentColor = base.onAccent,
-                errorMessage = "Укажите цвет в формате #RRGGBB.",
+                errorMessage = "Enter a color in #RRGGBB format.",
+                errorMessageRes = R.string.accent_error_hex,
             )
         }
         if (!passesAccentContrast(parsed, base)) {
@@ -133,9 +137,14 @@ object AccentContrastValidator {
                 accentColor = base.accent,
                 onAccentColor = base.onAccent,
                 errorMessage = if (isHighContrast) {
-                    "Для темы повышенного контраста нужен оттенок с контрастом не менее 7:1 на основном фоне."
+                    "High-contrast themes require a color with at least a 7:1 contrast ratio on the main canvas."
                 } else {
-                    "Цвет слишком близок к фону этой темы. Выберите более контрастный оттенок."
+                    "Color is too close to the theme background. Pick a higher-contrast shade."
+                },
+                errorMessageRes = if (isHighContrast) {
+                    R.string.accent_error_high_contrast
+                } else {
+                    R.string.accent_error_low_contrast
                 },
             )
         }
@@ -163,8 +172,9 @@ object AccentContrastValidator {
             valid = false,
             accentColor = base.accent,
             onAccentColor = base.onAccent,
-            errorMessage = "Укажите цвет в формате #RRGGBB.",
+            errorMessage = "Enter a color in #RRGGBB format.",
             adjusted = false,
+            errorMessageRes = R.string.accent_error_hex,
         )
         if (passesAccentContrast(parsed, base)) {
             return validAccentResult(parsed, bestOnAccent(parsed, isHighContrast), adjusted = false)

@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import androidx.core.content.ContextCompat
+import app.mbrowser.R
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -60,7 +61,7 @@ internal class GeckoMediaSessionBridge(
     ): MediaSession.Delegate = object : MediaSession.Delegate {
         override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
             activeMediaSessionRef = WeakReference(mediaSession)
-            val title = titleProvider().ifBlank { "Медиа в MBrowser" }
+            val title = titleProvider().ifBlank { appStr(R.string.web_media_in_mbrowser, "Media in MBrowser") }
             _mediaState.value = WebMediaState(
                 tabId = tabId,
                 active = true,
@@ -89,7 +90,8 @@ internal class GeckoMediaSessionBridge(
         ) {
             activeMediaSessionRef = WeakReference(mediaSession)
             if (_mediaState.value.tabId != tabId && _mediaState.value.active) return
-            val nextTitle = meta.title?.takeIf { it.isNotBlank() } ?: titleProvider().ifBlank { "Медиа" }
+            val nextTitle = meta.title?.takeIf { it.isNotBlank() }
+                ?: titleProvider().ifBlank { appStr(R.string.web_media_short, "Media") }
             _mediaState.value = _mediaState.value.copy(
                 tabId = tabId,
                 active = true,
@@ -114,7 +116,9 @@ internal class GeckoMediaSessionBridge(
                 tabId = tabId,
                 active = true,
                 playing = true,
-                title = _mediaState.value.title.ifBlank { titleProvider().ifBlank { "Медиа" } },
+                title = _mediaState.value.title.ifBlank {
+                    titleProvider().ifBlank { appStr(R.string.web_media_short, "Media") }
+                },
                 incognito = incognito,
             )
             onSuspendPolicyChanged(tabId, true)

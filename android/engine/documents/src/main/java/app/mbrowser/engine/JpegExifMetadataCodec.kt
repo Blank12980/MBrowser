@@ -25,10 +25,16 @@ internal object JpegExifMetadataCodec {
     private const val JPEG_RST_END = 0xD7
     private const val JPEG_APP0 = 0xE0
     private const val JPEG_APP1 = 0xE1
+    private const val JPEG_APP2 = 0xE2
     private const val JPEG_APP13 = 0xED
     private const val JPEG_COM = 0xFE
+    private const val JPEG_FRAME_START = 0xC0
+    private const val JPEG_FRAME_END = 0xCF
+    private const val JPEG_DQT = 0xDB
+    private const val JPEG_EXP = 0xDF
     private const val JPEG_MIN_FILE_BYTES = 4
     private const val JPEG_SEG_LEN_MIN = 2
+    private const val JPEG_MAX_SEGMENT_SCAN = 512
 
     private const val EXIF_HEADER_LEN = 6
     private const val EXIF_MIN_APP1_LEN = 14
@@ -136,13 +142,19 @@ internal object JpegExifMetadataCodec {
         else -> null
     }
 
+    private fun readTiffU32Bounded(data: ByteArray, offset: Int, bigEndian: Boolean): Int? {
+        if (offset < 0 || offset + BYTE_OFFSET_4 > data.size) return null
+        val u32 = readTiffU32(data, offset, bigEndian)
+        return if (u32 > Int.MAX_VALUE.toLong() - EXIF_HEADER_LEN - IFD_ENTRY_BYTES) null else u32.toInt()
+    }
+
     private fun parseOrientationFromExifPayload(payload: ByteArray): Int? {
         if (!isExifApp1Payload(payload)) return null
         val bigEndian = parseTiffEndianness(payload) ?: return null
         if (readTiffU16(payload, EXIF_HEADER_LEN + 2, bigEndian) != TIFF_MAGIC) return null
-        val ifd0Rel = readTiffU32(payload, EXIF_HEADER_LEN + TAG_COUNT_OFFSET, bigEndian)
-        if (ifd0Rel < TIFF_HEADER_BYTES || EXIF_HEADER_LEN + ifd0Rel + 2 > payload.size) return null
-        val ifd0 = EXIF_HEADER_LEN + ifd0Rel.toInt()
+        val ifd0Rel = readTiffU32Bounded(payload, EXIF_HEADER_LEN + TAG_COUNT_OFFSET, bigEndian) ?: return null
+        val ifd0 = EXIF_HEADER_LEN + ifd0Rel
+        if (ifd0Rel < TIFF_HEADER_BYTES || ifd0 + 2 > payload.size) return null
         val count = readTiffU16(payload, ifd0, bigEndian)
         for (i in 0 until count) {
             val entry = ifd0 + 2 + i * IFD_ENTRY_BYTES
@@ -344,7 +356,9 @@ internal object JpegExifMetadataCodec {
         var scanOffset = -1
         var failed = false
 
-        while (pos < jpegBytes.size && scanOffset < 0 && !failed) {
+        var count = 0
+        while (shouldContinueJpegScan(pos, jpegBytes.size, scanOffset, failed, count)) {
+            count++
             when (val step = readNextJpegSegmentStep(jpegBytes, pos)) {
                 null -> failed = true
                 JpegSegmentStep.SkipMarker -> pos = advancePastMarkerBytes(jpegBytes, pos)
@@ -361,6 +375,32 @@ internal object JpegExifMetadataCodec {
         return if (!failed && scanOffset >= 0) JpegSegmentParseResult(scanOffset, preservedOrientation, kept) else null
     }
 
+    private fun shouldContinueJpegScan(
+        pos: Int,
+        totalSize: Int,
+        scanOffset: Int,
+        failed: Boolean,
+        count: Int,
+    ): Boolean = pos < totalSize && scanOffset < 0 && !failed && count < JPEG_MAX_SEGMENT_SCAN
+
+    private fun isAllowedSanitizedMarker(marker: Int): Boolean =
+        marker in JPEG_FRAME_START..JPEG_FRAME_END ||
+            marker in JPEG_DQT..JPEG_EXP ||
+            marker == JPEG_APP0 ||
+            marker == JPEG_APP2
+
+    private fun hasLocationSensitiveXmpOrIptc(payload: ByteArray): Boolean {
+        val text = String(payload, Charsets.ISO_8859_1).lowercase()
+        return "exif:gps" in text ||
+            "gpslatitude" in text ||
+            "gpslongitude" in text ||
+            "photoshop:city" in text ||
+            "photoshop:country" in text ||
+            "iptc4xmp" in text ||
+            "http://ns.adobe.com/xap/" in text ||
+            "8bim" in text
+    }
+
     private fun collectSegmentIfKept(
         jpegBytes: ByteArray,
         marker: Int,
@@ -372,27 +412,71 @@ internal object JpegExifMetadataCodec {
         kept: MutableList<ByteArray>,
     ): Int? {
         var nextOrientation = preservedOrientation
-        when (marker) {
-            JPEG_APP1 -> {
+        when {
+            marker == JPEG_APP1 -> {
                 val payload = jpegBytes.copyOfRange(payloadStart, payloadEnd)
                 if (nextOrientation == null) nextOrientation = parseOrientationFromExifPayload(payload)
-                if (!stripDeviceMetadata && !isExifApp1Payload(payload)) {
+                if (!stripDeviceMetadata && !isExifApp1Payload(payload) && !hasLocationSensitiveXmpOrIptc(payload)) {
                     kept.add(jpegBytes.copyOfRange(segmentStart, payloadEnd))
                 }
             }
-            JPEG_APP13, JPEG_COM -> if (!stripDeviceMetadata) kept.add(jpegBytes.copyOfRange(segmentStart, payloadEnd))
+            marker == JPEG_APP13 -> {
+                val payload = jpegBytes.copyOfRange(payloadStart, payloadEnd)
+                if (!stripDeviceMetadata && !hasLocationSensitiveXmpOrIptc(payload)) {
+                    kept.add(jpegBytes.copyOfRange(segmentStart, payloadEnd))
+                }
+            }
+            stripDeviceMetadata -> if (isAllowedSanitizedMarker(marker)) {
+                kept.add(jpegBytes.copyOfRange(segmentStart, payloadEnd))
+            }
             else -> kept.add(jpegBytes.copyOfRange(segmentStart, payloadEnd))
         }
         return nextOrientation
     }
 
-    fun sanitizeJpegBytes(jpegBytes: ByteArray, config: CameraPrivacyConfig): ByteArray {
-        if (!isJpegHeaderStart(jpegBytes)) return jpegBytes
-        val parsed = scanJpegSegmentsForSanitize(jpegBytes, config.stripDeviceMetadata) ?: return jpegBytes
+    private fun findScanEoiEnd(jpegBytes: ByteArray, scanOffset: Int): Int {
+        if (scanOffset + 1 >= jpegBytes.size) return jpegBytes.size
+        val firstMarker = jpegBytes[scanOffset + 1].toInt() and BYTE_MASK
+        if (firstMarker == JPEG_EOI) return (scanOffset + JPEG_SEG_LEN_MIN).coerceAtMost(jpegBytes.size)
+        var pos = scanOffset + JPEG_SEG_LEN_MIN
+        if (firstMarker == JPEG_SOS && pos + JPEG_SEG_LEN_MIN <= jpegBytes.size) {
+            val sosLen = ((jpegBytes[pos].toInt() and BYTE_MASK) shl SHIFT_8) or (jpegBytes[pos + 1].toInt() and BYTE_MASK)
+            if (sosLen >= JPEG_SEG_LEN_MIN && pos + sosLen <= jpegBytes.size) {
+                pos += sosLen
+            }
+        }
+        var eoiEnd: Int? = null
+        while (pos + 1 < jpegBytes.size && eoiEnd == null) {
+            if ((jpegBytes[pos].toInt() and BYTE_MASK) != JPEG_MARKER_PREFIX) {
+                pos++
+            } else {
+                var nextPos = pos + 1
+                while (nextPos < jpegBytes.size && (jpegBytes[nextPos].toInt() and BYTE_MASK) == JPEG_MARKER_PREFIX) {
+                    nextPos++
+                }
+                if (nextPos >= jpegBytes.size) {
+                    pos = nextPos
+                } else if ((jpegBytes[nextPos].toInt() and BYTE_MASK) == JPEG_EOI) {
+                    eoiEnd = (nextPos + 1).coerceAtMost(jpegBytes.size)
+                } else {
+                    pos = nextPos + 1
+                }
+            }
+        }
+        return eoiEnd ?: jpegBytes.size
+    }
+
+    fun sanitizeJpegBytes(jpegBytes: ByteArray, config: CameraPrivacyConfig): ByteArray =
+        sanitizeJpegBytesOrNull(jpegBytes, config) ?: jpegBytes
+
+    fun sanitizeJpegBytesOrNull(jpegBytes: ByteArray, config: CameraPrivacyConfig): ByteArray? {
+        if (!isJpegHeaderStart(jpegBytes)) return null
+        val parsed = scanJpegSegmentsForSanitize(jpegBytes, config.stripDeviceMetadata) ?: return null
         val effectiveLoc = CameraMetadataEngine.resolveEffectiveLocation(config)
         val app1 = buildCleanApp1Segment(parsed.preservedOrientation ?: 1, effectiveLoc)
+        val scanEnd = findScanEoiEnd(jpegBytes, parsed.scanOffset)
 
-        val out = ByteArrayOutputStream(jpegBytes.size + app1.size)
+        val out = ByteArrayOutputStream(scanEnd + app1.size)
         out.write(JPEG_MARKER_PREFIX)
         out.write(JPEG_SOI)
         val hasApp0First = parsed.keptSegments.firstOrNull()?.let { it.size >= 2 && (it[1].toInt() and BYTE_MASK) == JPEG_APP0 } == true
@@ -408,7 +492,7 @@ internal object JpegExifMetadataCodec {
                 insertedExif = true
             }
         }
-        out.write(jpegBytes, parsed.scanOffset, jpegBytes.size - parsed.scanOffset)
+        out.write(jpegBytes, parsed.scanOffset, scanEnd - parsed.scanOffset)
         return out.toByteArray()
     }
 
@@ -416,21 +500,10 @@ internal object JpegExifMetadataCodec {
         if (!file.isFile || file.length() < JPEG_MIN_FILE_BYTES) return false
         if (config.stripDeviceMetadata) {
             val raw = runCatching { file.readBytes() }.getOrNull() ?: return false
-            val sanitized = sanitizeJpegBytes(raw, config)
-            val tmp = File(file.parentFile, "${file.name}.meta.tmp")
-            return runCatching {
-                tmp.writeBytes(sanitized)
-                if (!tmp.renameTo(file)) {
-                    tmp.copyTo(file, overwrite = true)
-                    tmp.delete()
-                }
-                true
-            }.getOrElse {
-                tmp.delete()
-                false
-            }
+            val sanitized = sanitizeJpegBytesOrNull(raw, config) ?: return false
+            return atomicWriteBytes(file, sanitized)
         }
-        return runCatching {
+        val exifUpdated = runCatching {
             val exif = ExifInterface(file)
             ALL_GPS_EXIF_TAGS.forEach { exif.setAttribute(it, null) }
             CameraMetadataEngine.resolveEffectiveLocation(config)?.let { loc ->
@@ -439,6 +512,39 @@ internal object JpegExifMetadataCodec {
             exif.saveAttributes()
             true
         }.getOrDefault(false)
+        if (!exifUpdated) return false
+        val stripped = stripXmpIptcAndTrailingAfterEoi(file)
+        return stripped
+    }
+
+    private fun stripXmpIptcAndTrailingAfterEoi(file: File): Boolean {
+        val jpegBytes = runCatching { file.readBytes() }.getOrNull() ?: return false
+        if (!isJpegHeaderStart(jpegBytes)) return false
+        val parsed = scanJpegSegmentsForSanitize(jpegBytes, stripDeviceMetadata = false) ?: return false
+        val scanEnd = findScanEoiEnd(jpegBytes, parsed.scanOffset)
+        val out = ByteArrayOutputStream(scanEnd)
+        out.write(JPEG_MARKER_PREFIX)
+        out.write(JPEG_SOI)
+        for (seg in parsed.keptSegments) {
+            out.write(seg)
+        }
+        out.write(jpegBytes, parsed.scanOffset, scanEnd - parsed.scanOffset)
+        return atomicWriteBytes(file, out.toByteArray())
+    }
+
+    private fun atomicWriteBytes(file: File, bytes: ByteArray): Boolean {
+        val tmp = File(file.parentFile, "${file.name}.meta.tmp")
+        return runCatching {
+            tmp.writeBytes(bytes)
+            if (!tmp.renameTo(file)) {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+            }
+            true
+        }.getOrElse {
+            tmp.delete()
+            false
+        }
     }
 
     fun extractJpegOrientation(jpegBytes: ByteArray): Int {
@@ -449,7 +555,8 @@ internal object JpegExifMetadataCodec {
     fun extractJpegGpsLocation(jpegBytes: ByteArray): Pair<Double, Double>? {
         val payload = findExifApp1Payload(jpegBytes) ?: return null
         val bigEndian = parseTiffEndianness(payload) ?: return null
-        val ifd0 = EXIF_HEADER_LEN + readTiffU32(payload, EXIF_HEADER_LEN + TAG_COUNT_OFFSET, bigEndian).toInt()
+        val ifd0Rel = readTiffU32Bounded(payload, EXIF_HEADER_LEN + TAG_COUNT_OFFSET, bigEndian) ?: return null
+        val ifd0 = EXIF_HEADER_LEN + ifd0Rel
         val gpsRel = findGpsIfdPointer(payload, ifd0, bigEndian) ?: return null
         val gpsOffset = EXIF_HEADER_LEN + gpsRel
         if (gpsOffset + 2 > payload.size) return null
@@ -457,13 +564,13 @@ internal object JpegExifMetadataCodec {
     }
 
     private fun findGpsIfdPointer(payload: ByteArray, ifd0: Int, bigEndian: Boolean): Int? {
-        if (ifd0 + 2 > payload.size) return null
+        if (ifd0 < 0 || ifd0 + 2 > payload.size) return null
         val count0 = readTiffU16(payload, ifd0, bigEndian)
         for (i in 0 until count0) {
             val entry = ifd0 + 2 + i * IFD_ENTRY_BYTES
             if (entry + IFD_ENTRY_BYTES > payload.size) break
             if (readTiffU16(payload, entry, bigEndian) == TIFF_TAG_GPS_IFD) {
-                return readTiffU32(payload, entry + TAG_VAL_OFFSET, bigEndian).toInt()
+                return readTiffU32Bounded(payload, entry + TAG_VAL_OFFSET, bigEndian)
             }
         }
         return null
@@ -480,9 +587,11 @@ internal object JpegExifMetadataCodec {
             if (entry + IFD_ENTRY_BYTES > payload.size) break
             when (readTiffU16(payload, entry, bigEndian)) {
                 GPS_TAG_LAT_REF -> latRef = (payload[entry + TAG_VAL_OFFSET].toInt() and BYTE_MASK).toChar()
-                GPS_TAG_LAT -> latOffset = EXIF_HEADER_LEN + readTiffU32(payload, entry + TAG_VAL_OFFSET, bigEndian).toInt()
+                GPS_TAG_LAT -> latOffset = readTiffU32Bounded(payload, entry + TAG_VAL_OFFSET, bigEndian)
+                    ?.let { EXIF_HEADER_LEN + it }
                 GPS_TAG_LON_REF -> lonRef = (payload[entry + TAG_VAL_OFFSET].toInt() and BYTE_MASK).toChar()
-                GPS_TAG_LON -> lonOffset = EXIF_HEADER_LEN + readTiffU32(payload, entry + TAG_VAL_OFFSET, bigEndian).toInt()
+                GPS_TAG_LON -> lonOffset = readTiffU32Bounded(payload, entry + TAG_VAL_OFFSET, bigEndian)
+                    ?.let { EXIF_HEADER_LEN + it }
             }
         }
         val lat = if (latOffset != null && latRef != null) readCoordRationals(payload, latOffset, latRef, bigEndian) else null
@@ -491,7 +600,7 @@ internal object JpegExifMetadataCodec {
     }
 
     private fun readCoordRationals(payload: ByteArray, offset: Int, ref: Char, bigEndian: Boolean): Double? {
-        if (offset + GPS_COORD_ARRAY_BYTES > payload.size) return null
+        if (offset < 0 || offset + GPS_COORD_ARRAY_BYTES > payload.size) return null
         val nums = DoubleArray(GPS_RATIONAL_COMPONENTS)
         for (idx in 0 until GPS_RATIONAL_COMPONENTS) {
             val pos = offset + idx * TIFF_HEADER_BYTES

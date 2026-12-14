@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.Uri
 import android.text.Html
 import android.util.Xml
+import androidx.annotation.StringRes
+import app.mbrowser.engine.documents.R
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -75,8 +77,10 @@ data class LocalDocumentSource(
     fun open(context: Context): InputStream = when {
         bytes != null -> ByteArrayInputStream(bytes)
         path != null -> File(path).inputStream()
-        uri != null -> checkNotNull(context.contentResolver.openInputStream(uri)) { "Файл недоступен" }
-        else -> error("Файл недоступен")
+        uri != null -> checkNotNull(context.contentResolver.openInputStream(uri)) {
+            docStr(R.string.doc_file_unavailable, "File unavailable")
+        }
+        else -> error(docStr(R.string.doc_file_unavailable, "File unavailable"))
     }
 
     companion object {
@@ -126,17 +130,23 @@ data class DocumentImage(
     val caption: String = "",
 )
 
-enum class DocumentFormat(val label: String) {
-    PDF("PDF"),
-    MARKDOWN("Markdown"),
-    CODE("Код"),
-    JSON("JSON"),
-    HTML("HTML"),
-    SPREADSHEET("Таблица"),
-    WORD_DOC("Документ"),
-    PRESENTATION("Презентация"),
-    BOOK("Книга"),
-    PLAIN_TEXT("Текст"),
+enum class DocumentFormat(
+    @param:StringRes val labelRes: Int?,
+    private val fallbackLabel: String,
+) {
+    PDF(null, "PDF"),
+    MARKDOWN(null, "Markdown"),
+    CODE(R.string.doc_fmt_code, "Code"),
+    JSON(null, "JSON"),
+    HTML(null, "HTML"),
+    SPREADSHEET(R.string.doc_fmt_spreadsheet, "Spreadsheet"),
+    WORD_DOC(R.string.doc_fmt_document, "Document"),
+    PRESENTATION(R.string.doc_fmt_presentation, "Presentation"),
+    BOOK(R.string.doc_fmt_book, "Book"),
+    PLAIN_TEXT(R.string.doc_fmt_text, "Text");
+
+    val label: String
+        get() = labelRes?.let { docStr(it, fallbackLabel) } ?: fallbackLabel
 }
 
 data class LocalDocument(
@@ -187,15 +197,75 @@ fun InputStream.readBounded(maxBytes: Int): ByteArray {
     while (true) {
         val read = read(buffer, 0, minOf(buffer.size, maxBytes - data.size() + 1))
         if (read < 0) return data.toByteArray()
-        check(read <= maxBytes - data.size()) { "Файл превышает лимит встроенного просмотра" }
+        check(read <= maxBytes - data.size()) {
+            docStr(R.string.doc_doc_too_large, "File exceeds built-in viewer limit")
+        }
         data.write(buffer, 0, read)
     }
 }
 
-private val invisibleHtml = Regex("""(?is)<(script|style|head|noscript|svg|iframe)\b[^>]*>.*?</\1\s*>""")
+private const val HTML_COMMENT_OPEN_LEN = 4
+private const val HTML_COMMENT_CLOSE_LEN = 3
+private val NOISE_HTML_TAGS = listOf("script", "style", "head", "noscript", "svg", "iframe")
+
+internal fun stripNoiseHtmlBlocks(html: String): String {
+    if ('<' !in html) return html
+    val out = StringBuilder(html.length)
+    val len = html.length
+    var i = 0
+    while (i < len) {
+        val ch = html[i]
+        if (ch != '<') {
+            out.append(ch)
+            i++
+        } else if (html.startsWith("<!--", startIndex = i)) {
+            val endComment = html.indexOf("-->", startIndex = i + HTML_COMMENT_OPEN_LEN)
+            i = if (endComment >= 0) endComment + HTML_COMMENT_CLOSE_LEN else len
+        } else {
+            val matchedTag = matchNoiseTagName(html, i + 1)
+            if (matchedTag != null) {
+                i = skipUntilClosingTag(html, i + 1 + matchedTag.length, matchedTag)
+            } else {
+                out.append(ch)
+                i++
+            }
+        }
+    }
+    return out.toString()
+}
+
+private fun matchNoiseTagName(html: String, start: Int): String? {
+    for (tag in NOISE_HTML_TAGS) {
+        if (html.regionMatches(start, tag, 0, tag.length, ignoreCase = true)) {
+            val afterIdx = start + tag.length
+            val next = if (afterIdx < html.length) html[afterIdx] else '>'
+            if (next.isWhitespace() || next == '>' || next == '/') return tag
+        }
+    }
+    return null
+}
+
+private fun skipUntilClosingTag(html: String, afterTagStart: Int, tag: String): Int {
+    val len = html.length
+    val openEnd = html.indexOf('>', startIndex = afterTagStart)
+    if (openEnd < 0) return len
+    if (openEnd > afterTagStart && html[openEnd - 1] == '/') return openEnd + 1
+    var searchPos = openEnd + 1
+    while (searchPos < len) {
+        val closeIdx = html.indexOf("</", startIndex = searchPos)
+        if (closeIdx < 0) return len
+        val nameStart = closeIdx + 2
+        if (html.regionMatches(nameStart, tag, 0, tag.length, ignoreCase = true)) {
+            val gtIdx = html.indexOf('>', startIndex = nameStart + tag.length)
+            return if (gtIdx >= 0) gtIdx + 1 else len
+        }
+        searchPos = nameStart
+    }
+    return len
+}
 
 fun readableHtmlText(html: String): String =
-    Html.fromHtml(html.replace(invisibleHtml, ""), Html.FROM_HTML_MODE_COMPACT)
+    Html.fromHtml(stripNoiseHtmlBlocks(html), Html.FROM_HTML_MODE_COMPACT)
         .toString().trim()
 
 private val codeHighlightExtensions = setOf(
@@ -231,8 +301,8 @@ fun readLocalDocument(context: Context, source: LocalDocumentSource): LocalDocum
             ext == "fb2" -> Fb2Parser.parse(input.readBounded(MAX_ARCHIVE_PREVIEW))
             ext in setOf("mobi", "prc", "azw", "azw3") -> readPalmBookDocument(input.readBounded(MAX_ARCHIVE_PREVIEW))
             ext in documentExtensions || source.name.endsWith(".fb2.zip", true) -> readPackaged(input, ext)
-            else -> error("Формат файла не поддерживается")
-        }.also { check(it.sections.isNotEmpty()) { "В файле нет доступного для просмотра содержимого" } }
+            else -> error(docStr(R.string.doc_doc_unsupported, "Unsupported file format"))
+        }.also { check(it.sections.isNotEmpty()) { docStr(R.string.doc_doc_empty, "File has no viewable content") } }
     }
 }
 
@@ -264,7 +334,11 @@ private fun readPalmBookDocument(bytes: ByteArray): LocalDocument {
                 .map { it.trim() }
                 .filter { it.isNotEmpty() }
                 .map { BookParagraph(it) }
-            DocumentSection(title = "Раздел ${i + 1}", text = part, paragraphs = paragraphs)
+            DocumentSection(
+                title = docStr(R.string.doc_section_num, "Section %1\$d", i + 1),
+                text = part,
+                paragraphs = paragraphs,
+            )
         }
     )
     return LocalDocument(
@@ -360,7 +434,9 @@ private fun readPackaged(input: InputStream, ext: String): LocalDocument {
         var count = 0
         var entry = zip.nextEntry
         while (entry != null) {
-            check(++count <= MAX_PACKAGED_ENTRIES) { "В документе слишком много вложений" }
+            check(++count <= MAX_PACKAGED_ENTRIES) {
+                docStr(R.string.doc_doc_too_many_entries, "Document has too many embedded entries")
+            }
             val key = entry.name.replace('\\', '/').trimStart('/')
             // Skipped entries must also be bounded because ZipInputStream decompresses them.
             val data = zip.readBounded(minOf(remaining, MAX_ENTRY))
@@ -402,7 +478,8 @@ private fun decodePackagedEntries(
     images: List<DocumentImage>,
 ): LocalDocument = when (ext) {
     "docx", "docm", "dotx", "dotm" -> {
-        val main = entries["word/document.xml"] ?: error("Не найдено содержимое документа Word")
+        val main = entries["word/document.xml"]
+            ?: error(docStr(R.string.doc_doc_no_word, "Word document content not found"))
         val sections = paragraphText(main, setOf("p"), textual = setOf("t"), breaks = setOf("tab", "br"))
             .chunked(DOC_SECTION_CHUNK_CHARS).map { DocumentSection("", it) }
         LocalDocument(sections, simplified = true, format = DocumentFormat.WORD_DOC, images = images)
@@ -412,7 +489,10 @@ private fun decodePackagedEntries(
     "pptx", "pptm", "ppsx", "ppsm" ->
         LocalDocument(slideSections(entries), simplified = true, format = DocumentFormat.PRESENTATION, images = images)
     "odt", "ods", "odp" -> LocalDocument(
-        odfSections(entries["content.xml"] ?: error("Не найдено содержимое OpenDocument"), ext),
+        odfSections(
+            entries["content.xml"] ?: error(docStr(R.string.doc_doc_no_odf, "OpenDocument content not found")),
+            ext,
+        ),
         simplified = true,
         format = classifyDocumentFormat(ext),
         images = images,
@@ -428,10 +508,10 @@ private fun decodePackagedEntries(
     }
     "fbz", "zip" -> {
         val rawFb2 = entries.entries.firstOrNull { it.key.endsWith(".fb2", true) }?.value
-            ?: error("В архиве отсутствует книга FB2")
+            ?: error(docStr(R.string.doc_doc_no_fb2, "No FB2 book found in archive"))
         Fb2Parser.parse(rawFb2, extraImages = images)
     }
-    else -> error("Формат файла не поддерживается")
+    else -> error(docStr(R.string.doc_doc_unsupported, "Unsupported file format"))
 }
 
 internal fun withBookOffsets(raw: List<DocumentSection>): List<DocumentSection> {
@@ -524,13 +604,14 @@ private fun readExcelSharedStrings(entries: Map<String, ByteArray>): List<String
 private fun excelSections(entries: Map<String, ByteArray>): List<DocumentSection> {
     val strings = readExcelSharedStrings(entries)
     val rels = relations(entries, "xl/workbook.xml")
-    val workbook = entries["xl/workbook.xml"] ?: error("Не найдена книга Excel")
+    val workbook = entries["xl/workbook.xml"] ?: error(docStr(R.string.doc_doc_no_excel, "Excel workbook not found"))
     val sheets = mutableListOf<Pair<String, String>>()
     elements(workbook) { tag, event ->
         if (event == XmlPullParser.START_TAG && tag.name == "sheet") {
             val relId = tag.attr("id", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")
                 ?: tag.attr("id")
-            relId?.let(rels::get)?.let { sheets.add((tag.attr("name") ?: "Лист") to it) }
+            val fallbackSheet = docStr(R.string.doc_doc_sheet, "Sheet")
+            relId?.let(rels::get)?.let { sheets.add((tag.attr("name") ?: fallbackSheet) to it) }
         }
     }
     return sheets.mapNotNull { (name, path) ->
@@ -595,27 +676,31 @@ private fun parseExcelWorksheet(
 private fun slideSections(entries: Map<String, ByteArray>): List<DocumentSection> {
     val rels = relations(entries, "ppt/presentation.xml")
     val slides = mutableListOf<String>()
-    elements(entries["ppt/presentation.xml"] ?: error("Не найдена презентация")) { tag, event ->
+    elements(entries["ppt/presentation.xml"] ?: error(docStr(R.string.doc_doc_no_pptx, "Presentation not found"))) { tag, event ->
         if (event == XmlPullParser.START_TAG && tag.name == "sldId") {
             tag.attr("id", "http://schemas.openxmlformats.org/officeDocument/2006/relationships")
                 ?.let(rels::get)?.let(slides::add)
         }
     }
     return slides.mapIndexedNotNull { index, path -> entries[path]?.let {
-        DocumentSection("Слайд ${index + 1}", paragraphText(it, setOf("p"), setOf("t"), setOf("br")))
+        DocumentSection(
+            docStr(R.string.doc_doc_slide_num, "Slide %1\$d", index + 1),
+            paragraphText(it, setOf("p"), setOf("t"), setOf("br")),
+        )
     } }
 }
 
 private fun epubSections(entries: Map<String, ByteArray>): List<DocumentSection> {
-    val container = entries["META-INF/container.xml"] ?: error("Не найден контейнер EPUB")
+    val container = entries["META-INF/container.xml"]
+        ?: error(docStr(R.string.doc_epub_no_container, "EPUB container not found"))
     var root: String? = null
     elements(container) { tag, event ->
         if (event == XmlPullParser.START_TAG && tag.name == "rootfile" && root == null) root = tag.attr("full-path")
     }
-    val packageFile = root ?: error("Не найдено оглавление EPUB")
+    val packageFile = root ?: error(docStr(R.string.doc_epub_no_toc, "EPUB table of contents not found"))
     val items = mutableMapOf<String, String>()
     val order = mutableListOf<String>()
-    elements(entries[packageFile] ?: error("Не найдено описание книги EPUB")) { tag, event ->
+    elements(entries[packageFile] ?: error(docStr(R.string.doc_epub_no_opf, "EPUB book package description not found"))) { tag, event ->
         if (event == XmlPullParser.START_TAG) when (tag.name) {
             "item" -> {
                 val id = tag.attr("id")
@@ -633,7 +718,7 @@ private fun epubSections(entries: Map<String, ByteArray>): List<DocumentSection>
         val title = heading.find(html)?.groupValues?.get(1)?.let(::readableHtmlText).orEmpty().take(EPUB_HEADING_MAX_CHARS)
         text.takeIf(String::isNotBlank)?.let {
             val paras = it.split(Regex("""\n\s*\n""")).map { p -> p.trim() }.filter { p -> p.isNotEmpty() }.map { p -> BookParagraph(p) }
-            DocumentSection(title.ifBlank { "Глава ${index + 1}" }, it, paragraphs = paras)
+            DocumentSection(title.ifBlank { docStr(R.string.doc_chapter_num, "Chapter %1\$d", index + 1) }, it, paragraphs = paras)
         }
     }
 }
@@ -847,7 +932,12 @@ private class OdfParseState(
     fun handleStartTag(tag: XmlPullParser) {
         when (tag.name) {
             sectionTag -> {
-                title = tag.attr("name") ?: if (ext == "ods") "Лист ${sections.size + 1}" else "Слайд ${sections.size + 1}"
+                val fallbackOdfTitle = if (ext == "ods") {
+                    docStr(R.string.doc_doc_sheet_num, "Sheet %1\$d", sections.size + 1)
+                } else {
+                    docStr(R.string.doc_doc_slide_num, "Slide %1\$d", sections.size + 1)
+                }
+                title = tag.attr("name") ?: fallbackOdfTitle
                 rows = mutableListOf()
                 text.clear()
             }
@@ -888,20 +978,24 @@ private class OdfParseState(
 private fun readPalmBook(bytes: ByteArray): String {
     fun u16(i: Int) = ((bytes[i].toInt() and PALM_BYTE_MASK) shl SHIFT_8) or (bytes[i + 1].toInt() and PALM_BYTE_MASK)
     fun u32(i: Int) = (u16(i) shl SHIFT_16) or u16(i + 2)
-    check(bytes.size >= MOBI_HEADER_MIN_BYTES) { "Повреждён заголовок MOBI" }
+    check(bytes.size >= MOBI_HEADER_MIN_BYTES) { docStr(R.string.doc_mobi_bad_hdr, "Corrupted MOBI header") }
     val records = u16(MOBI_RECORDS_COUNT_OFFSET)
     val tableEnd = MOBI_RECORDS_TABLE_OFFSET + MOBI_RECORD_ENTRY_BYTES * records
-    check(records >= 2 && tableEnd <= bytes.size) { "Повреждена таблица записей MOBI" }
+    check(records >= 2 && tableEnd <= bytes.size) { docStr(R.string.doc_mobi_bad_table, "Corrupted MOBI record table") }
     val header = u32(MOBI_RECORDS_TABLE_OFFSET)
-    check(header in tableEnd..(bytes.size - MOBI_HEADER_MIN_TRAIL)) { "Повреждён заголовок MOBI" }
+    check(header in tableEnd..(bytes.size - MOBI_HEADER_MIN_TRAIL)) {
+        docStr(R.string.doc_mobi_bad_hdr, "Corrupted MOBI header")
+    }
     val compression = u16(header)
     val targetLength = u32(header + MOBI_TARGET_LEN_OFFSET)
     val dataRecords = u16(header + MOBI_DATA_RECORDS_OFFSET)
-    check(u16(header + MOBI_DRM_OFFSET) == 0) { "Книга защищена DRM" }
+    check(u16(header + MOBI_DRM_OFFSET) == 0) { docStr(R.string.doc_mobi_drm, "Book is DRM-protected") }
     check(compression == MOBI_PLAIN_COMPRESSION || compression == MOBI_PALMDOC_COMPRESSION) {
-        "Этот вид сжатия MOBI пока не поддерживается"
+        docStr(R.string.doc_mobi_compression, "This MOBI compression type is not yet supported")
     }
-    check(dataRecords in 1 until records && targetLength in 1..MAX_ENTRY) { "Повреждена или слишком велика книга MOBI" }
+    check(dataRecords in 1 until records && targetLength in 1..MAX_ENTRY) {
+        docStr(R.string.doc_mobi_corrupt, "MOBI book is corrupted or too large")
+    }
     val output = java.io.ByteArrayOutputStream(targetLength)
     for (index in 1..dataRecords) {
         val start = u32(MOBI_RECORDS_TABLE_OFFSET + MOBI_RECORD_ENTRY_BYTES * index)

@@ -6,6 +6,8 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.graphics.Bitmap
 import android.graphics.Rect
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.chinese.ChineseTextRecognizerOptions
@@ -31,7 +33,7 @@ suspend fun mlKitOcr(bitmap: Bitmap, language: String): List<OcrLine> {
         "ja" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
         "ko" -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
         "zh" -> TextRecognition.getClient(ChineseTextRecognizerOptions.Builder().build())
-        "ru" -> error("Для кириллицы выберите PaddleOCR или Tesseract")
+        "ru" -> error(mlStr(R.string.ml_ocr_mlkit_cyrillic, "For Cyrillic, select PaddleOCR or Tesseract"))
         else -> TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
     }
     try {
@@ -88,13 +90,15 @@ private val SKIPPED_LAYOUT_LABELS = setOf("image", "chart", "formula", "seal")
 private val SKIPPED_MANGA_TOKENS = setOf("[UNK]", "[CLS]", "[SEP]", "[PAD]", "<unk>")
 
 suspend fun paddleVlOcr(bitmap: Bitmap, baseUrl: String, proxy: Proxy): List<OcrLine> {
-    check(baseUrl.isNotBlank()) { "Укажите URL сервера PaddleOCR-VL" }
+    check(baseUrl.isNotBlank()) { mlStr(R.string.ml_ocr_paddlevl_url, "Enter PaddleOCR-VL server URL") }
     val endpoint = baseUrl.trimEnd('/').let { if (it.endsWith("/layout-parsing")) it else "$it/layout-parsing" }
     val url = URL(endpoint)
-    check(url.protocol in setOf("http", "https")) { "Нужен HTTP(S) URL PaddleOCR-VL" }
+    check(url.protocol in setOf("http", "https")) {
+        mlStr(R.string.ml_ocr_paddlevl_http, "PaddleOCR-VL requires an HTTP(S) URL")
+    }
     val bytes = ByteArrayOutputStream().use {
         check(bitmap.compress(Bitmap.CompressFormat.JPEG, PADDLE_VL_JPEG_QUALITY, it)) {
-            "Не удалось подготовить изображение"
+            mlStr(R.string.ml_ocr_img_prep, "Failed to prepare image")
         }
         it.toByteArray()
     }
@@ -110,7 +114,9 @@ suspend fun paddleVlOcr(bitmap: Bitmap, baseUrl: String, proxy: Proxy): List<Ocr
             .put("fileType", 1).toString().encodeToByteArray()
         address.setFixedLengthStreamingMode(request.size)
         address.outputStream.use { it.write(request) }
-        check(address.responseCode in HTTP_SUCCESS_RANGE) { "PaddleOCR-VL вернул HTTP ${address.responseCode}" }
+        check(address.responseCode in HTTP_SUCCESS_RANGE) {
+            mlStr(R.string.ml_ocr_paddlevl_http_err, "PaddleOCR-VL returned HTTP %1\$d", address.responseCode)
+        }
         val payload = address.inputStream.use { stream ->
             JSONObject(stream.readBounded(PADDLE_VL_MAX_RESPONSE_BYTES).decodeToString())
         }

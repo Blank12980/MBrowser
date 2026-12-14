@@ -14,12 +14,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.engine.WebAllowPromptKind
 import app.mbrowser.engine.WebPromptRequest
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -70,7 +72,7 @@ private fun WebAlertPromptSheet(
                     .padding(horizontal = 4.dp, vertical = 4.dp),
             ) {
                 MBrowserPrimaryButton(
-                    label = "Понятно",
+                    label = stringResource(R.string.prompt_got_it),
                     modifier = Modifier.fillMaxWidth(),
                     onClick = dismiss,
                 )
@@ -108,7 +110,7 @@ private fun WebConfirmPromptSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MBrowserSecondaryButton(
-                    label = "Отмена",
+                    label = stringResource(R.string.common_cancel),
                     modifier = Modifier.weight(1f),
                     onClick = {
                         onClearPrompt(request.id)
@@ -116,7 +118,7 @@ private fun WebConfirmPromptSheet(
                     },
                 )
                 MBrowserPrimaryButton(
-                    label = "Подтвердить",
+                    label = stringResource(R.string.common_confirm),
                     modifier = Modifier.weight(1f),
                     onClick = {
                         onClearPrompt(request.id)
@@ -163,12 +165,12 @@ private fun WebTextPromptSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MBrowserSecondaryButton(
-                    label = "Отмена",
+                    label = stringResource(R.string.common_cancel),
                     modifier = Modifier.weight(1f),
                     onClick = dismiss,
                 )
                 MBrowserPrimaryButton(
-                    label = "Готово",
+                    label = stringResource(R.string.common_done),
                     modifier = Modifier.weight(1f),
                     onClick = submit,
                 )
@@ -185,7 +187,7 @@ private fun WebTextPromptSheet(
         MBrowserTextField(
             value = value,
             onValueChange = { value = it },
-            placeholder = "Введите текст",
+            placeholder = stringResource(R.string.prompt_enter_text),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
             keyboardActions = KeyboardActions(onDone = { submit() }),
         )
@@ -224,12 +226,12 @@ private fun WebAuthPromptSheet(
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 MBrowserSecondaryButton(
-                    label = "Отмена",
+                    label = stringResource(R.string.common_cancel),
                     modifier = Modifier.weight(1f),
                     onClick = dismiss,
                 )
                 MBrowserPrimaryButton(
-                    label = "Войти",
+                    label = stringResource(R.string.common_sign_in),
                     modifier = Modifier.weight(1f),
                     onClick = submit,
                 )
@@ -238,8 +240,8 @@ private fun WebAuthPromptSheet(
     ) {
         if (request.previousFailed) {
             StatusBox(
-                title = "Предыдущая попытка отклонена",
-                detail = "Проверьте логин или пароль и повторите вход.",
+                title = stringResource(R.string.prompt_auth_rejected),
+                detail = stringResource(R.string.prompt_auth_rejected_sub),
                 tone = SemanticTone.ERROR,
             )
         }
@@ -263,14 +265,14 @@ private fun WebAuthPromptSheet(
             MBrowserTextField(
                 value = username,
                 onValueChange = { username = it },
-                label = "Имя пользователя",
+                label = stringResource(R.string.prompt_username_label),
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
             )
         }
         MBrowserTextField(
             value = password,
             onValueChange = { password = it },
-            label = "Пароль",
+            label = stringResource(R.string.prompt_password_label),
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(
                 keyboardType = KeyboardType.Password,
@@ -288,9 +290,12 @@ private fun WebAllowDenyPromptSheet(
 ) {
     val c = MBrowserColors
     val (denyLabel, allowLabel) = when (request.kind) {
-        WebAllowPromptKind.BEFORE_UNLOAD -> "Остаться" to "Покинуть"
-        WebAllowPromptKind.REPOST_CONFIRM -> "Отмена" to "Повторить"
-        WebAllowPromptKind.POPUP -> "Заблокировать" to "Разрешить"
+        WebAllowPromptKind.BEFORE_UNLOAD ->
+            stringResource(R.string.common_stay) to stringResource(R.string.common_leave)
+        WebAllowPromptKind.REPOST_CONFIRM ->
+            stringResource(R.string.common_cancel) to stringResource(R.string.common_retry)
+        WebAllowPromptKind.POPUP ->
+            stringResource(R.string.prompt_block) to stringResource(R.string.common_allow)
     }
     val dismiss: () -> Unit = {
         onClearPrompt(request.id)

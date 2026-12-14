@@ -1,6 +1,7 @@
 package app.mbrowser.viewmodel
 
 import android.net.Uri
+import app.mbrowser.R
 import app.mbrowser.data.AdBlockConfig
 import app.mbrowser.data.AudioTranscriptState
 import app.mbrowser.data.BrowserTabState
@@ -13,6 +14,7 @@ import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.AdBlockSubscriptionStore
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.WebPromptRequest
+import app.mbrowser.engine.appStr
 import app.mbrowser.rust.RustBridge
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -149,7 +151,12 @@ internal class GeckoEngineBinder(
             }
             tabs.pageCache.resetPerNavigationCaches(tabId, clearUiStatuses = true)
             maintenance.clearFirstPaint(tabId)
-            pageLoadTracker.beginOrUpdatePageLoad(tabId, url, "Установка соединения", "Запрос ресурса: $url")
+            pageLoadTracker.beginOrUpdatePageLoad(
+                tabId,
+                url,
+                appStr(R.string.binder_connecting, "Connecting"),
+                appStr(R.string.binder_requesting_resource, "Requesting resource: %1\$s", url),
+            )
         }
         geckoEngine.onLoadRetryAttempt = pageLoadTracker::updateRetryAttempt
         geckoEngine.onFirstPaint = { tabId ->
@@ -163,7 +170,7 @@ internal class GeckoEngineBinder(
         geckoEngine.onLoadError = { tabId, uri, message, isProxyError ->
             val tab = state.value.tabs.firstOrNull { it.id == tabId }
             if (tab != null) {
-                logger.log("Ошибки", "ERROR", message, mapOf("proxy" to isProxyError.toString()))
+                logger.log(appStr(R.string.common_errors, "Errors"), "ERROR", message, mapOf("proxy" to isProxyError.toString()))
                 pageLoadTracker.recordLoadError(tabId, uri ?: tab.url, message, isProxyError)
             }
         }
@@ -184,14 +191,24 @@ internal class GeckoEngineBinder(
                 runCatching { req.body?.close() }
             }
         }
-        geckoEngine.onArchiveProgress = { tabId, operationId, completed, total ->
-            val fraction = if (total > 0) completed.toFloat().div(total).coerceIn(0f, 1f) else 1f
-            state.update { st ->
-                val progress = st.archiveProgress[operationId]
-                if (progress == null || progress.tabId != tabId || progress.progress > ARCHIVE_STAGE_CAP) st
-                else st.copy(
+        geckoEngine.onArchiveProgress = ::updateArchiveProgressState
+    }
+
+    private fun updateArchiveProgressState(tabId: String, operationId: String, completed: Int, total: Int) {
+        val fraction = if (total > 0) completed.toFloat().div(total).coerceIn(0f, 1f) else 1f
+        state.update { st ->
+            val progress = st.archiveProgress[operationId]
+            if (progress == null || progress.tabId != tabId || progress.progress > ARCHIVE_STAGE_CAP) {
+                st
+            } else {
+                st.copy(
                     archiveProgress = st.archiveProgress + (operationId to progress.copy(
-                        phase = "Сбор ресурсов · $completed из $total",
+                        phase = appStr(
+                            R.string.binder_collecting_resources,
+                            "Collecting resources · %1\$d of %2\$d",
+                            completed,
+                            total,
+                        ),
                         progress = ARCHIVE_BASE_PROGRESS + ARCHIVE_SPAN_PROGRESS * fraction,
                     )),
                 )
@@ -361,18 +378,34 @@ internal class GeckoEngineBinder(
                 loads + (tabId to curLoad.copy(
                     targetUrl = nextUrl,
                     host = host,
-                    protocolLabel = if (isHttp) "HTTP (не защищено)" else "HTTPS",
+                    protocolLabel = if (isHttp) {
+                        appStr(R.string.tracker_http_insecure, "HTTP (not secure)")
+                    } else {
+                        "HTTPS"
+                    },
                     isInsecureWarning = isHttp || curLoad.isInsecureWarning,
                     redirectedCount = curLoad.redirectedCount + 1,
-                    stageLabel = "Получение документа",
-                    logs = (curLoad.logs + PageLoadLogEntry(elapsed, "URL", "Адрес обновлён → $nextUrl", isWarning = isHttp))
-                        .takeLast(MAX_PAGE_LOGS),
+                    stageLabel = appStr(R.string.binder_fetching_document, "Fetching document"),
+                    logs = (
+                        curLoad.logs + PageLoadLogEntry(
+                            elapsed,
+                            "URL",
+                            appStr(R.string.binder_url_updated, "URL updated → %1\$s", nextUrl),
+                            isWarning = isHttp,
+                        )
+                        ).takeLast(MAX_PAGE_LOGS),
                 ))
             }
             !title.isNullOrBlank() -> {
                 val elapsed = (System.currentTimeMillis() - curLoad.startedAtMs).coerceAtLeast(0L)
                 loads + (tabId to curLoad.copy(
-                    logs = (curLoad.logs + PageLoadLogEntry(elapsed, "DOM", "Заголовок: $title")).takeLast(MAX_PAGE_LOGS),
+                    logs = (
+                        curLoad.logs + PageLoadLogEntry(
+                            elapsed,
+                            "DOM",
+                            appStr(R.string.binder_dom_title, "Title: %1\$s", title),
+                        )
+                        ).takeLast(MAX_PAGE_LOGS),
                 ))
             }
             else -> loads
@@ -403,8 +436,8 @@ internal class GeckoEngineBinder(
                 it.copy(audioTranscriptState = AudioTranscriptState(audioUrl, title, documentId = documentId, tabId = it.activeTabId))
             }
         }
-        geckoEngine.onCredentialsSubmitted = { host, username, password ->
-            library.handleCapturedCredentials(host, username, password)
+        geckoEngine.onCredentialsSubmitted = { tabId, pageUrl, host, username, password ->
+            library.handleCapturedCredentials(tabId, pageUrl, host, username, password)
         }
         geckoEngine.onOfflineScroll = { tabId, pct, scrollY ->
             val readingId = state.value.tabs.firstOrNull { it.id == tabId }?.offlineEntryId
@@ -515,6 +548,8 @@ internal class GeckoEngineBinder(
                         permissionType = req.permissionType,
                         title = req.title,
                         detail = req.detail,
+                        originKey = req.originKey,
+                        isIncognito = req.isIncognito,
                     ),
                 )
             }
@@ -531,7 +566,7 @@ internal class GeckoEngineBinder(
             id = childId,
             profileId = parent?.profileId ?: stNow.activeProfileId,
             url = safeUri,
-            title = childHost.ifBlank { "Авторизация" },
+            title = childHost.ifBlank { appStr(R.string.common_auth, "Sign in") },
             incognito = incognito,
             incognitoProxyEnabled = parent?.incognitoProxyEnabled ?: true,
             targetLanguage = parent?.targetLanguage ?: "ru",

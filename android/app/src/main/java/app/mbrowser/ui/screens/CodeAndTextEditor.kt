@@ -37,6 +37,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontFamily
@@ -47,6 +48,8 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserTextButton
@@ -122,58 +125,60 @@ internal fun CodeAndTextEditor(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            EditorIconPill(MBrowserIcons.Undo, "Отменить", enabled = undoStack.isNotEmpty()) {
+            EditorIconPill(MBrowserIcons.Undo, stringResource(R.string.common_undo), enabled = undoStack.isNotEmpty()) {
                 if (undoStack.isNotEmpty()) {
                     redoStack.add(value)
                     val prev = undoStack.removeAt(undoStack.lastIndex)
                     onValueChange(prev)
                 }
             }
-            EditorIconPill(MBrowserIcons.Redo, "Повторить", enabled = redoStack.isNotEmpty()) {
+            EditorIconPill(MBrowserIcons.Redo, stringResource(R.string.common_retry), enabled = redoStack.isNotEmpty()) {
                 if (redoStack.isNotEmpty()) {
                     undoStack.add(value)
                     val next = redoStack.removeAt(redoStack.lastIndex)
                     onValueChange(next)
                 }
             }
-            EditorActionChip(if (showLineNumbers) "№ строк ✓" else "№ строк") { showLineNumbers = !showLineNumbers }
-            EditorActionChip(if (wordWrap) "Перенос ✓" else "Без переноса") { wordWrap = !wordWrap }
-            EditorActionChip("Поиск/Замена") { showFindReplace = !showFindReplace }
+            EditorActionChip(
+                stringResource(if (showLineNumbers) R.string.ed_line_numbers_on else R.string.ed_line_numbers),
+            ) { showLineNumbers = !showLineNumbers }
+            EditorActionChip(
+                stringResource(if (wordWrap) R.string.ed_wrap_on else R.string.ed_wrap_off),
+            ) { wordWrap = !wordWrap }
+            EditorActionChip(stringResource(R.string.ed_find_replace)) { showFindReplace = !showFindReplace }
 
             if (isHtml) {
-                EditorActionChip(if (htmlLivePreview) "Редактор кода" else "Предпросмотр HTML") {
+                EditorActionChip(
+                    stringResource(if (htmlLivePreview) R.string.ed_code_editor else R.string.ed_html_preview),
+                ) {
                     htmlLivePreview = !htmlLivePreview
                 }
             }
             if (isMarkdown) {
-                EditorActionChip("# Заголовок") { insertSnippet("# ") }
-                EditorActionChip("**Жирный**") { insertSnippet("**", "**") }
-                EditorActionChip("- [ ] Задача") { insertSnippet("- [ ] ") }
-                EditorActionChip("```Код```") { insertSnippet("```\n", "\n```") }
-                EditorActionChip("Таблица") {
-                    val tableTemplate = """
-                        | Столбец 1 | Столбец 2 |
-                        | --- | --- |
-                        | Значение | Значение |
-                    """.trimIndent() + "\n"
-                    insertSnippet(tableTemplate)
+                EditorActionChip(stringResource(R.string.ed_md_heading)) { insertSnippet("# ") }
+                EditorActionChip(stringResource(R.string.ed_md_bold)) { insertSnippet("**", "**") }
+                EditorActionChip(stringResource(R.string.ed_md_task)) { insertSnippet("- [ ] ") }
+                EditorActionChip(stringResource(R.string.ed_md_code)) { insertSnippet("```\n", "\n```") }
+                val tableSnippet = stringResource(R.string.ed_md_table_snippet)
+                EditorActionChip(stringResource(R.string.ed_md_table)) {
+                    insertSnippet(tableSnippet)
                 }
             } else if (isJson) {
-                EditorActionChip("Форматировать") {
+                EditorActionChip(stringResource(R.string.ed_format_btn)) {
                     val pretty = runCatching {
                         val t = value.text.trim()
                         if (t.startsWith("[")) JSONArray(t).toString(2) else JSONObject(t).toString(2)
                     }.getOrNull()
                     if (pretty != null) pushEdit(TextFieldValue(pretty, TextRange(pretty.length)))
-                    else onError("Некорректный синтаксис JSON")
+                    else onError(appStr(R.string.ed_invalid_json, "Invalid JSON syntax"))
                 }
-                EditorActionChip("Сжать") {
+                EditorActionChip(stringResource(R.string.ed_minify_btn)) {
                     val compact = runCatching {
                         val t = value.text.trim()
                         if (t.startsWith("[")) JSONArray(t).toString() else JSONObject(t).toString()
                     }.getOrNull()
                     if (compact != null) pushEdit(TextFieldValue(compact, TextRange(compact.length)))
-                    else onError("Некорректный синтаксис JSON")
+                    else onError(appStr(R.string.ed_invalid_json, "Invalid JSON syntax"))
                 }
             } else {
                 EditorActionChip("Tab") { insertSnippet("    ") }
@@ -199,25 +204,25 @@ internal fun CodeAndTextEditor(
                         label = "",
                         value = findQuery,
                         onValueChange = { findQuery = it },
-                        placeholder = "Найти",
+                        placeholder = stringResource(R.string.ed_find_label),
                         modifier = Modifier.weight(1f),
                     )
                     MBrowserTextField(
                         label = "",
                         value = replaceQuery,
                         onValueChange = { replaceQuery = it },
-                        placeholder = "Заменить на",
+                        placeholder = stringResource(R.string.ed_replace_label),
                         modifier = Modifier.weight(1f),
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Совпадений: $matchCount",
+                        text = stringResource(R.string.ed_matches_count, matchCount),
                         style = MaterialTheme.typography.bodySmall,
                         color = c.inkSecondary,
                         modifier = Modifier.weight(1f),
                     )
-                    MBrowserTextButton("Найти далее", enabled = matchCount > 0, onClick = {
+                    MBrowserTextButton(stringResource(R.string.ed_find_next), enabled = matchCount > 0, onClick = {
                         val from = value.selection.max.coerceAtLeast(0)
                         val idx = value.text.indexOf(findQuery, from, ignoreCase = true)
                             .takeIf { it >= 0 } ?: value.text.indexOf(findQuery, ignoreCase = true)
@@ -225,7 +230,7 @@ internal fun CodeAndTextEditor(
                             onValueChange(value.copy(selection = TextRange(idx, idx + findQuery.length)))
                         }
                     })
-                    MBrowserTextButton("Заменить все", enabled = matchCount > 0, onClick = {
+                    MBrowserTextButton(stringResource(R.string.ed_replace_all), enabled = matchCount > 0, onClick = {
                         val updated = value.text.replace(findQuery, replaceQuery, ignoreCase = true)
                         pushEdit(TextFieldValue(updated, TextRange(updated.length.coerceAtMost(value.selection.start))))
                     })
@@ -318,7 +323,7 @@ internal fun CodeAndTextEditor(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             Text(
-                text = "Стр. $curLine · Строк: $totalLines · Слов: $wordCount · Симв: ${value.text.length}",
+                text = stringResource(R.string.ed_status_bar, curLine, totalLines, wordCount, value.text.length),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )

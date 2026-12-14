@@ -20,12 +20,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.engine.BackupProgress
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
@@ -43,6 +46,7 @@ import app.mbrowser.ui.theme.SectionIntroHeader
 import app.mbrowser.ui.theme.SemanticTone
 import app.mbrowser.ui.theme.StatusBox
 import app.mbrowser.ui.theme.SubheadTitle
+import app.mbrowser.ui.theme.findActivity
 import app.mbrowser.viewmodel.DataBackupUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.text.SimpleDateFormat
@@ -53,7 +57,7 @@ private val LIST_TOP_PAD = 10.dp
 private val LIST_BOTTOM_PAD = 28.dp
 private val SECTION_GAP = 12.dp
 private val SMALL_GAP = 8.dp
-private const val PASSPHRASE_MIN_CHARS = 4
+private const val PASSPHRASE_MIN_CHARS = 12
 private const val FLOAT_PERCENT = 1f
 
 @Composable
@@ -62,8 +66,10 @@ fun DataBackupScreen(
     onBack: () -> Unit,
 ) {
     val context = LocalContext.current
+    val activity = context.findActivity()
     val backupState by viewModel.dataBackupState.collectAsStateWithLifecycle()
     val uiState by viewModel.stableUiState.collectAsStateWithLifecycle()
+    val biometricState by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
     var exportPass by remember { mutableStateOf("") }
     var importPass by remember { mutableStateOf("") }
     var localError by remember { mutableStateOf<String?>(null) }
@@ -99,8 +105,23 @@ fun DataBackupScreen(
             onStartExport = {
                 val needPass = backupState.options.includeGeckoSession ||
                     (backupState.options.includeVault && (backupState.estimate?.vaultEntryCount ?: 1) > 0)
-                if (needPass && exportPass.length < PASSPHRASE_MIN_CHARS) {
-                    localError = "Задайте пароль шифрования не короче $PASSPHRASE_MIN_CHARS символов."
+                val vaultLocked = backupState.options.includeVault &&
+                    uiState.customization.biometricLockPasswords &&
+                    !biometricState.passwordsUnlocked
+                if (vaultLocked) {
+                    if (activity != null) viewModel.integrations.unlockPasswords(activity)
+                    else {
+                        localError = appStr(
+                            R.string.backup_unlock_passwords_first,
+                            "Unlock passwords with biometrics before exporting vault.",
+                        )
+                    }
+                } else if (needPass && exportPass.length < PASSPHRASE_MIN_CHARS) {
+                    localError = appStr(
+                        R.string.backup_passphrase_short_err,
+                        "Set an encryption passphrase of at least %1\$d characters.",
+                        PASSPHRASE_MIN_CHARS,
+                    )
                 } else { localError = null; exportLauncher.launch(null) }
             },
             onPickImportFolder = { importLauncher.launch(null) },
@@ -108,8 +129,12 @@ fun DataBackupScreen(
                 val needPass = backupState.inspectedManifest?.let {
                     it.hasEncryptedVault || it.payloadEncrypted
                 } == true
-                if (needPass && importPass.isEmpty()) localError = "Введите пароль шифрования, указанный при экспорте."
-                else { localError = null; showConfirmImport = true }
+                if (needPass && importPass.isEmpty()) {
+                    localError = appStr(
+                        R.string.backup_enter_export_pass,
+                        "Enter the encryption passphrase used during export.",
+                    )
+                } else { localError = null; showConfirmImport = true }
             },
         )
     }
@@ -147,8 +172,8 @@ private fun DataBackupListContent(
     ) {
         item {
             SectionIntroHeader(
-                "Резервная копия и перенос",
-                "Полный перенос профилей, cookies, паролей и моделей через папку Android",
+                stringResource(R.string.screen_backup),
+                stringResource(R.string.backup_lead),
             )
         }
         item {
@@ -193,12 +218,12 @@ private fun BackupStatusBannerSection(
         when {
             state.restartRequired -> {
                 StatusBox(
-                    title = "Импорт завершён — нужен перезапуск",
-                    detail = state.lastSuccessMessage ?: "Нажмите «Перезапустить браузер», чтобы открыть данные.",
+                    title = stringResource(R.string.backup_restart_required_title),
+                    detail = state.lastSuccessMessage ?: stringResource(R.string.backup_restart_required_sub),
                     tone = SemanticTone.POSITIVE,
                 )
                 MBrowserPrimaryButton(
-                    label = "Перезапустить браузер",
+                    label = stringResource(R.string.backup_restart_browser),
                     icon = MBrowserIcons.Refresh,
                     onClick = onRestart,
                 )
@@ -213,13 +238,17 @@ private fun BackupStatusBannerSection(
                     (progress.processedBytes.toFloat() / progress.totalBytes.toFloat()).coerceIn(0f, FLOAT_PERCENT)
                 } else null
                 MBrowserProgressBar(progress = fraction)
-                MBrowserSecondaryButton(label = "Отменить", icon = MBrowserIcons.Close, onClick = onCancel)
+                MBrowserSecondaryButton(label = stringResource(R.string.common_cancel), icon = MBrowserIcons.Close, onClick = onCancel)
             }
-            activeError != null -> StatusBox("Ошибка операции", activeError, SemanticTone.ERROR)
-            state.lastSuccessMessage != null -> StatusBox("Готово", state.lastSuccessMessage, SemanticTone.POSITIVE)
+            activeError != null -> StatusBox(stringResource(R.string.backup_op_error), activeError, SemanticTone.ERROR)
+            state.lastSuccessMessage != null -> StatusBox(
+                stringResource(R.string.common_done),
+                state.lastSuccessMessage,
+                SemanticTone.POSITIVE,
+            )
             else -> StatusBox(
-                title = "Перенос между debug и релизом",
-                detail = "Выберите общую папку Android для экспорта, затем импортируйте её в другой сборке.",
+                title = stringResource(R.string.backup_transfer_title),
+                detail = stringResource(R.string.backup_transfer_detail),
                 tone = SemanticTone.NEUTRAL,
             )
         }
@@ -238,31 +267,33 @@ private fun BackupExportSection(
 ) {
     val est = state.estimate
     Column(verticalArrangement = Arrangement.spacedBy(SECTION_GAP)) {
-        SubheadTitle("Экспорт (создать копию)")
+        SubheadTitle(stringResource(R.string.backup_export_title))
         MBrowserMetricGrid(
             items = listOf(
-                "Профили и медиа" to (est?.let { formatFileSizeRu(it.profilesAndMediaBytes) } ?: "—"),
-                "Cookies и GeckoView" to (est?.let { formatFileSizeRu(it.geckoBytes) } ?: "—"),
-                "Модели ИИ и OCR" to (est?.let { formatFileSizeRu(it.modelsBytes) } ?: "—"),
-                "Пароли и ключи" to (est?.let { "${it.vaultEntryCount} запис." } ?: "—"),
+                stringResource(R.string.backup_stat_profiles_media) to (est?.let { formatFileSizeRu(it.profilesAndMediaBytes) } ?: "—"),
+                stringResource(R.string.backup_stat_cookies_gecko) to (est?.let { formatFileSizeRu(it.geckoBytes) } ?: "—"),
+                stringResource(R.string.backup_stat_ai_ocr) to (est?.let { formatFileSizeRu(it.modelsBytes) } ?: "—"),
+                stringResource(R.string.backup_stat_passwords_keys) to (
+                    est?.let { stringResource(R.string.backup_vault_entries, it.vaultEntryCount) } ?: "—"
+                    ),
             ),
         )
         MBrowserRuleList {
             MBrowserToggleRow(
-                title = "Пароли и API-ключи",
-                subtitle = "Шифруются отдельным мастер-паролем (AES-256-GCM)",
+                title = stringResource(R.string.backup_toggle_vault_title),
+                subtitle = stringResource(R.string.backup_toggle_vault_sub),
                 checked = state.options.includeVault,
                 onCheckedChange = onToggleVault,
             )
             MBrowserToggleRow(
-                title = "Сессия и cookies GeckoView",
-                subtitle = "Входы на сайтах, localStorage и кэш разрешений",
+                title = stringResource(R.string.backup_toggle_gecko_title),
+                subtitle = stringResource(R.string.backup_toggle_gecko_sub),
                 checked = state.options.includeGeckoSession,
                 onCheckedChange = onToggleGecko,
             )
             MBrowserToggleRow(
-                title = "Модели перевода и OCR",
-                subtitle = "Скачанные пакеты (включая офлайн-агента и ML Kit)",
+                title = stringResource(R.string.backup_toggle_models_title),
+                subtitle = stringResource(R.string.backup_toggle_models_sub),
                 checked = state.options.includeModels,
                 showBottomDivider = false,
                 onCheckedChange = onToggleModels,
@@ -270,14 +301,14 @@ private fun BackupExportSection(
         }
         if (state.options.includeVault || state.options.includeGeckoSession) {
             BackupPassphraseField(
-                label = "Пароль шифрования резервной копии (AES-256-GCM)",
+                label = stringResource(R.string.backup_export_pass_label),
                 value = passphrase,
                 enabled = !state.isBusy,
                 onValueChange = onPassphraseChange,
             )
         }
         MBrowserPrimaryButton(
-            label = "Выбрать папку и создать копию",
+            label = stringResource(R.string.backup_choose_folder_export),
             icon = MBrowserIcons.Archive,
             enabled = !state.isBusy,
             onClick = onStartExport,
@@ -296,9 +327,9 @@ private fun BackupImportSection(
     val c = MBrowserColors
     val manifest = state.inspectedManifest
     Column(verticalArrangement = Arrangement.spacedBy(SECTION_GAP)) {
-        SubheadTitle("Импорт (восстановление)")
+        SubheadTitle(stringResource(R.string.backup_import_title))
         MBrowserSecondaryButton(
-            label = if (manifest == null) "Выбрать папку с копией" else "Выбрать другую папку",
+            label = stringResource(if (manifest == null) R.string.backup_pick_folder else R.string.backup_pick_other_folder),
             icon = MBrowserIcons.File,
             enabled = !state.isBusy,
             onClick = onPickFolder,
@@ -306,29 +337,33 @@ private fun BackupImportSection(
         if (manifest != null) {
             MBrowserMetricGrid(
                 items = listOf(
-                    "Источник" to manifest.sourcePackageName,
-                    "Версия" to "v${manifest.appVersionName} (${manifest.appVersionCode})",
-                    "Размер" to "${manifest.totalFiles} ф. · ${formatFileSizeRu(manifest.totalBytes)}",
-                    "Создана" to formatBackupTimestamp(manifest.createdAtMs),
+                    stringResource(R.string.backup_manifest_source) to manifest.sourcePackageName,
+                    stringResource(R.string.backup_manifest_version) to "v${manifest.appVersionName} (${manifest.appVersionCode})",
+                    stringResource(R.string.backup_manifest_size) to stringResource(
+                        R.string.backup_manifest_size_val,
+                        manifest.totalFiles,
+                        formatFileSizeRu(manifest.totalBytes),
+                    ),
+                    stringResource(R.string.backup_manifest_created) to formatBackupTimestamp(manifest.createdAtMs),
                 ),
             )
             val folderLabel = state.inspectedFolderName ?: "—"
             val sectionsLabel = manifest.includedSections.joinToString(", ")
             Text(
-                text = "Папка: $folderLabel\nСостав: $sectionsLabel",
+                text = stringResource(R.string.backup_manifest_summary, folderLabel, sectionsLabel),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
             if (manifest.hasEncryptedVault || manifest.payloadEncrypted) {
                 BackupPassphraseField(
-                    label = "Пароль резервной копии (AES-256-GCM)",
+                    label = stringResource(R.string.backup_import_pass_label),
                     value = passphrase,
                     enabled = !state.isBusy,
                     onValueChange = onPassphraseChange,
                 )
             }
             MBrowserPrimaryButton(
-                label = "Импортировать данные",
+                label = stringResource(R.string.backup_import_data_btn),
                 icon = MBrowserIcons.Download,
                 enabled = !state.isBusy,
                 onClick = onRequestImport,
@@ -349,13 +384,13 @@ private fun BackupPassphraseField(
         value = value,
         onValueChange = onValueChange,
         label = label,
-        placeholder = "Не менее $PASSPHRASE_MIN_CHARS символов",
+        placeholder = stringResource(R.string.backup_min_chars_hint, PASSPHRASE_MIN_CHARS),
         enabled = enabled,
         keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = KeyboardType.Password),
         visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
         trailing = {
             MBrowserTextButton(
-                label = if (visible) "Скрыть" else "Показать",
+                label = stringResource(if (visible) R.string.pass_hide else R.string.pass_show),
                 onClick = { visible = !visible },
             )
         },
@@ -371,30 +406,35 @@ private fun BackupConfirmImportSheet(
     val c = MBrowserColors
     val manifest = state.inspectedManifest ?: return
     MBrowserBottomSheet(
-        title = "Подтвердить импорт",
+        title = stringResource(R.string.backup_confirm_title),
         onDismiss = onDismiss,
     ) {
         Text(
-            text = "Текущие профили, вкладки, пароли, cookies GeckoView и выбранные модели в этом приложении будут " +
-                "заменены данными из ${manifest.sourcePackageName} (v${manifest.appVersionName}). " +
-                "После распаковки потребуется перезапустить браузер.",
+            text = stringResource(R.string.backup_confirm_detail, manifest.sourcePackageName, manifest.appVersionName),
             style = MaterialTheme.typography.bodyMedium,
             color = c.inkSecondary,
         )
         MBrowserActionsRow {
-            MBrowserSecondaryButton(label = "Отмена", onClick = onDismiss)
-            MBrowserPrimaryButton(label = "Импортировать", onClick = onConfirm)
+            MBrowserSecondaryButton(label = stringResource(R.string.common_cancel), onClick = onDismiss)
+            MBrowserPrimaryButton(label = stringResource(R.string.backup_import_btn), onClick = onConfirm)
         }
     }
 }
 
 private fun formatBackupProgressDetail(progress: BackupProgress): String {
-    val filesPart = if (progress.totalFiles > 0) "${progress.processedFiles} / ${progress.totalFiles} файлов" else ""
+    val filesPart = if (progress.totalFiles > 0) {
+        appStr(R.string.backup_progress_files, "%1\$d / %2\$d files", progress.processedFiles, progress.totalFiles)
+    } else ""
     val sizePart = if (progress.totalBytes > 0L) {
-        "${formatFileSizeRu(progress.processedBytes)} из ${formatFileSizeRu(progress.totalBytes)}"
+        appStr(
+            R.string.backup_progress_bytes,
+            "%1\$s of %2\$s",
+            formatFileSizeRu(progress.processedBytes),
+            formatFileSizeRu(progress.totalBytes),
+        )
     } else ""
     return listOf(filesPart, sizePart).filter { it.isNotEmpty() }.joinToString(" · ")
-        .ifEmpty { "Подождите…" }
+        .ifEmpty { appStr(R.string.backup_wait, "Please wait…") }
 }
 
 private fun formatBackupTimestamp(timeMs: Long): String {

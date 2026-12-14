@@ -7,7 +7,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserRuleList
 import app.mbrowser.ui.theme.MBrowserSectionScaffold
@@ -48,28 +50,28 @@ internal fun AiHubScreenContent(
         ) {
             item {
                 SectionIntroHeader(
-                    title = "ИИ и перевод",
-                    lead = "Перевод, распознавание, модели, маршрутизация и статистика",
+                    title = stringResource(R.string.screen_ai_hub),
+                    lead = stringResource(R.string.ai_hub_lead),
                 )
             }
             item {
                 MBrowserRuleList {
                     RuleListRow(
-                        title = "Перевод и распознавание",
+                        title = stringResource(R.string.screen_translation_settings),
                         detail = "${translation.effectivePipelineMode().label} · " +
-                            "${translation.contentProfile.label} · OCR, речь и офлайн-модели",
+                            stringResource(R.string.ai_hub_tr_sub, translation.contentProfile.label),
                         leadingIcon = MBrowserIcons.Lang,
                         onClick = { onNavigate(MBrowserScreen.TRANSLATION_SETTINGS) },
                     )
                     RuleListRow(
-                        title = "Модели ИИ",
-                        detail = "Моделей: ${state.aiModels.size} · офлайн-ассистент, голоса, маршрутизация и ключи",
+                        title = stringResource(R.string.screen_models),
+                        detail = stringResource(R.string.ai_hub_models_sub, state.aiModels.size),
                         leadingIcon = MBrowserIcons.Agent,
                         onClick = { onNavigate(MBrowserScreen.MODELS) },
                     )
                     RuleListRow(
-                        title = "Статистика и журнал ИИ",
-                        detail = "Запросов: ${state.aiLogs.size} · расход, токены и подробности",
+                        title = stringResource(R.string.ai_hub_stats_title),
+                        detail = stringResource(R.string.ai_hub_stats_sub, state.visibleAiLogs.size),
                         leadingIcon = MBrowserIcons.History,
                         showBottomDivider = false,
                         onClick = { onNavigate(MBrowserScreen.AI_STATS) },

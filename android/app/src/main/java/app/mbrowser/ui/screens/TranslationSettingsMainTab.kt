@@ -29,7 +29,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.TranslationContentProfile
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.engine.translation.TranslationPipelineMode
@@ -94,7 +97,7 @@ internal fun LazyListScope.translationMainTabItems(
         )
     }
     item {
-        SubheadTitle("Модели для операций")
+        SubheadTitle(stringResource(R.string.tr_ops_models_title))
         TranslationOperationModelsSection(
             state = state,
             viewModel = viewModel,
@@ -138,7 +141,7 @@ private fun TranslationMainOverviewBlock(
             activeMode = settings.effectivePipelineMode(),
             onSelect = viewModel.translation::setTranslationPipelineMode,
         )
-        SubheadTitle("Профиль контента")
+        SubheadTitle(stringResource(R.string.tr_content_profile_label))
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -174,39 +177,37 @@ private fun TranslationEnginesAndLanguagesBlock(
     viewModel: MBrowserViewModel,
 ) {
     val engineSubtitles = mapOf(
-        TranslationEngineKind.LEGACY.label to "Стандартный встроенный переводчик страницы",
-        TranslationEngineKind.ML_KIT.label to "Быстрый офлайн-перевод Google ML Kit на устройстве",
-        TranslationEngineKind.MARIAN.label to "Локальные нейросети MarianMT / OPUS-MT без Google",
-        TranslationEngineKind.NLLB.label to "Крупная многоязычная модель NLLB-200",
-        TranslationEngineKind.HY_MT2.label to "Локальная модель Hy-MT2-1.8B GGUF через llama.cpp",
-        TranslationEngineKind.LLM.label to "Перевод через выбранную нейросеть из раздела «Модели ИИ»",
+        TranslationEngineKind.LEGACY to stringResource(R.string.tr_eng_builtin),
+        TranslationEngineKind.ML_KIT to stringResource(R.string.tr_eng_mlkit),
+        TranslationEngineKind.MARIAN to stringResource(R.string.tr_eng_marian),
+        TranslationEngineKind.NLLB to stringResource(R.string.tr_eng_nllb),
+        TranslationEngineKind.HY_MT2 to stringResource(R.string.tr_eng_hymt),
+        TranslationEngineKind.LLM to stringResource(R.string.tr_eng_ai),
     )
-    SubheadTitle("Движки и языки")
+    SubheadTitle(stringResource(R.string.tr_engines_langs_section))
     TranslationSettingsCard {
         MBrowserSelectField(
-            label = "Перевод текста",
-            options = engines.map { it.label },
-            selected = settings.nativeEngine.label,
-            optionSubtitles = engineSubtitles,
-            onSelect = { label ->
-                engines.firstOrNull { it.label == label }?.let { chosen ->
-                    viewModel.translation.updateTranslationSettings(settings.copy(nativeEngine = chosen))
-                }
+            label = stringResource(R.string.tr_op_text_title),
+            options = engines,
+            selected = settings.nativeEngine,
+            optionLabel = { it.label },
+            optionSubtitle = { engineSubtitles[it] },
+            onSelect = { chosen ->
+                viewModel.translation.updateTranslationSettings(settings.copy(nativeEngine = chosen))
             },
         )
         MBrowserSelectField(
-            label = "Перевод на изображениях",
-            options = engines.map { it.label },
-            selected = settings.imageEngine.label,
-            optionSubtitles = engineSubtitles,
-            onSelect = { label ->
-                engines.firstOrNull { it.label == label }?.let { chosen ->
-                    viewModel.translation.updateTranslationSettings(settings.copy(imageEngine = chosen))
-                }
+            label = stringResource(R.string.tr_op_img_title),
+            options = engines,
+            selected = settings.imageEngine,
+            optionLabel = { it.label },
+            optionSubtitle = { engineSubtitles[it] },
+            onSelect = { chosen ->
+                viewModel.translation.updateTranslationSettings(settings.copy(imageEngine = chosen))
             },
         )
         MBrowserSelectField(
-            label = "Исходный язык",
+            label = stringResource(R.string.tr_source_lang_label),
             options = sourceLanguageOptions.map { it.first },
             selected = selectedSourceLabel,
             onSelect = { chosenLabel ->
@@ -217,27 +218,28 @@ private fun TranslationEnginesAndLanguagesBlock(
         if (TranslationEngineKind.NLLB in listOf(settings.nativeEngine, settings.imageEngine)) {
             var nllbCode by remember(settings.sourceLanguage) { mutableStateOf(settings.sourceLanguage) }
             MBrowserTextField(
-                label = "Код языка NLLB",
+                label = stringResource(R.string.tr_nllb_lang_code),
                 value = nllbCode,
                 onValueChange = { nllbCode = it },
-                placeholder = "Например, srp_Cyrl",
+                placeholder = stringResource(R.string.tr_nllb_lang_hint),
             )
             if (nllbCode.trim() != settings.sourceLanguage) {
                 MBrowserPrimaryButton(
-                    label = "Сохранить исходный язык",
+                    label = stringResource(R.string.tr_save_source_lang),
                     onClick = {
                         viewModel.translation.updateTranslationSettings(settings.copy(sourceLanguage = nllbCode.trim()))
                     },
                 )
             }
         }
-        val batchOptions = listOf("Авто", "8", "16", "32")
+        val batchOptions = listOf(0, 8, 16, 32)
+        val autoLabel = stringResource(R.string.fp_auto)
         MBrowserSelectField(
-            label = "Блоков в батче",
+            label = stringResource(R.string.tr_blocks_per_batch),
             options = batchOptions,
-            selected = if (settings.batchItems == 0) "Авто" else settings.batchItems.toString(),
-            onSelect = { chosen ->
-                val count = if (chosen == "Авто") 0 else chosen.toIntOrNull() ?: 0
+            selected = settings.batchItems,
+            optionLabel = { count -> if (count == 0) autoLabel else count.toString() },
+            onSelect = { count ->
                 viewModel.translation.updateTranslationSettings(settings.copy(batchItems = count))
             },
         )
@@ -256,25 +258,25 @@ private fun TranslationBarAndApiBlock(
     onApiTestResult: (Pair<Boolean, String>?) -> Unit,
 ) {
     val c = MBrowserColors
-    SubheadTitle("Плашка и режим работы")
+    SubheadTitle(stringResource(R.string.tr_bar_behavior_section))
     MBrowserRuleList {
         MBrowserToggleRow(
-            title = "Показывать плашку перевода",
-            subtitle = "Быстрое переключение оригинала и перевода на странице",
+            title = stringResource(R.string.tr_show_bar_title),
+            subtitle = stringResource(R.string.tr_show_bar_sub),
             checked = visibleBar,
             onCheckedChange = { v -> viewModel.profiles.setTranslationBarVisible(v) },
         )
         MBrowserToggleRow(
-            title = "Фоновая полировка Hy-MT2-1.8B",
-            subtitle = "Мгновенный черновик сразу сменяется литературным переводом на устройстве",
+            title = stringResource(R.string.tr_hymt_polish_title),
+            subtitle = stringResource(R.string.tr_hymt_polish_sub),
             checked = settings.dualGearPolish,
             onCheckedChange = {
                 viewModel.translation.updateTranslationSettings(settings.copy(dualGearPolish = it))
             },
         )
         MBrowserToggleRow(
-            title = "Глоссарий имён и терминов серии",
-            subtitle = "Сохраняет единые имена героев и терминов между главами",
+            title = stringResource(R.string.tr_glossary_title),
+            subtitle = stringResource(R.string.tr_glossary_sub),
             checked = settings.useSeriesGlossary,
             onCheckedChange = {
                 viewModel.translation.updateTranslationSettings(settings.copy(useSeriesGlossary = it))
@@ -282,8 +284,8 @@ private fun TranslationBarAndApiBlock(
         )
         val usesLlm = TranslationEngineKind.LLM in listOf(settings.nativeEngine, settings.imageEngine)
         MBrowserToggleRow(
-            title = "Только офлайн",
-            subtitle = "Использовать только скачанные языковые пакеты и модели",
+            title = stringResource(R.string.tr_offline_only_title),
+            subtitle = stringResource(R.string.tr_offline_only_sub),
             checked = settings.offlineOnly,
             showBottomDivider = usesLlm,
             onCheckedChange = { viewModel.translation.updateTranslationSettings(settings.copy(offlineOnly = it)) },
@@ -291,7 +293,7 @@ private fun TranslationBarAndApiBlock(
         if (usesLlm) {
             MBrowserToggleRow(
                 title = "JSON Schema",
-                subtitle = "Включите, если провайдер поддерживает структурированный вывод",
+                subtitle = stringResource(R.string.tr_structured_output_sub),
                 checked = settings.structuredOutput,
                 showBottomDivider = false,
                 onCheckedChange = {
@@ -301,10 +303,10 @@ private fun TranslationBarAndApiBlock(
         }
     }
     MBrowserActionsRow(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-        MBrowserTextButton(label = "Очистить словари серий", onClick = viewModel.translation::clearSeriesGlossaries)
+        MBrowserTextButton(label = stringResource(R.string.tr_clear_glossaries), onClick = viewModel.translation::clearSeriesGlossaries)
     }
     Text(
-        text = "Скрытие плашки сохраняет перевод на текущей странице. Вернуть её можно здесь для всего профиля.",
+        text = stringResource(R.string.tr_hide_bar_note),
         style = MaterialTheme.typography.bodySmall,
         color = c.inkSecondary,
         modifier = Modifier.padding(top = 6.dp),
@@ -313,7 +315,7 @@ private fun TranslationBarAndApiBlock(
         Spacer(Modifier.height(8.dp))
         MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
             MBrowserSecondaryButton(
-                label = if (testingApi) "Проверяем API…" else "Проверить API перевода",
+                label = stringResource(if (testingApi) R.string.tr_checking_api else R.string.tr_check_api_btn),
                 enabled = !settings.offlineOnly && !testingApi,
                 onClick = {
                     onTestingApiChange(true)
@@ -321,10 +323,15 @@ private fun TranslationBarAndApiBlock(
                     scope.launch {
                         runCatching {
                             val sample = viewModel.translation.testTranslationApi(settings)
-                            onApiTestResult(true to "Ответ API: $sample")
+                            onApiTestResult(true to appStr(R.string.tr_api_reply, "API response: %1\$s", sample))
                         }.onFailure { failure ->
                             if (failure is CancellationException) throw failure
-                            onApiTestResult(false to (failure.message ?: "Не удалось проверить API перевода"))
+                            onApiTestResult(
+                                false to (failure.message ?: appStr(
+                                    R.string.tr_api_check_failed,
+                                    "Could not verify translation API",
+                                )),
+                            )
                         }
                         onTestingApiChange(false)
                     }
@@ -334,7 +341,7 @@ private fun TranslationBarAndApiBlock(
         apiTestResult?.let { (ok, msg) ->
             Spacer(Modifier.height(8.dp))
             StatusBox(
-                title = if (ok) "Подключение работает" else "Ошибка проверки API",
+                title = stringResource(if (ok) R.string.tr_api_ok else R.string.tr_api_err),
                 detail = msg,
                 tone = if (ok) SemanticTone.POSITIVE else SemanticTone.ERROR,
             )
@@ -390,12 +397,16 @@ private fun TranslationSummaryBanner(
                 color = c.ink,
             )
             StatusTag(
-                text = if (settings.offlineOnly) "Офлайн" else "Онлайн + локально",
+                text = stringResource(if (settings.offlineOnly) R.string.tr_mode_offline else R.string.tr_mode_online_local),
                 tone = if (settings.offlineOnly) SemanticTone.POSITIVE else SemanticTone.NEUTRAL,
             )
         }
         Text(
-            text = "Текст: ${settings.engine(false).label} · Изображения: ${settings.engine(true).label}",
+            text = stringResource(
+                R.string.tr_engines_summary,
+                settings.engine(false).label,
+                settings.engine(true).label,
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
@@ -405,13 +416,17 @@ private fun TranslationSummaryBanner(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Моделей: $installedModels · Языков ML Kit: $installedLanguages · " +
-                    "Плашка ${if (visibleBar) "видна" else "скрыта"}",
+                text = stringResource(
+                    R.string.tr_models_langs_bar_status,
+                    installedModels,
+                    installedLanguages,
+                    stringResource(if (visibleBar) R.string.tr_bar_visible else R.string.tr_bar_hidden),
+                ),
                 style = MaterialTheme.typography.labelMedium,
                 color = c.inkSecondary,
                 modifier = Modifier.weight(1f),
             )
-            MBrowserTextButton(label = "Модели", onClick = onOpenModels)
+            MBrowserTextButton(label = stringResource(R.string.tr_models_btn_short), onClick = onOpenModels)
         }
     }
 }
@@ -461,7 +476,7 @@ private fun PipelineModeSelectorSection(
     onSelect: (TranslationPipelineMode) -> Unit,
 ) {
     val c = MBrowserColors
-    SubheadTitle("Способ перевода")
+    SubheadTitle(stringResource(R.string.tr_mode_label))
     MBrowserRuleList {
         TranslationPipelineMode.entries.forEachIndexed { idx, mode ->
             val selected = activeMode == mode
@@ -476,7 +491,7 @@ private fun PipelineModeSelectorSection(
                     {
                         Icon(
                             imageVector = MBrowserIcons.Check,
-                            contentDescription = "Выбрано",
+                            contentDescription = stringResource(R.string.prompt_selected),
                             tint = c.accent,
                             modifier = Modifier.size(18.dp),
                         )

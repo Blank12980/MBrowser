@@ -3,6 +3,7 @@ package app.mbrowser.engine
 import android.content.ContentResolver
 import android.net.Uri
 import android.provider.DocumentsContract
+import app.mbrowser.core.data.R
 import java.io.InputStream
 import java.io.OutputStream
 
@@ -32,7 +33,7 @@ class SafBackupTree(
         val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         val created = checkNotNull(
             DocumentsContract.createDocument(resolver, parentUri, DocumentsContract.Document.MIME_TYPE_DIR, name),
-        ) { "Не удалось создать папку резервной копии: $name" }
+        ) { dataStr(R.string.backup_err_mkdir, "Failed to create backup folder: %1\$s", name) }
         val createdId = DocumentsContract.getDocumentId(created)
         var actualName = name
         resolver.query(
@@ -113,10 +114,12 @@ class SafBackupTree(
         }
         val docUri = DocumentsContract.buildDocumentUriUsingTree(
             treeUri,
-            checkNotNull(targetId) { "Файл не найден в резервной копии: $actualName" },
+            checkNotNull(targetId) {
+                dataStr(R.string.backup_err_file_missing, "File not found in backup: %1\$s", actualName)
+            },
         )
         return checkNotNull(resolver.openInputStream(docUri)) {
-            "Не удалось открыть файл резервной копии: $actualName"
+            dataStr(R.string.backup_err_file_open, "Failed to open backup file: %1\$s", actualName)
         }
     }
 
@@ -124,7 +127,7 @@ class SafBackupTree(
         val parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
         val createdUri = checkNotNull(
             DocumentsContract.createDocument(resolver, parentUri, mimeType, name),
-        ) { "Не удалось создать файл в папке резервной копии: $name" }
+        ) { dataStr(R.string.backup_err_file_create, "Failed to create file in backup folder: %1\$s", name) }
         var actualName = name
         resolver.query(
             createdUri,
@@ -139,7 +142,7 @@ class SafBackupTree(
         }
         return BackupCreatedFile(actualName) {
             checkNotNull(resolver.openOutputStream(createdUri)) {
-                "Не удалось открыть поток записи: $actualName"
+                dataStr(R.string.backup_err_stream_open, "Failed to open output stream: %1\$s", actualName)
             }
         }
     }

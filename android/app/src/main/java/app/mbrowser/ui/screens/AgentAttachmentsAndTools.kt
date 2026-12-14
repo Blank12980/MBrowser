@@ -32,9 +32,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.AgentAttachment
+import app.mbrowser.engine.appStr
 import app.mbrowser.rust.AgentToolEventDto
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserControlledDisclosure
@@ -49,9 +52,17 @@ private const val KB_DIVISOR = 1024.0
 private const val MB_DIVISOR = 1_048_576.0
 
 internal fun formatAttachmentBytes(bytes: Long): String = when {
-    bytes < BYTES_PER_KB -> "$bytes Б"
-    bytes < BYTES_PER_MB -> String.format(Locale.forLanguageTag("ru"), "%.1f КБ", bytes / KB_DIVISOR)
-    else -> String.format(Locale.forLanguageTag("ru"), "%.1f МБ", bytes / MB_DIVISOR)
+    bytes < BYTES_PER_KB -> appStr(R.string.ag_size_bytes, "%1\$d B", bytes.toInt())
+    bytes < BYTES_PER_MB -> String.format(
+        Locale.getDefault(),
+        appStr(R.string.ag_size_kb, "%.1f KB"),
+        bytes / KB_DIVISOR,
+    )
+    else -> String.format(
+        Locale.getDefault(),
+        appStr(R.string.ag_size_mb, "%.1f MB"),
+        bytes / MB_DIVISOR,
+    )
 }
 
 @Composable
@@ -72,7 +83,11 @@ internal fun AgentRunDetails(
     }
     if (reasoning.isNotBlank() || tokens != null) {
         MBrowserControlledDisclosure(
-            title = if (tokens == null) "Рассуждение модели" else "Рассуждение модели · $tokens токенов",
+            title = if (tokens == null) {
+                stringResource(R.string.ag_thinking)
+            } else {
+                stringResource(R.string.ag_thinking_tokens, tokens.toInt())
+            },
             expanded = expanded,
             onToggle = {
                 userToggled = true
@@ -80,7 +95,7 @@ internal fun AgentRunDetails(
             },
         ) {
             Text(
-                text = reasoning.ifBlank { "Провайдер передал количество токенов." },
+                text = reasoning.ifBlank { stringResource(R.string.ag_provider_reported_tokens) },
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
                 modifier = Modifier.padding(vertical = 6.dp),
@@ -91,12 +106,14 @@ internal fun AgentRunDetails(
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             tools.forEach { tool ->
                 val name = offlineAndCloudToolLabel(tool.name)
-                val statusLabel = when (tool.state) {
-                    "running" -> "Выполняется"
-                    "declined" -> "Отменено"
-                    "error" -> "Ошибка"
-                    else -> "Готово"
-                }
+                val statusLabel = stringResource(
+                    when (tool.state) {
+                        "running" -> R.string.ag_tool_running
+                        "declined" -> R.string.ag_tool_cancelled
+                        "error" -> R.string.common_error
+                        else -> R.string.common_done
+                    },
+                )
                 val lineText = listOf(name, statusLabel, tool.text).filter(String::isNotBlank).joinToString(" · ")
                 Row(
                     modifier = Modifier
@@ -147,36 +164,36 @@ internal fun AgentRunDetails(
 }
 
 private fun offlineAndCloudToolLabel(wire: String): String = when (wire) {
-    "generate_image" -> "Генерация изображения"
-    "search_web" -> "Поиск в интернете"
-    "read_current_page" -> "Чтение текущей страницы"
-    "read_public_page" -> "Чтение внешней страницы"
-    "get_browser_settings" -> "Чтение настроек"
-    "set_browser_setting" -> "Изменение настройки"
-    "tabs" -> "Список вкладок"
-    "new_tab" -> "Новая вкладка"
-    "select_tab" -> "Переключение вкладки"
-    "close_tab" -> "Закрытие вкладки"
-    "back" -> "Назад"
-    "forward" -> "Вперёд"
-    "history" -> "Поиск в истории"
-    "show_history" -> "Открытие истории"
-    "saved" -> "Поиск в сохранённых"
-    "open_saved" -> "Открытие копии"
-    "find" -> "Поиск на странице"
-    "scroll_up" -> "Прокрутка вверх"
-    "scroll_down" -> "Прокрутка вниз"
-    "click_link" -> "Переход по ссылке"
-    "download_link" -> "Загрузка файла"
-    "navigate" -> "Переход по адресу"
-    "search" -> "Поиск в сети"
-    "theme" -> "Смена темы"
-    "summarize_document" -> "Чтение документа"
-    "search_book" -> "Поиск по книге"
-    "bookmarks" -> "Закладки"
-    "translate_page" -> "Перевод страницы"
-    "reader_mode" -> "Режим чтения"
-    "toggle_proxy" -> "Переключение прокси"
+    "generate_image" -> appStr(R.string.ag_tool_gen_image, "Generate image")
+    "search_web" -> appStr(R.string.ag_tool_web_search, "Web search")
+    "read_current_page" -> appStr(R.string.ag_tool_read_current, "Read current page")
+    "read_public_page" -> appStr(R.string.ag_tool_read_external, "Read external page")
+    "get_browser_settings" -> appStr(R.string.ag_tool_read_settings, "Read settings")
+    "set_browser_setting" -> appStr(R.string.ag_tool_write_setting, "Change setting")
+    "tabs" -> appStr(R.string.ag_tool_list_tabs, "List tabs")
+    "new_tab" -> appStr(R.string.ag_tool_new_tab, "New tab")
+    "select_tab" -> appStr(R.string.ag_tool_switch_tab, "Switch tab")
+    "close_tab" -> appStr(R.string.ag_tool_close_tab, "Close tab")
+    "back" -> appStr(R.string.ag_tool_go_back, "Back")
+    "forward" -> appStr(R.string.ag_tool_go_forward, "Forward")
+    "history" -> appStr(R.string.ag_tool_search_history, "Search history")
+    "show_history" -> appStr(R.string.ag_tool_open_history, "Open history")
+    "saved" -> appStr(R.string.ag_tool_search_saved, "Search saved items")
+    "open_saved" -> appStr(R.string.ag_tool_open_saved, "Open saved copy")
+    "find" -> appStr(R.string.ag_tool_find_in_page, "Find on page")
+    "scroll_up" -> appStr(R.string.ag_tool_scroll_up, "Scroll up")
+    "scroll_down" -> appStr(R.string.ag_tool_scroll_down, "Scroll down")
+    "click_link" -> appStr(R.string.ag_tool_click_link, "Open link")
+    "download_link" -> appStr(R.string.ag_tool_download_file, "Download file")
+    "navigate" -> appStr(R.string.ag_tool_open_url, "Navigate to URL")
+    "search" -> appStr(R.string.ag_tool_search_web, "Search web")
+    "theme" -> appStr(R.string.ag_tool_set_theme, "Change theme")
+    "summarize_document" -> appStr(R.string.ag_tool_read_doc, "Read document")
+    "search_book" -> appStr(R.string.ag_tool_search_book, "Search in book")
+    "bookmarks" -> appStr(R.string.ag_tool_bookmarks, "Bookmarks")
+    "translate_page" -> appStr(R.string.ag_tool_translate_page, "Translate page")
+    "reader_mode" -> appStr(R.string.ag_tool_reader_mode, "Reader mode")
+    "toggle_proxy" -> appStr(R.string.ag_tool_toggle_proxy, "Switch proxy")
     else -> wire
 }
 

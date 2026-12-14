@@ -26,10 +26,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
@@ -90,7 +92,7 @@ internal fun BrowserFindInPageBar(
                     decorationBox = { inner ->
                         if (findState.query.isEmpty()) {
                             Text(
-                                text = "Найти на странице",
+                                text = stringResource(R.string.find_in_page),
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = c.inkSecondary,
                             )
@@ -135,21 +137,21 @@ internal fun BrowserFindInPageBar(
             }
             MBrowserIconButton(
                 icon = MBrowserIcons.Expand,
-                contentDescription = "Предыдущее совпадение",
+                contentDescription = stringResource(R.string.find_prev_match),
                 onClick = onPrev,
                 modifier = Modifier.testTag(MBrowserTestTags.FIND_IN_PAGE_PREV),
                 iconSize = 18.dp,
             )
             MBrowserIconButton(
                 icon = MBrowserIcons.Collapse,
-                contentDescription = "Следующее совпадение",
+                contentDescription = stringResource(R.string.find_next_match),
                 onClick = onNext,
                 modifier = Modifier.testTag(MBrowserTestTags.FIND_IN_PAGE_NEXT),
                 iconSize = 18.dp,
             )
             MBrowserIconButton(
                 icon = MBrowserIcons.Close,
-                contentDescription = "Закрыть поиск по странице",
+                contentDescription = stringResource(R.string.find_close),
                 onClick = onClose,
                 modifier = Modifier.testTag(MBrowserTestTags.FIND_IN_PAGE_CLOSE),
                 iconSize = 18.dp,
@@ -184,7 +186,9 @@ internal fun PullToRefreshIndicatorStrip(
                 modifier = Modifier.size(16.dp),
             )
             Text(
-                text = if (readyToRelease) "Отпустите для обновления" else "Потяните для обновления",
+                text = stringResource(
+                    if (readyToRelease) R.string.pull_release_refresh else R.string.pull_to_refresh,
+                ),
                 style = MaterialTheme.typography.labelMedium,
                 color = if (readyToRelease) c.onAccent else c.ink,
             )

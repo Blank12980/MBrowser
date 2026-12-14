@@ -11,6 +11,8 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import app.mbrowser.MainActivity
+import app.mbrowser.R
+import app.mbrowser.data.DefaultData
 import app.mbrowser.data.ProxyProtocol
 import app.mbrowser.viewmodel.MBrowserViewModel
 import org.junit.Assert.assertEquals
@@ -38,20 +40,26 @@ class ProxyNavigationE2ETest {
     fun linkMenuSavesTargetWithoutNavigating() {
         compose.waitForBrowserReady()
         val vm = compose.runOnIdle { ViewModelProvider(compose.activity)[MBrowserViewModel::class.java] }
+        val siteProxyLabel = e2eString(R.string.pt_site_proxy)
+        val siteRouteLabel = e2eString(R.string.menu_site_route)
+        val inheritLabel = e2eString(R.string.site_inherit)
+        val northProfileName = DefaultData.defaultProxyProfiles.first { it.id == "socks-nl" }.name
+        val northRowLabel = "1. $northProfileName"
+        val applyLabel = e2eString(R.string.common_apply)
         val tab = LocalLoopbackTestServer().use { server ->
             compose.runOnIdle { vm.tabs.navigateToInput("${server.baseUrl}/proxy-link") }
             compose.waitUntil(20_000) { vm.uiState.value.activeTab.title == "Proxy link ready" }
             val source = vm.uiState.value.activeTab
             longPressPage()
-            compose.waitForText("Прокси для сайта")
+            compose.waitForText(siteProxyLabel)
             source
         }
-        compose.onNodeWithText("Прокси для сайта", useUnmergedTree = true).performClick()
-        compose.waitForText("Маршрут сайта")
-        compose.onNodeWithText("Наследовать", useUnmergedTree = true).performClick()
-        compose.waitForText("1. Север")
-        compose.onNodeWithText("1. Север", useUnmergedTree = true).performClick()
-        compose.onNodeWithText("Применить", useUnmergedTree = true).performClick()
+        compose.onNodeWithText(siteProxyLabel, useUnmergedTree = true).performClick()
+        compose.waitForText(siteRouteLabel)
+        compose.onNodeWithText(inheritLabel, useUnmergedTree = true).performClick()
+        compose.waitForText(northRowLabel)
+        compose.onNodeWithText(northRowLabel, useUnmergedTree = true).performClick()
+        compose.onNodeWithText(applyLabel, useUnmergedTree = true).performClick()
         compose.runOnIdle {
             val state = vm.uiState.value
             val rule = state.siteProxyRules.single()

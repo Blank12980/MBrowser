@@ -35,13 +35,16 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
+import app.mbrowser.R
 import app.mbrowser.engine.PhotoEditState
 import app.mbrowser.engine.PhotoEditorEngine
 import app.mbrowser.engine.PhotoExportFormat
 import app.mbrowser.engine.PhotoMarkupItem
 import app.mbrowser.engine.PhotoMarkupTool
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.ocr.OcrLine
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
@@ -53,8 +56,8 @@ private const val MAX_EDITOR_EXPORT_EDGE = 4096
 
 internal fun copyPhotoTextToClipboard(context: Context, text: String, onNotify: (String) -> Unit) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-    cm.setPrimaryClip(ClipData.newPlainText("Текст с фото", text))
-    onNotify("Текст скопирован")
+    cm.setPrimaryClip(ClipData.newPlainText(appStr(R.string.pe_photo_text_clip, "Photo text"), text))
+    onNotify(appStr(R.string.pdf_text_copied, "Text copied"))
 }
 
 internal suspend fun encodeFinalPhotoBytes(
@@ -68,7 +71,7 @@ internal suspend fun encodeFinalPhotoBytes(
     if (showImageTranslation && translatedImage != null) {
         return@withContext PhotoEditorEngine.encodeBitmap(translatedImage, format, quality)
     }
-    val base = checkNotNull(sourceBitmap) { "Изображение не загружено" }
+    val base = checkNotNull(sourceBitmap) { appStr(R.string.pe_image_not_loaded, "Image not loaded") }
     val finalBmp = if (!editState.isModified) base else {
         PhotoEditorEngine.renderEditedBitmap(base, editState, maxOutputEdge = MAX_EDITOR_EXPORT_EDGE)
     }
@@ -196,13 +199,13 @@ internal fun BoxScope.PhotoEditorViewportStage(
                     } else {
                         Icon(
                             imageVector = MBrowserIcons.TextScan,
-                            contentDescription = "Текст на фото",
+                            contentDescription = stringResource(R.string.pe_text_on_photo),
                             tint = Color.White,
                             modifier = Modifier.size(18.dp),
                         )
                     }
                     Text(
-                        text = if (liveTextActive) "Текст вкл." else "Текст (OCR)",
+                        text = stringResource(if (liveTextActive) R.string.pe_text_on else R.string.pe_text_ocr_btn),
                         style = MaterialTheme.typography.labelMedium,
                         color = Color.White,
                     )

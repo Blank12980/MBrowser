@@ -1,6 +1,7 @@
 package app.mbrowser.engine
 
 import androidx.core.util.AtomicFile
+import app.mbrowser.core.data.R
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -102,7 +103,9 @@ object OfflinePageFiles {
         require(source.isFile)
         if (output.isFile && output.lastModified() >= source.lastModified()) return output
         val html = if (zipped) extract(source) else source.inputStream().use { it.readLimited().decodeToString() }
-        require(html.isNotBlank()) { "Файл страницы пуст" }
+        require(html.isNotBlank()) {
+            dataStr(R.string.offline_err_empty, "Page file is empty")
+        }
         return write(output, html)
     }
 
@@ -125,7 +128,8 @@ object OfflinePageFiles {
     }
 
     private fun extract(file: File): String = ZipFile(file).use { zip ->
-        val entry = zip.getEntry("index.html") ?: error("В архиве отсутствует index.html")
+        val entry = zip.getEntry("index.html")
+            ?: error(dataStr(R.string.offline_err_no_index, "Archive is missing index.html"))
         var html = zip.getInputStream(entry).use { it.readLimited().decodeToString() }
         val css = zip.getEntry("styles.css")?.let { zip.getInputStream(it).use { input -> input.readLimited().decodeToString() } }
         if (!css.isNullOrBlank()) {
@@ -186,7 +190,9 @@ object OfflinePageFiles {
         scrollPct: Int,
         destOut: OutputStream,
     ) {
-        require(htmlFile.isFile) { "Офлайн-файл не найден" }
+        require(htmlFile.isFile) {
+            dataStr(R.string.offline_err_missing, "Offline file not found")
+        }
         val htmlBytes = htmlFile.readBytes()
         val stateJson = """{"url":${org.json.JSONObject.quote(url)},""" +
             """"title":${org.json.JSONObject.quote(title)},"scrollPct":$scrollPct,"formatVersion":3}"""
@@ -206,7 +212,9 @@ object OfflinePageFiles {
         while (true) {
             val count = read(buffer)
             if (count < 0) return output.toByteArray()
-            require(output.size() + count <= limit) { "Файл страницы слишком большой" }
+            require(output.size() + count <= limit) {
+                dataStr(R.string.offline_err_too_large, "Page file is too large")
+            }
             output.write(buffer, 0, count)
         }
     }

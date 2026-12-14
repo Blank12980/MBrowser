@@ -23,7 +23,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.DataMemoryReport
 import app.mbrowser.data.MemorySnapshot
 import app.mbrowser.data.StorageCategoryId
@@ -59,32 +61,34 @@ internal fun DataMemoryOverviewSection(
     reclaimableBytes: Long,
 ) {
     val diskShareCaption = if (report.storageMeasured && report.deviceTotalBytes > 0L) {
-        "${sharePercentLabel(storageShare(report.appBytes, report.deviceTotalBytes))} от диска"
+        stringResource(R.string.mem_disk_share, sharePercentLabel(storageShare(report.appBytes, report.deviceTotalBytes)))
     } else null
     val diskTotalCaption = if (report.storageMeasured && report.deviceTotalBytes > 0L) {
-        "из ${formatFileSizeRu(report.deviceTotalBytes)}"
+        stringResource(R.string.mem_of_total, formatFileSizeRu(report.deviceTotalBytes))
     } else null
     val processCaption = if (report.memoryMeasured) {
-        "процессов: ${1 + memory.engineProcessCount}"
+        stringResource(R.string.mem_processes_count, 1 + memory.engineProcessCount)
     } else null
-    val tabCaption = if (tabs.releasable > 0) "выгрузить: ${tabs.releasable}" else "оптимизировано"
+    val tabCaption = if (tabs.releasable > 0) {
+        stringResource(R.string.mem_releasable_count, tabs.releasable)
+    } else stringResource(R.string.mem_optimized)
 
     MBrowserRichMetricGrid(
         items = listOf(
             MetricTileData(
-                label = "Занято приложением",
+                label = stringResource(R.string.mem_tile_app_used),
                 value = sizeOrDash(report.storageMeasured, report.appBytes),
                 caption = diskShareCaption,
                 icon = MBrowserIcons.Archive,
             ),
             MetricTileData(
-                label = "Свободно на диске",
+                label = stringResource(R.string.mem_tile_disk_free),
                 value = sizeOrDash(report.storageMeasured && report.deviceTotalBytes > 0L, report.deviceFreeBytes),
                 caption = diskTotalCaption,
                 icon = MBrowserIcons.Device,
             ),
             MetricTileData(
-                label = "Память (PSS)",
+                label = stringResource(R.string.mem_tile_pss),
                 value = sizeOrDash(report.memoryMeasured, memory.appBytes),
                 caption = processCaption,
                 icon = MBrowserIcons.Speed,
@@ -94,8 +98,8 @@ internal fun DataMemoryOverviewSection(
                 },
             ),
             MetricTileData(
-                label = "Вкладки в памяти",
-                value = "${tabs.live} из ${tabs.total}",
+                label = stringResource(R.string.mem_tile_tabs),
+                value = stringResource(R.string.mem_live_of_total, tabs.live, tabs.total),
                 caption = tabCaption,
                 icon = MBrowserIcons.Tabs,
             ),
@@ -107,11 +111,14 @@ internal fun DataMemoryOverviewSection(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         StatusTag(
-            text = measuredAt?.let { "Замер: $it" } ?: "Идёт замер…",
+            text = measuredAt?.let { stringResource(R.string.mem_measured_at, it) } ?: stringResource(R.string.mem_measuring),
             tone = if (measuredAt != null) SemanticTone.NEUTRAL else SemanticTone.POSITIVE,
         )
         if (report.storageMeasured && reclaimableBytes > 0L) {
-            StatusTag(text = "К очистке: ${formatFileSizeRu(reclaimableBytes)}", tone = SemanticTone.POSITIVE)
+            StatusTag(
+                text = stringResource(R.string.mem_reclaimable, formatFileSizeRu(reclaimableBytes)),
+                tone = SemanticTone.POSITIVE,
+            )
         }
     }
 }
@@ -123,18 +130,18 @@ internal fun DataMemoryRamSection(
     chartColors: List<Color>,
 ) {
     val c = MBrowserColors
-    SubheadTitle("Оперативная память")
+    SubheadTitle(stringResource(R.string.mem_ram_section))
     if (memory.systemLowMemory) {
         StatusBox(
-            title = "Системе не хватает памяти",
-            detail = "Android может закрывать фоновые процессы. Выгрузите фоновые вкладки, чтобы освободить память.",
+            title = stringResource(R.string.mem_low_system_title),
+            detail = stringResource(R.string.mem_low_system_sub),
             tone = SemanticTone.WARNING,
         )
         Spacer(Modifier.height(10.dp))
     } else if (report.memoryMeasured && memory.javaHeapNearLimit) {
         StatusBox(
-            title = "Память интерфейса почти исчерпана",
-            detail = "Управляемая куча заполнена более чем на 85%. Закройте лишние вкладки или очистите журналы.",
+            title = stringResource(R.string.mem_high_heap_title),
+            detail = stringResource(R.string.mem_high_heap_sub),
             tone = SemanticTone.WARNING,
         )
         Spacer(Modifier.height(10.dp))
@@ -147,7 +154,7 @@ internal fun DataMemoryRamSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Замер памяти процессов", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                Text(stringResource(R.string.mem_measuring_processes), style = MaterialTheme.typography.titleMedium, color = c.ink)
                 Text(DATA_NOT_MEASURED, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
             }
             MBrowserProgressBar(progress = null, height = 6.dp)
@@ -159,7 +166,7 @@ internal fun DataMemoryRamSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Процессы (PSS)", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                Text(stringResource(R.string.mem_processes_pss), style = MaterialTheme.typography.titleMedium, color = c.ink)
                 Text(text = formatFileSizeRu(memory.appBytes), style = MaterialTheme.typography.labelMedium, color = c.ink)
             }
             MBrowserSegmentedBar(
@@ -169,16 +176,16 @@ internal fun DataMemoryRamSection(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 LegendMetricColumn(
                     dotColor = chartColors[0],
-                    title = "Интерфейс и ядро",
+                    title = stringResource(R.string.mem_proc_ui_core),
                     value = "${formatFileSizeRu(memory.interfaceBytes)} · ${sharePercentLabel(ifaceShare)}",
-                    detail = "Основной процесс",
+                    detail = stringResource(R.string.mem_proc_main),
                     modifier = Modifier.weight(1f),
                 )
                 LegendMetricColumn(
                     dotColor = chartColors[1],
-                    title = "Движок сайтов",
+                    title = stringResource(R.string.mem_proc_gecko),
                     value = "${formatFileSizeRu(memory.engineBytes)} · ${sharePercentLabel(engineShare)}",
-                    detail = "Процессов: ${memory.engineProcessCount}",
+                    detail = stringResource(R.string.mem_proc_engine_count, memory.engineProcessCount),
                     modifier = Modifier.weight(1f),
                 )
             }
@@ -187,22 +194,22 @@ internal fun DataMemoryRamSection(
             val usedJava = formatFileSizeRu(memory.javaUsedBytes)
             val maxJava = formatFileSizeRu(memory.javaMaxBytes)
             MemoryGaugeRow(
-                title = "Управляемая куча (Java)",
+                title = stringResource(R.string.mem_proc_java_heap),
                 valueText = "$usedJava / $maxJava · ${sharePercentLabel(javaFraction)}",
                 progress = javaFraction,
                 barColor = if (memory.javaHeapNearLimit) c.warning else chartColors[2],
             )
             val nativeBase = memory.appBytes.coerceAtLeast(memory.nativeHeapBytes).coerceAtLeast(1L)
             MemoryGaugeRow(
-                title = "Нативная куча (C++ / Rust)",
+                title = stringResource(R.string.mem_proc_native_heap),
                 valueText = formatFileSizeRu(memory.nativeHeapBytes),
                 progress = memoryShare(memory.nativeHeapBytes, nativeBase),
                 barColor = chartColors[4],
             )
             val sysUsed = (memory.systemTotalBytes - memory.systemAvailableBytes).coerceAtLeast(0L)
             MemoryGaugeRow(
-                title = "Память устройства (RAM)",
-                valueText = "Свободно ${formatFileSizeRu(memory.systemAvailableBytes)} из " +
+                title = stringResource(R.string.mem_device_ram),
+                valueText = stringResource(R.string.mem_free_of_prefix, formatFileSizeRu(memory.systemAvailableBytes)) +
                     formatFileSizeRu(memory.systemTotalBytes),
                 progress = memoryShare(sysUsed, memory.systemTotalBytes),
                 barColor = if (memory.systemLowMemory) c.warning else chartColors[3],
@@ -210,7 +217,7 @@ internal fun DataMemoryRamSection(
         }
     }
     Text(
-        text = "PSS — доля общей и собственной памяти, которую Android относит к каждому процессу.",
+        text = stringResource(R.string.mem_pss_footnote),
         style = MaterialTheme.typography.bodySmall,
         color = c.inkSecondary,
         modifier = Modifier.padding(top = 6.dp),
@@ -226,16 +233,16 @@ internal fun DataMemoryTabsSection(
     viewModel: MBrowserViewModel,
 ) {
     val c = MBrowserColors
-    SubheadTitle("Вкладки в памяти")
+    SubheadTitle(stringResource(R.string.mem_tile_tabs))
     AnalyticsCard {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text("Активность вкладок", style = MaterialTheme.typography.titleMedium, color = c.ink)
+            Text(stringResource(R.string.mem_tab_activity), style = MaterialTheme.typography.titleMedium, color = c.ink)
             StatusTag(
-                text = "В памяти: ${tabs.live} из ${tabs.total}",
+                text = stringResource(R.string.mem_tabs_in_mem_count, tabs.live, tabs.total),
                 tone = if (tabs.releasable > 0) SemanticTone.NEUTRAL else SemanticTone.POSITIVE,
             )
         }
@@ -260,11 +267,11 @@ internal fun DataMemoryTabsSection(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            TabLegendChip("Живые", tabs.live, chartColors[0])
-            TabLegendChip("Спят", tabs.sleeping, c.inkSecondary)
-            TabLegendChip("Закреплены", tabs.pinned, chartColors[1])
-            TabLegendChip("Заморожены", tabs.frozen, chartColors[2])
-            TabLegendChip("Инкогнито", tabs.incognito, chartColors[4])
+            TabLegendChip(stringResource(R.string.mem_legend_live), tabs.live, chartColors[0])
+            TabLegendChip(stringResource(R.string.mem_legend_sleeping), tabs.sleeping, c.inkSecondary)
+            TabLegendChip(stringResource(R.string.mem_legend_pinned), tabs.pinned, chartColors[1])
+            TabLegendChip(stringResource(R.string.mem_legend_frozen), tabs.frozen, chartColors[2])
+            TabLegendChip(stringResource(R.string.common_incognito), tabs.incognito, chartColors[4])
         }
         HorizontalDivider(thickness = 1.dp, color = c.divider)
         Row(
@@ -277,33 +284,36 @@ internal fun DataMemoryTabsSection(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                Text("Автосон фоновых вкладок", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                Text(stringResource(R.string.mem_autosleep_title), style = MaterialTheme.typography.titleMedium, color = c.ink)
                 Text(
-                    text = "Через $autoSleepMinutes мин без использования",
+                    text = stringResource(R.string.mem_autosleep_mins, autoSleepMinutes),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
             }
-            Icon(MBrowserIcons.Next, contentDescription = "Открыть лимиты", tint = c.inkSecondary, modifier = Modifier.size(20.dp))
+            Icon(
+                MBrowserIcons.Next,
+                contentDescription = stringResource(R.string.mem_open_limits),
+                tint = c.inkSecondary,
+                modifier = Modifier.size(20.dp),
+            )
         }
         MBrowserActionsRow(modifier = Modifier.padding(top = 2.dp, bottom = 0.dp)) {
             MBrowserPrimaryButton(
-                label = if (tabs.releasable > 0) "Выгрузить фоновые (${tabs.releasable})" else "Выгрузить фоновые",
+                label = if (tabs.releasable > 0) {
+                    stringResource(R.string.mem_unload_bg_count, tabs.releasable)
+                } else stringResource(R.string.mem_unload_bg),
                 enabled = tabs.releasable > 0,
                 onClick = viewModel.diagnostics::releaseBackgroundTabMemory,
             )
             MBrowserSecondaryButton(
-                label = "Обновить",
+                label = stringResource(R.string.common_refresh),
                 icon = MBrowserIcons.Refresh,
                 onClick = viewModel.diagnostics::refreshDataMemory,
             )
         }
         Text(
-            text = if (tabs.releasable > 0) {
-                "Выгруженные страницы загрузятся заново при открытии. Активная, закреплённые, замороженные и приватные вкладки остаются."
-            } else {
-                "Выгружать нечего: активная, закреплённые, замороженные, приватные и уже спящие вкладки защищены."
-            },
+            text = stringResource(if (tabs.releasable > 0) R.string.mem_unload_hint else R.string.mem_nothing_to_unload),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
@@ -319,7 +329,7 @@ internal fun DataMemoryStorageSection(
     viewModel: MBrowserViewModel,
 ) {
     val c = MBrowserColors
-    SubheadTitle("Хранилище")
+    SubheadTitle(stringResource(R.string.mem_storage_section))
     AnalyticsCard {
         if (!report.storageMeasured) {
             Row(
@@ -327,7 +337,7 @@ internal fun DataMemoryStorageSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Идёт замер хранилища", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                Text(stringResource(R.string.mem_measuring_storage), style = MaterialTheme.typography.titleMedium, color = c.ink)
                 Text(DATA_NOT_MEASURED, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
             }
             MBrowserProgressBar(progress = null, height = 6.dp)
@@ -341,9 +351,9 @@ internal fun DataMemoryStorageSection(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Накопитель устройства", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                    Text(stringResource(R.string.mem_device_storage), style = MaterialTheme.typography.titleMedium, color = c.ink)
                     Text(
-                        text = "${formatFileSizeRu(report.deviceFreeBytes)} свободно",
+                        text = stringResource(R.string.mem_storage_free_val, formatFileSizeRu(report.deviceFreeBytes)),
                         style = MaterialTheme.typography.labelMedium,
                         color = c.inkSecondary,
                     )
@@ -356,7 +366,7 @@ internal fun DataMemoryStorageSection(
                 val otherSizeText = formatFileSizeRu(otherDiskBytes)
                 val totalSizeText = formatFileSizeRu(report.deviceTotalBytes)
                 Text(
-                    text = "MBrowser: $appSizeText · Другое: $otherSizeText · Всего: $totalSizeText",
+                    text = stringResource(R.string.mem_storage_breakdown, appSizeText, otherSizeText, totalSizeText),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
@@ -378,7 +388,7 @@ internal fun DataMemoryStorageSection(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Категории MBrowser", style = MaterialTheme.typography.titleMedium, color = c.ink)
+                Text(stringResource(R.string.mem_categories_title), style = MaterialTheme.typography.titleMedium, color = c.ink)
                 Text(text = formatFileSizeRu(report.appBytes), style = MaterialTheme.typography.labelMedium, color = c.ink)
             }
             MBrowserSegmentedBar(
@@ -389,8 +399,8 @@ internal fun DataMemoryStorageSection(
             )
             if (reclaimableBytes > 0L) {
                 StatusBox(
-                    title = "Можно безопасно освободить ${formatFileSizeRu(reclaimableBytes)}",
-                    detail = "Кэш сайтов и устаревшие временные файлы. Закладки, пароли и вкладки сохранятся.",
+                    title = stringResource(R.string.mem_safe_free_title, formatFileSizeRu(reclaimableBytes)),
+                    detail = stringResource(R.string.mem_safe_free_sub),
                     tone = SemanticTone.POSITIVE,
                 )
             }
@@ -422,8 +432,8 @@ internal fun DataMemoryStorageSection(
         Spacer(Modifier.height(10.dp))
         MBrowserRuleList {
             MBrowserDisclosure(
-                title = "Данные по профилям",
-                subtitle = "Профилей: ${report.profileBytes.size} · вкладки, закладки, история и кэш",
+                title = stringResource(R.string.mem_per_profile_title),
+                subtitle = stringResource(R.string.mem_per_profile_sub, report.profileBytes.size),
             ) {
                 val totalProfileSum = report.profileBytes.values.sum().coerceAtLeast(1L)
                 val sortedProfiles = report.profileBytes.entries.sortedByDescending { it.value }
@@ -435,7 +445,9 @@ internal fun DataMemoryStorageSection(
                         val profileName = state.profiles.firstOrNull { it.id == profileId }?.name ?: profileId
                         val share = storageShare(bytes, totalProfileSum)
                         MemoryGaugeRow(
-                            title = if (profileId == state.activeProfileId) "$profileName (активный)" else profileName,
+                            title = if (profileId == state.activeProfileId) {
+                                stringResource(R.string.mem_profile_active_suffix, profileName)
+                            } else profileName,
                             valueText = "${formatFileSizeRu(bytes)} · ${sharePercentLabel(share)}",
                             progress = share,
                             barColor = if (profileId == state.activeProfileId) chartColors[0] else chartColors[1],
@@ -446,7 +458,7 @@ internal fun DataMemoryStorageSection(
         }
     }
     Text(
-        text = "Считаются данные всех профилей: каталоги данных и кэша приложения.",
+        text = stringResource(R.string.mem_storage_footnote),
         style = MaterialTheme.typography.bodySmall,
         color = c.inkSecondary,
         modifier = Modifier.padding(top = 6.dp),

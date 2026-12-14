@@ -40,10 +40,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.WebDateTimeType
 import app.mbrowser.engine.WebPromptRequest
 import app.mbrowser.engine.formatIsoDateTimeLocal
@@ -76,6 +78,7 @@ import java.time.LocalTime
 import java.time.ZoneOffset
 import java.time.format.DateTimeFormatter
 import java.time.temporal.IsoFields
+import androidx.compose.ui.platform.LocalLocale
 import java.util.Locale
 
 @Composable
@@ -215,16 +218,16 @@ internal fun WebDateTimePromptSheet(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MBrowserTextButton(
-                    label = "Очистить",
+                    label = stringResource(R.string.common_clear),
                     onClick = {
                         onClearPrompt(request.id)
                         request.onConfirm("")
                     },
                 )
                 Spacer(Modifier.weight(1f))
-                MBrowserSecondaryButton(label = "Отмена", onClick = dismiss)
+                MBrowserSecondaryButton(label = stringResource(R.string.common_cancel), onClick = dismiss)
                 MBrowserPrimaryButton(
-                    label = "Готово",
+                    label = stringResource(R.string.common_done),
                     onClick = {
                         onClearPrompt(request.id)
                         request.onConfirm(confirmValue())
@@ -251,7 +254,10 @@ internal fun WebDateTimePromptSheet(
             }
             WebDateTimeType.DATETIME_LOCAL -> {
                 MinimalSegmentedTabs(
-                    options = listOf("Дата", "Время"),
+                    options = listOf(
+                        stringResource(R.string.dt_date_label),
+                        stringResource(R.string.dt_time_label),
+                    ),
                     selectedIndex = dateTimeTab,
                     onSelect = { dateTimeTab = it },
                 )
@@ -318,9 +324,20 @@ private fun MonthPickerBody(
 ) {
     val c = MBrowserColors
     YearStepperRow(year = browsingYear, onPrev = onPrevYear, onNext = onNextYear)
-    val months = remember {
-        listOf("Янв", "Фев", "Мар", "Апр", "Май", "Июн", "Июл", "Авг", "Сен", "Окт", "Ноя", "Дек")
-    }
+    val months = listOf(
+        stringResource(R.string.month_short_jan),
+        stringResource(R.string.month_short_feb),
+        stringResource(R.string.month_short_mar),
+        stringResource(R.string.month_short_apr),
+        stringResource(R.string.month_short_may),
+        stringResource(R.string.month_short_jun),
+        stringResource(R.string.month_short_jul),
+        stringResource(R.string.month_short_aug),
+        stringResource(R.string.month_short_sep),
+        stringResource(R.string.month_short_oct),
+        stringResource(R.string.month_short_nov),
+        stringResource(R.string.month_short_dec),
+    )
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (rowIdx in 0 until 4) {
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -371,7 +388,8 @@ private fun WeekPickerBody(
     val c = MBrowserColors
     YearStepperRow(year = browsingYear, onPrev = onPrevYear, onNext = onNextYear)
     val weekCount = remember(browsingYear) { isoWeekCountInYear(browsingYear) }
-    val formatter = remember { DateTimeFormatter.ofPattern("d MMM", Locale.forLanguageTag("ru")) }
+    val locale = LocalLocale.current.platformLocale
+    val formatter = remember(locale) { DateTimeFormatter.ofPattern("d MMM", locale) }
     val weekListState = rememberLazyListState()
     LaunchedEffect(requestId, browsingYear) {
         if (browsingYear == selectedYear && selectedWeek in 1..weekCount) {
@@ -404,7 +422,7 @@ private fun WeekPickerBody(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Неделя $weekNum",
+                        text = stringResource(R.string.dt_week_num, weekNum),
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
                         color = when {
                             isSelected -> c.accent
@@ -419,7 +437,12 @@ private fun WeekPickerBody(
                     )
                 }
                 if (isSelected) {
-                    Icon(MBrowserIcons.Check, contentDescription = "Выбрано", tint = c.accent, modifier = Modifier.size(20.dp))
+                    Icon(
+                        MBrowserIcons.Check,
+                        contentDescription = stringResource(R.string.prompt_selected),
+                        tint = c.accent,
+                        modifier = Modifier.size(20.dp),
+                    )
                 }
             }
         }
@@ -438,8 +461,16 @@ private fun YearStepperRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        MBrowserIconButton(icon = MBrowserIcons.ChevronLeft, contentDescription = "Предыдущий год", onClick = onPrev)
+        MBrowserIconButton(
+            icon = MBrowserIcons.ChevronLeft,
+            contentDescription = stringResource(R.string.dt_prev_year),
+            onClick = onPrev,
+        )
         Text(text = year.toString(), style = MaterialTheme.typography.titleLarge, color = c.ink, textAlign = TextAlign.Center)
-        MBrowserIconButton(icon = MBrowserIcons.Next, contentDescription = "Следующий год", onClick = onNext)
+        MBrowserIconButton(
+            icon = MBrowserIcons.Next,
+            contentDescription = stringResource(R.string.dt_next_year),
+            onClick = onNext,
+        )
     }
 }

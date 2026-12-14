@@ -33,12 +33,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserColors
@@ -52,7 +54,6 @@ import app.mbrowser.ui.theme.SemanticTone
 import app.mbrowser.ui.theme.StatusBox
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
-import java.util.Locale
 
 private const val LOADER_REVEAL_MIN_PROGRESS = 20
 private const val LOADER_REVEAL_MIN_ELAPSED_MS = 3_000L
@@ -132,7 +133,7 @@ internal fun PageTransitionLoaderOverlay(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = loadState.host.ifBlank { "Загрузка страницы" },
+                        text = loadState.host.ifBlank { stringResource(R.string.loader_title) },
                         style = MaterialTheme.typography.titleLarge,
                         color = c.ink,
                         maxLines = 1,
@@ -166,9 +167,13 @@ internal fun PageTransitionLoaderOverlay(
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                LoaderMetricTile(label = "Маршрут", value = loadState.routeLabel, modifier = Modifier.weight(1f))
                 LoaderMetricTile(
-                    label = "Протокол",
+                    label = stringResource(R.string.loader_route),
+                    value = loadState.routeLabel,
+                    modifier = Modifier.weight(1f),
+                )
+                LoaderMetricTile(
+                    label = stringResource(R.string.loader_protocol),
                     value = loadState.protocolLabel,
                     warning = loadState.isInsecureWarning,
                     modifier = Modifier.weight(1f),
@@ -177,7 +182,7 @@ internal fun PageTransitionLoaderOverlay(
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 LoaderElapsedMetricTile(startedAtMs = loadState.startedAtMs, modifier = Modifier.weight(1f))
                 LoaderMetricTile(
-                    label = "Блокировки / редиректы",
+                    label = stringResource(R.string.loader_blocks_redirects),
                     value = "${loadState.blockedCount} / ${loadState.redirectedCount}",
                     modifier = Modifier.weight(1f),
                 )
@@ -185,8 +190,8 @@ internal fun PageTransitionLoaderOverlay(
 
             if (loadState.isInsecureWarning) {
                 StatusBox(
-                    title = "Незащищённое соединение",
-                    detail = "Страница открывается по HTTP без шифрования TLS.",
+                    title = stringResource(R.string.tracker_connection_insecure),
+                    detail = stringResource(R.string.loader_insecure_msg),
                     tone = SemanticTone.WARNING,
                 )
             }
@@ -201,7 +206,7 @@ internal fun PageTransitionLoaderOverlay(
                     .padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(text = "Журнал загрузки", style = MaterialTheme.typography.titleSmall, color = c.ink)
+                Text(text = stringResource(R.string.loader_log_title), style = MaterialTheme.typography.titleSmall, color = c.ink)
                 HorizontalDivider(thickness = 1.dp, color = c.divider)
                 LazyColumn(
                     state = logListState,
@@ -213,7 +218,7 @@ internal fun PageTransitionLoaderOverlay(
                         key = { idx, entry -> "$idx:${entry.elapsedMs}:${entry.stage}" },
                     ) { _, entry ->
                         Text(
-                            text = "[+${entry.elapsedMs} мс] ${entry.stage}: ${entry.message}",
+                            text = stringResource(R.string.loader_log_entry, entry.elapsedMs, entry.stage, entry.message),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontFamily = FontFamily.Monospace,
                                 fontSize = 11.sp,
@@ -226,8 +231,16 @@ internal fun PageTransitionLoaderOverlay(
             }
 
             MBrowserActionsRow {
-                MBrowserSecondaryButton(label = "Остановить", icon = MBrowserIcons.Stop, onClick = onStop)
-                MBrowserTextButton(label = "Повторить", icon = MBrowserIcons.Refresh, onClick = onRetry)
+                MBrowserSecondaryButton(
+                    label = stringResource(R.string.common_stop),
+                    icon = MBrowserIcons.Stop,
+                    onClick = onStop,
+                )
+                MBrowserTextButton(
+                    label = stringResource(R.string.common_retry),
+                    icon = MBrowserIcons.Refresh,
+                    onClick = onRetry,
+                )
                 LoaderRevealButton(
                     progress = loadState.progress,
                     startedAtMs = loadState.startedAtMs,
@@ -248,7 +261,7 @@ private fun rememberLoaderElapsedText(startedAtMs: Long): String {
         }
     }
     val elapsedMs = (nowMs - startedAtMs).coerceAtLeast(0L)
-    return String.format(Locale.US, "%.1f с", elapsedMs / LOADER_MILLIS_PER_SECOND)
+    return stringResource(R.string.loader_elapsed_sec, elapsedMs / LOADER_MILLIS_PER_SECOND)
 }
 
 @Composable
@@ -265,7 +278,7 @@ private fun LoaderProgressElapsedText(progress: Int, startedAtMs: Long) {
 @Composable
 private fun LoaderElapsedMetricTile(startedAtMs: Long, modifier: Modifier = Modifier) {
     val elapsedText = rememberLoaderElapsedText(startedAtMs)
-    LoaderMetricTile(label = "Время ожидания", value = elapsedText, modifier = modifier)
+    LoaderMetricTile(label = stringResource(R.string.loader_timeout), value = elapsedText, modifier = modifier)
 }
 
 @Composable
@@ -287,7 +300,7 @@ private fun LoaderRevealButton(
     }
     if (progressReady || elapsedReady) {
         MBrowserTextButton(
-            label = "Показать страницу",
+            label = stringResource(R.string.loader_show_page),
             onClick = onRevealPage,
             modifier = Modifier.testTag(MBrowserTestTags.PAGE_LOADER_SHOW_NOW_BUTTON),
         )

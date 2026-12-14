@@ -2,6 +2,7 @@ package app.mbrowser.viewmodel
 
 import android.net.Uri
 import android.util.Base64
+import app.mbrowser.R
 import app.mbrowser.data.AdBlockConfig
 import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.data.CleanLinkPreviewState
@@ -16,6 +17,7 @@ import app.mbrowser.engine.HttpProxyAuthentication
 import app.mbrowser.engine.HttpProxyCredentials
 import app.mbrowser.engine.ProxyRouteBlocked
 import app.mbrowser.engine.ProxyRouting
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.domainMatchesPatternApex
 import app.mbrowser.engine.isValidProxyEndpoint
 import app.mbrowser.engine.normalizedProxyHost
@@ -56,6 +58,7 @@ internal interface PrivacyEnginePort {
     fun testProxy(uri: String): ProxyTestResultDto
     fun cleanUrl(rawUrl: String): CleanUrlResultDto
     fun consumePendingContentPermissionCallback(): ((Boolean) -> Unit)?
+    fun setIncognitoSitePermission(originKey: String, update: SitePermissionEntry.() -> SitePermissionEntry) = Unit
 }
 
 class PrivacyProxyCoordinator internal constructor(
@@ -87,7 +90,9 @@ class PrivacyProxyCoordinator internal constructor(
         pass: String,
         country: String,
     ): ProxyProfile {
-        require(isValidProxyEndpoint(host, port)) { "Укажите сервер и порт от 1 до 65535" }
+        require(isValidProxyEndpoint(host, port)) {
+            appStr(R.string.proxy_enter_host_port, "Enter a server host and port from 1 to 65535")
+        }
         val profile = ProxyProfile(
             id = "proxy-${System.currentTimeMillis()}",
             name = name.ifBlank { "$protocol · $host" },
@@ -110,16 +115,16 @@ class PrivacyProxyCoordinator internal constructor(
         state.update { st ->
             st.copy(
                 proxyProfiles = st.proxyProfiles.map {
-                    if (it.id == proxyId) it.copy(testStatus = "Проверяется") else it
+                    if (it.id == proxyId) it.copy(testStatus = appStr(R.string.proxy_status_checking, "Checking")) else it
                 },
             )
         }
         scope.launch(ioDispatcher) {
             val res = enginePort.testProxy(uri)
             val statusLabel = when {
-                prof.protocol == ProxyProtocol.DIRECT -> "Прямой"
-                res.reachable -> "Проверен"
-                else -> "Ошибка"
+                prof.protocol == ProxyProtocol.DIRECT -> appStr(R.string.proxy_route_direct_label, "Direct")
+                res.reachable -> appStr(R.string.proxy_status_verified, "Verified")
+                else -> appStr(R.string.common_error, "Error")
             }
             state.update { st ->
                 st.copy(
@@ -127,8 +132,16 @@ class PrivacyProxyCoordinator internal constructor(
                         if (it.id == proxyId) it.copy(reachable = res.reachable, latencyMs = res.latencyMs, testStatus = statusLabel)
                         else it
                     },
-                    statusBanner = if (res.reachable) "Прокси ответил · ${res.latencyMs} мс"
-                    else "${prof.name}: недоступен (${res.error ?: "таймаут"})",
+                    statusBanner = if (res.reachable) {
+                        appStr(R.string.proxy_responded_ms, "Proxy responded · %1\$d ms", res.latencyMs)
+                    } else {
+                        appStr(
+                            R.string.proxy_unreachable_err,
+                            "%1\$s: unreachable (%2\$s)",
+                            prof.name,
+                            res.error ?: appStr(R.string.proxy_timeout_label, "timeout"),
+                        )
+                    },
                 )
             }
             persistence.persistActiveProfile()
@@ -155,7 +168,8 @@ class PrivacyProxyCoordinator internal constructor(
     }
 
     fun addSiteProxyRule(domainPattern: String, proxyProfileId: String, proxyAllSubresources: Boolean) {
-        val clean = normalizedProxyPattern(domainPattern) ?: return state.setStatus("Проверьте домен сайта")
+        val clean = normalizedProxyPattern(domainPattern)
+            ?: return state.setStatus(appStr(R.string.proxy_check_site_domain, "Check the site domain"))
         val rule = SiteProxyRule(
             id = "rule-${System.currentTimeMillis()}",
             domainPattern = clean,
@@ -185,11 +199,12 @@ class PrivacyProxyCoordinator internal constructor(
         proxyAllSubresources: Boolean,
         reloadCurrentPage: Boolean = true,
     ) {
-        val clean = normalizedProxyPattern(domainPattern) ?: return state.setStatus("Проверьте домен сайта")
+        val clean = normalizedProxyPattern(domainPattern)
+            ?: return state.setStatus(appStr(R.string.proxy_check_site_domain, "Check the site domain"))
         val targetProfileId = when {
             proxyProfileId != null -> proxyProfileId
             newProtocol != null && newProtocol != ProxyProtocol.DIRECT && !isValidProxyEndpoint(newHost, newPort) ->
-                return state.setStatus("Проверьте адрес и порт прокси")
+                return state.setStatus(appStr(R.string.proxy_check_host_port, "Check the proxy address and port"))
             newProtocol != null && newProtocol != ProxyProtocol.DIRECT ->
                 addProxyProfile(
                     name = "${newProtocol.label} · ${clean.removePrefix("*.")}",
@@ -206,7 +221,7 @@ class PrivacyProxyCoordinator internal constructor(
                         siteProxyRules = st.siteProxyRules.filterNot {
                             (normalizedProxyPattern(it.domainPattern) ?: it.domainPattern).equals(clean, ignoreCase = true)
                         },
-                        statusBanner = "$clean использует маршрут по умолчанию",
+                        statusBanner = appStr(R.string.proxy_site_uses_default, "%1\$s uses the default route", clean),
                     )
                 }
                 enginePort.syncEngineConfig()
@@ -217,7 +232,7 @@ class PrivacyProxyCoordinator internal constructor(
         }
         addSiteProxyRule(clean, targetProfileId, proxyAllSubresources)
         val profName = state.value.proxyProfiles.firstOrNull { it.id == targetProfileId }?.name ?: targetProfileId
-        state.setStatus("Для $clean выбран прокси $profName")
+        state.setStatus(appStr(R.string.proxy_site_selected, "Selected proxy %2\$s for %1\$s", clean, profName))
         if (reloadCurrentPage) enginePort.reloadActivePage()
     }
 
@@ -254,7 +269,11 @@ class PrivacyProxyCoordinator internal constructor(
                     siteProxyRules = cur.siteProxyRules.map {
                         if (it.id == siteRule.id) it.copy(enabled = nextEnabled) else it
                     },
-                    statusBanner = if (nextEnabled) "Прокси для $host включён" else "Прокси для $host отключён",
+                    statusBanner = if (nextEnabled) {
+                        appStr(R.string.proxy_site_enabled, "Proxy enabled for %1\$s", host)
+                    } else {
+                        appStr(R.string.proxy_site_disabled, "Proxy disabled for %1\$s", host)
+                    },
                 )
             }
             enginePort.syncEngineConfig()
@@ -270,7 +289,7 @@ class PrivacyProxyCoordinator internal constructor(
         if (currentGlobal != null && currentGlobal.protocol != ProxyProtocol.DIRECT) {
             lastNonDirectGlobalProxyId = currentGlobal.id
             setGlobalProxy("direct")
-            state.setStatus("Прокси отключён (прямое соединение)")
+            state.setStatus(appStr(R.string.proxy_global_disabled, "Proxy disabled (direct connection)"))
             return true
         }
         val candidate = st.proxyProfiles.firstOrNull { it.id == lastNonDirectGlobalProxyId && it.protocol != ProxyProtocol.DIRECT }
@@ -278,7 +297,7 @@ class PrivacyProxyCoordinator internal constructor(
             ?: st.proxyProfiles.firstOrNull { it.protocol != ProxyProtocol.DIRECT }
         if (candidate != null) {
             setGlobalProxy(candidate.id)
-            state.setStatus("Прокси включён · ${candidate.name}")
+            state.setStatus(appStr(R.string.proxy_global_enabled_named, "Proxy enabled · %1\$s", candidate.name))
             return true
         }
         return false
@@ -309,12 +328,18 @@ class PrivacyProxyCoordinator internal constructor(
     fun respondToMediaPermission(allow: Boolean) {
         val pending = state.value.pendingMediaPermission ?: return
         state.update { it.copy(pendingMediaPermission = null) }
-        if (allow && pending.host.isNotBlank()) {
-            setSitePermission(pending.host) {
+        val key = pending.originKey.ifBlank { pending.host }
+        if (allow && key.isNotBlank()) {
+            val updater: SitePermissionEntry.() -> SitePermissionEntry = {
                 copy(
                     camera = if (pending.requestsCamera) true else camera,
                     microphone = if (pending.requestsMicrophone) true else microphone,
                 )
+            }
+            if (pending.isIncognito) {
+                enginePort.setIncognitoSitePermission(key, updater)
+            } else {
+                setSitePermission(key, updater)
             }
         }
         pending.onDecision(allow)
@@ -324,13 +349,19 @@ class PrivacyProxyCoordinator internal constructor(
         val pending = state.value.pendingContentPermission ?: return
         val cb = enginePort.consumePendingContentPermissionCallback()
         state.update { it.copy(pendingContentPermission = null) }
-        if (pending.host.isNotBlank()) {
-            setSitePermission(pending.host) {
+        val key = pending.originKey.ifBlank { pending.host }
+        if (key.isNotBlank()) {
+            val updater: SitePermissionEntry.() -> SitePermissionEntry = {
                 when (pending.permissionType) {
                     GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> copy(geolocation = allow)
                     GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> copy(notifications = allow)
                     else -> this
                 }
+            }
+            if (pending.isIncognito) {
+                enginePort.setIncognitoSitePermission(key, updater)
+            } else {
+                setSitePermission(key, updater)
             }
         }
         cb?.invoke(allow)
@@ -342,7 +373,7 @@ class PrivacyProxyCoordinator internal constructor(
         state.update { st ->
             st.copy(
                 sitePermissions = st.sitePermissions.filterNot { it.host == normalized },
-                statusBanner = "Разрешения для $normalized сброшены",
+                statusBanner = appStr(R.string.site_permissions_reset, "Permissions reset for %1\$s", normalized),
             )
         }
         enginePort.syncEngineConfig()
@@ -377,7 +408,7 @@ class PrivacyProxyCoordinator internal constructor(
 
     fun resetConcurrencyToRecommended() {
         updateConcurrency { ConcurrencyAndCacheSettings() }
-        state.setStatus("Параметры сброшены к рекомендуемым")
+        state.setStatus(appStr(R.string.settings_reset_recommended, "Settings reset to recommended defaults"))
     }
 
     fun openCleanLinkPreview(url: String, title: String = "") {
@@ -400,11 +431,15 @@ class PrivacyProxyCoordinator internal constructor(
 
     fun copyCleanLink(url: String, stripTracking: Boolean = true) {
         val target = if (stripTracking) enginePort.cleanUrl(url).cleanUrl.ifBlank { url } else url
-        enginePort.copyToClipboard("Ссылка", target)
+        enginePort.copyToClipboard(appStr(R.string.common_link, "Link"), target)
         state.update {
             it.copy(
                 cleanLinkPreview = null,
-                statusBanner = if (stripTracking) "Очищенная ссылка скопирована" else "Ссылка скопирована",
+                statusBanner = if (stripTracking) {
+                    appStr(R.string.link_clean_copied, "Clean link copied")
+                } else {
+                    appStr(R.string.common_link_copied, "Link copied")
+                },
             )
         }
     }

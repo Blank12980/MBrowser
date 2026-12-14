@@ -2,6 +2,7 @@ package app.mbrowser.engine
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -397,7 +398,8 @@ class ProxyHttpExecutorTest {
                     proxy = proxy,
                 )
             }
-            assertTrue(badKey.exceptionOrNull() is IOException)
+            val errKey = badKey.exceptionOrNull()
+            assertTrue(errKey is IOException && errKey !is java.net.SocketTimeoutException)
             val badVal = runCatching {
                 ProxyHttpExecutor.post(
                     url = "https://example.com/v1/chat",
@@ -406,7 +408,9 @@ class ProxyHttpExecutorTest {
                     proxy = proxy,
                 )
             }
-            assertTrue(badVal.exceptionOrNull() is IOException)
+            val errVal = badVal.exceptionOrNull()
+            assertTrue(errVal is IOException && errVal !is java.net.SocketTimeoutException)
+            assertFalse(errKey?.message.isNullOrBlank())
         } finally {
             serverSocket.close()
         }
@@ -487,6 +491,64 @@ class ProxyHttpExecutorTest {
         } finally {
             server.close()
             worker.join(2000)
+        }
+    }
+
+    @Test
+    fun crossOriginRedirectStripsAuthorizationAndCookieHeaders() {
+        val originServer = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val targetServer = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+        val targetHeaders = AtomicReference("")
+        val targetReady = CountDownLatch(1)
+        val tTarget = thread(isDaemon = true) {
+            targetServer.accept().use { sock ->
+                val reader = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream()))
+                val lines = generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.toList()
+                targetHeaders.set(lines.joinToString("\n"))
+                val crlf = "${'\r'}${'\n'}"
+                val body = "target-ok"
+                val resp = listOf("HTTP/1.1 200 OK", "Content-Length: ${body.length}", "Connection: close", "", body)
+                    .joinToString(crlf)
+                sock.getOutputStream().write(resp.toByteArray())
+                sock.getOutputStream().flush()
+            }
+            targetReady.countDown()
+        }
+        val tOrigin = thread(isDaemon = true) {
+            originServer.accept().use { sock ->
+                val reader = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream()))
+                generateSequence { reader.readLine() }.takeWhile { it.isNotEmpty() }.count()
+                val crlf = "${'\r'}${'\n'}"
+                val location = "http://127.0.0.1:${targetServer.localPort}/landing"
+                val resp = listOf("HTTP/1.1 302 Found", "Location: $location", "Content-Length: 0", "Connection: close", "", "")
+                    .joinToString(crlf)
+                sock.getOutputStream().write(resp.toByteArray())
+                sock.getOutputStream().flush()
+            }
+        }
+        try {
+            val res = ProxyHttpGetClient.executeGet(
+                url = "http://127.0.0.1:${originServer.localPort}/start",
+                headers = mapOf(
+                    "Authorization" to "Bearer secret-token",
+                    "Proxy-Authorization" to "Basic c2VjcmV0",
+                    "Cookie" to "session=secret",
+                    "X-Safe" to "kept",
+                ),
+            )
+            assertTrue(targetReady.await(2, TimeUnit.SECONDS))
+            assertEquals(200, res.statusCode)
+            assertEquals("target-ok", res.bodyBytes.decodeToString())
+            val captured = targetHeaders.get().lowercase()
+            assertFalse(captured.contains("authorization:"))
+            assertFalse(captured.contains("proxy-authorization:"))
+            assertFalse(captured.contains("cookie:"))
+            assertTrue(captured.contains("x-safe: kept"))
+        } finally {
+            originServer.close()
+            targetServer.close()
+            tOrigin.join(2000)
+            tTarget.join(2000)
         }
     }
 }

@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Design system component copy & accessibility -->
+    <string name="accent_error_hex">Enter a color in #RRGGBB format.</string>
+    <string name="accent_error_high_contrast">High-contrast themes require a color with at least a 7:1 contrast ratio on the main canvas.</string>
+    <string name="accent_error_low_contrast">Color is too close to the theme background. Pick a higher-contrast shade.</string>
+    <string name="select_field_choose">Select %1$s</string>
+    <string name="select_field_selected">Selected</string>
+    <string name="numeric_recommended">Recommended: %1$s</string>
+    <string name="numeric_invalid_int">Enter a positive integer</string>
+    <string name="numeric_out_of_range">Outside recommended range</string>
+    <string name="numeric_saved_after_input">The value will be saved once a valid number is entered.</string>
+    <string name="toggle_state_on">On</string>
+    <string name="toggle_state_off">Off</string>
+    <string name="action_close">Close</string>
+    <string name="disclosure_collapse">Collapse</string>
+    <string name="disclosure_expand">Expand</string>
+    <string name="banner_dismiss">Dismiss notification</string>
+    <string name="nav_back">Back</string>
+
+    <!-- TranslationMode -->
+    <string name="translation_mode_off_label">Off</string>
+    <string name="translation_mode_off_detail">Original page</string>
+    <string name="translation_mode_text_label">Text only</string>
+    <string name="translation_mode_text_detail">Translates headings and paragraphs. Page text will be sent to the provider.</string>
+    <string name="translation_mode_blocks_label">Preserve layout</string>
+    <string name="translation_mode_blocks_detail">Block translation preserving page layout and diagram labels.</string>
+    <string name="translation_mode_images_label">Text &amp; images</string>
+    <string name="translation_mode_images_detail">Page text and labels inside illustrations. Text and images will be sent to the provider.</string>
+
+    <!-- AiModelRole -->
+    <string name="ai_role_llm" translatable="false">LLM</string>
+    <string name="ai_role_image_generate">Image Generation</string>
+    <string name="ai_role_decision" translatable="false">Decision Model</string>
+    <string name="ai_role_asr">ASR (Speech-to-Text)</string>
+    <string name="ai_role_tts">TTS (Text-to-Speech)</string>
+
+    <!-- ThemePreference -->
+    <string name="theme_system">System</string>
+    <string name="theme_light">Light</string>
+    <string name="theme_light_hc">Light high contrast</string>
+    <string name="theme_dark">Dark</string>
+    <string name="theme_dark_hc">Dark high contrast</string>
+
+    <!-- ReaderTheme -->
+    <string name="reader_theme_paper">Paper</string>
+    <string name="reader_theme_sepia">Sepia</string>
+    <string name="reader_theme_slate">Slate</string>
+    <string name="reader_theme_ink">Ink</string>
+
+    <!-- ProxyProtocol -->
+    <string name="proxy_proto_direct">Direct</string>
+    <string name="proxy_proto_socks5" translatable="false">SOCKS5</string>
+    <string name="proxy_proto_http" translatable="false">HTTP</string>
+
+    <!-- HomeBackgroundType -->
+    <string name="home_bg_theme">From theme</string>
+    <string name="home_bg_color">Color</string>
+    <string name="home_bg_image">Image</string>
+
+    <!-- AiRoutingFeature -->
+    <string name="routing_text_translation_title">Text translation</string>
+    <string name="routing_text_translation_desc">Translates page text and selected snippets</string>
+    <string name="routing_image_overlay_title">Diagrams &amp; layout translation</string>
+    <string name="routing_image_overlay_desc">Layout-preserving block translation (Vision)</string>
+    <string name="routing_image_gen_title">Image generation &amp; translation</string>
+    <string name="routing_image_gen_desc">Assistant, Text &amp; Images mode, and point image translation</string>
+    <string name="routing_agent_title">Assistant</string>
+    <string name="routing_agent_desc">Default model for chat (auto-selection)</string>
+    <string name="routing_decision_title">Decision model</string>
+    <string name="routing_decision_desc">Optimizes translation gating and tool selection</string>
+    <string name="routing_asr_title">Speech recognition (ASR)</string>
+    <string name="routing_asr_desc">Transcribes audio from the page</string>
+    <string name="routing_tts_title">Text-to-Speech (TTS)</string>
+    <string name="routing_tts_desc">Synthesizes speech from transcript</string>
+
+    <!-- CameraLocationMode -->
+    <string name="camera_loc_none">No location</string>
+    <string name="camera_loc_preset">Selected city</string>
+    <string name="camera_loc_custom">Custom coordinates</string>
+
+    <!-- ChromeRevealMode -->
+    <string name="chrome_reveal_scroll_label">Scroll up or double-tap</string>
+    <string name="chrome_reveal_scroll_short">Scroll / 2× tap</string>
+    <string name="chrome_reveal_scroll_sub">Bar reappears on upward scroll, double-tap, or Back button</string>
+    <string name="chrome_reveal_double_label">Double-tap only</string>
+    <string name="chrome_reveal_double_short">2× tap</string>
+    <string name="chrome_reveal_double_sub">Scrolling up keeps the bar hidden — ideal for manga and long feeds</string>
+    <string name="chrome_reveal_triple_label">Triple-tap only</string>
+    <string name="chrome_reveal_triple_short">3× tap</string>
+    <string name="chrome_reveal_triple_sub">Bar only returns on triple-tap or Back button</string>
+    <string name="chrome_reveal_manual_label">Back button only</string>
+    <string name="chrome_reveal_manual_short">Back button</string>
+    <string name="chrome_reveal_manual_sub">Page gestures will not reveal the bar; use Back to show it</string>
+
+    <!-- ChromeScrollSensitivity -->
+    <string name="chrome_scroll_low">Low (for reading)</string>
+    <string name="chrome_scroll_medium">Normal</string>
+    <string name="chrome_scroll_high">High</string>
+
+    <!-- StorageCategoryId -->
+    <string name="storage_cat_profile_label">Profile data</string>
+    <string name="storage_cat_profile_detail">Tabs, bookmarks, history, and settings</string>
+    <string name="storage_cat_sessions_label">Tab sessions</string>
+    <string name="storage_cat_sessions_detail">Saved to restore unloaded pages</string>
+    <string name="storage_cat_site_cache_label">Site cache</string>
+    <string name="storage_cat_site_cache_detail">Compressed images and responses</string>
+    <string name="storage_cat_engine_label">Engine data</string>
+    <string name="storage_cat_engine_detail">Cookies, web storage, and browser cache</string>
+    <string name="storage_cat_offline_label">Offline pages</string>
+    <string name="storage_cat_offline_detail">Saved web page copies</string>
+    <string name="storage_cat_downloads_label">Downloads</string>
+    <string name="storage_cat_downloads_detail">Files downloaded in browser</string>
+    <string name="storage_cat_models_label">Translation &amp; OCR models</string>
+    <string name="storage_cat_models_detail">Downloaded offline model packages</string>
+    <string name="storage_cat_assistant_label">Assistant attachments</string>
+    <string name="storage_cat_assistant_detail">Files and images from conversations</string>
+    <string name="storage_cat_temp_label">Temporary files</string>
+    <string name="storage_cat_temp_detail">Uploads, snapshots, and share cache</string>
+    <string name="storage_cat_other_label">Other</string>
+    <string name="storage_cat_other_detail">Wallpapers, internal files, and miscellaneous</string>
+
+    <!-- OcrEngineKind -->
+    <string name="ocr_engine_auto_label">Auto</string>
+    <string name="ocr_engine_auto_desc">PaddleOCR → Tesseract 5 → Xiaomi-OCR-0</string>
+    <string name="ocr_engine_paddle_label" translatable="false">PaddleOCR</string>
+    <string name="ocr_engine_paddle_desc">Fast local neural OCR (PP-OCRv5/v4 ONNX)</string>
+    <string name="ocr_engine_tess_label" translatable="false">Tesseract 5</string>
+    <string name="ocr_engine_tess_desc">Classic offline OCR (traineddata)</string>
+    <string name="ocr_engine_xiaomi_label" translatable="false">Xiaomi-OCR-0</string>
+    <string name="ocr_engine_xiaomi_desc">VLM document parser (Markdown, math, tables)</string>
+
+    <!-- TranslationPipelineMode -->
+    <string name="tr_pipeline_hybrid_label">Hybrid (default)</string>
+    <string name="tr_pipeline_hybrid_short">Hybrid</string>
+    <string name="tr_pipeline_hybrid_sub">Local layout/inpaint + fast streaming AI · auto-offline fallback</string>
+    <string name="tr_pipeline_offline_label">Offline cascade (on-device)</string>
+    <string name="tr_pipeline_offline_short">Offline</string>
+    <string name="tr_pipeline_offline_sub">No network: instant draft + background Hy-MT2 polish with series glossary</string>
+    <string name="tr_pipeline_custom_label">Custom</string>
+    <string name="tr_pipeline_custom_short">Custom</string>
+    <string name="tr_pipeline_custom_sub">Choose engines, OCR, and retouch individually per operation</string>
+
+    <!-- TranslationEngineKind -->
+    <string name="tr_engine_legacy">Current mode</string>
+    <string name="tr_engine_mlkit" translatable="false">Google ML Kit</string>
+    <string name="tr_engine_marian" translatable="false">MarianMT / OPUS-MT</string>
+    <string name="tr_engine_nllb" translatable="false">NLLB-200</string>
+    <string name="tr_engine_hymt2">Hy-MT2-1.8B · local SLM</string>
+    <string name="tr_engine_llm">LLM · batch translation</string>
+
+    <!-- TranslationOcr -->
+    <string name="tr_ocr_paddle" translatable="false">PaddleOCR</string>
+    <string name="tr_ocr_paddle_tiny">PP-OCRv6 Tiny · fast</string>
+    <string name="tr_ocr_tess" translatable="false">Tesseract</string>
+    <string name="tr_ocr_mlkit" translatable="false">Google ML Kit OCR</string>
+    <string name="tr_ocr_manga" translatable="false">Manga OCR</string>
+    <string name="tr_ocr_paddle_vl" translatable="false">PaddleOCR-VL</string>
+
+    <!-- TranslationRetouch -->
+    <string name="tr_retouch_auto">Auto</string>
+    <string name="tr_retouch_overlay">Overlay</string>
+    <string name="tr_retouch_fill">Solid fill</string>
+    <string name="tr_retouch_telea" translatable="false">OpenCV Telea</string>
+    <string name="tr_retouch_ns" translatable="false">OpenCV Navier–Stokes</string>
+    <string name="tr_retouch_migan">MI-GAN · fast neural inpaint</string>
+    <string name="tr_retouch_lama" translatable="false">LaMa</string>
+
+    <!-- TranslationComposition -->
+    <string name="tr_comp_page">Follow page mode</string>
+    <string name="tr_comp_overlay">Layer over image</string>
+    <string name="tr_comp_bitmap">Render into image</string>
+
+    <!-- ComicSoundEffects -->
+    <string name="comic_sfx_keep">Keep original</string>
+    <string name="comic_sfx_translate">Translate in place</string>
+    <string name="comic_sfx_subtitle">Add caption</string>
+
+    <!-- TranslationContentProfile -->
+    <string name="tr_content_web">Web</string>
+    <string name="tr_content_books">Books</string>
+    <string name="tr_content_documents">Documents</string>
+    <string name="tr_content_comics">Manga</string>
+    <string name="tr_content_manhwa">Manhwa</string>
+
+    <!-- LocalLlmCapability -->
+    <string name="local_llm_cap_agent">Assistant</string>
+    <string name="local_llm_cap_chat">Chat</string>
+    <string name="local_llm_cap_translate">Translate</string>
+</resources>

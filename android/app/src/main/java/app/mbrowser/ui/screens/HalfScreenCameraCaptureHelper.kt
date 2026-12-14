@@ -6,8 +6,10 @@ import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.view.Surface
+import app.mbrowser.R
 import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.engine.CameraMetadataEngine
+import app.mbrowser.engine.appStr
 import java.io.File
 
 private const val CAPTURE_CACHE_TTL_MS = 2 * 3600_000L
@@ -48,14 +50,23 @@ internal class HalfScreenCameraCaptureHelper(
         isCurrentGen: () -> Boolean,
     ): Pair<ByteArray?, Uri?> {
         if (storePhotoInMemory != null) {
-            val sanitized = CameraMetadataEngine.sanitizeJpegBytes(bytes, photoPrivacy.copy(stripDeviceMetadata = true))
+            val sanitized = CameraMetadataEngine.sanitizeJpegBytesOrNull(
+                bytes,
+                photoPrivacy.copy(stripDeviceMetadata = true),
+            ) ?: return null to null
             return sanitized to null
         }
         if (!isCurrentGen()) return null to null
         val out = File(createCaptureDirectory(), "cam_${System.currentTimeMillis()}.jpg")
         out.writeBytes(bytes)
-        if (!out.isFile || out.length() <= 0L) return null to null
-        CameraMetadataEngine.applyPhotoMetadataToFile(out, photoPrivacy)
+        if (!out.isFile || out.length() <= 0L) {
+            out.delete()
+            return null to null
+        }
+        if (!CameraMetadataEngine.applyPhotoMetadataToFile(out, photoPrivacy)) {
+            out.delete()
+            return null to null
+        }
         return null to Uri.fromFile(out)
     }
 
@@ -73,7 +84,7 @@ internal class HalfScreenCameraCaptureHelper(
             onStateError(null)
             onPhotoSaved(uri)
         } else {
-            onStateError("Не удалось сохранить снимок")
+            onStateError(appStr(R.string.cam_save_photo_failed, "Failed to save snapshot"))
         }
         onFinishCapture()
     }
@@ -117,7 +128,7 @@ internal class HalfScreenCameraCaptureHelper(
             runCatching { recorder.reset() }
             runCatching { recorder.release() }
             outFile.delete()
-            onError("Не удалось подготовить запись видео")
+            onError(appStr(R.string.cam_prepare_video_failed, "Failed to prepare video recording"))
             return null
         }
         return recorder to recSurface

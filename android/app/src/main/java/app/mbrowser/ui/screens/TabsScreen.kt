@@ -2,7 +2,6 @@
 
 package app.mbrowser.ui.screens
 
-import android.app.Activity
 import android.graphics.Bitmap
 import android.net.Uri
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -31,8 +30,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.EmptyStateView
@@ -43,6 +44,7 @@ import app.mbrowser.ui.theme.MBrowserControlledDisclosure
 import app.mbrowser.ui.theme.MBrowserDangerButton
 import app.mbrowser.ui.theme.MBrowserDisclosure
 import app.mbrowser.ui.theme.MBrowserIconButton
+import app.mbrowser.ui.theme.findActivity
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserPrimaryButton
 import app.mbrowser.ui.theme.MBrowserRuleList
@@ -71,7 +73,7 @@ fun TabsScreen(
     val showingPrivate = state.activeTabsCollection == 1
     val previewRevision by viewModel.integrations.tabPreviews.revision.collectAsStateWithLifecycle()
     val biometric by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
-    val activity = LocalContext.current as? Activity
+    val activity = LocalContext.current.findActivity()
     val incognitoLocked = state.customization.biometricLockIncognito && !biometric.incognitoUnlocked
     val openTabWithPreviewCapture: (String) -> Unit = { tabId ->
         val cur = state.activeTab
@@ -100,11 +102,14 @@ fun TabsScreen(
                         .padding(horizontal = hPad),
                     contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
                 ) {
-                    item { SectionIntroHeader(title = "Вкладки") }
+                    item { SectionIntroHeader(title = stringResource(R.string.screen_tabs)) }
 
                     item {
                         ActionTabRow(
-                            tabs = listOf("Обычные · ${regularTabs.size}", "Инкогнито · ${privateTabs.size}"),
+                            tabs = listOf(
+                                stringResource(R.string.tabs_regular_count, regularTabs.size),
+                                stringResource(R.string.tabs_incognito_count, privateTabs.size),
+                            ),
                             selectedIndex = state.activeTabsCollection,
                             onSelect = { viewModel.chrome.selectTabsCollection(it) },
                         )
@@ -113,7 +118,7 @@ fun TabsScreen(
                     item {
                         MBrowserActionsRow {
                             MBrowserPrimaryButton(
-                                label = "Новая вкладка",
+                                label = stringResource(R.string.nav_new_tab),
                                 icon = MBrowserIcons.Plus,
                                 onClick = { viewModel.tabs.createTab(incognito = showingPrivate) },
                                 modifier = Modifier.testTag(
@@ -132,8 +137,8 @@ fun TabsScreen(
                             item { Spacer(Modifier.height(16.dp)) }
                             item {
                                 BiometricLockGate(
-                                    title = "Приватные вкладки защищены",
-                                    subtitle = "Подтвердите биометрию или PIN, чтобы открыть вкладки Инкогнито.",
+                                    title = stringResource(R.string.tabs_private_locked_title),
+                                    subtitle = stringResource(R.string.tabs_private_locked_sub),
                                     onUnlock = { activity?.let(viewModel.integrations::unlockIncognito) },
                                 )
                             }
@@ -141,9 +146,9 @@ fun TabsScreen(
                             item {
                                 EmptyStateView(
                                     icon = MBrowserIcons.Private,
-                                    title = "Приватных вкладок нет",
-                                    detail = "Откройте вкладку инкогнито с отдельным маршрутом прокси.",
-                                    actionLabel = "Открыть инкогнито",
+                                    title = stringResource(R.string.tabs_private_empty_title),
+                                    detail = stringResource(R.string.tabs_private_empty_sub),
+                                    actionLabel = stringResource(R.string.tabs_open_incognito),
                                     onAction = { viewModel.tabs.createTab(incognito = true) },
                                 )
                             }
@@ -164,8 +169,8 @@ fun TabsScreen(
                             item {
                                 EmptyStateView(
                                     icon = MBrowserIcons.Globe,
-                                    title = "Нет открытых вкладок",
-                                    detail = "Создайте вкладку для нового поиска.",
+                                    title = stringResource(R.string.tabs_regular_empty_title),
+                                    detail = stringResource(R.string.tabs_regular_empty_sub),
                                 )
                             }
                         } else {
@@ -189,13 +194,13 @@ fun TabsScreen(
                             val groupTabs = regularTabs.filter { it.groupId == group.id }
                             MBrowserControlledDisclosure(
                                 title = group.name,
-                                subtitle = "Вкладок в группе: ${groupTabs.size}",
+                                subtitle = stringResource(R.string.tabs_group_count, groupTabs.size),
                                 expanded = !group.collapsed,
                                 onToggle = { viewModel.tabs.groups.toggleGroupCollapse(group.id) },
                             ) {
                                 if (groupTabs.isEmpty()) {
                                     Text(
-                                        text = "Вкладок в группе пока нет.",
+                                        text = stringResource(R.string.tabs_group_empty),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = c.inkSecondary,
                                     )
@@ -218,13 +223,13 @@ fun TabsScreen(
                         item {
                             MBrowserActionsRow {
                                 MBrowserTextButton(
-                                    label = "Новая группа",
+                                    label = stringResource(R.string.tabs_new_group),
                                     icon = MBrowserIcons.Plus,
                                     onClick = { showNewGroupSheet = true },
                                 )
                                 if (regularTabs.any { !it.pinned }) {
                                     MBrowserTextButton(
-                                        label = "Закрыть незакреплённые",
+                                        label = stringResource(R.string.tabs_close_unpinned),
                                         onClick = { showCloseUnpinnedSheet = true },
                                     )
                                 }
@@ -233,11 +238,11 @@ fun TabsScreen(
 
                         if (state.closedTabs.isNotEmpty()) {
                             item {
-                                MBrowserDisclosure(title = "Недавно закрытые") {
+                                MBrowserDisclosure(title = stringResource(R.string.tabs_recently_closed)) {
                                     val last = state.closedTabs.first().tab
                                     MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
                                         MBrowserTextButton(
-                                            label = "Вернуть ${last.title}",
+                                            label = stringResource(R.string.tabs_restore_last, last.title),
                                             onClick = { viewModel.tabs.restoreLastClosedTab() },
                                             modifier = Modifier.testTag(MBrowserTestTags.TABS_UNDO_CLOSE_BUTTON),
                                         )
@@ -257,18 +262,29 @@ fun TabsScreen(
                             .fillMaxHeight()
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
-                        SubheadTitle("Выбранная вкладка")
+                        SubheadTitle(stringResource(R.string.tabs_selected_pane))
                         val active = state.activeTab
-                        val host = remember(active.url) {
-                            runCatching { Uri.parse(active.url).host.orEmpty() }.getOrDefault("").ifBlank { active.url }
-                        }
-                        MBrowserRuleList {
-                            RuleListRow(
-                                title = active.title.ifBlank { "Новая вкладка" },
-                                detail = host,
-                                leadingIcon = if (active.incognito) MBrowserIcons.Private else MBrowserIcons.Globe,
-                                onClick = { viewModel.tabs.selectTab(active.id) },
-                            )
+                        if (active.incognito && incognitoLocked) {
+                            MBrowserRuleList {
+                                RuleListRow(
+                                    title = stringResource(R.string.tabs_private_tab_locked),
+                                    detail = stringResource(R.string.tabs_unlock_to_view),
+                                    leadingIcon = MBrowserIcons.Private,
+                                    onClick = { activity?.let(viewModel.integrations::unlockIncognito) },
+                                )
+                            }
+                        } else {
+                            val host = remember(active.url) {
+                                runCatching { Uri.parse(active.url).host.orEmpty() }.getOrDefault("").ifBlank { active.url }
+                            }
+                            MBrowserRuleList {
+                                RuleListRow(
+                                    title = active.title.ifBlank { stringResource(R.string.nav_new_tab) },
+                                    detail = host,
+                                    leadingIcon = if (active.incognito) MBrowserIcons.Private else MBrowserIcons.Globe,
+                                    onClick = { viewModel.tabs.selectTab(active.id) },
+                                )
+                            }
                         }
                     }
                 }
@@ -278,26 +294,29 @@ fun TabsScreen(
 
     // Tab Overflow Sheet ("tab-menu")
     menuTargetTab?.let { target ->
-        val groupOptions = listOf("Без группы") + state.tabGroups.map { it.name }
-        val currentGroupName = state.tabGroups.firstOrNull { it.id == target.groupId }?.name ?: "Без группы"
+        val noGroupLabel = stringResource(R.string.tabs_no_group)
+        val groupOptionIds = listOf("") + state.tabGroups.map { it.id }
+        val currentGroupId = target.groupId.orEmpty()
 
         MBrowserBottomSheet(
-            title = "Действия вкладки",
+            title = stringResource(R.string.tabs_actions_title),
             onDismiss = { menuTargetTab = null },
         ) {
             Text(
-                text = target.title.ifBlank { "Новая вкладка" },
+                text = target.title.ifBlank { stringResource(R.string.nav_new_tab) },
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
             if (!target.incognito) {
                 MBrowserSelectField(
-                    label = "Переместить в группу",
-                    options = groupOptions,
-                    selected = currentGroupName,
-                    onSelect = { chosen ->
-                        val grpId = state.tabGroups.firstOrNull { it.name == chosen }?.id
-                        viewModel.tabs.groups.assignTabToGroup(target.id, grpId)
+                    label = stringResource(R.string.tabs_move_to_group),
+                    options = groupOptionIds,
+                    selected = currentGroupId,
+                    optionLabel = { id ->
+                        if (id.isEmpty()) noGroupLabel else state.tabGroups.firstOrNull { it.id == id }?.name ?: noGroupLabel
+                    },
+                    onSelect = { chosenId ->
+                        viewModel.tabs.groups.assignTabToGroup(target.id, chosenId.ifEmpty { null })
                         menuTargetTab = null
                     },
                 )
@@ -305,24 +324,24 @@ fun TabsScreen(
             MBrowserActionsRow {
                 if (!target.incognito) {
                     MBrowserTextButton(
-                        label = if (target.pinned) "Открепить" else "Закрепить",
+                        label = stringResource(if (target.pinned) R.string.tabs_unpin else R.string.tabs_pin),
                         onClick = { viewModel.tabs.togglePinTab(target.id); menuTargetTab = null },
                     )
                     MBrowserTextButton(
-                        label = if (target.sleeping) "Возобновить" else "Приостановить",
+                        label = stringResource(if (target.sleeping) R.string.common_resume else R.string.tabs_suspend),
                         onClick = { viewModel.tabs.toggleSleepTab(target.id); menuTargetTab = null },
                     )
                 }
                 if (!target.pinned) {
                     MBrowserDangerButton(
-                        label = "Закрыть вкладку",
+                        label = stringResource(R.string.tabs_close_tab),
                         onClick = { viewModel.tabs.closeTab(target.id); menuTargetTab = null },
                     )
                 }
             }
             if (target.pinned) {
                 Text(
-                    text = "Закреплённая вкладка защищена от закрытия.",
+                    text = stringResource(R.string.tabs_pinned_protected),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
@@ -332,18 +351,18 @@ fun TabsScreen(
 
     if (showNewGroupSheet) {
         MBrowserBottomSheet(
-            title = "Новая группа",
+            title = stringResource(R.string.tabs_new_group),
             onDismiss = { showNewGroupSheet = false },
         ) {
             MBrowserTextField(
-                label = "Название группы",
+                label = stringResource(R.string.tabs_group_name_label),
                 value = newGroupName,
                 onValueChange = { newGroupName = it },
-                placeholder = "Например, Поездка",
+                placeholder = stringResource(R.string.tabs_group_name_hint),
             )
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Создать",
+                    label = stringResource(R.string.profiles_create_btn),
                     enabled = newGroupName.isNotBlank(),
                     onClick = {
                         viewModel.tabs.groups.createTabGroup(newGroupName)
@@ -357,21 +376,21 @@ fun TabsScreen(
 
     if (showCloseUnpinnedSheet) {
         MBrowserBottomSheet(
-            title = "Закрыть несколько вкладок",
+            title = stringResource(R.string.tabs_close_multiple_title),
             onDismiss = { showCloseUnpinnedSheet = false },
         ) {
             StatusBox(
-                title = "Закрыть незакреплённые обычные вкладки?",
-                detail = "Закреплённые и приватные вкладки останутся открыты.",
+                title = stringResource(R.string.tabs_close_unpinned_q),
+                detail = stringResource(R.string.tabs_close_unpinned_sub),
                 tone = SemanticTone.WARNING,
             )
             MBrowserActionsRow {
                 MBrowserDangerButton(
-                    label = "Закрыть вкладки",
+                    label = stringResource(R.string.tabs_close_tabs_btn),
                     onClick = { viewModel.tabs.closeUnpinnedTabs(); showCloseUnpinnedSheet = false },
                 )
                 MBrowserTextButton(
-                    label = "Отмена",
+                    label = stringResource(R.string.common_cancel),
                     onClick = { showCloseUnpinnedSheet = false },
                 )
             }
@@ -389,17 +408,17 @@ private fun TabRuleRow(
 ) {
     val host = remember(tab.url) { runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("").ifBlank { tab.url } }
     val statusPrefix = when {
-        tab.frozen -> "Заморожена"
-        tab.sleeping -> "Спит"
-        tab.pinned -> "Закреплена"
-        isActive && !tab.incognito -> "Активная"
-        tab.incognito -> "Приватная вкладка"
+        tab.frozen -> stringResource(R.string.tabs_status_frozen)
+        tab.sleeping -> stringResource(R.string.tabs_status_sleeping)
+        tab.pinned -> stringResource(R.string.tabs_status_pinned)
+        isActive && !tab.incognito -> stringResource(R.string.tabs_status_active)
+        tab.incognito -> stringResource(R.string.tabs_status_private)
         else -> null
     }
     val detail = listOfNotNull(statusPrefix, host.takeIf { it.isNotBlank() && !tab.incognito }).joinToString(" · ")
 
     RuleListRow(
-        title = tab.title.ifBlank { "Новая вкладка" },
+        title = tab.title.ifBlank { stringResource(R.string.nav_new_tab) },
         detail = detail.ifBlank { null },
         active = isActive,
         privateHighlight = tab.incognito,
@@ -410,7 +429,7 @@ private fun TabRuleRow(
                 TabPreviewThumbnail(tab = tab, previewBitmap = previewBitmap)
                 MBrowserIconButton(
                     icon = MBrowserIcons.More,
-                    contentDescription = "Действия вкладки «${tab.title}»",
+                    contentDescription = stringResource(R.string.tabs_actions_named_desc, tab.title),
                     onClick = onMenu,
                 )
             }

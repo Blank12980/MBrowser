@@ -1,11 +1,14 @@
 package app.mbrowser.viewmodel
 
 import android.net.Uri
+import app.mbrowser.R
 import app.mbrowser.data.AgentAttachment
+import app.mbrowser.data.BookShelves
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.LibraryBookEntry
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.LocalMediaSource
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.computeFileContentHash
 import app.mbrowser.engine.isSupportedImageFilename
 import app.mbrowser.engine.isSupportedImageMime
@@ -60,8 +63,11 @@ class LocalLibraryDocumentsCoordinator internal constructor(
         scope.launch {
             val res = withContext(ioDispatcher) { runCatching { gateway.importBookToLibrary(source, existing) } }
             res.onSuccess { imported ->
-                val msg = if (imported.alreadyExisted) "Книга уже в библиотеке: ${imported.entry.title}"
-                else "Добавлено в библиотеку: ${imported.entry.title}"
+                val msg = if (imported.alreadyExisted) {
+                    appStr(R.string.lib_book_already_exists, "Book already in library: %1\$s", imported.entry.title)
+                } else {
+                    appStr(R.string.lib_book_added, "Added to library: %1\$s", imported.entry.title)
+                }
                 state.update { st ->
                     if (st.activeProfileId != profileId) return@update st
                     val nextBooks = if (imported.alreadyExisted) st.libraryBooks
@@ -71,7 +77,8 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                 if (!imported.alreadyExisted) persistence.persistActiveProfile()
                 onResult?.invoke(!imported.alreadyExisted, msg)
             }.onFailure { err ->
-                val msg = "Не удалось добавить в библиотеку: ${err.message ?: "ошибка файла"}"
+                val detail = err.message ?: appStr(R.string.lib_file_error_fallback, "file error")
+                val msg = appStr(R.string.lib_book_add_failed, "Could not add to library: %1\$s", detail)
                 state.setStatus(msg)
                 onResult?.invoke(false, msg)
             }
@@ -93,7 +100,7 @@ class LocalLibraryDocumentsCoordinator internal constructor(
     fun addDownloadToLibrary(item: DownloadTaskEntry) {
         val file = File(item.localPath)
         if (!file.isFile) {
-            state.setStatus("Файл не найден: ${item.filename}")
+            state.setStatus(appStr(R.string.file_not_found_named, "File not found: %1\$s", item.filename))
             return
         }
         addLocalDocumentToLibrary(LocalDocumentSource(item.filename, path = file.absolutePath))
@@ -102,14 +109,17 @@ class LocalLibraryDocumentsCoordinator internal constructor(
     fun openLibraryBook(entry: LibraryBookEntry) {
         val file = File(entry.localPath)
         if (!file.isFile) {
-            state.setStatus("Файл книги не найден: ${entry.filename}")
+            state.setStatus(appStr(R.string.lib_book_file_not_found, "Book file not found: %1\$s", entry.filename))
             return
         }
         val now = System.currentTimeMillis()
         state.update { st ->
             val updated = st.libraryBooks.map { b ->
                 if (b.id == entry.id) {
-                    b.copy(lastOpenedAtMs = now, shelf = if (b.shelf == "Хочу прочитать") "Читаю" else b.shelf)
+                    b.copy(
+                        lastOpenedAtMs = now,
+                        shelf = if (BookShelves.matches(b.shelf, BookShelves.WANT_TO_READ)) BookShelves.READING else b.shelf,
+                    )
                 } else b
             }
             st.copy(
@@ -156,7 +166,11 @@ class LocalLibraryDocumentsCoordinator internal constructor(
         bookmarksCount: Int?,
         nowMs: Long,
     ): LibraryBookEntry {
-        val nextShelf = if (clamped >= COMPLETE_BOOK_THRESHOLD && book.shelf == "Читаю") "Прочитано" else book.shelf
+        val nextShelf = if (clamped >= COMPLETE_BOOK_THRESHOLD && BookShelves.matches(book.shelf, BookShelves.READING)) {
+            BookShelves.READ
+        } else {
+            book.shelf
+        }
         val nextNotes = notesCount ?: book.notesCount
         val nextBm = bookmarksCount ?: book.bookmarksCount
         val dirty = abs(book.progressFraction - clamped) > PROGRESS_DELTA_EPSILON ||
@@ -192,12 +206,12 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                         b.copy(
                             title = title.trim().ifBlank { b.title },
                             author = author.trim(),
-                            shelf = shelf.trim().ifBlank { "Читаю" },
+                            shelf = shelf.trim().ifBlank { appStr(R.string.lib_shelf_reading_fallback, "Reading") },
                             favorite = favorite ?: b.favorite,
                         )
                     } else b
                 },
-                statusBanner = "Книга обновлена",
+                statusBanner = appStr(R.string.lib_book_updated, "Book updated"),
             )
         }
         persistence.persistActiveProfile()
@@ -227,7 +241,7 @@ class LocalLibraryDocumentsCoordinator internal constructor(
         state.update { st ->
             st.copy(
                 libraryBooks = st.libraryBooks.filterNot { it.id == bookId },
-                statusBanner = "Удалено из библиотеки: ${target.title}",
+                statusBanner = appStr(R.string.lib_book_removed, "Removed from library: %1\$s", target.title),
             )
         }
         persistence.persistActiveProfile()
@@ -247,7 +261,7 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                     it.activeProfileId != profileId -> it
                     isSupportedImageFilename(inferredName) || isSupportedImageMime(mime) -> it.copy(
                         localMedia = LocalMediaSource(
-                            title = inferredName.ifBlank { "Изображение" },
+                            title = inferredName.ifBlank { appStr(R.string.common_image, "Image") },
                             uri = uri,
                             mimeType = mime.ifBlank { "image/jpeg" },
                         ),
@@ -255,7 +269,12 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                     supportsLocalDocument(inferredName) -> it.copy(localDocument = LocalDocumentSource(inferredName, uri = uri))
                     mime.equals("application/pdf", true) -> it.copy(localDocument = LocalDocumentSource("$inferredName.pdf", uri = uri))
                     mime.startsWith("text/", true) -> it.copy(localDocument = LocalDocumentSource("$inferredName.txt", uri = uri))
-                    else -> it.copy(statusBanner = "Этот формат нельзя открыть во встроенном просмотрщике")
+                    else -> it.copy(
+                        statusBanner = appStr(
+                            R.string.doc_unsupported_viewer_format,
+                            "This format cannot be opened in the built-in viewer",
+                        ),
+                    )
                 }
             }
         }
@@ -272,7 +291,9 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                 it.copy(localDocument = LocalDocumentSource(attachment.filename, localPath, bytes = bytes))
             }
             bytes == null && File(attachment.localPath).isFile -> gateway.openLocalFile(attachment.localPath, "*/*")
-            else -> state.setStatus("Встроенный просмотр для этого формата недоступен")
+            else -> state.setStatus(
+                appStr(R.string.doc_preview_unavailable, "Built-in preview is unavailable for this format"),
+            )
         }
     }
 
@@ -314,7 +335,7 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                 notificationPrivate = state.value.activeTab.incognito,
             )
             upsertDownload(entry)
-            "Изображение сохранено в Галерею и Загрузки"
+            appStr(R.string.doc_image_saved_gallery, "Image saved to Gallery & Downloads")
         }
     }
 
@@ -323,7 +344,7 @@ class LocalLibraryDocumentsCoordinator internal constructor(
         val rawName = Uri.parse(tab.url).lastPathSegment?.takeIf { it.endsWith(".pdf", true) }
             ?: "${tab.title.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").ifBlank { "document" }}.pdf"
         val outFile = File(gateway.cacheDir, "web_pdfs/${tab.id}_${System.currentTimeMillis()}.pdf")
-        state.setStatus("Подготовка PDF для просмотра и OCR...")
+        state.setStatus(appStr(R.string.doc_preparing_pdf, "Preparing PDF for viewing & OCR…"))
         gateway.saveActivePdfToFile(tab.id, outFile) { res ->
             res.onSuccess { saved ->
                 state.update {
@@ -343,7 +364,9 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                             it.copy(statusBanner = null, localDocument = LocalDocumentSource(name = rawName, path = outFile.absolutePath))
                         }
                     } else {
-                        state.setStatus("Не удалось открыть веб-PDF во встроенном просмотрщике")
+                        state.setStatus(
+                            appStr(R.string.doc_open_web_pdf_failed, "Could not open web PDF in the built-in viewer"),
+                        )
                     }
                 }
             }

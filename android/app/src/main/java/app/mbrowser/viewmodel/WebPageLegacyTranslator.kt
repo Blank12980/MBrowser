@@ -1,5 +1,6 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.R
 import app.mbrowser.data.AiModelRole
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
@@ -7,6 +8,7 @@ import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.TranslationStage
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.RustBridge
@@ -100,7 +102,12 @@ internal class WebPageLegacyTranslator(
                 it.copy(
                     completedTextBlocks = plan.cached.size,
                     cachedTextBlocks = plan.cached.size,
-                    currentDetail = "Из кэша применено ${plan.cached.size} из ${ctx.pageBlocks.size} блоков",
+                    currentDetail = appStr(
+                        R.string.web_tr_applied_cached_blocks,
+                        "Applied %1\$d of %2\$d blocks from cache",
+                        plan.cached.size,
+                        ctx.pageBlocks.size,
+                    ),
                 )
             }
         }
@@ -152,7 +159,10 @@ internal class WebPageLegacyTranslator(
         val textTask = async(ioDispatcher) {
             when {
                 missing.isEmpty() -> null to false
-                ctx.llm == null -> "Добавьте провайдера, API-ключ и LLM в разделе «Модели ИИ», чтобы перевести новые фрагменты." to false
+                ctx.llm == null -> appStr(
+                    R.string.web_tr_add_provider_key_llm,
+                    "Add a provider, API key, and LLM in AI Models to translate new fragments.",
+                ) to false
                 else -> runLegacyWaves(ctx, cachedCount, missing, originalById, collectedFresh, collectedTextLogs)
             }
         }
@@ -182,11 +192,14 @@ internal class WebPageLegacyTranslator(
         val fullHit = error == null && missing.isEmpty() && !imageResult.requested &&
             (plan.cached.isNotEmpty() || imageResult.cachedCount > 0)
         return when {
-            plan.cachedNoOp && totalImagesCount == 0 -> "Страница уже на выбранном языке · из кэша"
-            fullHit -> "Перевод из кэша"
-            skippedByDecision && totalImagesCount == 0 -> "Страница уже на выбранном языке"
-            plan.cached.isNotEmpty() -> "Перевод готов · из кэша ${plan.cached.size} фрагм."
-            else -> "Перевод готов"
+            plan.cachedNoOp && totalImagesCount == 0 ->
+                appStr(R.string.web_tr_already_in_language_cache, "Page is already in the target language · cached")
+            fullHit -> appStr(R.string.web_tr_from_cache_short, "Translated from cache")
+            skippedByDecision && totalImagesCount == 0 ->
+                appStr(R.string.web_tr_already_in_language, "Page is already in the target language")
+            plan.cached.isNotEmpty() ->
+                appStr(R.string.web_tr_ready_cached_count, "Translation ready · %1\$d cached", plan.cached.size)
+            else -> appStr(R.string.web_tr_ready, "Translation ready")
         }
     }
 
@@ -223,7 +236,11 @@ internal class WebPageLegacyTranslator(
                 stage = TranslationStage.TRANSLATING,
                 totalTextBatches = waves.size,
                 completedTextBatches = 0,
-                currentDetail = "Запускаем ${waves.size} пакет(а) перевода параллельно…",
+                currentDetail = appStr(
+                    R.string.web_tr_running_waves,
+                    "Running %1\$d translation batch(es) in parallel…",
+                    waves.size,
+                ),
             )
         }
         val useDecisionGate = ctx.cfg.enableDecisionModelOptimization && cachedCount == 0
@@ -255,7 +272,13 @@ internal class WebPageLegacyTranslator(
     ): Boolean {
         val wNow = batch.activeWaves.incrementAndGet()
         updateTranslationProgress(tab) { cur ->
-            val detail = "Переводим текст: пакет ${batch.doneWaves.get()}/${batch.totalWaves} · потоков $wNow"
+            val detail = appStr(
+                R.string.web_tr_wave_workers,
+                "Translating text: batch %1\$d/%2\$d · threads %3\$d",
+                batch.doneWaves.get(),
+                batch.totalWaves,
+                wNow,
+            )
             cur.copy(activeTextWorkers = wNow, currentDetail = detail)
         }
         return try {
@@ -276,7 +299,14 @@ internal class WebPageLegacyTranslator(
                 val nowDoneWaves = batch.doneWaves.incrementAndGet()
                 val nowDoneBlocks = batch.cachedCount + batch.doneMissingBlocks.addAndGet(valid.size)
                 updateTranslationProgress(tab) { cur ->
-                    val detail = "Текст: пакет $nowDoneWaves/${batch.totalWaves} · переведено $nowDoneBlocks/${batch.totalPageBlocks}"
+                    val detail = appStr(
+                        R.string.web_tr_wave_blocks,
+                        "Text: batch %1\$d/%2\$d · translated %3\$d/%4\$d",
+                        nowDoneWaves,
+                        batch.totalWaves,
+                        nowDoneBlocks,
+                        batch.totalPageBlocks,
+                    )
                     cur.copy(
                         completedTextBatches = nowDoneWaves,
                         completedTextBlocks = nowDoneBlocks.coerceAtMost(batch.totalPageBlocks),
@@ -325,12 +355,17 @@ internal class WebPageLegacyTranslator(
                     id = "translation-cache-${UUID.randomUUID()}",
                     timestampMs = System.currentTimeMillis(),
                     feature = "translate_text",
-                    provider = "Кэш MBrowser",
+                    provider = appStr(R.string.mbrowser_cache_provider, "MBrowser Cache"),
                     modelName = "",
                     role = AiModelRole.LLM.wire,
                     status = "cached",
                     proxyUsed = "local_cache",
-                    responsePreview = "Текстовых фрагментов: $cachedTextSize, изображений: ${imageResult.cachedCount}",
+                    responsePreview = appStr(
+                        R.string.web_tr_cache_summary,
+                        "Text fragments: %1\$d, images: %2\$d",
+                        cachedTextSize,
+                        imageResult.cachedCount,
+                    ),
                     totalDurationMs = lookupMs,
                 ),
             )

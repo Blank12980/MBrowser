@@ -41,6 +41,28 @@ detekt {
     config.setFrom(rootProject.file("config/detekt.yml"))
 }
 
+kover {
+    reports {
+        filters {
+            excludes {
+                classes(
+                    "*.BuildConfig",
+                    "*.R",
+                    "*.R$*",
+                    "*\$serializer",
+                    "*$\$serializer",
+                    "*ComposableSingletons*",
+                )
+            }
+        }
+        verify {
+            rule("Minimum :engine:ml line coverage") {
+                minBound(24)
+            }
+        }
+    }
+}
+
 dependencies {
     api(project(":core:data"))
     api(project(":engine:documents"))

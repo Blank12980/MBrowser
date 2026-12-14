@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.util.LruCache
 import app.mbrowser.data.OcrSettings
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.rust.RustBridge
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -58,7 +60,13 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
         detectorFallback: File? = null,
     ): Result<List<OcrLine>> = recognitionMutex.withLock {
         val dictionary = resolveTranslationDictionary(recognizer)
-        check(dictionary.isNotEmpty()) { "Словарь OCR для ${recognizer.parentFile?.name ?: recognizer.name} не найден" }
+        check(dictionary.isNotEmpty()) {
+            mlStr(
+                R.string.ml_ocr_dict_missing,
+                "OCR dictionary for %1\$s not found",
+                recognizer.parentFile?.name ?: recognizer.name,
+            )
+        }
         paddle.recognizeCrops(
             bitmap = bitmap,
             boxes = boxes,
@@ -112,10 +120,10 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
         val tessReady = store.isTesseractReady(settings.languages)
         val xiaomiReady = settings.xiaomiBaseUrl.isNotBlank() || (settings.allowVisionFallback && hasVisionFallback)
         return when {
-            paddleReady -> "PaddleOCR (офлайн)"
+            paddleReady -> mlStr(R.string.ml_ocr_paddle_offline, "PaddleOCR (offline)")
             tessReady -> "Tesseract 5 (${store.resolveTesseractLanguageSpec(settings.languages)})"
             xiaomiReady -> "Xiaomi-OCR-0 / Vision AI"
-            else -> "Модели не установлены"
+            else -> mlStr(R.string.ml_ocr_none_installed, "No models installed")
         }
     }
 
@@ -173,8 +181,11 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
                 runXiaomiOrFallback(bitmap, settings, false, visionFallbackEndpoint, proxyForUrl)
             else -> Result.failure(
                 IllegalStateException(
-                    "Ни один OCR-движок не настроен. Скачайте PaddleOCR / Tesseract 5 или укажите сервер Xiaomi-OCR-0."
-                )
+                    mlStr(
+                        R.string.ml_ocr_none_configured,
+                        "No OCR engine configured. Download PaddleOCR / Tesseract 5 or specify a Xiaomi-OCR-0 server.",
+                    ),
+                ),
             )
         }
     }
@@ -188,7 +199,9 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
     ): Result<OcrResult> {
         suspend fun recognizeEndpoint(endpoint: XiaomiOcrEngine.EndpointConfig): Result<OcrResult> {
             val route = proxyForUrl(endpoint.baseUrl)
-                ?: return Result.failure(java.io.IOException("Kill Switch заблокировал сетевое распознавание"))
+                ?: return Result.failure(
+                    java.io.IOException(mlStr(R.string.ml_ocr_kill_switch, "Kill Switch blocked network OCR")),
+                )
             val config = if (route == Proxy.NO_PROXY) endpoint else endpoint.copy(proxy = route)
             return xiaomi.recognize(bitmap, config, markdownMode)
         }
@@ -210,8 +223,11 @@ class OcrEngineManager(context: Context, val store: OcrModelStore) {
         }
         return Result.failure(
             IllegalStateException(
-                "Настройте URL сервера Xiaomi-OCR-0 (vLLM/Ollama) или добавьте Vision-модель ИИ для резервного распознавания."
-            )
+                mlStr(
+                    R.string.ml_ocr_xiaomi_setup,
+                    "Configure Xiaomi-OCR-0 server URL (vLLM/Ollama) or add a Vision AI model for fallback OCR.",
+                ),
+            ),
         )
     }
 }

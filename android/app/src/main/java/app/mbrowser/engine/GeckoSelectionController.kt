@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.R
 import app.mbrowser.data.ActiveTextSelection
 import org.mozilla.geckoview.GeckoSession
 
@@ -16,7 +17,7 @@ class GeckoSelectionController internal constructor(
     fun copyActiveSelection() {
         activeSelection?.let { sel ->
             val txt = sel.text?.trim().orEmpty()
-            if (txt.isNotEmpty()) actions.copyToClipboard("Выделенный текст", txt)
+            if (txt.isNotEmpty()) actions.copyToClipboard(appStr(R.string.selection_selected_text, "Selected text"), txt)
             sel.copy()
             sel.hide()
         }

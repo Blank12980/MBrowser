@@ -1,7 +1,10 @@
 package app.mbrowser.engine.translation
 
 import ai.onnxruntime.OrtSession
+import app.mbrowser.data.LocalLlmConfig
 import app.mbrowser.engine.agent.OfflineAgentNative
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
@@ -41,8 +44,13 @@ object OfflineMlRuntimePool {
     private var miganKey: String? = null
     private var miganSession: OrtSession? = null
 
+    @Volatile
     private var slmKey: String? = null
+    @Volatile
     private var slmHandle: Long = 0L
+
+    val activeLocalLlmPath: String?
+        get() = slmKey?.substringBefore('|')
 
     private fun closeComicDetector() {
         comicDetectorKey = null
@@ -82,6 +90,12 @@ object OfflineMlRuntimePool {
         if (slmHandle != 0L) {
             runCatching { OfflineAgentNative.close(slmHandle) }
             slmHandle = 0L
+        }
+    }
+
+    suspend fun clearLocalSlm() {
+        mutex.withLock {
+            closeSlm()
         }
     }
 
@@ -219,7 +233,7 @@ object OfflineMlRuntimePool {
             closeSlm()
             val key = directory.absolutePath
             val file = File(directory, "migan_pipeline_v2.onnx").takeIf(File::isFile)
-                ?: error("Отсутствует migan_pipeline_v2.onnx в ${directory.name}")
+                ?: error(mlStr(R.string.ml_pool_missing_migan, "Missing migan_pipeline_v2.onnx in %1\$s", directory.name))
             val session = if (miganKey == key && miganSession != null) {
                 miganSession!!
             } else {
@@ -237,9 +251,18 @@ object OfflineMlRuntimePool {
             }
         }
 
+    suspend fun clearLocalSlmMemory() {
+        mutex.withLock {
+            if (slmHandle != 0L) {
+                runCatching { OfflineAgentNative.clearMemory(slmHandle) }
+            }
+        }
+    }
+
     suspend fun <T> withLocalSlm(
         modelFile: File,
         cancellation: OfflineAgentNative.Cancellation,
+        config: LocalLlmConfig = LocalLlmConfig(),
         block: suspend (Long) -> T,
     ): T = mutex.withLock {
         closeComicDetector()
@@ -247,14 +270,25 @@ object OfflineMlRuntimePool {
         closeTranslator()
         closeLama()
         closeMigan()
-        val key = "${modelFile.absolutePath}|${modelFile.lastModified()}"
+        val threads = if (config.threads > 0) {
+            config.threads.coerceIn(1, MAX_SLM_THREADS)
+        } else {
+            Runtime.getRuntime().availableProcessors().coerceIn(DEFAULT_MIN_THREADS, DEFAULT_MAX_THREADS)
+        }
+        val key = "${modelFile.absolutePath}|${modelFile.lastModified()}|${config.ctxSize}|$threads|${config.kvQuantized}"
         val handle = if (slmKey == key && slmHandle != 0L) {
             slmHandle
         } else {
             closeSlm()
-            val threads = Runtime.getRuntime().availableProcessors().coerceIn(2, 4)
-            val opened = OfflineAgentNative.open(modelFile.absolutePath, threads, cancellation)
-            check(opened != 0L) { "Не удалось запустить локальную модель ${modelFile.name}" }
+            val opened = OfflineAgentNative.openEx(
+                path = modelFile.absolutePath,
+                intParams = intArrayOf(threads, config.ctxSize, SLM_BATCH_SIZE),
+                kvQuantized = config.kvQuantized,
+                cancellation = cancellation,
+            )
+            check(opened != 0L) {
+                mlStr(R.string.ml_pool_slm_start_err, "Failed to start local model %1\$s", modelFile.name)
+            }
             slmKey = key
             slmHandle = opened
             opened
@@ -266,6 +300,11 @@ object OfflineMlRuntimePool {
             throw oom
         }
     }
+
+    private const val MAX_SLM_THREADS = 16
+    private const val DEFAULT_MIN_THREADS = 2
+    private const val DEFAULT_MAX_THREADS = 4
+    private const val SLM_BATCH_SIZE = 512
 
     suspend fun evictAll() {
         mutex.withLock { closeAllLocked() }

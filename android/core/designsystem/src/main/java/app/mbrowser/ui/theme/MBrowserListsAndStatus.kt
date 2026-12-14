@@ -41,6 +41,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.core.designsystem.R
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
@@ -201,6 +203,8 @@ fun MBrowserToggleRow(
         label = "toggleThumb",
     )
 
+    val toggleStateLabel = stringResource(if (checked) R.string.toggle_state_on else R.string.toggle_state_off)
+
     Column(modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier
@@ -208,7 +212,7 @@ fun MBrowserToggleRow(
                 .clip(RoundedCornerShape(12.dp))
                 .clickable(role = Role.Switch) { onCheckedChange(!checked) }
                 .heightIn(min = 54.dp)
-                .semantics { stateDescription = if (checked) "Включено" else "Выключено" }
+                .semantics { stateDescription = toggleStateLabel }
                 .padding(horizontal = if (insideGroup) 14.dp else 4.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically,

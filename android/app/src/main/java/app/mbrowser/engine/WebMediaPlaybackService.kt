@@ -136,8 +136,12 @@ class WebMediaPlaybackService : Service() {
     }
 
     private fun applySnapshot(snap: WebMediaState) {
-        val displayTitle = if (snap.incognito) "Медиа в приватной вкладке" else snap.title.ifBlank { "Медиа в MBrowser" }
-        val displayArtist = if (snap.incognito) "Инкогнито" else snap.artist.ifBlank { "MBrowser" }
+        val displayTitle = if (snap.incognito) {
+            appStr(R.string.web_media_in_private_tab, "Media in private tab")
+        } else {
+            snap.title.ifBlank { appStr(R.string.web_media_in_mbrowser, "Media in MBrowser") }
+        }
+        val displayArtist = if (snap.incognito) appStr(R.string.common_incognito, "Incognito") else snap.artist.ifBlank { "MBrowser" }
         platformSession?.let { session ->
             val metadata = MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, displayTitle)
@@ -200,7 +204,11 @@ class WebMediaPlaybackService : Service() {
         val togglePi = serviceActionIntent(ACTION_TOGGLE_PLAY, REQ_PLAY_PAUSE)
         val nextPi = serviceActionIntent(ACTION_NEXT, REQ_NEXT)
         val stopPi = serviceActionIntent(ACTION_STOP, REQ_STOP)
-        val toggleLabel = if (snap.playing) "Пауза" else "Воспроизвести"
+        val toggleLabel = if (snap.playing) {
+            appStr(R.string.common_pause, "Pause")
+        } else {
+            appStr(R.string.common_play, "Play")
+        }
         val toggleIcon = if (snap.playing) android.R.drawable.ic_media_pause else android.R.drawable.ic_media_play
 
         val style = Notification.MediaStyle()
@@ -215,10 +223,28 @@ class WebMediaPlaybackService : Service() {
             .setOngoing(snap.playing)
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_previous, "Назад", prevPi).build())
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_previous,
+                    appStr(R.string.common_previous, "Previous"),
+                    prevPi,
+                ).build(),
+            )
             .addAction(Notification.Action.Builder(toggleIcon, toggleLabel, togglePi).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_media_next, "Далее", nextPi).build())
-            .addAction(Notification.Action.Builder(android.R.drawable.ic_menu_close_clear_cancel, "Стоп", stopPi).build())
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_media_next,
+                    appStr(R.string.common_next, "Next"),
+                    nextPi,
+                ).build(),
+            )
+            .addAction(
+                Notification.Action.Builder(
+                    android.R.drawable.ic_menu_close_clear_cancel,
+                    appStr(R.string.common_stop, "Stop"),
+                    stopPi,
+                ).build(),
+            )
             .setStyle(style)
             .build()
     }
@@ -234,7 +260,11 @@ class WebMediaPlaybackService : Service() {
     private fun ensureChannel() {
         val manager = getSystemService(NotificationManager::class.java) ?: return
         manager.createNotificationChannel(
-            NotificationChannel(MEDIA_CHANNEL_ID, "Медиа на сайтах", NotificationManager.IMPORTANCE_LOW),
+            NotificationChannel(
+                MEDIA_CHANNEL_ID,
+                appStr(R.string.web_media_channel_name, "Web media"),
+                NotificationManager.IMPORTANCE_LOW,
+            ),
         )
     }
 

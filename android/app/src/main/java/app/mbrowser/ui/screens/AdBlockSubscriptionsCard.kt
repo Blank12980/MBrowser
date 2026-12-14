@@ -11,9 +11,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.AdBlockConfig
 import app.mbrowser.engine.AdBlockListId
 import app.mbrowser.engine.AdBlockSubscriptionCatalog
@@ -26,6 +29,7 @@ import app.mbrowser.ui.theme.MBrowserTestTags
 import app.mbrowser.ui.theme.MBrowserTextField
 import app.mbrowser.ui.theme.MBrowserToggleRow
 import app.mbrowser.ui.theme.SubheadTitle
+import app.mbrowser.ui.theme.findActivity
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.text.DateFormat
@@ -42,37 +46,40 @@ internal fun PrivacyAdBlockSettingsCard(
     val c = MBrowserColors
     val updating by viewModel.integrations.adBlockUpdating.collectAsStateWithLifecycle()
     val cfg = state.adBlockConfig
-    SubheadTitle("Движки фильтрации")
+    SubheadTitle(stringResource(R.string.adblock_engines_title))
     HorizontalDivider(thickness = 1.dp, color = c.divider)
     MBrowserToggleRow(
         title = "AdGuard",
-        subtitle = "Реклама, трекинг, раздражители и RUAdList",
+        subtitle = stringResource(R.string.adblock_engines_adguard_sub),
         checked = cfg.adGuardEnabled,
         onCheckedChange = { v -> viewModel.privacy.updateAdBlock { copy(adGuardEnabled = v) } },
     )
     MBrowserToggleRow(
         title = "uBlock Origin",
-        subtitle = "Фильтры, скрипты (+js) и приватность",
+        subtitle = stringResource(R.string.adblock_engines_ublock_sub),
         checked = cfg.uBlockEnabled,
         onCheckedChange = { v -> viewModel.privacy.updateAdBlock { copy(uBlockEnabled = v) } },
     )
     MBrowserToggleRow(
-        title = "Удалять метки из ссылок",
+        title = stringResource(R.string.adblock_strip_tracking),
         checked = cfg.stripTrackingParams,
         onCheckedChange = { v -> viewModel.privacy.updateAdBlock { copy(stripTrackingParams = v) } },
     )
 
-    SubheadTitle("Подписки фильтров")
+    SubheadTitle(stringResource(R.string.adblock_subscriptions_title))
     HorizontalDivider(thickness = 1.dp, color = c.divider)
     AdBlockSubscriptionCatalog.all.forEach { spec ->
         val count = cfg.subscriptionRuleCounts[spec.id.key] ?: spec.bundledRules.size
         val updatedAt = cfg.subscriptionUpdatedAtMs[spec.id.key] ?: 0L
         val dateText = if (updatedAt > 0L) {
-            " · обн. ${DateFormat.getDateInstance(DateFormat.SHORT).format(Date(updatedAt))}"
-        } else " · встроенный"
+            stringResource(
+                R.string.adblock_sub_updated_suffix,
+                DateFormat.getDateInstance(DateFormat.SHORT).format(Date(updatedAt)),
+            )
+        } else stringResource(R.string.adblock_sub_builtin_suffix)
         MBrowserToggleRow(
             title = spec.title,
-            subtitle = "${spec.description} · $count правил$dateText",
+            subtitle = stringResource(R.string.adblock_sub_detail, spec.description, count, dateText),
             checked = spec.id.isEnabled(cfg),
             onCheckedChange = { enabled ->
                 viewModel.privacy.updateAdBlock { withListToggle(spec.id, enabled) }
@@ -80,14 +87,18 @@ internal fun PrivacyAdBlockSettingsCard(
         )
     }
     MBrowserToggleRow(
-        title = "Автообновление подписок",
-        subtitle = "Фоновое обновление раз в сутки через прокси",
+        title = stringResource(R.string.adblock_auto_update_title),
+        subtitle = stringResource(R.string.adblock_auto_update_sub),
         checked = cfg.autoUpdateSubscriptions,
         onCheckedChange = { v -> viewModel.privacy.updateAdBlock { copy(autoUpdateSubscriptions = v) } },
     )
     MBrowserActionsRow {
         MBrowserSecondaryButton(
-            label = if (updating) "Обновление списков..." else "Обновить списки сейчас",
+            label = if (updating) {
+                stringResource(R.string.adblock_updating_lists)
+            } else {
+                stringResource(R.string.adblock_update_now)
+            },
             icon = MBrowserIcons.Refresh,
             enabled = !updating,
             onClick = { viewModel.integrations.refreshAdBlockSubscriptions(force = true) },
@@ -98,38 +109,39 @@ internal fun PrivacyAdBlockSettingsCard(
         val tsLabel = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
             .format(Date(cfg.lastSubscriptionsUpdateMs))
         Text(
-            text = "Последнее обновление: $tsLabel",
+            text = stringResource(R.string.adblock_last_updated, tsLabel),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
         Spacer(Modifier.height(6.dp))
     }
 
-    SubheadTitle("Биометрическая защита")
+    val activity = LocalContext.current.findActivity()
+    SubheadTitle(stringResource(R.string.privacy_biometric_title))
     HorizontalDivider(thickness = 1.dp, color = c.divider)
     MBrowserToggleRow(
-        title = "Блокировка паролей",
-        subtitle = "Запрашивать биометрию или PIN перед открытием паролей",
+        title = stringResource(R.string.privacy_lock_passwords),
+        subtitle = stringResource(R.string.privacy_lock_passwords_sub),
         checked = state.customization.biometricLockPasswords,
-        onCheckedChange = viewModel.integrations::setBiometricLockPasswords,
+        onCheckedChange = { enabled -> viewModel.integrations.setBiometricLockPasswords(enabled, activity) },
     )
     MBrowserToggleRow(
-        title = "Блокировка вкладок Инкогнито",
-        subtitle = "Запрашивать проверку при входе в приватные вкладки после фона",
+        title = stringResource(R.string.privacy_lock_incognito),
+        subtitle = stringResource(R.string.privacy_lock_incognito_sub),
         checked = state.customization.biometricLockIncognito,
-        onCheckedChange = viewModel.integrations::setBiometricLockIncognito,
+        onCheckedChange = { enabled -> viewModel.integrations.setBiometricLockIncognito(enabled, activity) },
     )
 
-    SubheadTitle("Пользовательское правило")
+    SubheadTitle(stringResource(R.string.adblock_custom_rule_title))
     MBrowserTextField(
-        label = "Правило фильтра",
+        label = stringResource(R.string.adblock_custom_rule_label),
         value = newCustomRule,
         onValueChange = onNewRuleChange,
-        placeholder = "||tracker.example^\$script или @@||good.example^",
+        placeholder = stringResource(R.string.adblock_custom_rule_hint),
     )
     MBrowserActionsRow {
         MBrowserPrimaryButton(
-            label = "Добавить",
+            label = stringResource(R.string.common_add),
             enabled = newCustomRule.isNotBlank(),
             onClick = {
                 viewModel.privacy.addCustomAdBlockRule(newCustomRule)

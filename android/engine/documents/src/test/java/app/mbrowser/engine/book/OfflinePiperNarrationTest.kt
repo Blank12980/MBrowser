@@ -111,6 +111,8 @@ class OfflinePiperNarrationTest {
 
     @Test
     fun pdfNarrationAdapterBuildsPageSectionsFromTextLayer() = runBlocking {
+        val context = RuntimeEnvironment.getApplication()
+        com.tom_roush.pdfbox.android.PDFBoxResourceLoader.init(context)
         val pdfFile = tempFolder.newFile("sample.pdf")
         PDDocument().use { doc ->
             val p1 = PDPage()
@@ -126,13 +128,12 @@ class OfflinePiperNarrationTest {
             doc.addPage(p2) // empty page skipped
             doc.save(pdfFile)
         }
-        val context = RuntimeEnvironment.getApplication()
         val src = LocalDocumentSource(name = "sample.pdf", path = pdfFile.absolutePath)
         val textSession = PdfTextExtractor.openSession(context, src)
         try {
             val doc = PdfNarrationAdapter.buildNarrationDocument("sample.pdf", src, textSession)
             assertEquals(1, doc.sections.size)
-            assertEquals("Страница 1", doc.sections[0].title)
+            assertEquals("Page 1", doc.sections[0].title)
             assertTrue(doc.sections[0].text.contains("Hello Chapter One"))
         } finally {
             textSession.close()

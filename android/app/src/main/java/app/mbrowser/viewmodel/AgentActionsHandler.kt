@@ -1,5 +1,6 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.R
 import app.mbrowser.data.AgentChatMessage
 import app.mbrowser.data.AgentConversation
 import app.mbrowser.data.BrowserTabState
@@ -7,10 +8,14 @@ import app.mbrowser.data.CustomizationConfig
 import app.mbrowser.data.ReaderPreferences
 import app.mbrowser.data.ReaderTheme
 import app.mbrowser.data.ThemePreference
+import app.mbrowser.engine.AgentPatchValidator
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -28,10 +33,10 @@ internal interface AgentSettingsHooks {
  */
 internal class AgentActionsHandler(
     private val state: UiStateHolder,
-    private val persistence: ProfilePersistencePort,
     private val geckoEngine: MBrowserGeckoEngine,
     private val settingsHooks: AgentSettingsHooks,
 ) {
+    private val approvalMutex = Mutex()
     private var agentApproval: CompletableDeferred<Boolean>? = null
 
     fun decideAgentAction(id: String, allowed: Boolean) {
@@ -41,17 +46,19 @@ internal class AgentActionsHandler(
         agentApproval = null
     }
 
-    suspend fun awaitAgentApproval(request: AgentConfirmation, job: Job): Boolean {
+    suspend fun awaitAgentApproval(request: AgentConfirmation, job: Job): Boolean = approvalMutex.withLock {
         val approval = CompletableDeferred<Boolean>(job)
         agentApproval = approval
         state.update { it.copy(agentConfirmation = request) }
-        return try {
+        try {
             approval.await()
         } catch (_: CancellationException) {
             false
         } finally {
             if (state.value.agentConfirmation?.id == request.id) {
                 decideAgentAction(request.id, false)
+            } else if (agentApproval === approval) {
+                agentApproval = null
             }
         }
     }
@@ -76,9 +83,6 @@ internal class AgentActionsHandler(
             .put("chromeRevealMode", cfg.chromeRevealMode.name)
             .put("chromeToggleCooldownMs", cfg.chromeToggleCooldownMs)
             .put("keyboardOverlaysContent", cfg.keyboardOverlaysContent)
-            .put("adGuardEnabled", st.adBlockConfig.adGuardEnabled)
-            .put("uBlockEnabled", st.adBlockConfig.uBlockEnabled)
-            .put("blockThirdPartyCookies", st.fingerprintConfig.blockThirdPartyCookies)
             .put("readerTheme", st.readerPreferences.theme.name.lowercase())
             .put("readerFontSizeSp", st.readerPreferences.fontSizeSp)
             .put("bannerDurationSeconds", cfg.bannerDurationSeconds)
@@ -98,7 +102,37 @@ internal class AgentActionsHandler(
             state.value.activeTab.incognito == tab.incognito && state.value.showAgentSheet
         val declined = JSONObject().put("status", "declined").put("allowed", false)
         if (!valid()) return declined
-        val image = event.optString("kind") == "confirmImage"
+        val kind = event.optString("kind")
+        return if (kind == "confirmFetch") {
+            handleConfirmFetch(event, job, declined, ::valid)
+        } else {
+            handleSettingOrImageAction(event, kind == "confirmImage", job, declined, ::valid)
+        }
+    }
+
+    private suspend fun handleConfirmFetch(
+        event: JSONObject,
+        job: Job,
+        declined: JSONObject,
+        isValid: () -> Boolean,
+    ): JSONObject {
+        val url = event.optString("url")
+        val text = event.optString("text").ifBlank { url }
+        val request = AgentConfirmation(
+            id = UUID.randomUUID().toString(),
+            title = appStr(R.string.agent_confirm_external_title, "Allow external request from assistant?"),
+            detail = text,
+        )
+        return if (awaitAgentApproval(request, job) && isValid()) JSONObject().put("allowed", true) else declined
+    }
+
+    private suspend fun handleSettingOrImageAction(
+        event: JSONObject,
+        image: Boolean,
+        job: Job,
+        declined: JSONObject,
+        isValid: () -> Boolean,
+    ): JSONObject {
         val args = event.optJSONObject("args")
         val setting = args?.optString("setting").orEmpty()
         val rawValue = args?.optString("value").orEmpty().trim()
@@ -106,9 +140,9 @@ internal class AgentActionsHandler(
         if (!image && !resolved.isValid) {
             return JSONObject().put("status", "invalid")
         }
-        val request = buildApprovalConfirmation(event, image, setting, resolved)
+        val request = buildApprovalConfirmation(event, image, resolved)
         return when {
-            !awaitAgentApproval(request, job) || !valid() -> declined
+            !awaitAgentApproval(request, job) || !isValid() -> declined
             image -> JSONObject().put("allowed", true)
             else -> {
                 applySettingChange(
@@ -126,7 +160,7 @@ internal class AgentActionsHandler(
     private fun resolveAgentSetting(setting: String, rawValue: String): AgentSettingResolution {
         val value = rawValue.lowercase()
         val stNow = state.value
-        val settingLabel = SETTING_LABELS[setting].orEmpty()
+        val settingLabel = settingLabelForKey(setting)
         val theme = if (setting == "theme") ThemePreference.entries.firstOrNull { it.name.equals(value, true) } else null
         val readerTheme =
             if (setting == "readerTheme") ReaderTheme.entries.firstOrNull { it.name.equals(value, true) } else null
@@ -148,48 +182,57 @@ internal class AgentActionsHandler(
     private fun buildApprovalConfirmation(
         event: JSONObject,
         image: Boolean,
-        setting: String,
         resolved: AgentSettingResolution,
     ): AgentConfirmation {
-        val isPrivacyWeakening = resolved.toggle == false && setting in PRIVACY_SETTINGS
         val detail = if (image) {
             buildImageApprovalDetail(event)
         } else {
             val newValue = resolved.theme?.label
                 ?: resolved.readerTheme?.label
                 ?: resolved.searchEngine?.name
-                ?: if (resolved.toggle == true) "Включить" else "Выключить"
-            buildString {
-                append("${resolved.settingLabel} · $newValue")
-                if (isPrivacyWeakening) {
-                    append('\n').append('\n')
-                    append("Внимание: отключение этой защиты снижает приватность на сайтах.")
+                ?: if (resolved.toggle == true) {
+                    appStr(R.string.common_enable, "Enable")
+                } else {
+                    appStr(R.string.common_disable, "Disable")
                 }
-            }
+            "${resolved.settingLabel} · $newValue"
         }
-        val title = when {
-            image -> "Создать изображение?"
-            isPrivacyWeakening -> "Отключить защиту браузера?"
-            else -> "Изменить настройку браузера?"
+        val title = if (image) {
+            appStr(R.string.agent_confirm_generate_image, "Generate image?")
+        } else {
+            appStr(R.string.agent_confirm_change_setting, "Change browser setting?")
         }
         return AgentConfirmation(id = UUID.randomUUID().toString(), title = title, detail = detail)
     }
 
     fun applyOrUndoAgentPatch(message: AgentChatMessage, remove: Boolean) {
         val tab = state.value.activeTab
-        if (message.patchPageUrl != tab.url || state.value.showNewTabHome) {
-            state.update { it.copy(statusBanner = "Откройте страницу, для которой предложена правка") }
+        val sameTab = message.patchTabId == null || message.patchTabId == tab.id
+        if (!sameTab || message.patchPageUrl != tab.url || state.value.showNewTabHome) {
+            state.update {
+                it.copy(
+                    statusBanner = appStr(
+                        R.string.agent_patch_open_target_page,
+                        "Open the page where the patch was suggested",
+                    ),
+                )
+            }
             return
         }
         val css = message.domPatchCss.orEmpty()
-        if (!remove && UNSAFE_CSS_REGEX.containsMatchIn(css)) {
-            state.update { it.copy(statusBanner = "Правка запрашивает внешние ресурсы") }
-            return
-        }
-        val js = message.domPatchJs.orEmpty()
-        if (!remove && js.isNotBlank() && UNSAFE_JS_REGEX.containsMatchIn(js)) {
-            state.update { it.copy(statusBanner = "Правка JS содержит запрещённые сетевые или приватные операции") }
-            return
+        if (!remove) {
+            val validation = AgentPatchValidator.validate(css, message.domOpsJson, message.domPatchJs)
+            if (!validation.isValid) {
+                state.update {
+                    it.copy(
+                        statusBanner = validation.errorMessage ?: appStr(
+                            R.string.agent_patch_forbidden_constructs,
+                            "Patch contains forbidden constructs",
+                        ),
+                    )
+                }
+                return
+            }
         }
         if (remove) {
             geckoEngine.sendTabCommand("undoAgentPatch", tab.id)
@@ -198,7 +241,6 @@ internal class AgentActionsHandler(
                 put("css", css)
                 put("banner", message.domPatchBanner.orEmpty())
                 put("domOpsJson", message.domOpsJson.orEmpty())
-                put("js", js)
             }
         }
         state.update { st ->
@@ -210,7 +252,11 @@ internal class AgentActionsHandler(
             st.copy(
                 agentConversations = st.agentConversations.map(updateMsgs),
                 privateAgentConversations = st.privateAgentConversations.map(updateMsgs),
-                statusBanner = if (remove) "Изменения страницы отменены" else "Правка применена к странице",
+                statusBanner = if (remove) {
+                    appStr(R.string.agent_patch_undone, "Page changes reverted")
+                } else {
+                    appStr(R.string.agent_patch_applied, "Patch applied to page")
+                },
             )
         }
     }
@@ -218,10 +264,18 @@ internal class AgentActionsHandler(
     private fun buildImageApprovalDetail(event: JSONObject): String {
         val names = event.optJSONArray("references")
         return buildString {
-            append("Модель ${event.optString("model")}. Провайдер может списать плату за запрос.\n\n")
+            append(
+                appStr(
+                    R.string.agent_image_cost_detail,
+                    "Model %1\$s. The provider may charge for this request.\n\n",
+                    event.optString("model"),
+                ),
+            )
             append(event.optString("text"))
             if (names != null && names.length() > 0) {
-                append('\n').append('\n').append("Референсы, которые будут отправлены").append('\n')
+                append('\n').append('\n')
+                    .append(appStr(R.string.agent_image_references_header, "References to be sent"))
+                    .append('\n')
                 append((0 until names.length()).joinToString(separator = "\n") { names.optString(it) })
             }
         }
@@ -251,51 +305,20 @@ internal class AgentActionsHandler(
                     settingsHooks.restoreChrome()
                 }
             }
-            "adGuardEnabled", "uBlockEnabled" -> {
-                state.update { st ->
-                    st.copy(
-                        adBlockConfig = if (setting == "adGuardEnabled") {
-                            st.adBlockConfig.copy(adGuardEnabled = requireNotNull(toggle))
-                        } else {
-                            st.adBlockConfig.copy(uBlockEnabled = requireNotNull(toggle))
-                        },
-                    )
-                }
-                settingsHooks.syncEngineConfig()
-                persistence.persistActiveProfile()
-            }
-            "blockThirdPartyCookies" -> {
-                state.update { st ->
-                    st.copy(fingerprintConfig = st.fingerprintConfig.copy(blockThirdPartyCookies = requireNotNull(toggle)))
-                }
-                settingsHooks.syncEngineConfig()
-                persistence.persistActiveProfile()
-            }
             "readerTheme" -> {
                 settingsHooks.updateReaderPreferences { copy(theme = requireNotNull(readerTheme)) }
             }
         }
     }
 
-    private companion object {
-        val UNSAFE_CSS_REGEX = Regex("""(?i)url\s*\(|@import|\\|image-set\s*\(""")
-        val UNSAFE_JS_REGEX = Regex(
-            """(?i)\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon|cookie|""" +
-                """localStorage|sessionStorage|indexedDB|eval|Function|importScripts)\b|""" +
-                """\bimport\s*\(|\blocation\s*\.\s*(href|assign|replace)|window\s*\.\s*open\s*\(|<\s*script\b""",
-        )
-        val PRIVACY_SETTINGS = setOf("adGuardEnabled", "uBlockEnabled", "blockThirdPartyCookies")
-        val SETTING_LABELS = mapOf(
-            "theme" to "Тема интерфейса",
-            "autoHideChrome" to "Автоматически скрывать шапку",
-            "chromePinned" to "Закрепить шапку",
-            "keyboardOverlaysContent" to "Клавиатура поверх интерфейса",
-            "addressSearchEngine" to "Поиск в адресной строке",
-            "homeSearchEngine" to "Поиск на стартовой",
-            "adGuardEnabled" to "Блокировка рекламы (AdGuard)",
-            "uBlockEnabled" to "Защита от трекеров (uBlock)",
-            "blockThirdPartyCookies" to "Блокировка сторонних cookie",
-            "readerTheme" to "Тема режима чтения",
-        )
+    private fun settingLabelForKey(setting: String): String = when (setting) {
+        "theme" -> appStr(R.string.agent_setting_theme, "UI theme")
+        "autoHideChrome" -> appStr(R.string.agent_setting_auto_hide_chrome, "Auto-hide toolbar")
+        "chromePinned" -> appStr(R.string.agent_setting_chrome_pinned, "Pin toolbar")
+        "keyboardOverlaysContent" -> appStr(R.string.agent_setting_keyboard_overlay, "Keyboard overlays content")
+        "addressSearchEngine" -> appStr(R.string.agent_setting_address_search, "Address bar search engine")
+        "homeSearchEngine" -> appStr(R.string.agent_setting_home_search, "Start page search engine")
+        "readerTheme" -> appStr(R.string.agent_setting_reader_theme, "Reader mode theme")
+        else -> ""
     }
 }

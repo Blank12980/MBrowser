@@ -29,7 +29,8 @@ internal class DownloadNotifications(private val context: Context) : ModelDownlo
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {
-        manager?.createNotificationChannel(NotificationChannel(CHANNEL, "Загрузки", NotificationManager.IMPORTANCE_LOW))
+        val channelName = appStr(R.string.downloads_channel_name, "Downloads")
+        manager?.createNotificationChannel(NotificationChannel(CHANNEL, channelName, NotificationManager.IMPORTANCE_LOW))
     }
 
     fun show(entry: DownloadTaskEntry) {
@@ -67,10 +68,10 @@ internal class DownloadNotifications(private val context: Context) : ModelDownlo
     }
 
     private fun resolveDownloadTitle(entry: DownloadTaskEntry): String = when {
-        entry.failedMessage != null -> "Ошибка загрузки"
-        entry.completed -> "Файл скачан"
-        entry.paused -> "Загрузка приостановлена"
-        else -> "Скачивание файла"
+        entry.failedMessage != null -> appStr(R.string.download_notif_failed, "Download error")
+        entry.completed -> appStr(R.string.download_notif_completed, "File downloaded")
+        entry.paused -> appStr(R.string.download_notif_paused, "Download paused")
+        else -> appStr(R.string.download_notif_active, "Downloading file")
     }
 
     private fun buildDownloadProgressText(
@@ -97,9 +98,13 @@ internal class DownloadNotifications(private val context: Context) : ModelDownlo
     fun models(active: Collection<ModelTransferProgress>): Notification {
         val model = active.singleOrNull()
         val percent = model?.percent
-        val detail = if (active.isEmpty()) "Подключение" else buildString {
-            append("Моделей в загрузке · ${active.size}")
-            model?.etaSeconds?.let { append(" · ~${formatTransferTime(it)}") }
+        val detail = if (active.isEmpty()) {
+            appStr(R.string.download_models_connecting, "Connecting")
+        } else {
+            buildString {
+                append(appStr(R.string.download_models_active_count, "Models downloading · %1\$d", active.size))
+                model?.etaSeconds?.let { append(" · ~${formatTransferTime(it)}") }
+            }
         }
         val action = if (active.any { it.packageId == OFFLINE_AGENT_ID }) OPEN_OFFLINE_AGENT_MODELS else OPEN_MODEL_CATALOG
         val intent = PendingIntent.getActivity(context, 0,
@@ -107,7 +112,7 @@ internal class DownloadNotifications(private val context: Context) : ModelDownlo
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(context, CHANNEL)
             .setSmallIcon(R.drawable.ic_download_notification)
-            .setContentTitle("Скачивание моделей")
+            .setContentTitle(appStr(R.string.download_models_title, "Downloading models"))
             .setContentText(detail)
             .setContentIntent(intent)
             .setCategory(Notification.CATEGORY_PROGRESS)
@@ -144,7 +149,7 @@ internal fun downloadEta(entry: DownloadTaskEntry): Long? =
     } else null
 
 internal fun formatTransferBytes(bytes: Long): String = when {
-    bytes < BYTES_IN_KB -> "$bytes Б"
-    bytes < BYTES_IN_MB_LONG -> "${bytes / BYTES_IN_KB} КБ"
-    else -> String.format(java.util.Locale.US, "%.1f МБ", bytes / BYTES_IN_MB_DOUBLE)
+    bytes < BYTES_IN_KB -> appStr(R.string.transfer_bytes_b, "%1\$d B", bytes)
+    bytes < BYTES_IN_MB_LONG -> appStr(R.string.transfer_bytes_kb, "%1\$d KB", bytes / BYTES_IN_KB)
+    else -> appStr(R.string.transfer_bytes_mb, "%1\$.1f MB", bytes / BYTES_IN_MB_DOUBLE)
 }

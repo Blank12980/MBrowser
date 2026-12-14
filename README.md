@@ -41,6 +41,8 @@
   &nbsp;·&nbsp;
   <a href="DEPLOY.md">Deploy &amp; Releases (RU)</a>
   &nbsp;·&nbsp;
+  <a href="SECURITY.md">Security Policy</a>
+  &nbsp;·&nbsp;
   <a href="CHANGELOG.md">Changelog (RU)</a>
 </p>
 
@@ -48,9 +50,9 @@
 
 ---
 
-**MBrowser** is a zero-telemetry native Android browser combining **Mozilla GeckoView**, a **Jetpack Compose** editorial interface, and a **Rust** native core via JNI. Built as a self-contained mobile workspace, it integrates dual ad-blocking, per-site proxy routing, an AI assistant with a fully offline `llama.cpp` browser agent, on-device webpage and comic translation, multi-engine OCR, a book/PDF/office document reader with TTS narration, and live storage & RAM diagnostics.
+**MBrowser** is a zero-telemetry native Android browser combining **Mozilla GeckoView**, a **Jetpack Compose** editorial interface, and a **Rust** native core via JNI. Built as a self-contained mobile workspace, it integrates dual ad-blocking, per-site proxy routing, an AI assistant with a hardened on-device `llama.cpp` multi-model runtime, on-device webpage and comic translation, multi-engine OCR, a book/PDF/office document reader with TTS narration, and live storage & RAM diagnostics.
 
-> Note: The in-app UI is currently localized in Russian (see [DESIGN.md](DESIGN.md)).
+> The in-app UI supports **English** (default) and **Russian**, with live zero-recreation language switching in Settings (see [DESIGN.md](DESIGN.md)).
 
 ---
 
@@ -107,7 +109,7 @@
 
 ### Web Engine & Editorial UI
 - **Zero-telemetry Mozilla GeckoView** paired with the built-in `mbrowser_ext` WebExtension for network routing, header/cookie filtering, DOM manipulation, and resilient long-strip image loading while reading manga.
-- **Design System ([DESIGN.md](DESIGN.md))**: 5 themes (System, Light, Light High Contrast WCAG AAA, Dark, Dark OLED High Contrast), 6 accent presets plus custom HEX input with automatic contrast verification.
+- **Bilingual EN / RU Interface & Design System ([DESIGN.md](DESIGN.md))**: English (default) and Russian resources (`values/` & `values-ru/`) with live zero-recreation switching via `AppLocaleManager`, 5 themes (System, Light, Light High Contrast WCAG AAA, Dark, Dark OLED High Contrast), and 6 accent presets plus custom HEX contrast verification.
 - **Profiles, Navigation & Android Integrations**: isolated profiles with dynamic launcher shortcuts, separate standard and Incognito tab collections, pinning, sleeping, freezing, tab groups, undo close, find-in-page, per-site zoom, pull-to-refresh, Reader mode, Picture-in-Picture, system print, Android Autofill, live search suggestions, `MediaSession` lock-screen controls, `SEND`/`PROCESS_TEXT` share intents, and a smooth collapsible bottom toolbar.
 - **Update Center (GitHub Releases)**: checks official and optional pre-release builds directly via GitHub Releases with zero telemetry, selects the matching ABI APK, supports resumable foreground-service downloads through proxies, verifies `SHA256SUMS.txt` and APK signing certificates, renders release notes, and launches the Android package installer.
 - **Backup & Zero-Knowledge Cloud E2EE Sync**: full SAF folder backup/restore (`MBE2` / `MBVK`, `PBKDF2-HMAC-SHA256` + `AES-256-GCM`) across debug and release builds, plus optional cross-device E2EE sync for bookmarks, reading list, OPDS catalogs, book progress, proxy/AdBlock rules, and (optionally) passwords via a self-hostable Cloudflare Workers template ([workers/sync-gateway](workers/sync-gateway/)).
@@ -119,8 +121,9 @@
 - **Per-site proxy & Tor (Orbot) Profile.** Long-press an HTTP/HTTPS link to assign a per-site SOCKS5/HTTP proxy. Under Privacy → Proxy, a built-in `Tor (Orbot SOCKS5)` (`127.0.0.1:9050`) preset performs loopback SOCKS5 checks with zero DNS leaks, launches Orbot, and activates Kill Switch + hardened WebRTC/Client Hints protection in one tap. Android 17 `ACCESS_LOCAL_NETWORK` permission handling is pre-integrated.
 - **Kill Switch, Anti-Fingerprinting, Biometrics & Camera Privacy**: Kill Switch blocks route leaks; optional `BiometricPrompt` lock secures app launch; Rust-generated anti-fingerprint JS and JPEG EXIF / MP4 `©xyz` metadata stripping/spoofing protect captures; secrets live in `SecureVault` (Android Keystore AES-256).
 
-### Built-In AI Assistant & On-Device Offline Agent
-- **On-Device Offline Agent 2.0 (`llama.cpp` + `Qwen3.5-0.8B` GGUF)**: native JNI token streaming, attached document/book support, and expanded browser tool calls (tabs, history, bookmarks, book search, offline copies, page translation, Reader mode, proxy toggle, and themes).
+### Built-In AI Assistant & Multiple On-Device Local LLMs
+- **Multiple Local GGUF LLMs (`llama.cpp` 0.1.155)**: run a curated 7-model HTTPS + SHA-256 GGUF catalog (including `Qwen3.5-0.8B/2B`, `Qwen3-1.7B/4B`, `Llama-3.2-1B`, `Gemma-3-1B`, and `Phi-4-mini`), import custom `.gguf` files via Android SAF, or download from validated public HTTPS links with SHA-256 checks, GGUF v2/v3 header inspection (`GgufHeaderInspector`), and per-model tuning (`ctxSize`, threads, `maxTokens`, temperature, `topP`, `repeatPenalty`).
+- **Hardened AI Agent Security**: declarative allowlisted CSS and typed `dom_ops` page patches without arbitrary `eval`, strict `documentId` binding, proxy-credential and token redaction, nonced prompt isolation boundaries with untrusted-fetch taint confirmation, SSRF host checks, and handle-registered C++ JNI sessions with atomic cancellation (see [SECURITY.md](SECURITY.md)).
 - **Cloud OpenAI-Compatible Providers**: built-in presets for **OpenRouter**, **OpenAI**, **Google Gemini**, **Anthropic (OpenAI-compat)**, **DeepSeek**, **Fish Audio**, and custom endpoints.
 - **Per-Feature Model Routing**: independent primary and fallback routing for text translation, image translation, image generation, assistant, Decision Gate, ASR, and TTS.
 - **Full AI Telemetry**: token usage (including cached tokens), TTFT, throughput, stage timings, cost estimates, and a request inspector showing prompts, attachments, tool calls, and reasoning.
@@ -365,11 +368,11 @@ Run Rust unit tests directly:
 cd rust/mbrowser-core && cargo test --locked
 ```
 
-### CI checks
+### CI & Supply-Chain Security
 
-GitHub Actions runs repository hygiene checks (`repo-hygiene`), WebExtension lint, unit tests, and V8 coverage (`webextension-check` on Node 22 with ESLint 9 and `node:test`), Python model tool tests (`python-tools-check`, `pytest`), an isolated `detekt` job (`verifyUiModularity` + zero-baseline Detekt across all 7 Gradle modules), and the main `build` job running Rust unit tests, multi-module Android Lint, JVM & Robolectric Compose UI tests, Kover merged coverage (`minBound(28)`), and API 36 emulator `@SmallTest` + `@LargeTest` E2E suites.
+GitHub Actions runs repository hygiene checks (`repo-hygiene`), WebExtension lint, unit tests, and V8 coverage (`webextension-check` on Node 22 with ESLint 9 and `node:test`), Python model and SBOM tool tests (`python-tools-check`, `pytest`), an isolated `detekt` job (`verifyUiModularity`, `verifyLocalizationParity`, and zero-baseline Detekt across all 7 Gradle modules), and the main `build` job running Rust unit tests, multi-module Android Lint, JVM & Robolectric Compose UI tests, Kover coverage gates (`minBound(33)` merged plus per-module bounds across all 7 subprojects), and API 36 emulator `@SmallTest` + `@LargeTest` E2E suites. Separately, [`supply-chain.yml`](.github/workflows/supply-chain.yml) runs `cargo-audit`, `cargo-deny`, `npm audit`, unified **CycloneDX 1.5 SBOM** generation (`cyclonedxBom` + `tools/sbom/merge_sbom.py`), and `osv-scanner` (see [SECURITY.md](SECURITY.md)).
 
-From `android`, run `./gradlew verifyUiModularity detekt lintDebug test testDebugUnitTest :koverVerify` (use `.\gradlew.bat` on Windows), and from `webextension/`, run `npm ci && npm run lint && npm run test:coverage`. See [PASSPORT.md](PASSPORT.md) for the full command reference.
+From `android`, run `./gradlew verifyUiModularity verifyLocalizationParity detekt lintDebug test testDebugUnitTest :koverVerify` (use `.\gradlew.bat` on Windows), and from `webextension/`, run `npm ci && npm run lint && npm run test:coverage`. See [PASSPORT.md](PASSPORT.md) for the full command reference.
 
 `security-crypto:1.1.0` reads vaults written by older versions. On upgrade, MBrowser migrates the vault to Android Keystore and removes the old copy after saving the new one. Preparing for `targetSdk 37` includes `ACCESS_LOCAL_NETWORK` permission handling for LAN URLs, proxies, and local services on Android 17.
 
@@ -379,7 +382,9 @@ From `android`, run `./gradlew verifyUiModularity detekt lintDebug test testDebu
 
 ```text
 MBrowser/
-├── .github/workflows/build-apk.yml   # Build, isolated Detekt, WebExtension check, Kover, emulator & 16 KiB
+├── .github/workflows/
+│   ├── build-apk.yml                 # Build, isolated Detekt, localization parity, Kover, emulator & 16 KiB
+│   └── supply-chain.yml              # cargo-audit, cargo-deny, npm audit, CycloneDX 1.5 SBOM & osv-scanner
 ├── android/
 │   ├── core/                         # :core:rust, :core:model, :core:data, :core:designsystem
 │   ├── engine/                       # :engine:documents and :engine:ml
@@ -388,10 +393,13 @@ MBrowser/
 ├── workers/sync-gateway/             # Optional self-hosted Cloudflare Worker + KV template for E2EE cloud sync
 ├── rust/mbrowser-core/               # Native Rust core (libmbrowser_core.so)
 │   └── src/                          # AdGuard/uBlock, proxy, cache/ZIP, FMM inpaint, G2P, OCR/translate, AI, JNI
-├── tools/translation/                # MarianMT ONNX export, verification, and catalog scripts
+├── tools/
+│   ├── sbom/                         # Unified CycloneDX 1.5 SBOM merger & tests
+│   └── translation/                  # MarianMT ONNX export, verification, and catalog scripts
 ├── docs/                             # Brand SVG assets and live app screenshots
 ├── README.md                         # English documentation (default)
 ├── README.ru.md                      # Russian documentation
+├── SECURITY.md                       # Security model, agent hardening & SBOM reporting policy
 ├── ARCHITECTURE.md                   # 7-module architecture, boundaries, and storage schemas (RU)
 ├── CHANGELOG.md                      # Release history and notable changes (RU)
 ├── DEPLOY.md                         # Release build, signing, 16 KiB verification, and rollback (RU)

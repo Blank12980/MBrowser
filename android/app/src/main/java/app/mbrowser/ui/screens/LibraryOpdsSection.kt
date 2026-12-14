@@ -31,10 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.OpdsCatalogEntry
 import app.mbrowser.engine.book.OpdsEntry
 import app.mbrowser.engine.book.OpdsParser
@@ -79,7 +81,7 @@ internal fun LibraryOpdsSection(
         contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
-        item { SectionIntroHeader("Библиотека") }
+        item { SectionIntroHeader(stringResource(R.string.screen_library)) }
         item { ActionTabRow(tabs = tabs, selectedIndex = selectedTabIdx, onSelect = onSelectTab) }
 
         val activeCatalog = opdsState.activeCatalog
@@ -130,7 +132,7 @@ internal fun LibraryOpdsSection(
                 if (!nextUrl.isNullOrBlank()) {
                     item(key = "opds-next-page") {
                         MBrowserPrimaryButton(
-                            "Загрузить следующую страницу",
+                            stringResource(R.string.opds_load_next_page),
                             enabled = !opdsState.isLoading,
                             onClick = { viewModel.opds.openFeedUrl(nextUrl, pushHistory = true) },
                         )
@@ -148,7 +150,8 @@ internal fun LibraryOpdsSection(
     }
 
     opdsState.authPromptCatalogId?.let { authCatId ->
-        val title = state.opdsCatalogs.firstOrNull { it.id == authCatId }?.title ?: "Каталог"
+        val title = state.opdsCatalogs.firstOrNull { it.id == authCatId }?.title
+            ?: stringResource(R.string.opds_catalog_fallback)
         OpdsCredentialsSheet(
             catalogTitle = title,
             onSave = { user, pass -> viewModel.opds.updateCatalogCredentials(authCatId, user, pass) },
@@ -175,13 +178,12 @@ private fun OpdsCatalogListHeader(
     val c = MBrowserColors
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         StatusBox(
-            title = "OPDS 1.2 / 2.0 через прокси",
-            detail = "Подключайте публичные или домашние библиотеки (Calibre, Kavita, Komga). " +
-                "Весь трафик каталога и скачивания книг идёт через правила прокси MBrowser.",
+            title = stringResource(R.string.opds_banner_title),
+            detail = stringResource(R.string.opds_banner_detail),
             tone = SemanticTone.NEUTRAL,
         )
         MBrowserActionsRow {
-            MBrowserPrimaryButton("Добавить OPDS-каталог", onClick = onAddCatalog)
+            MBrowserPrimaryButton(stringResource(R.string.opds_add_catalog), onClick = onAddCatalog)
             MBrowserSecondaryButton(
                 "+ Project Gutenberg",
                 onClick = { onAddQuickPreset("Project Gutenberg", "https://m.gutenberg.org/ebooks.opds/") },
@@ -189,7 +191,7 @@ private fun OpdsCatalogListHeader(
         }
         if (!hasCatalogs) {
             Text(
-                "У вас пока нет сохранённых каталогов. Нажмите «Добавить OPDS-каталог» или подключите готовый каталог выше.",
+                stringResource(R.string.opds_no_catalogs_hint),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.inkSecondary,
             )
@@ -235,14 +237,14 @@ private fun OpdsSavedCatalogCard(
             if (catalog.hasCredentials) {
                 Icon(
                     imageVector = MBrowserIcons.Shield,
-                    contentDescription = "Авторизация сохранена",
+                    contentDescription = stringResource(R.string.opds_auth_saved),
                     tint = c.positive,
                     modifier = Modifier.size(16.dp),
                 )
             }
             MBrowserIconButton(
                 icon = MBrowserIcons.Trash,
-                contentDescription = "Удалить каталог",
+                contentDescription = stringResource(R.string.opds_delete_catalog),
                 onClick = onRemove,
             )
         }
@@ -274,7 +276,7 @@ private fun OpdsActiveFeedHeader(
         ) {
             MBrowserIconButton(
                 icon = MBrowserIcons.Back,
-                contentDescription = "Назад в каталоге",
+                contentDescription = stringResource(R.string.opds_back_in_catalog),
                 onClick = onBackFeed,
             )
             Column(modifier = Modifier.weight(1f)) {
@@ -286,7 +288,7 @@ private fun OpdsActiveFeedHeader(
                     overflow = TextOverflow.Ellipsis,
                 )
                 Text(
-                    "${catalog.title} · уровень ${opdsState.feedStack.size.coerceAtLeast(1)}",
+                    stringResource(R.string.opds_catalog_level, catalog.title, opdsState.feedStack.size.coerceAtLeast(1)),
                     style = MaterialTheme.typography.labelSmall,
                     color = c.inkSecondary,
                     maxLines = 1,
@@ -295,12 +297,12 @@ private fun OpdsActiveFeedHeader(
             }
             MBrowserIconButton(
                 icon = MBrowserIcons.Refresh,
-                contentDescription = "Обновить ленту",
+                contentDescription = stringResource(R.string.opds_refresh_feed),
                 onClick = onReload,
             )
             MBrowserIconButton(
                 icon = MBrowserIcons.Close,
-                contentDescription = "Закрыть каталог",
+                contentDescription = stringResource(R.string.opds_close_catalog),
                 onClick = onCloseCatalog,
             )
         }
@@ -313,12 +315,12 @@ private fun OpdsActiveFeedHeader(
                 MBrowserTextField(
                     value = searchInput,
                     onValueChange = onSearchChange,
-                    placeholder = "Поиск по каталогу OPDS...",
+                    placeholder = stringResource(R.string.opds_search_placeholder),
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
                 MBrowserPrimaryButton(
-                    "Найти",
+                    stringResource(R.string.opds_find_btn),
                     enabled = searchInput.isNotBlank() && !opdsState.isLoading,
                     onClick = onSearchSubmit,
                 )
@@ -331,7 +333,11 @@ private fun OpdsActiveFeedHeader(
             StatusBox(err, tone = SemanticTone.ERROR)
         }
         if (feed != null && feed.entries.isEmpty() && !opdsState.isLoading) {
-            StatusBox("Лента пуста", detail = "В этом разделе каталога нет записей.", tone = SemanticTone.WARNING)
+            StatusBox(
+                stringResource(R.string.opds_feed_empty_title),
+                detail = stringResource(R.string.opds_feed_empty_sub),
+                tone = SemanticTone.WARNING,
+            )
         }
     }
 }

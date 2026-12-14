@@ -7,6 +7,7 @@ import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import androidx.core.util.AtomicFile
+import app.mbrowser.R
 import app.mbrowser.rust.RustBridge
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -44,7 +45,7 @@ class PageArchiveWorker(
                 if (err is kotlinx.coroutines.CancellationException) throw err
                 Result.failure(
                     Data.Builder()
-                        .putString("error", err.message ?: "Ошибка архивации")
+                        .putString("error", err.message ?: appStr(R.string.archive_worker_error, "Archiving error"))
                         .build(),
                 )
             },

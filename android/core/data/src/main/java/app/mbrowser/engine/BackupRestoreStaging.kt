@@ -1,6 +1,7 @@
 package app.mbrowser.engine
 
 import android.content.Context
+import app.mbrowser.core.data.R
 import java.io.File
 import java.io.InputStream
 import java.nio.file.Files
@@ -31,6 +32,8 @@ object BackupRestoreStaging {
         "agent_attachments",
     )
     private val modelDirs = listOf("ocr_models", "translation-models")
+    private val allowedFilesTopDirs = (alwaysExportDirs + modelDirs + "mozilla").toSet()
+    private const val MAX_TREE_READ_BYTES = 16L * 1024L * 1024L
 
     fun collectExportEntries(
         filesDir: File,
@@ -122,17 +125,29 @@ object BackupRestoreStaging {
         rootKind: Byte,
         relativePath: String,
     ): File {
-        val parts = relativePath.split('/', limit = 2)
+        require(rootKind == ROOT_FILES || rootKind == ROOT_NO_BACKUP) {
+            dataStr(R.string.backup_err_root_kind, "Forbidden backup root kind: %1\$s", rootKind.toString())
+        }
+        val clean = BackupPathRewriter.sanitizeRelativePath(relativePath)
+        val parts = clean.split('/', limit = 2)
         val topDir = parts.first()
         val subPath = parts.getOrElse(1) { "" }
-        return when {
-            rootKind == ROOT_NO_BACKUP ->
-                File(File(context.noBackupFilesDir, "$topDir$STAGING_SUFFIX"), subPath)
-            relativePath == "profiles_registry.json" || topDir == "profiles" || topDir == "mozilla" ->
-                File(pendingDir, relativePath)
-            subPath.isNotEmpty() ->
-                File(File(context.filesDir, "$topDir$STAGING_SUFFIX"), subPath)
-            else -> File(pendingDir, relativePath)
+        if (rootKind == ROOT_NO_BACKUP) {
+            require(topDir == MLKIT_MODELS_DIR && subPath.isNotEmpty()) {
+                dataStr(R.string.backup_err_nobackup_dir, "Forbidden noBackup directory in backup: %1\$s", topDir)
+            }
+            return File(File(context.noBackupFilesDir, "$topDir$STAGING_SUFFIX"), subPath)
+        }
+        if (clean == "profiles_registry.json") {
+            return File(pendingDir, clean)
+        }
+        require(topDir in allowedFilesTopDirs && subPath.isNotEmpty()) {
+            dataStr(R.string.backup_err_forbidden_path, "Forbidden backup path: %1\$s", clean)
+        }
+        return if (topDir == "profiles" || topDir == "mozilla") {
+            File(pendingDir, clean)
+        } else {
+            File(File(context.filesDir, "$topDir$STAGING_SUFFIX"), subPath)
         }
     }
 
@@ -206,11 +221,25 @@ object BackupRestoreStaging {
         }
     }
 
-    fun readTreeBytes(tree: BackupTree, name: String): ByteArray {
+    fun readTreeBytes(tree: BackupTree, name: String, maxBytes: Long = MAX_TREE_READ_BYTES): ByteArray {
         val resolved = checkNotNull(tree.findFileByExactOrPrefix(name)) {
-            "Отсутствует файл резервной копии: $name"
+            dataStr(R.string.backup_err_missing_entry, "Missing backup file: %1\$s", name)
         }
-        return tree.openInputStream(resolved).use { it.readBytes() }
+        return tree.openInputStream(resolved).use { input ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+            var total = 0L
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                total += read
+                require(total <= maxBytes) {
+                    dataStr(R.string.backup_err_entry_limit, "Backup file exceeds size limit: %1\$s", name)
+                }
+                out.write(buf, 0, read)
+            }
+            out.toByteArray()
+        }
     }
 
     fun writeTreeBytes(tree: BackupTree, name: String, mimeType: String, bytes: ByteArray) {

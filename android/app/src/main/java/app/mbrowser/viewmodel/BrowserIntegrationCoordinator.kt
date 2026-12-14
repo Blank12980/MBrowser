@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Environment
+import app.mbrowser.R
 import app.mbrowser.data.CustomizationConfig
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.MBrowserRepository
@@ -16,6 +17,7 @@ import app.mbrowser.engine.BiometricLockController
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.SearchSuggestionsClient
 import app.mbrowser.engine.TabPreviewStore
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.parseHttpHost
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -109,9 +111,37 @@ class BrowserIntegrationCoordinator internal constructor(
 
     fun canUseBiometricLock(): Boolean = BiometricLockController.canAuthenticate(appContext)
 
-    fun setBiometricLockPasswords(enabled: Boolean) {
+    fun isPasswordsAccessAllowed(): Boolean =
+        !state.value.customization.biometricLockPasswords || _biometricState.value.passwordsUnlocked
+
+    fun setBiometricLockPasswords(enabled: Boolean, activity: Activity? = null) {
         if (enabled && !canUseBiometricLock()) {
-            state.setStatus("Настройте блокировку экрана или биометрию на устройстве")
+            state.setStatus(appStr(R.string.security_setup_screen_lock, "Set up a screen lock or biometrics on your device"))
+            return
+        }
+        if (!enabled && state.value.customization.biometricLockPasswords && canUseBiometricLock()) {
+            val host = activity ?: run {
+                state.setStatus(
+                    appStr(
+                        R.string.security_verify_disable_passwords_detail,
+                        "Verify your identity to disable password protection",
+                    ),
+                )
+                return
+            }
+            BiometricLockController.authenticate(
+                activity = host,
+                title = appStr(R.string.security_disable_passwords_title, "Disable password lock"),
+                subtitle = appStr(
+                    R.string.security_remove_password_protection,
+                    "Verify your identity to remove password protection",
+                ),
+                onSuccess = {
+                    hooks.updateCustomization { copy(biometricLockPasswords = false) }
+                    _biometricState.update { it.copy(passwordsUnlocked = false) }
+                },
+                onError = { msg -> state.setStatus(msg) },
+            )
             return
         }
         hooks.updateCustomization { copy(biometricLockPasswords = enabled) }
@@ -120,9 +150,34 @@ class BrowserIntegrationCoordinator internal constructor(
         }
     }
 
-    fun setBiometricLockIncognito(enabled: Boolean) {
+    fun setBiometricLockIncognito(enabled: Boolean, activity: Activity? = null) {
         if (enabled && !canUseBiometricLock()) {
-            state.setStatus("Настройте блокировку экрана или биометрию на устройстве")
+            state.setStatus(appStr(R.string.security_setup_screen_lock, "Set up a screen lock or biometrics on your device"))
+            return
+        }
+        if (!enabled && state.value.customization.biometricLockIncognito && canUseBiometricLock()) {
+            val host = activity ?: run {
+                state.setStatus(
+                    appStr(
+                        R.string.security_verify_disable_incognito_detail,
+                        "Verify your identity to disable Incognito lock",
+                    ),
+                )
+                return
+            }
+            BiometricLockController.authenticate(
+                activity = host,
+                title = appStr(R.string.security_disable_incognito_title, "Disable Incognito lock"),
+                subtitle = appStr(
+                    R.string.security_remove_incognito_protection,
+                    "Verify your identity to remove private tabs protection",
+                ),
+                onSuccess = {
+                    hooks.updateCustomization { copy(biometricLockIncognito = false) }
+                    _biometricState.update { it.copy(incognitoUnlocked = false) }
+                },
+                onError = { msg -> state.setStatus(msg) },
+            )
             return
         }
         hooks.updateCustomization { copy(biometricLockIncognito = enabled) }
@@ -134,8 +189,11 @@ class BrowserIntegrationCoordinator internal constructor(
     fun unlockPasswords(activity: Activity) {
         BiometricLockController.authenticate(
             activity = activity,
-            title = "Доступ к паролям",
-            subtitle = "Подтвердите личность для просмотра сохранённых паролей",
+            title = appStr(R.string.security_passwords_access_title, "Password access"),
+            subtitle = appStr(
+                R.string.security_passwords_access_detail,
+                "Verify your identity to view saved passwords",
+            ),
             onSuccess = { _biometricState.update { it.copy(passwordsUnlocked = true) } },
             onError = { msg -> state.setStatus(msg) },
         )
@@ -144,8 +202,11 @@ class BrowserIntegrationCoordinator internal constructor(
     fun unlockIncognito(activity: Activity) {
         BiometricLockController.authenticate(
             activity = activity,
-            title = "Приватные вкладки",
-            subtitle = "Подтвердите личность для доступа к вкладкам Инкогнито",
+            title = appStr(R.string.security_private_tabs_title, "Private tabs"),
+            subtitle = appStr(
+                R.string.security_private_tabs_detail,
+                "Verify your identity to access Incognito tabs",
+            ),
             onSuccess = { _biometricState.update { it.copy(incognitoUnlocked = true) } },
             onError = { msg -> state.setStatus(msg) },
         )
@@ -194,7 +255,7 @@ class BrowserIntegrationCoordinator internal constructor(
     fun printActivePage() {
         val tab = state.value.activeTab
         if (!geckoEngine.pageActions.printActivePage(tab.id)) {
-            state.setStatus("Не удалось запустить печать страницы")
+            state.setStatus(appStr(R.string.print_launch_failed, "Could not start page printing"))
         }
     }
 
@@ -228,10 +289,10 @@ class BrowserIntegrationCoordinator internal constructor(
                         ),
                     )
                 }
-                state.setStatus("PDF сохранён: ${savedFile.name}")
+                state.setStatus(appStr(R.string.pdf_saved_named, "PDF saved: %1\$s", savedFile.name))
                 hooks.openPdfFile(savedFile, tab.title.ifBlank { savedFile.name })
             }.onFailure { err ->
-                state.setStatus(err.message ?: "Не удалось сохранить PDF")
+                state.setStatus(err.message ?: appStr(R.string.pdf_save_failed, "Could not save PDF"))
             }
         }
     }
@@ -290,7 +351,7 @@ class BrowserIntegrationCoordinator internal constructor(
         if (!force && !cfg.autoUpdateSubscriptions) return
         val specs = AdBlockSubscriptionCatalog.all.filter { it.id.isEnabled(cfg) }
         if (specs.isEmpty()) {
-            if (force) state.setStatus("Нет активных подписок AdBlock для обновления")
+            if (force) state.setStatus(appStr(R.string.adblock_no_active_subs, "No active AdBlock subscriptions to update"))
             return
         }
         val acquiredAutoLock = !force && processAutoUpdatingAdBlock.compareAndSet(false, true)
@@ -353,9 +414,15 @@ class BrowserIntegrationCoordinator internal constructor(
                     subscriptionUpdatedAtMs = updatedAt,
                 )
             }
-            if (force) state.setStatus("Обновлено списков AdBlock: $succeeded из $totalCount")
+            if (force) {
+                state.setStatus(
+                    appStr(R.string.adblock_updated_count, "AdBlock lists updated: %1\$d of %2\$d", succeeded, totalCount),
+                )
+            }
         } else if (force) {
-            state.setStatus("Не удалось обновить списки AdBlock (проверьте сеть или прокси)")
+            state.setStatus(
+                appStr(R.string.adblock_update_failed, "Could not update AdBlock lists (check network or proxy)"),
+            )
         }
     }
 
@@ -370,7 +437,10 @@ class BrowserIntegrationCoordinator internal constructor(
         if (firstUrl != null) {
             hooks.openExternalUrl(firstUrl, null)
         } else {
-            hooks.openAssistantWithPrompt("Разбери и помоги с этим текстом:\n$trimmed", openSheet = true)
+            hooks.openAssistantWithPrompt(
+                appStr(R.string.prompt_explain_shared_text, "Analyze and help with this text:\n%1\$s", trimmed),
+                openSheet = true,
+            )
         }
     }
 
@@ -381,7 +451,14 @@ class BrowserIntegrationCoordinator internal constructor(
             pendingStartupAction = { handleProcessText(trimmed) }
             return
         }
-        hooks.openAssistantWithPrompt("Переведи на русский и кратко объясни:\n$trimmed", openSheet = true)
+        hooks.openAssistantWithPrompt(
+            appStr(
+                R.string.prompt_process_text_explain,
+                "Translate to English and briefly explain:\n%1\$s",
+                trimmed,
+            ),
+            openSheet = true,
+        )
     }
 
     fun handleShortcutAction(action: String?) {

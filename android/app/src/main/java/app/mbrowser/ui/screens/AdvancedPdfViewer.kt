@@ -43,6 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
@@ -149,7 +152,7 @@ internal fun AdvancedPdfViewer(
                     passwordPromptRequired = true
                     wrongPasswordAttempted = err.wrongPassword
                 } else {
-                    loadError = err.message ?: "Не удалось открыть PDF"
+                    loadError = err.message ?: appStr(R.string.pdf_open_failed, "Failed to open PDF")
                 }
             }
     }
@@ -174,8 +177,8 @@ internal fun AdvancedPdfViewer(
             pageTranslationJob = scope.launch {
                 try {
                     onExportTranslation(source, enteredPassword, rasterExport, uri)
-                        .onSuccess { onNotify("Переведённый PDF сохранён") }
-                        .onFailure { onNotify(it.message ?: "Не удалось сохранить PDF") }
+                        .onSuccess { onNotify(appStr(R.string.pdf_translated_saved, "Translated PDF saved")) }
+                        .onFailure { onNotify(it.message ?: appStr(R.string.pdf_save_failed, "Failed to save PDF")) }
                 } finally {
                     pageTranslationJob = null
                 }
@@ -223,7 +226,10 @@ internal fun AdvancedPdfViewer(
             val res = onTranslateSnippet(clean)
             translationBusy = false
             res.onSuccess { out -> translationSheetResult = out }
-                .onFailure { err -> translationSheetResult = "Ошибка: ${err.message ?: "не удалось перевести"}" }
+                .onFailure { err ->
+                    val fallback = appStr(R.string.para_translate_failed, "Failed to translate")
+                    translationSheetResult = appStr(R.string.err_prefixed, "Error: %1\$s", err.message ?: fallback)
+                }
         }
     }
 
@@ -304,7 +310,7 @@ internal fun AdvancedPdfViewer(
             bookmarks + PdfBookmark(
                 id = UUID.randomUUID().toString(),
                 pageIndex = currentPageIndex,
-                label = outlineMatch.ifBlank { "Страница ${currentPageIndex + 1}" },
+                label = outlineMatch.ifBlank { appStr(R.string.pdf_page_n, "Page %1\$d", currentPageIndex + 1) },
             )
         }
     }
@@ -351,7 +357,7 @@ internal fun AdvancedPdfViewer(
     ) {
         if (!fullscreen) {
             PdfTopAppBar(
-                docTitle = source.name.ifBlank { "PDF документ" },
+                docTitle = source.name.ifBlank { stringResource(R.string.pdf_document_title) },
                 activeSession = activeSession,
                 currentPageIndex = currentPageIndex,
                 hasNativeLayer = textLayers[currentPageIndex]?.hasText == true,
@@ -459,7 +465,7 @@ internal fun AdvancedPdfViewer(
                     onSubmit = { enteredPassword = passwordInput },
                 )
                 loading -> CircularProgressIndicator(color = c.accent)
-                loadError != null -> StatusBox("Ошибка открытия PDF", loadError.orEmpty(), SemanticTone.ERROR)
+                loadError != null -> StatusBox(stringResource(R.string.pdf_open_error_title), loadError.orEmpty(), SemanticTone.ERROR)
                 activeSession != null -> {
                     val pageModifier = Modifier
                         .fillMaxSize()

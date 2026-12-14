@@ -25,12 +25,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.BookParagraph
 import app.mbrowser.engine.LocalDocument
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.BookNote
 import app.mbrowser.engine.book.BookNoteColor
 import app.mbrowser.engine.book.BookReadingState
@@ -92,7 +95,7 @@ internal fun BookParagraphActionsSheet(
     var translatedText by remember(target) { mutableStateOf<String?>(null) }
     var translateError by remember(target) { mutableStateOf<String?>(null) }
 
-    MBrowserBottomSheet(title = "Действия с абзацем", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.para_actions_title), onDismiss = onDismiss) {
         SelectionContainer {
             Text(
                 text = target.paragraph.text,
@@ -117,7 +120,7 @@ internal fun BookParagraphActionsSheet(
         }
         existingNotes.forEach { n ->
             StatusBox(
-                title = "Заметка (${BookNoteColor.fromWire(n.colorTag).label})",
+                title = stringResource(R.string.para_note_color, BookNoteColor.fromWire(n.colorTag).label),
                 detail = n.noteText,
                 tone = when (BookNoteColor.fromWire(n.colorTag)) {
                     BookNoteColor.WARNING -> SemanticTone.WARNING
@@ -127,38 +130,46 @@ internal fun BookParagraphActionsSheet(
             )
         }
         if (translating) LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent)
-        translatedText?.let { tr -> StatusBox(title = "Перевод", detail = tr, tone = SemanticTone.POSITIVE) }
-        translateError?.let { err -> StatusBox(title = "Ошибка перевода", detail = err, tone = SemanticTone.ERROR) }
+        translatedText?.let { tr ->
+            StatusBox(title = stringResource(R.string.tr_sheet_title), detail = tr, tone = SemanticTone.POSITIVE)
+        }
+        translateError?.let { err ->
+            StatusBox(title = stringResource(R.string.tr_translation_error), detail = err, tone = SemanticTone.ERROR)
+        }
 
         MBrowserRuleList {
             if (hasAddOrUpdateNote) {
                 RuleListRow(
-                    title = if (existingNotes.isNotEmpty()) "Добавить ещё заметку" else "Добавить заметку",
+                    title = stringResource(if (existingNotes.isNotEmpty()) R.string.para_add_another_note else R.string.para_add_note),
                     leadingIcon = MBrowserIcons.Note,
                     onClick = onAddNoteClick,
                 )
             }
             if (existingNotes.isNotEmpty()) {
                 RuleListRow(
-                    title = "Редактировать заметку",
+                    title = stringResource(R.string.para_edit_note),
                     leadingIcon = MBrowserIcons.Pencil,
                     onClick = { onEditNoteClick(existingNotes.first()) },
                 )
             }
             if (hasToggleBookmark) {
                 RuleListRow(
-                    title = if (existingBookmark != null) "Убрать закладку" else "Поставить закладку",
+                    title = stringResource(if (existingBookmark != null) R.string.pdf_remove_bookmark else R.string.doc_add_bookmark),
                     leadingIcon = MBrowserIcons.Bookmark,
                     active = existingBookmark != null,
                     onClick = onToggleBookmarkClick,
                 )
             }
             if (hasNarrateFromPosition) {
-                RuleListRow(title = "Озвучить с этого места", leadingIcon = MBrowserIcons.Headphones, onClick = onNarrateClick)
+                RuleListRow(
+                    title = stringResource(R.string.para_narrate_from_here),
+                    leadingIcon = MBrowserIcons.Headphones,
+                    onClick = onNarrateClick,
+                )
             }
             if (onTranslateSnippet != null) {
                 RuleListRow(
-                    title = "Перевести абзац",
+                    title = stringResource(R.string.para_translate_paragraph),
                     leadingIcon = MBrowserIcons.Lang,
                     onClick = {
                         translating = true
@@ -166,7 +177,9 @@ internal fun BookParagraphActionsSheet(
                         scope.launch {
                             onTranslateSnippet(target.paragraph.text)
                                 .onSuccess { translatedText = it }
-                                .onFailure { translateError = it.message ?: "Не удалось перевести" }
+                                .onFailure {
+                                    translateError = it.message ?: appStr(R.string.para_translate_failed, "Failed to translate")
+                                }
                             translating = false
                         }
                     },
@@ -174,7 +187,7 @@ internal fun BookParagraphActionsSheet(
             }
             if (onAskAi != null) {
                 RuleListRow(
-                    title = "Спросить ассистента",
+                    title = stringResource(R.string.para_ask_assistant),
                     leadingIcon = MBrowserIcons.Agent,
                     onClick = {
                         onDismiss()
@@ -183,7 +196,7 @@ internal fun BookParagraphActionsSheet(
                 )
             }
             RuleListRow(
-                title = "Копировать текст",
+                title = stringResource(R.string.para_copy_text),
                 leadingIcon = MBrowserIcons.Copy,
                 showBottomDivider = false,
                 onClick = {
@@ -207,7 +220,7 @@ internal fun BookNoteEditorSheet(
     var colorTag by remember(target) { mutableStateOf(target.existingNote?.colorTag ?: BookNoteColor.ACCENT.wire) }
 
     MBrowserBottomSheet(
-        title = if (target.existingNote == null) "Новая заметка" else "Редактировать заметку",
+        title = stringResource(if (target.existingNote == null) R.string.para_new_note else R.string.para_edit_note),
         onDismiss = onDismiss,
     ) {
         Text(
@@ -216,11 +229,11 @@ internal fun BookNoteEditorSheet(
             color = c.inkSecondary,
         )
         MBrowserTextField(
-            label = "Текст заметки",
+            label = stringResource(R.string.doc_note_text_label),
             value = noteText,
             onValueChange = { noteText = it },
             singleLine = false,
-            placeholder = "Мысль, комментарий или тезис…",
+            placeholder = stringResource(R.string.para_note_hint),
         )
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -246,13 +259,13 @@ internal fun BookNoteEditorSheet(
         }
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Сохранить",
+                label = stringResource(R.string.common_save),
                 enabled = noteText.isNotBlank(),
                 onClick = { onSave(noteText.trim(), colorTag) },
             )
             if (target.existingNote != null && onDelete != null) {
                 MBrowserDangerButton(
-                    label = "Удалить",
+                    label = stringResource(R.string.common_delete),
                     onClick = { onDelete(target.existingNote.id) },
                 )
             }
@@ -269,8 +282,8 @@ internal fun BookFootnoteSheet(
     val c = MBrowserColors
     val body = document.bookMeta?.footnotes?.get(footnoteId)
         ?: document.bookMeta?.footnotes?.entries?.firstOrNull { it.key.equals(footnoteId, ignoreCase = true) }?.value
-        ?: "Текст сноски #$footnoteId не найден в документе."
-    MBrowserBottomSheet(title = "Сноска", onDismiss = onDismiss) {
+        ?: stringResource(R.string.para_footnote_missing, footnoteId)
+    MBrowserBottomSheet(title = stringResource(R.string.para_footnote_title), onDismiss = onDismiss) {
         Text(text = body, style = MaterialTheme.typography.bodyMedium, color = c.ink)
     }
 }

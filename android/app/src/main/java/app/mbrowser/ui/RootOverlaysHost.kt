@@ -21,12 +21,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.engine.LocalMediaSource
 import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.ModelTransferProgress
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.ui.screens.AgentActionDialog
@@ -274,9 +277,9 @@ private fun RootWebFileAndPermissionSheets(
         MBrowserAttachmentPickerSheet(
             title = req.title.ifBlank {
                 when {
-                    isVideoOnly -> "Запись или выбор видео"
-                    isImageOnly -> "Выбор фотографий"
-                    else -> "Прикрепить файл"
+                    isVideoOnly -> stringResource(R.string.prompt_record_or_choose_video)
+                    isImageOnly -> stringResource(R.string.common_choose_photos)
+                    else -> stringResource(R.string.common_attach_file)
                 }
             },
             allowMultiple = req.allowMultiple,
@@ -299,7 +302,8 @@ private fun RootWebFileAndPermissionSheets(
                 }
             },
             onEditPhoto = { srcUri, memBytes, onResult ->
-                val editTitle = srcUri.lastPathSegment?.takeIf { it.isNotBlank() } ?: "Редактирование"
+                val editTitle = srcUri.lastPathSegment?.takeIf { it.isNotBlank() }
+                    ?: appStr(R.string.prompt_editing_fallback, "Editing")
                 viewModel.docs.openLocalMedia(
                     LocalMediaSource(
                         title = editTitle,
@@ -324,18 +328,19 @@ private fun RootWebFileAndPermissionSheets(
 
     state.pendingMediaPermission?.let { req ->
         val permTitle = when {
-            req.requestsCamera && req.requestsMicrophone -> "Камера и микрофон"
-            req.requestsCamera -> "Доступ к камере"
-            else -> "Доступ к микрофону"
+            req.requestsCamera && req.requestsMicrophone -> stringResource(R.string.perm_camera_and_mic)
+            req.requestsCamera -> stringResource(R.string.perm_camera_access)
+            else -> stringResource(R.string.perm_mic_access)
         }
         val whatText = when {
-            req.requestsCamera && req.requestsMicrophone -> "камере и микрофону"
-            req.requestsCamera -> "камере"
-            else -> "микрофону"
+            req.requestsCamera && req.requestsMicrophone -> stringResource(R.string.perm_target_camera_and_mic)
+            req.requestsCamera -> stringResource(R.string.perm_target_camera)
+            else -> stringResource(R.string.perm_target_mic)
         }
         PermissionConfirmSheet(
             title = permTitle,
-            body = "Сайт ${req.host} запрашивает доступ к $whatText.",
+            body = stringResource(R.string.perm_media_request_body, req.host, whatText),
+            isIncognito = req.isIncognito,
             onDeny = { viewModel.privacy.respondToMediaPermission(false) },
             onAllow = { viewModel.privacy.respondToMediaPermission(true) },
         )
@@ -343,10 +348,59 @@ private fun RootWebFileAndPermissionSheets(
 
     state.pendingContentPermission?.let { req ->
         PermissionConfirmSheet(
-            title = req.title.ifBlank { "Разрешение сайта" },
-            body = req.detail.ifBlank { "Сайт ${req.host} запрашивает разрешение." },
+            title = req.title.ifBlank { stringResource(R.string.perm_site_title_fallback) },
+            body = req.detail.ifBlank { stringResource(R.string.perm_site_request_fallback, req.host) },
+            isIncognito = req.isIncognito,
             onDeny = { viewModel.privacy.respondToContentPermission(false) },
             onAllow = { viewModel.privacy.respondToContentPermission(true) },
+        )
+    }
+
+    state.pendingCredentialSave?.let { req ->
+        CredentialSaveConfirmSheet(
+            host = req.host,
+            username = req.username,
+            onDismiss = { viewModel.library.confirmPendingCredentialSave(false) },
+            onSave = { viewModel.library.confirmPendingCredentialSave(true) },
+        )
+    }
+}
+
+@Composable
+private fun CredentialSaveConfirmSheet(
+    host: String,
+    username: String,
+    onDismiss: () -> Unit,
+    onSave: () -> Unit,
+) {
+    val c = MBrowserColors
+    MBrowserBottomSheet(
+        title = stringResource(R.string.pass_save_prompt_title),
+        onDismiss = onDismiss,
+        footer = {
+            Row(
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                MBrowserSecondaryButton(
+                    label = stringResource(R.string.pass_do_not_save),
+                    modifier = Modifier.weight(1f),
+                    onClick = onDismiss,
+                )
+                MBrowserPrimaryButton(
+                    label = stringResource(R.string.common_save),
+                    modifier = Modifier.weight(1f),
+                    onClick = onSave,
+                )
+            }
+        },
+    ) {
+        val userLabel = username.ifBlank { stringResource(R.string.pass_no_username) }
+        Text(text = stringResource(R.string.pass_site_line, host), style = MaterialTheme.typography.bodyMedium, color = c.ink)
+        Text(
+            text = stringResource(R.string.pass_username_line, userLabel),
+            style = MaterialTheme.typography.bodySmall,
+            color = c.inkSecondary,
         )
     }
 }
@@ -355,6 +409,7 @@ private fun RootWebFileAndPermissionSheets(
 private fun PermissionConfirmSheet(
     title: String,
     body: String,
+    isIncognito: Boolean,
     onDeny: () -> Unit,
     onAllow: () -> Unit,
 ) {
@@ -367,13 +422,19 @@ private fun PermissionConfirmSheet(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 12.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                MBrowserSecondaryButton(label = "Запретить", modifier = Modifier.weight(1f), onClick = onDeny)
-                MBrowserPrimaryButton(label = "Разрешить", modifier = Modifier.weight(1f), onClick = onAllow)
+                MBrowserSecondaryButton(label = stringResource(R.string.common_deny), modifier = Modifier.weight(1f), onClick = onDeny)
+                MBrowserPrimaryButton(label = stringResource(R.string.common_allow), modifier = Modifier.weight(1f), onClick = onAllow)
             }
         },
     ) {
         Text(text = body, style = MaterialTheme.typography.bodyMedium, color = c.ink)
-        Text(text = "Выбор сохранится в разрешениях сайта.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+        Text(
+            text = stringResource(
+                if (isIncognito) R.string.perm_remember_incognito else R.string.perm_remember_site,
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = c.inkSecondary,
+        )
     }
 }
 

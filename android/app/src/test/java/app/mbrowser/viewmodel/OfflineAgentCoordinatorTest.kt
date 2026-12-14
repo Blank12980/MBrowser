@@ -3,18 +3,36 @@ package app.mbrowser.viewmodel
 import app.mbrowser.data.BookmarkEntry
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.LibraryBookEntry
+import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.agent.OfflineAction
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.engine.translation.TranslationPipelineMode
 import app.mbrowser.engine.translation.TranslationSettings
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import java.util.Locale
 
 class OfflineAgentCoordinatorTest {
+    private lateinit var prevLocale: Locale
+
+    @Before
+    fun setUpLocale() {
+        prevLocale = Locale.getDefault()
+        AppLocaleManager.resetForTests()
+        Locale.setDefault(Locale.US)
+    }
+
+    @After
+    fun tearDownLocale() {
+        Locale.setDefault(prevLocale)
+        AppLocaleManager.resetForTests()
+    }
     private fun baseState(
         offlineOnly: Boolean = false,
         pipeline: TranslationPipelineMode = TranslationPipelineMode.HYBRID,
@@ -69,7 +87,7 @@ class OfflineAgentCoordinatorTest {
         val emptyHooks = RecordingNavHooks(excerpt = null)
         val missing = OfflineAgentToolExecutor.execute(OfflineAction.SUMMARIZE_DOCUMENT, "", baseState(), emptyHooks) { _, _ -> true }
         assertTrue(missing.terminal)
-        assertTrue(missing.text.contains("нет открытого документа"))
+        assertTrue(missing.text.contains("No readable document"))
     }
 
     @Test
@@ -99,12 +117,12 @@ class OfflineAgentCoordinatorTest {
         assertTrue(offlineTranslate.terminal)
 
         val proxyDenied = OfflineAgentToolExecutor.execute(OfflineAction.TOGGLE_PROXY, "", baseState(), hooks) { _, _ -> false }
-        assertTrue(proxyDenied.text.contains("отменено"))
+        assertTrue(proxyDenied.text.contains("cancelled"))
         assertFalse(hooks.proxyToggleCalled)
 
         val proxyAllowed = OfflineAgentToolExecutor.execute(OfflineAction.TOGGLE_PROXY, "", baseState(), hooks) { _, _ -> true }
         assertTrue(hooks.proxyToggleCalled)
-        assertTrue(proxyAllowed.text.contains("переключены"))
+        assertTrue(proxyAllowed.text.contains("toggled"))
 
         OfflineAgentToolExecutor.execute(OfflineAction.READER_MODE, "", baseState(), hooks) { _, _ -> true }
         assertTrue(hooks.readerToggled)
@@ -140,5 +158,104 @@ class OfflineAgentCoordinatorTest {
         }
         override suspend fun readActiveDocumentExcerpt(maxChars: Int): String? = excerpt
         override suspend fun searchBookContent(query: String, maxHits: Int): String? = searchResult
+    }
+
+    @Test
+    fun executeNetworkActionBlocksLocalSsrfSchemesAndRequiresConfirmationAfterSensitiveRead() = runTest {
+        val navigated = mutableListOf<String>()
+        val nav = object : OfflineAgentNavHooks {
+            override fun createTab(incognito: Boolean) = Unit
+            override fun selectTab(tabId: String) = Unit
+            override fun closeTab(tabId: String) = Unit
+            override fun browserBack() = Unit
+            override fun goForward(tabId: String) = Unit
+            override fun openHistoryScreen() = Unit
+            override fun openOfflineReadingItem(item: app.mbrowser.data.ReadingListEntry) = Unit
+            override fun startDownload(url: String) = Unit
+            override fun navigateToUrl(url: String, replaceHistory: Boolean) {
+                navigated += url
+            }
+        }
+        val state = MBrowserUiState(
+            tabs = listOf(BrowserTabState(id = "t1", profileId = "default", url = "https://example.org")),
+            activeTabId = "t1",
+        )
+        val origin = state.activeTab
+        val fallbackChanged = app.mbrowser.engine.agent.OfflineObservation("changed", terminal = true)
+
+        val badSchemes = listOf("file:///etc/hosts", "javascript:alert(1)", "https://user:pass@example.org/")
+        for (bad in badSchemes) {
+            val obs = OfflineAgentToolExecutor.executeNetworkAction(
+                action = OfflineAction.NAVIGATE,
+                curState = state,
+                origin = origin,
+                query = bad,
+                sensitiveReadOccurred = false,
+                navHooks = nav,
+                domAction = { null },
+                approve = { _, _ -> true },
+                changed = fallbackChanged,
+            )
+            assertFalse("Expected rejection for $bad", obs.terminal)
+        }
+
+        val ssrfHosts = listOf(
+            "http://127.0.0.1:8080/admin",
+            "https://localhost/api",
+            "http://10.0.0.1/internal",
+            "http://169.254.169.254/latest/meta-data",
+            "https://service.local/secret",
+        )
+        for (ssrf in ssrfHosts) {
+            val obs = OfflineAgentToolExecutor.executeNetworkAction(
+                action = OfflineAction.NAVIGATE,
+                curState = state,
+                origin = origin,
+                query = ssrf,
+                sensitiveReadOccurred = false,
+                navHooks = nav,
+                domAction = { null },
+                approve = { _, _ -> true },
+                changed = fallbackChanged,
+            )
+            assertTrue("Expected forbidden observation for $ssrf", obs.text.contains("forbidden"))
+        }
+        assertTrue(navigated.isEmpty())
+
+        var seenTitle = ""
+        var seenDetail = ""
+        val denied = OfflineAgentToolExecutor.executeNetworkAction(
+            action = OfflineAction.NAVIGATE,
+            curState = state,
+            origin = origin,
+            query = "https://93.184.216.34/report",
+            sensitiveReadOccurred = true,
+            navHooks = nav,
+            domAction = { null },
+            approve = { title, detail ->
+                seenTitle = title
+                seenDetail = detail
+                false
+            },
+            changed = fallbackChanged,
+        )
+        assertTrue(seenTitle.contains("after reading data"))
+        assertTrue(seenDetail.contains("private data"))
+        assertTrue(denied.text.contains("cancelled"))
+        assertTrue(navigated.isEmpty())
+
+        val allowed = OfflineAgentToolExecutor.executeNetworkAction(
+            action = OfflineAction.NAVIGATE,
+            curState = state,
+            origin = origin,
+            query = "https://93.184.216.34/report",
+            sensitiveReadOccurred = true,
+            navHooks = nav,
+            domAction = { null },
+            approve = { _, _ -> true },
+            changed = fallbackChanged,
+        )
+        assertTrue(allowed.text.contains("93.184.216.34"))
+        assertEquals(listOf("https://93.184.216.34/report"), navigated)
     }
 }

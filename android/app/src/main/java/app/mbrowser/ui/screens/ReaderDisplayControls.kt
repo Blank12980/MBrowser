@@ -3,6 +3,7 @@ package app.mbrowser.ui.screens
 import android.content.Context
 import android.view.View
 import android.view.Window
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,12 +31,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserExtendedColors
@@ -44,13 +48,19 @@ import app.mbrowser.ui.theme.MBrowserIcons
 private const val READER_PREFS_NAME = "mbrowser_reader_prefs"
 private const val READER_FILTER_KEY = "reader_color_filter"
 
-enum class ReaderColorFilter(val id: String, val label: String) {
-    ORIGINAL("original", "Обычный"),
-    GRAYSCALE("grayscale", "Чёрно-белый (оттенки серого)"),
-    HIGH_CONTRAST_BW("high_contrast_bw", "Контрастный Ч/Б"),
-    SEPIA("sepia", "Сепия"),
-    INVERTED("inverted", "Инверсия (ночной)"),
+enum class ReaderColorFilter(
+    val id: String,
+    @param:StringRes val labelRes: Int,
+    private val enFallback: String,
+) {
+    ORIGINAL("original", R.string.reader_filter_normal, "Normal"),
+    GRAYSCALE("grayscale", R.string.reader_filter_grayscale, "Grayscale"),
+    HIGH_CONTRAST_BW("high_contrast_bw", R.string.reader_filter_hc_bw, "High-contrast B/W"),
+    SEPIA("sepia", R.string.reader_filter_sepia, "Sepia"),
+    INVERTED("inverted", R.string.reader_filter_invert, "Inverted (night)"),
     ;
+
+    val label: String get() = appStr(labelRes, enFallback)
 
     companion object {
         fun fromId(id: String?): ReaderColorFilter = entries.firstOrNull { it.id == id } ?: ORIGINAL
@@ -309,7 +319,7 @@ fun ReaderFilterSelectorSheet(
 ) {
     val c = MBrowserColors
     MBrowserBottomSheet(
-        title = "Фильтр чтения",
+        title = stringResource(R.string.doc_reading_filter),
         onDismiss = onDismiss,
     ) {
         Column(modifier = Modifier.fillMaxWidth()) {
@@ -358,14 +368,14 @@ private fun ReaderFilterOptionRow(
             contentAlignment = Alignment.Center,
         ) {
             Text(
-                text = "А",
+                text = stringResource(R.string.reader_sample_letter),
                 style = MaterialTheme.typography.labelMedium,
                 fontWeight = FontWeight.Bold,
                 color = preview.ink,
             )
         }
         Text(
-            text = filter.label,
+            text = stringResource(filter.labelRes),
             modifier = Modifier.weight(1f),
             style = MaterialTheme.typography.bodyMedium,
             fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,

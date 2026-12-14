@@ -25,10 +25,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mbrowser.R
+import app.mbrowser.data.AiLogStatusHelper
 import app.mbrowser.engine.LocalMediaSource
 import app.mbrowser.rust.PRIVATE_AI_PAYLOAD
 import app.mbrowser.ui.theme.EmptyStateView
@@ -45,6 +48,7 @@ import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import java.text.SimpleDateFormat
 import java.util.Date
+import androidx.compose.ui.platform.LocalLocale
 import java.util.Locale
 
 @Composable
@@ -56,16 +60,16 @@ fun AiRequestDetailScreen(
 ) {
     val c = MBrowserColors
     val vis = state.logVisibility
-    val log = state.aiLogs.firstOrNull { it.id == state.selectedAiLogId } ?: state.aiLogs.firstOrNull()
+    val log = state.visibleAiLogs.firstOrNull { it.id == state.selectedAiLogId } ?: state.visibleAiLogs.firstOrNull()
     val timeFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US) }
-    val ruLocale = Locale.forLanguageTag("ru")
+    val locale = LocalLocale.current.platformLocale
 
     MBrowserSectionScaffold(
         onBack = onBack,
         trailingAction = {
             MBrowserIconButton(
                 icon = MBrowserIcons.Settings,
-                contentDescription = "Поля журнала",
+                contentDescription = stringResource(R.string.stat_log_fields_btn),
                 onClick = onOpenLogOptions,
             )
         },
@@ -74,16 +78,16 @@ fun AiRequestDetailScreen(
             Box(Modifier.fillMaxSize().padding(horizontal = hPad)) {
                 EmptyStateView(
                     icon = MBrowserIcons.History,
-                    title = "Записей нет",
-                    detail = "Откройте журнал, чтобы увидеть сохранённые запросы.",
-                    actionLabel = "Назад",
+                    title = stringResource(R.string.stat_no_entries),
+                    detail = stringResource(R.string.stat_no_entries_sub),
+                    actionLabel = stringResource(R.string.common_back),
                     onAction = onBack,
                 )
             }
             return@MBrowserSectionScaffold
         }
 
-        val isErr = log.status.equals("error", true) || log.status == "Ошибка"
+        val isErr = AiLogStatusHelper.isError(log.status)
         var showStages by remember(log.id) { mutableStateOf(true) }
         var showTexts by remember(log.id) { mutableStateOf(false) }
         var showImages by remember(log.id) { mutableStateOf(log.promptImages.isNotEmpty()) }
@@ -102,24 +106,34 @@ fun AiRequestDetailScreen(
         var inspectedImageIndex by remember(log.id) { mutableStateOf<Int?>(null) }
 
         val visibleMetrics = buildList {
-            if (vis.showProviderAndProxy) add("Провайдер" to log.provider.ifBlank { "—" })
-            if (vis.showModel) add("Модель" to log.modelName.ifBlank { "—" })
-            if (vis.showProxy) add("Маршрут" to log.proxyUsed.ifBlank { "—" })
-            if (vis.showCost) add("Стоимость" to String.format(ruLocale, "%.6f $", log.costUsd))
-            if (vis.showSavings) add("Экономия" to String.format(ruLocale, "%.6f $", log.decisionSavingsUsd))
-            if (vis.showTokens && vis.showInputTokens) add("Входные" to "${log.inputTokens}")
-            if (vis.showTokens && vis.showCachedTokens) add("Кэшированные" to "${log.cachedTokens}")
-            if (vis.showTokens && vis.showOutputTokens) add("Выходные" to "${log.outputTokens}")
-            if (vis.showTokens && vis.showTotalTokens) add("Общие токены" to "${log.totalTokens}")
+            if (vis.showProviderAndProxy) add(stringResource(R.string.ai_provider_label) to log.provider.ifBlank { "—" })
+            if (vis.showModel) add(stringResource(R.string.ag_model_label) to log.modelName.ifBlank { "—" })
+            if (vis.showProxy) add(stringResource(R.string.loader_route) to log.proxyUsed.ifBlank { "—" })
+            if (vis.showCost) add(stringResource(R.string.stat_cost) to String.format(locale, "%.6f $", log.costUsd))
+            if (vis.showSavings) add(stringResource(R.string.stat_savings) to String.format(locale, "%.6f $", log.decisionSavingsUsd))
+            if (vis.showTokens && vis.showInputTokens) add(stringResource(R.string.stat_input_short) to "${log.inputTokens}")
+            if (vis.showTokens && vis.showCachedTokens) add(stringResource(R.string.stat_cached_short) to "${log.cachedTokens}")
+            if (vis.showTokens && vis.showOutputTokens) add(stringResource(R.string.stat_output_short) to "${log.outputTokens}")
+            if (vis.showTokens && vis.showTotalTokens) add(stringResource(R.string.stat_total_tokens_short) to "${log.totalTokens}")
             if (vis.showTtftAndSpeed) {
-                add("До первого токена (TTFT)" to if (log.ttftMs > 0) "${log.ttftMs} мс" else "—")
                 add(
-                    "Средняя скорость" to if (log.tokensPerSec > 0) {
-                        String.format(ruLocale, "%.1f ток/с", log.tokensPerSec)
+                    stringResource(R.string.stat_ttft_label) to if (log.ttftMs > 0) {
+                        stringResource(R.string.dev_metric_ms_int, log.ttftMs)
+                    } else "—",
+                )
+                add(
+                    stringResource(R.string.stat_avg_speed) to if (log.tokensPerSec > 0) {
+                        String.format(locale, stringResource(R.string.stat_tok_per_sec), log.tokensPerSec)
                     } else "—",
                 )
             }
-            if (vis.showDuration) add("Полное время ответа" to if (log.totalDurationMs > 0) "${log.totalDurationMs} мс" else "—")
+            if (vis.showDuration) {
+                add(
+                    stringResource(R.string.stat_total_duration) to if (log.totalDurationMs > 0) {
+                        stringResource(R.string.dev_metric_ms_int, log.totalDurationMs)
+                    } else "—",
+                )
+            }
         }
 
         LazyColumn(
@@ -132,14 +146,17 @@ fun AiRequestDetailScreen(
             item {
                 SectionIntroHeader(
                     title = log.feature,
-                    lead = log.provider.ifBlank { "Локальный кэш" },
+                    lead = log.provider.ifBlank { stringResource(R.string.stat_local_cache) },
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    StatusTag(if (isErr) "Ошибка" else "Готово", if (isErr) SemanticTone.ERROR else SemanticTone.POSITIVE)
+                    StatusTag(
+                        stringResource(if (isErr) R.string.common_error else R.string.common_done),
+                        if (isErr) SemanticTone.ERROR else SemanticTone.POSITIVE,
+                    )
                     Text(
                         text = "${log.id} · ${timeFmt.format(Date(log.timestampMs))}",
                         style = MaterialTheme.typography.labelMedium,
@@ -149,12 +166,12 @@ fun AiRequestDetailScreen(
             }
 
             if (log.redacted) {
-                item { Text("Данные запроса и ответа: $PRIVATE_AI_PAYLOAD", color = c.inkSecondary) }
+                item { Text(stringResource(R.string.stat_private_payload, PRIVATE_AI_PAYLOAD), color = c.inkSecondary) }
             }
 
             if (vis.showErrorMessages && !log.errorMessage.isNullOrBlank()) {
                 item {
-                    StatusBox(title = "Ошибка запроса", detail = log.errorMessage, tone = SemanticTone.ERROR)
+                    StatusBox(title = stringResource(R.string.stat_request_error), detail = log.errorMessage, tone = SemanticTone.ERROR)
                 }
             }
 
@@ -191,7 +208,7 @@ fun AiRequestDetailScreen(
             if (vis.showStageTimings && log.stageTimings.isNotEmpty()) {
                 item {
                     MBrowserControlledDisclosure(
-                        title = "Время по стадиям",
+                        title = stringResource(R.string.stat_stage_timings),
                         expanded = showStages,
                         onToggle = { showStages = !showStages },
                     ) {
@@ -203,7 +220,7 @@ fun AiRequestDetailScreen(
                                     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                                         Text(st.stage, style = MaterialTheme.typography.bodySmall, color = c.ink)
                                         Text(
-                                            "${st.durationMs} мс",
+                                            stringResource(R.string.dev_metric_ms_int, st.durationMs),
                                             style = MaterialTheme.typography.labelMedium,
                                             color = c.inkSecondary,
                                         )
@@ -233,15 +250,22 @@ fun AiRequestDetailScreen(
                 item {
                     val promptCount = log.promptTextBlocks.size
                     MBrowserControlledDisclosure(
-                        title = "Текстовые блоки промпта" + if (promptCount > 0) " · $promptCount" else "",
+                        title = stringResource(R.string.stat_prompt_blocks) + if (promptCount > 0) " · $promptCount" else "",
                         expanded = showTexts,
                         onToggle = { showTexts = !showTexts },
                     ) {
                         if (log.promptTextBlocks.isEmpty()) {
-                            Text("Текстовые блоки отсутствуют.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                            Text(
+                                stringResource(R.string.stat_no_text_blocks),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.inkSecondary,
+                            )
                         } else {
                             log.promptTextBlocks.forEachIndexed { idx, blk ->
-                                PromptTextBlockBox(label = "${idx + 1} · Блок", content = blk)
+                                PromptTextBlockBox(
+                                    label = stringResource(R.string.stat_block_numbered, idx + 1),
+                                    content = blk,
+                                )
                             }
                         }
                     }
@@ -252,13 +276,13 @@ fun AiRequestDetailScreen(
                 item {
                     val countSuffix = if (log.promptImages.isNotEmpty()) " · ${log.promptImages.size}" else ""
                     MBrowserControlledDisclosure(
-                        title = "Изображения в промпте$countSuffix",
+                        title = stringResource(R.string.stat_prompt_images_count, countSuffix),
                         expanded = showImages,
                         onToggle = { showImages = !showImages },
                     ) {
                         if (log.promptImages.isEmpty()) {
                             Text(
-                                "Изображений в этом запросе не было.",
+                                stringResource(R.string.stat_no_prompt_images),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.inkSecondary,
                             )
@@ -281,12 +305,16 @@ fun AiRequestDetailScreen(
             if (!log.redacted && vis.showProvidedTools) {
                 item {
                     MBrowserControlledDisclosure(
-                        title = "Переданные инструменты",
+                        title = stringResource(R.string.stat_provided_tools),
                         expanded = showProvidedTools,
                         onToggle = { showProvidedTools = !showProvidedTools },
                     ) {
                         if (log.providedTools.isEmpty()) {
-                            Text("Список пуст для этого запроса.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                            Text(
+                                stringResource(R.string.stat_empty_list_req),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.inkSecondary,
+                            )
                         } else {
                             log.providedTools.forEach { t ->
                                 Column(
@@ -311,14 +339,21 @@ fun AiRequestDetailScreen(
             if (vis.showResponse) {
                 item {
                     MBrowserControlledDisclosure(
-                        title = "Ответ модели",
+                        title = stringResource(R.string.stat_model_response),
                         expanded = showResponse,
                         onToggle = { showResponse = !showResponse },
                     ) {
                         if (log.responsePreview.isBlank()) {
-                            Text("Ответ отсутствует.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                            Text(
+                                stringResource(R.string.stat_no_response),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.inkSecondary,
+                            )
                         } else {
-                            PromptTextBlockBox(label = "Ответ", content = log.responsePreview)
+                            PromptTextBlockBox(
+                                label = stringResource(R.string.stat_response_label),
+                                content = log.responsePreview,
+                            )
                         }
                     }
                 }
@@ -329,12 +364,16 @@ fun AiRequestDetailScreen(
                 item {
                     val countSuffix = if (log.responseImages.isNotEmpty()) " · ${log.responseImages.size}" else ""
                     MBrowserControlledDisclosure(
-                        title = "Полученные изображения$countSuffix",
+                        title = stringResource(R.string.stat_resp_images_count, countSuffix),
                         expanded = showResponseImages,
                         onToggle = { showResponseImages = !showResponseImages },
                     ) {
                         if (log.responseImages.isEmpty()) {
-                            Text("Модель не вернула изображение.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                            Text(
+                                stringResource(R.string.stat_no_resp_images),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.inkSecondary,
+                            )
                         } else {
                             log.responseImages.forEachIndexed { idx, imgRef ->
                                 val baseOffset = if (vis.showPromptImages) log.promptImages.size else 0
@@ -355,18 +394,18 @@ fun AiRequestDetailScreen(
             if (!log.redacted && vis.showReasoning) {
                 item {
                     MBrowserControlledDisclosure(
-                        title = "Reasoning от провайдера",
+                        title = stringResource(R.string.stat_provider_reasoning),
                         expanded = showReasoning,
                         onToggle = { showReasoning = !showReasoning },
                     ) {
                         if (log.reasoningBlock.isBlank()) {
                             Text(
-                                "Провайдер не передал reasoning.",
+                                stringResource(R.string.stat_no_reasoning),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.inkSecondary,
                             )
                         } else {
-                            PromptTextBlockBox(label = "Данные провайдера", content = log.reasoningBlock)
+                            PromptTextBlockBox(label = stringResource(R.string.stat_provider_data), content = log.reasoningBlock)
                         }
                     }
                 }
@@ -375,13 +414,19 @@ fun AiRequestDetailScreen(
             if (!log.redacted && vis.showCalledTools) {
                 item {
                     MBrowserControlledDisclosure(
-                        title = "Вызванные инструменты",
+                        title = stringResource(R.string.stat_called_tools),
                         expanded = showCalledTools,
                         onToggle = { showCalledTools = !showCalledTools },
                     ) {
                         if (log.calledTools.isEmpty()) {
-                            Text("Список пуст для этого запроса.", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                            Text(
+                                stringResource(R.string.stat_empty_list_req),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = c.inkSecondary,
+                            )
                         } else {
+                            val argsLabel = stringResource(R.string.stat_tool_args)
+                            val resultLabel = stringResource(R.string.stat_tool_result)
                             log.calledTools.forEach { ct ->
                                 Column(
                                     modifier = Modifier
@@ -396,8 +441,8 @@ fun AiRequestDetailScreen(
                                     if (vis.showToolDescriptions && ct.description.isNotBlank()) {
                                         Text(ct.description, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
                                     }
-                                    PromptTextBlockBox(label = "Аргументы", content = ct.argumentsJson)
-                                    PromptTextBlockBox(label = "Результат", content = ct.resultSummary)
+                                    PromptTextBlockBox(label = argsLabel, content = ct.argumentsJson)
+                                    PromptTextBlockBox(label = resultLabel, content = ct.resultSummary)
                                 }
                             }
                         }
@@ -406,6 +451,7 @@ fun AiRequestDetailScreen(
             }
         }
 
+        val fallbackImgTitle = stringResource(R.string.stat_ai_image_desc)
         inspectedImageIndex?.let { startIdx ->
             if (allLogImages.isNotEmpty()) {
                 AiLogImageFullscreenViewer(
@@ -423,7 +469,7 @@ fun AiRequestDetailScreen(
                             inspectedImageIndex = null
                             viewModel.docs.openLocalMedia(
                                 LocalMediaSource(
-                                    title = imgRef.label.ifBlank { "Изображение ИИ" },
+                                    title = imgRef.label.ifBlank { fallbackImgTitle },
                                     bytes = decoded.first,
                                     mimeType = decoded.second,
                                 ),

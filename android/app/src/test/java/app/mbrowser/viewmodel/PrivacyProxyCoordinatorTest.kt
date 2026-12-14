@@ -189,8 +189,8 @@ class PrivacyProxyCoordinatorTest {
         assertEquals("SE", added.countryCode)
         privacy.testProxyProfile(added.id)
         advanceUntilIdle()
-        assertEquals("Проверен", state.value.proxyProfiles.first { it.id == added.id }.testStatus)
-        assertEquals("Прокси ответил · 42 мс", state.value.statusBanner)
+        assertEquals("Verified", state.value.proxyProfiles.first { it.id == added.id }.testStatus)
+        assertEquals("Proxy responded · 42 ms", state.value.statusBanner)
 
         privacy.proxyCurrentSite(
             domainPattern = "site.example",

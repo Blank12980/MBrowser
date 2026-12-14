@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
+import app.mbrowser.core.data.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
@@ -110,6 +111,10 @@ object AppUpdateInstaller {
     }
 
     fun launchApkInstall(context: Context, apkFile: File): Result<Unit> = runCatching {
+        val archiveInfo = readArchivePackageInfo(context, apkFile, 0L)
+        require(archiveInfo?.packageName == context.packageName) {
+            "APK packageName (${archiveInfo?.packageName}) does not match ${context.packageName}"
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -145,23 +150,26 @@ object AppUpdateInstaller {
     }.getOrDefault(emptySet())
 
     private fun archiveSigningCertDigests(context: Context, apkFile: File): Set<String> = runCatching {
-        val pm = context.packageManager
-        val info = when {
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> pm.getPackageArchiveInfo(
-                apkFile.absolutePath,
-                PackageManager.PackageInfoFlags.of(PackageManager.GET_SIGNING_CERTIFICATES.toLong()),
-            )
-            Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
-                @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
-            }
-            else -> {
-                @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNATURES)
-            }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES.toLong()
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES.toLong()
         }
+        val info = readArchivePackageInfo(context, apkFile, flags)
+            ?.takeIf { it.packageName == context.packageName }
         info?.let(::extractCertDigests).orEmpty()
     }.getOrDefault(emptySet())
+
+    private fun readArchivePackageInfo(context: Context, apkFile: File, flagMask: Long): PackageInfo? {
+        val pm = context.packageManager
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.PackageInfoFlags.of(flagMask))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, flagMask.toInt())
+        }
+    }
 
     private fun extractCertDigests(info: PackageInfo): Set<String> {
         val signatures: List<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -189,8 +197,13 @@ suspend fun fetchGitHubUtf8(
             executeGitHubGetWithRedirects(url, options, maxBytes, isApi, appVersionName)
         }
     } catch (e: IOException) {
-        val detail = e.message ?: "ошибка сети"
-        Result.failure(IllegalStateException("Не удалось связаться с GitHub: $detail", e))
+        val detail = e.message ?: dataStr(R.string.update_err_network, "network error")
+        Result.failure(
+            IllegalStateException(
+                dataStr(R.string.update_err_github_connect, "Failed to connect to GitHub: %1\$s", detail),
+                e,
+            ),
+        )
     }
 }
 
@@ -206,7 +219,9 @@ private fun executeGitHubGetWithRedirects(
     var hop = 0
     while (result == null && hop <= MAX_GITHUB_REDIRECTS) {
         if (!currentUrl.startsWith("https://", ignoreCase = true)) {
-            result = Result.failure(IllegalStateException("Небезопасный адрес при обращении к GitHub"))
+            result = Result.failure(
+                IllegalStateException(dataStr(R.string.update_err_unsafe_url, "Unsafe URL while contacting GitHub")),
+            )
             break
         }
         options.checkDestination?.invoke(currentUrl)
@@ -216,7 +231,11 @@ private fun executeGitHubGetWithRedirects(
             if (code in REDIRECT_STATUS_CODES) {
                 val loc = conn.getHeaderField("Location")?.takeIf(String::isNotBlank)
                 if (loc == null) {
-                    result = Result.failure(IllegalStateException("Пустой адрес перенаправления от GitHub"))
+                    result = Result.failure(
+                        IllegalStateException(
+                            dataStr(R.string.update_err_empty_redirect, "Empty redirect URL from GitHub"),
+                        ),
+                    )
                 } else {
                     currentUrl = URL(URL(currentUrl), loc).toString()
                     hop++
@@ -228,15 +247,19 @@ private fun executeGitHubGetWithRedirects(
             conn.disconnect()
         }
     }
-    return result ?: Result.failure(IllegalStateException("Слишком много перенаправлений при обращении к GitHub"))
+    return result ?: Result.failure(
+        IllegalStateException(dataStr(R.string.update_err_redirects, "Too many redirects while contacting GitHub")),
+    )
 }
 
 private fun readGitHubResponse(conn: HttpURLConnection, code: Int, maxBytes: Int): Result<String> = when (code) {
     HttpURLConnection.HTTP_OK -> Result.success(readStreamUtf8(conn, maxBytes))
     HTTP_FORBIDDEN -> Result.failure(
-        IllegalStateException("GitHub API ограничил число запросов (HTTP 403). Попробуйте позже.")
+        IllegalStateException(
+            dataStr(R.string.update_err_rate_limit, "GitHub API rate limit reached (HTTP 403). Try again later."),
+        ),
     )
-    else -> Result.failure(IllegalStateException("GitHub вернул HTTP $code"))
+    else -> Result.failure(IllegalStateException(dataStr(R.string.update_err_http, "GitHub returned HTTP %1\$d", code)))
 }
 
 private fun openGitHubConnection(

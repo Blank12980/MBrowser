@@ -2,6 +2,7 @@ package app.mbrowser.engine
 
 import android.app.Activity
 import android.graphics.Bitmap
+import app.mbrowser.R
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
 import java.io.File
@@ -92,7 +93,7 @@ class GeckoPageActionsBridge internal constructor(
     ) = sharedState.runOnMain {
         val session = sharedState.sessions[tabId]?.takeIf { it.isOpen }
         if (session == null) {
-            onComplete(Result.failure(IllegalStateException("Вкладка неактивна")))
+            onComplete(Result.failure(IllegalStateException(appStr(R.string.page_action_tab_inactive, "Tab is inactive"))))
             return@runOnMain
         }
         if (isPdfPage) {
@@ -100,7 +101,11 @@ class GeckoPageActionsBridge internal constructor(
                 { resp ->
                     val body = resp?.body
                     if (body == null) {
-                        onComplete(Result.failure(IllegalStateException("Не удалось получить PDF")))
+                        onComplete(
+                            Result.failure(
+                                IllegalStateException(appStr(R.string.page_action_pdf_failed, "Could not get PDF")),
+                            ),
+                        )
                         return@accept
                     }
                     sharedState.uploadStagingExecutor.execute {
@@ -113,7 +118,11 @@ class GeckoPageActionsBridge internal constructor(
                         sharedState.mainHandler.post { onComplete(res) }
                     }
                 },
-                { err -> onComplete(Result.failure(err ?: IllegalStateException("Ошибка PDF"))) },
+                { err ->
+                    onComplete(
+                        Result.failure(err ?: IllegalStateException(appStr(R.string.page_action_pdf_error, "PDF error"))),
+                    )
+                },
             )
         } else {
             printBridge.saveSessionPdfToFile(session, targetFile, onComplete)

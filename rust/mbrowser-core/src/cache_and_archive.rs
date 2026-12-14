@@ -253,6 +253,18 @@ pub fn compute_aspect_aware_dimensions(
 
 /// Intermediate image compression used before sending images to AI models,
 /// after receiving generated translated images, for caching, and for page archives.
+fn decode_image_bounded(raw_image: &[u8]) -> Option<DynamicImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(raw_image))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(20_000);
+    limits.max_image_height = Some(65_536);
+    limits.max_alloc = Some(256 * 1024 * 1024);
+    reader.limits(limits);
+    reader.decode().ok()
+}
+
 pub fn compress_intermediate_image_with_options(
     raw_image: &[u8],
     max_dimension: u32,
@@ -261,7 +273,7 @@ pub fn compress_intermediate_image_with_options(
     format_pref: &str,
 ) -> CompressedImageResult {
     let original_bytes = raw_image.len() as u64;
-    let Ok(decoded) = image::load_from_memory(raw_image) else {
+    let Some(decoded) = decode_image_bounded(raw_image) else {
         return CompressedImageResult {
             bytes: raw_image.to_vec(),
             mime_type: sniff_image_mime(raw_image).into(),
@@ -324,7 +336,7 @@ pub fn compress_image_lossless(raw_image: &[u8]) -> CompressedImageResult {
             compressed_bytes: original_bytes,
         };
     }
-    let Ok(decoded) = image::load_from_memory(raw_image) else {
+    let Some(decoded) = decode_image_bounded(raw_image) else {
         return CompressedImageResult {
             bytes: raw_image.to_vec(),
             mime_type: orig_mime.into(),
@@ -352,7 +364,8 @@ pub fn compress_image_lossless(raw_image: &[u8]) -> CompressedImageResult {
         }
     }
 
-    if orig_mime == "image/png" || (width * height) <= 4_000_000 {
+    let pixel_count = u64::from(width) * u64::from(height);
+    if orig_mime == "image/png" || pixel_count <= 4_000_000 {
         let mut buf = Cursor::new(Vec::new());
         if decoded.write_to(&mut buf, ImageFormat::Png).is_ok() {
             let png = buf.into_inner();

@@ -25,10 +25,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.TranslationMode
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.engine.translation.TranslationOcr
 import app.mbrowser.engine.translation.TranslationPipelineMode
@@ -45,6 +48,7 @@ import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.StateFlow
+import androidx.compose.ui.platform.LocalLocale
 import java.util.Locale
 
 private const val MS_PER_SECOND = 1000.0
@@ -73,7 +77,8 @@ internal fun TranslatorProgressBody(
             delay(PROGRESS_TICK_MS)
         }
     }
-    val elapsedStr = String.format(Locale.US, "%.1f с", elapsedMs / MS_PER_SECOND)
+    val elapsedSec = String.format(LocalLocale.current.platformLocale, "%.1f", elapsedMs / MS_PER_SECOND)
+    val elapsedStr = stringResource(R.string.tr_elapsed_sec, elapsedSec)
     val totalWorkers = prog.activeTextWorkers + prog.activeImageWorkers
 
     Row(
@@ -81,7 +86,11 @@ internal fun TranslatorProgressBody(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
-        Text("Язык → $selectedLangLabel", style = MaterialTheme.typography.titleMedium, color = c.ink)
+        Text(
+            text = stringResource(R.string.pt_lang_arrow, selectedLangLabel),
+            style = MaterialTheme.typography.titleMedium,
+            color = c.ink,
+        )
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Text(
                 elapsedStr,
@@ -89,7 +98,7 @@ internal fun TranslatorProgressBody(
                 color = c.inkSecondary,
             )
             StatusTag(
-                text = if (prog.overallFraction != null) "${prog.percent}%" else "Подготовка",
+                text = if (prog.overallFraction != null) "${prog.percent}%" else stringResource(R.string.tr_prep_label),
                 tone = SemanticTone.NEUTRAL,
             )
         }
@@ -112,7 +121,12 @@ internal fun TranslatorProgressBody(
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (prog.engineLabel.isNotBlank()) StatusTag(text = prog.engineLabel, tone = SemanticTone.NEUTRAL)
             if (prog.imageEngineLabel.isNotBlank()) StatusTag(text = prog.imageEngineLabel, tone = SemanticTone.NEUTRAL)
-            if (totalWorkers > 0) StatusTag(text = "Потоков: $totalWorkers", tone = SemanticTone.POSITIVE)
+            if (totalWorkers > 0) {
+                StatusTag(
+                    text = stringResource(R.string.tr_workers_count, totalWorkers),
+                    tone = SemanticTone.POSITIVE,
+                )
+            }
         }
         if (prog.totalTextBlocks > 0) {
             HorizontalDivider(thickness = 1.dp, color = c.divider)
@@ -122,15 +136,27 @@ internal fun TranslatorProgressBody(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Текст: ${prog.completedTextBlocks} / ${prog.totalTextBlocks} блоков",
+                    text = stringResource(
+                        R.string.tr_text_blocks_prog,
+                        prog.completedTextBlocks,
+                        prog.totalTextBlocks,
+                    ),
                     style = MaterialTheme.typography.labelMedium,
                     color = c.ink,
                 )
                 val batchNote = buildString {
-                    if (prog.totalTextBatches > 0) append("Пакеты ${prog.completedTextBatches}/${prog.totalTextBatches}")
+                    if (prog.totalTextBatches > 0) {
+                        append(
+                            stringResource(
+                                R.string.tr_batches_prog,
+                                prog.completedTextBatches,
+                                prog.totalTextBatches,
+                            ),
+                        )
+                    }
                     if (prog.cachedTextBlocks > 0) {
                         if (isNotEmpty()) append(" · ")
-                        append("кэш ${prog.cachedTextBlocks}")
+                        append(stringResource(R.string.tr_cache_count, prog.cachedTextBlocks))
                     }
                 }
                 if (batchNote.isNotBlank()) {
@@ -151,21 +177,25 @@ internal fun TranslatorProgressBody(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Изображения: ${prog.completedImages} / ${prog.totalImages}",
+                    text = stringResource(R.string.tr_images_prog, prog.completedImages, prog.totalImages),
                     style = MaterialTheme.typography.labelMedium,
                     color = c.ink,
                 )
                 Text(
-                    "В работе: ${prog.activeImageWorkers} · Очередь: ${prog.queuedImages}",
+                    text = stringResource(
+                        R.string.tr_images_queue_detail,
+                        prog.activeImageWorkers,
+                        prog.queuedImages,
+                    ),
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                     color = c.inkSecondary,
                 )
             }
             MBrowserProgressBar(progress = prog.imageFraction, height = 5.dp)
             val extraImgDetails = buildList {
-                if (prog.cachedImages > 0) add("из кэша: ${prog.cachedImages}")
-                if (prog.noTextImages > 0) add("без текста: ${prog.noTextImages}")
-                if (prog.failedImages > 0) add("ошибок: ${prog.failedImages}")
+                if (prog.cachedImages > 0) add(stringResource(R.string.tr_from_cache_count, prog.cachedImages))
+                if (prog.noTextImages > 0) add(stringResource(R.string.tr_no_text_count, prog.noTextImages))
+                if (prog.failedImages > 0) add(stringResource(R.string.tr_failed_count, prog.failedImages))
             }
             if (extraImgDetails.isNotEmpty()) {
                 Text(
@@ -188,8 +218,8 @@ internal fun TranslatorCustomPipelineSection(
 ) {
     MBrowserRuleList {
         MBrowserToggleRow(
-            title = "Полностью офлайн",
-            subtitle = "Только модели на устройстве, без отправки данных и повторной загрузки из сети",
+            title = stringResource(R.string.tr_full_offline_title),
+            subtitle = stringResource(R.string.tr_full_offline_sub),
             checked = state.translationSettings.offlineOnly,
             showBottomDivider = false,
             onCheckedChange = { offline ->
@@ -225,14 +255,13 @@ internal fun TranslatorCustomPipelineSection(
         isNonJaSource
     ) {
         StatusBox(
-            title = "Manga OCR работает только с японским текстом",
-            detail = "Для выбранного языка ($declaredSource) на изображениях будет автоматически " +
-                "использоваться латинский/многоязычный OCR (PaddleOCR или ML Kit) с сохранением детектора облачков.",
+            title = stringResource(R.string.tr_manga_ocr_warn_title),
+            detail = stringResource(R.string.tr_manga_ocr_warn_sub, declaredSource),
             tone = SemanticTone.WARNING,
         )
     }
 
-    SubheadTitle("Модели для операций")
+    SubheadTitle(stringResource(R.string.tr_ops_models_title))
     TranslationOperationModelsSection(
         state = state,
         viewModel = viewModel,
@@ -259,13 +288,26 @@ internal fun translatorPrivacySummary(
     val imgSentByCustom = imageEngine == TranslationEngineKind.LEGACY || effectiveOcr == TranslationOcr.PADDLE_VL
     val sendsImages = hybridWithImages || (customOnline && hasImages && imgSentByCustom)
     return when {
-        pipelineMode == TranslationPipelineMode.HYBRID && sendsImages ->
-            "Вырезки баблов в SoM-атласах и текст отправляются ИИ; разметка и очистка фона — на устройстве (авто-офлайн без ключа)."
-        pipelineMode == TranslationPipelineMode.OFFLINE ->
-            "Перевод выполняется полностью на устройстве без отправки текста или изображений в сеть."
-        sendsText && sendsImages -> "Провайдеру отправятся текст и изображения страницы."
-        sendsImages -> "Провайдеру отправится изображение страницы, текст переводится на устройстве."
-        sendsText -> "Провайдеру отправится текст страницы."
-        else -> "Перевод выполняется локально на устройстве без отправки данных провайдеру."
+        pipelineMode == TranslationPipelineMode.HYBRID && sendsImages -> appStr(
+            R.string.tr_notice_layout,
+            "Bubble crops in SoM atlases and text are sent to AI; detection & background cleanup stay on device.",
+        )
+        pipelineMode == TranslationPipelineMode.OFFLINE -> appStr(
+            R.string.tr_notice_local,
+            "Translation runs entirely on device without sending text or images over the network.",
+        )
+        sendsText && sendsImages -> appStr(
+            R.string.tr_notice_ai_both,
+            "Page text and images will be sent to the provider.",
+        )
+        sendsImages -> appStr(
+            R.string.tr_notice_img_cloud_text_local,
+            "Page images will be sent to the provider; text is translated on device.",
+        )
+        sendsText -> appStr(R.string.tr_notice_text_cloud, "Page text will be sent to the provider.")
+        else -> appStr(
+            R.string.tr_notice_fully_local,
+            "Translation runs locally on device with no data sent to a provider.",
+        )
     }
 }

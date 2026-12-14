@@ -1,5 +1,8 @@
 package app.mbrowser.engine.book
 
+import androidx.annotation.StringRes
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -16,11 +19,18 @@ data class BookBookmark(
     val createdAtMs: Long = System.currentTimeMillis(),
 )
 
-enum class BookNoteColor(val wire: String, val label: String) {
-    ACCENT("accent", "Акцент"),
-    WARNING("warning", "Важно"),
-    POSITIVE("positive", "Идея"),
-    PRIVATE("private", "Личное");
+enum class BookNoteColor(
+    val wire: String,
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    ACCENT("accent", R.string.doc_note_accent, "Highlight"),
+    WARNING("warning", R.string.doc_note_warning, "Important"),
+    POSITIVE("positive", R.string.doc_note_positive, "Idea"),
+    PRIVATE("private", R.string.doc_note_private, "Private");
+
+    val label: String
+        get() = docStr(labelRes, fallbackLabel)
 
     companion object {
         fun fromWire(wire: String): BookNoteColor =
@@ -131,20 +141,24 @@ class BookStateStore(private val baseDir: File) {
         authors: List<String>,
         notes: List<BookNote>,
     ): String = buildString {
-        append("# ").append(bookTitle.ifBlank { "Заметки к книге" }).append('\n')
+        append("# ").append(bookTitle.ifBlank { docStr(R.string.doc_notes_export_title, "Book notes") }).append('\n')
         if (authors.isNotEmpty()) {
-            append("**Авторы:** ").append(authors.joinToString(", ")).append('\n')
+            append(docStr(R.string.doc_notes_export_authors, "**Authors:** "))
+                .append(authors.joinToString(", "))
+                .append('\n')
         }
         append('\n')
         if (notes.isEmpty()) {
-            append("_Заметок пока нет._\n")
+            append(docStr(R.string.doc_notes_export_empty, "_No notes yet._")).append('\n')
             return@buildString
         }
         val sorted = notes.sortedWith(compareBy<BookNote> { it.sectionIndex }.thenBy { it.paragraphIndex }.thenBy { it.createdAtMs })
         for (note in sorted) {
             val tagLabel = BookNoteColor.fromWire(note.colorTag).label
-            append("## ").append(note.sectionTitle.ifBlank { "Глава ${note.sectionIndex + 1}" })
-                .append(" · ").append(tagLabel).append('\n')
+            val chapterLabel = note.sectionTitle.ifBlank {
+                docStr(R.string.doc_chapter_num, "Chapter %1\$d", note.sectionIndex + 1)
+            }
+            append("## ").append(chapterLabel).append(" · ").append(tagLabel).append('\n')
             if (note.quote.isNotBlank()) {
                 append("> ").append(note.quote.replace("\n", "\n> ")).append("\n\n")
             }

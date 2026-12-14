@@ -3,6 +3,7 @@ package app.mbrowser.engine
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import app.mbrowser.core.data.R
 import java.io.IOException
 import java.net.InetSocketAddress
 import java.net.Socket
@@ -42,7 +43,10 @@ object TorTransportHelper {
     ): TorProbeResult {
         val cleanHost = host.trim().lowercase(Locale.ROOT)
         if (cleanHost !in loopbackHosts || port !in 1..MAX_TCP_PORT) {
-            return TorProbeResult(false, detail = "Некорректный адрес локального Tor SOCKS5 ($host:$port)")
+            return TorProbeResult(
+                false,
+                detail = dataStr(R.string.tor_bad_addr, "Invalid local Tor SOCKS5 address (%1\$s:%2\$d)", host, port),
+            )
         }
         val startedNs = System.nanoTime()
         return try {
@@ -63,14 +67,20 @@ object TorTransportHelper {
                 val method = input.read()
                 val latencyMs = ((System.nanoTime() - startedNs) / NANOS_PER_MS).coerceAtLeast(1L)
                 if (ver == SOCKS5_VERSION && method != -1 && (method and BYTE_MASK) != SOCKS5_NO_ACCEPTABLE_METHOD) {
-                    TorProbeResult(true, latencyMs, "Tor SOCKS5 активен ($cleanHost:$port · $latencyMs мс)")
+                    val msg = dataStr(R.string.tor_active, "Tor SOCKS5 active (%1\$s:%2\$d · %3\$d ms)", cleanHost, port, latencyMs)
+                    TorProbeResult(true, latencyMs, msg)
                 } else {
-                    TorProbeResult(false, latencyMs, "Порт $cleanHost:$port не ответил по SOCKS5")
+                    val msg = dataStr(R.string.tor_no_reply, "Port %1\$s:%2\$d did not respond over SOCKS5", cleanHost, port)
+                    TorProbeResult(false, latencyMs, msg)
                 }
             }
         } catch (e: IOException) {
-            val detail = e.message?.takeIf { it.isNotBlank() } ?: "Соединение отклонено"
-            TorProbeResult(false, detail = "Tor SOCKS5 не обнаружен на $cleanHost:$port ($detail)")
+            val detail = e.message?.takeIf { it.isNotBlank() }
+                ?: dataStr(R.string.tor_conn_refused, "Connection refused")
+            TorProbeResult(
+                false,
+                detail = dataStr(R.string.tor_not_detected, "Tor SOCKS5 not detected at %1\$s:%2\$d (%3\$s)", cleanHost, port, detail),
+            )
         }
     }
 

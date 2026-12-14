@@ -4,6 +4,7 @@ kotlin = "2.4.21"
 # Strictly pinned: Detekt 1.x does not support Kotlin 2.4 / AGP 9; isolated in its own CI job until 2.0 stable.
 detekt = "2.0.0-alpha.7"
 kover = "0.9.11"
+cyclonedx = "3.6.1"
 
 composeBom = "2026.11.01"
 activityCompose = "1.9.3"
@@ -82,3 +83,4 @@ kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "ko
 kotlin-serialization = { id = "org.jetbrains.kotlin.plugin.serialization", version.ref = "kotlin" }
 detekt = { id = "dev.detekt", version.ref = "detekt" }
 kover = { id = "org.jetbrains.kotlinx.kover", version.ref = "kover" }
+cyclonedx-bom = { id = "org.cyclonedx.bom", version.ref = "cyclonedx" }

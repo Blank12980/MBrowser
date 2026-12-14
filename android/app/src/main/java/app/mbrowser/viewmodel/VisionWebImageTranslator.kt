@@ -1,5 +1,6 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.R
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
@@ -7,6 +8,7 @@ import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.ImageJobInput
 import app.mbrowser.engine.translation.ImageTranslationStage
 import app.mbrowser.engine.translation.ImageTranslationStatus
@@ -204,7 +206,7 @@ internal class VisionWebImageTranslator(
         }
         val resolvedError = ctx.firstError.get() ?: captureHelper.resultFirstError(ctx.allLogs)
             ?: if (!ctx.anyTranslated.get() && ctx.failedIds.size == rawDescriptors.size) {
-                "Браузер не получил изображения со страницы."
+                appStr(R.string.vision_no_page_images, "Browser did not receive images from page.")
             } else null
         return PageImageTranslation(
             logs = ctx.allLogs.toList(),
@@ -231,7 +233,7 @@ internal class VisionWebImageTranslator(
                     imageUrl = desc.src,
                     stage = ImageTranslationStage.QUEUED,
                     progress = ImageTranslationStage.QUEUED.defaultProgress,
-                    detail = "В очереди: ${idx + 1} из ${rawDescriptors.size}",
+                    detail = appStr(R.string.tr_queued_of, "Queued: %1\$d of %2\$d", idx + 1, rawDescriptors.size),
                     queuePosition = idx + 1,
                     queueTotal = rawDescriptors.size,
                 )
@@ -285,7 +287,13 @@ internal class VisionWebImageTranslator(
         runCatching { executeLegacyImageStep(ctx, desc, workerScope) }.onFailure { err ->
             if (err is CancellationException) throw err
             ctx.failedIds.add(desc.id)
-            reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, err.message ?: "Ошибка перевода")
+            reportStage(
+                ctx,
+                desc,
+                ImageTranslationStage.FAILED,
+                0,
+                err.message ?: appStr(R.string.tr_translation_error, "Translation error"),
+            )
             recordDone(ctx, failed = true)
         }
     }
@@ -295,16 +303,16 @@ internal class VisionWebImageTranslator(
         desc: LegacyImageDesc,
         workerScope: kotlinx.coroutines.CoroutineScope,
     ) {
-        reportStage(ctx, desc, ImageTranslationStage.CAPTURING, CAPTURE_PCT, "Загружаем изображение…")
+        reportStage(ctx, desc, ImageTranslationStage.CAPTURING, CAPTURE_PCT, appStr(R.string.tr_loading_image, "Loading image…"))
         val fetched = ctx.captureSem.withPermit {
             captureHelper.captureImage(desc.id, desc.src, ctx.tab, ctx.documentId, ctx.documentUrl)
         }
         if (fetched == null) {
-            failLegacyImage(ctx, desc, "Не удалось получить изображение", recordFirstError = false)
+            failLegacyImage(ctx, desc, appStr(R.string.tr_fetch_image_failed, "Could not load image"), recordFirstError = false)
             return
         }
         val key = pageTranslationCache.imageKey(ctx.mode, fetched.bytes, desc.alt, ctx.cfg.maxImageDimensionPx, ctx.cfg.webpQuality)
-        reportStage(ctx, desc, ImageTranslationStage.CHECKING_CACHE, CHECK_CACHE_PCT, "Проверяем кэш…")
+        reportStage(ctx, desc, ImageTranslationStage.CHECKING_CACHE, CHECK_CACHE_PCT, appStr(R.string.tr_checking_cache, "Checking cache…"))
         if (handleCacheHit(ctx, desc, fetched, key)) return
 
         val model = ctx.model
@@ -313,13 +321,20 @@ internal class VisionWebImageTranslator(
         } else null
         when {
             model == null -> failLegacyImage(
-                ctx, desc,
-                if (ctx.overlay) "Добавьте LLM с поддержкой изображений в разделе «Модели ИИ»."
-                else "Добавьте модель Image Generate в разделе «Модели ИИ».",
+                ctx,
+                desc,
+                if (ctx.overlay) {
+                    appStr(R.string.vision_add_vlm_model, "Add an image-capable LLM in AI Models.")
+                } else {
+                    appStr(R.string.point_add_image_gen_model, "Add an Image Generate model in AI Models.")
+                },
                 recordFirstError = true,
             )
             encoded == null -> failLegacyImage(
-                ctx, desc, "Формат исходного изображения не поддерживается для перевода.", recordFirstError = true,
+                ctx,
+                desc,
+                appStr(R.string.point_source_format_unsupported, "Source image format is not supported for translation."),
+                recordFirstError = true,
             )
             else -> {
                 ctx.requestedAny.set(true)
@@ -343,37 +358,65 @@ internal class VisionWebImageTranslator(
     }
 
     private suspend fun handleCacheHit(ctx: VisionBatchContext, desc: LegacyImageDesc, fetched: CapturedImage, key: String): Boolean {
-        if (ctx.overlay) {
-            val cachedBlocks = pageTranslationCache.lookupOverlay(ctx.scope, key) ?: return false
-            ctx.cachedCount.incrementAndGet()
-            if (cachedBlocks.isNotEmpty()) {
-                reportStage(ctx, desc, ImageTranslationStage.APPLYING, CACHE_APPLY_PCT, "Применяем перевод из кэша…")
-                applyOverlays(ctx, desc.id, cachedBlocks)
-                ctx.anyTranslated.set(true)
-                reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, "Переведено из кэша (${cachedBlocks.size} блок.)")
-                recordDone(ctx, fromCache = true, detail = "Фото ${desc.index + 1}/${ctx.totalDescriptors}: из кэша")
-            } else {
-                ctx.anyTranslated.set(true)
-                reportStage(ctx, desc, ImageTranslationStage.NO_TEXT, FULL_PCT, "Текст не найден (кэш)")
-                recordDone(ctx, fromCache = true, noText = true)
-            }
-            return true
-        }
+        if (ctx.overlay) return handleOverlayCacheHit(ctx, desc, key)
         val cachedRedraw = pageTranslationCache.lookupRedraw(ctx.scope, key) ?: return false
         ctx.cachedCount.incrementAndGet()
-        reportStage(ctx, desc, ImageTranslationStage.APPLYING, CACHE_APPLY_PCT, "Применяем перевод из кэша…")
+        reportStage(
+            ctx,
+            desc,
+            ImageTranslationStage.APPLYING,
+            CACHE_APPLY_PCT,
+            appStr(R.string.tr_applying_cached_translation, "Applying cached translation…"),
+        )
         val swapped = geckoEngine.requestTabCommand("swapImageSrc", ctx.tab.id, timeoutMs = SWAP_TIMEOUT_MS) {
             fetched.message(this, true)
             put("dataUrl", cachedRedraw)
         }
         if (swapped?.optBoolean("ok") == true) {
             ctx.anyTranslated.set(true)
-            reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, "Переведено из кэша")
-            recordDone(ctx, fromCache = true, detail = "Фото ${desc.index + 1}/${ctx.totalDescriptors}: из кэша")
+            reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, appStr(R.string.tr_translated_from_cache, "Translated from cache"))
+            recordDone(
+                ctx,
+                fromCache = true,
+                detail = appStr(R.string.tr_photo_from_cache, "Photo %1\$d/%2\$d: cached", desc.index + 1, ctx.totalDescriptors),
+            )
         } else {
             ctx.failedIds.add(desc.id)
-            reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, "Не удалось заменить изображение")
+            reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, appStr(R.string.vision_replace_image_failed, "Could not replace image"))
             recordDone(ctx, failed = true)
+        }
+        return true
+    }
+
+    private suspend fun handleOverlayCacheHit(ctx: VisionBatchContext, desc: LegacyImageDesc, key: String): Boolean {
+        val cachedBlocks = pageTranslationCache.lookupOverlay(ctx.scope, key) ?: return false
+        ctx.cachedCount.incrementAndGet()
+        if (cachedBlocks.isNotEmpty()) {
+            reportStage(
+                ctx,
+                desc,
+                ImageTranslationStage.APPLYING,
+                CACHE_APPLY_PCT,
+                appStr(R.string.tr_applying_cached_translation, "Applying cached translation…"),
+            )
+            applyOverlays(ctx, desc.id, cachedBlocks)
+            ctx.anyTranslated.set(true)
+            reportStage(
+                ctx,
+                desc,
+                ImageTranslationStage.DONE,
+                FULL_PCT,
+                appStr(R.string.tr_cached_blocks_count, "Translated from cache (%1\$d blocks)", cachedBlocks.size),
+            )
+            recordDone(
+                ctx,
+                fromCache = true,
+                detail = appStr(R.string.tr_photo_from_cache, "Photo %1\$d/%2\$d: cached", desc.index + 1, ctx.totalDescriptors),
+            )
+        } else {
+            ctx.anyTranslated.set(true)
+            reportStage(ctx, desc, ImageTranslationStage.NO_TEXT, FULL_PCT, appStr(R.string.tr_no_text_cached, "No text found (cache)"))
+            recordDone(ctx, fromCache = true, noText = true)
         }
         return true
     }
@@ -386,52 +429,73 @@ internal class VisionWebImageTranslator(
         key: String,
         workerScope: kotlinx.coroutines.CoroutineScope,
     ) {
+        val modelName = model.model.displayName
         reportStage(
-            ctx, desc, ImageTranslationStage.TRANSLATING, OVERLAY_TRANSLATE_PCT,
-            "Распознавание и перевод (${model.model.displayName})…",
+            ctx,
+            desc,
+            ImageTranslationStage.TRANSLATING,
+            OVERLAY_TRANSLATE_PCT,
+            appStr(R.string.vision_recognizing_translating, "Recognizing & translating (%1\$s)…", modelName),
         )
-        val deferred = ctx.inFlightOverlayByKey.computeIfAbsent(key) {
-            workerScope.async(ioDispatcher) {
-                ctx.netSem.withPermit {
-                    val toDto = AiModelsCoordinator::resolvedToDtoJson
-                    val payload = captureHelper.imageBatchPayload(listOf(input), ctx.scope.host, ctx.language, ctx.fallback, ctx.cfg)
-                        .put("visionModel", JSONObject(toDto(model)))
-                        .put("decisionModel", ctx.decision?.let { JSONObject(toDto(it)) } ?: JSONObject.NULL)
-                        .put("useDecisionGate", false)
-                    val result = RustBridge.translateImageBlocks(payload.toString())
-                    ctx.allLogs.addAll(result.logs)
-                    val item = result.results.firstOrNull()
-                    if (item != null && item.cacheable) {
-                        pageTranslationCache.storeOverlay(ctx.scope, key, item.blocks)
-                        item.blocks
-                    } else {
-                        captureHelper.resultFirstError(result.logs)?.let { ctx.firstError.compareAndSet(null, it) }
-                        null
-                    }
-                }
-            }
-        }
-        val blocks = deferred.await()
+        val blocks = fetchInFlightOverlayBlocks(ctx, model, input, key, workerScope)
         when {
             blocks == null -> {
                 ctx.failedIds.add(desc.id)
-                reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, ctx.firstError.get() ?: "Модель не вернула перевод")
+                val err = ctx.firstError.get() ?: appStr(R.string.vision_model_no_translation, "Model returned no translation")
+                reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, err)
                 recordDone(ctx, failed = true)
             }
             blocks.isEmpty() -> {
                 ctx.anyTranslated.set(true)
-                reportStage(ctx, desc, ImageTranslationStage.NO_TEXT, FULL_PCT, "Текст на изображении не найден")
+                val noTextMsg = appStr(R.string.tr_no_text_on_image, "No text found on image")
+                reportStage(ctx, desc, ImageTranslationStage.NO_TEXT, FULL_PCT, noTextMsg)
                 recordDone(ctx, noText = true)
             }
             else -> {
-                reportStage(ctx, desc, ImageTranslationStage.APPLYING, APPLY_PCT, "Применяем перевод на странице…")
+                val applyingMsg = appStr(R.string.point_applying_page_translation, "Applying translation on page…")
+                reportStage(ctx, desc, ImageTranslationStage.APPLYING, APPLY_PCT, applyingMsg)
                 applyOverlays(ctx, desc.id, blocks)
                 ctx.anyTranslated.set(true)
-                reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, "Изображение переведено (${blocks.size} блок.)")
-                recordDone(ctx, detail = "Переведено фото ${desc.index + 1}/${ctx.totalDescriptors}")
+                val doneMsg = appStr(R.string.tr_image_translated_blocks, "Image translated (%1\$d blocks)", blocks.size)
+                reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, doneMsg)
+                val detailMsg = appStr(
+                    R.string.tr_photo_translated_count,
+                    "Translated photo %1\$d/%2\$d",
+                    desc.index + 1,
+                    ctx.totalDescriptors,
+                )
+                recordDone(ctx, detail = detailMsg)
             }
         }
     }
+
+    private suspend fun fetchInFlightOverlayBlocks(
+        ctx: VisionBatchContext,
+        model: ResolvedAiModelRuntime,
+        input: PageImageInput,
+        key: String,
+        workerScope: kotlinx.coroutines.CoroutineScope,
+    ): List<ImageOverlayBlockDto>? = ctx.inFlightOverlayByKey.computeIfAbsent(key) {
+        workerScope.async(ioDispatcher) {
+            ctx.netSem.withPermit {
+                val toDto = AiModelsCoordinator::resolvedToDtoJson
+                val payload = captureHelper.imageBatchPayload(listOf(input), ctx.scope.host, ctx.language, ctx.fallback, ctx.cfg)
+                    .put("visionModel", JSONObject(toDto(model)))
+                    .put("decisionModel", ctx.decision?.let { JSONObject(toDto(it)) } ?: JSONObject.NULL)
+                    .put("useDecisionGate", false)
+                val result = RustBridge.translateImageBlocks(payload.toString())
+                ctx.allLogs.addAll(result.logs)
+                val item = result.results.firstOrNull()
+                if (item != null && item.cacheable) {
+                    pageTranslationCache.storeOverlay(ctx.scope, key, item.blocks)
+                    item.blocks
+                } else {
+                    captureHelper.resultFirstError(result.logs)?.let { ctx.firstError.compareAndSet(null, it) }
+                    null
+                }
+            }
+        }
+    }.await()
 
     private suspend fun redrawImage(
         ctx: VisionBatchContext,
@@ -442,46 +506,75 @@ internal class VisionWebImageTranslator(
         key: String,
         workerScope: kotlinx.coroutines.CoroutineScope,
     ) {
-        reportStage(ctx, desc, ImageTranslationStage.COMPOSING, REDRAW_COMPOSE_PCT, "Перевод и отрисовка (${model.model.displayName})…")
-        val deferred = ctx.inFlightRedrawByKey.computeIfAbsent(key) {
-            workerScope.async(ioDispatcher) {
-                ctx.netSem.withPermit {
-                    val result = RustBridge.translateImageRedraw(
-                        captureHelper.redrawPayload(listOf(input), ctx.scope.host, ctx.language, model, ctx.fallback, ctx.cfg).toString(),
-                    )
-                    ctx.allLogs.addAll(result.logs)
-                    val item = result.results.firstOrNull()?.takeIf { it.dataUrl.startsWith("data:image/") }
-                    if (item != null) {
-                        pageTranslationCache.storeRedraw(ctx.scope, key, item.dataUrl)
-                        item.dataUrl
-                    } else {
-                        captureHelper.resultFirstError(result.logs)?.let { ctx.firstError.compareAndSet(null, it) }
-                        null
-                    }
-                }
-            }
-        }
-        val dataUrl = deferred.await() ?: run {
+        val modelName = model.model.displayName
+        reportStage(
+            ctx,
+            desc,
+            ImageTranslationStage.COMPOSING,
+            REDRAW_COMPOSE_PCT,
+            appStr(R.string.point_translating_rendering_model, "Translating & rendering (%1\$s)…", modelName),
+        )
+        val dataUrl = fetchInFlightRedrawUrl(ctx, model, input, key, workerScope) ?: run {
             ctx.failedIds.add(desc.id)
-            reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, ctx.firstError.get() ?: "Модель не вернула изображение")
+            reportStage(
+                ctx,
+                desc,
+                ImageTranslationStage.FAILED,
+                0,
+                ctx.firstError.get() ?: appStr(R.string.point_model_no_image, "Model did not return an image."),
+            )
             recordDone(ctx, failed = true)
             return
         }
-        reportStage(ctx, desc, ImageTranslationStage.APPLYING, APPLY_PCT, "Применяем изображение на странице…")
+        reportStage(ctx, desc, ImageTranslationStage.APPLYING, APPLY_PCT, appStr(R.string.point_applying_image, "Applying image on page…"))
         val swapped = geckoEngine.requestTabCommand("swapImageSrc", ctx.tab.id, timeoutMs = SWAP_TIMEOUT_MS) {
             fetched.message(this, true)
             put("dataUrl", dataUrl)
         }
         if (swapped?.optBoolean("ok") == true) {
             ctx.anyTranslated.set(true)
-            reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, "Изображение переведено")
-            recordDone(ctx, detail = "Переведено фото ${desc.index + 1}/${ctx.totalDescriptors}")
+            reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, appStr(R.string.point_image_translated, "Image translated"))
+            recordDone(
+                ctx,
+                detail = appStr(R.string.tr_photo_translated_count, "Translated photo %1\$d/%2\$d", desc.index + 1, ctx.totalDescriptors),
+            )
         } else {
             ctx.failedIds.add(desc.id)
-            reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, "Не удалось применить перевод")
+            reportStage(
+                ctx,
+                desc,
+                ImageTranslationStage.FAILED,
+                0,
+                appStr(R.string.vision_apply_translation_failed, "Could not apply translation"),
+            )
             recordDone(ctx, failed = true)
         }
     }
+
+    private suspend fun fetchInFlightRedrawUrl(
+        ctx: VisionBatchContext,
+        model: ResolvedAiModelRuntime,
+        input: PageImageInput,
+        key: String,
+        workerScope: kotlinx.coroutines.CoroutineScope,
+    ): String? = ctx.inFlightRedrawByKey.computeIfAbsent(key) {
+        workerScope.async(ioDispatcher) {
+            ctx.netSem.withPermit {
+                val result = RustBridge.translateImageRedraw(
+                    captureHelper.redrawPayload(listOf(input), ctx.scope.host, ctx.language, model, ctx.fallback, ctx.cfg).toString(),
+                )
+                ctx.allLogs.addAll(result.logs)
+                val item = result.results.firstOrNull()?.takeIf { it.dataUrl.startsWith("data:image/") }
+                if (item != null) {
+                    pageTranslationCache.storeRedraw(ctx.scope, key, item.dataUrl)
+                    item.dataUrl
+                } else {
+                    captureHelper.resultFirstError(result.logs)?.let { ctx.firstError.compareAndSet(null, it) }
+                    null
+                }
+            }
+        }
+    }.await()
 
     private suspend fun applyOverlays(ctx: VisionBatchContext, imageId: String, blocks: List<ImageOverlayBlockDto>) {
         geckoEngine.requestTabCommand("applyImageOverlays", ctx.tab.id, timeoutMs = OVERLAY_TIMEOUT_MS) {

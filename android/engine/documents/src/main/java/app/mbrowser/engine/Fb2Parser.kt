@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.engine.documents.R
 import java.util.Locale
 
 /**
@@ -458,7 +459,7 @@ object Fb2Parser {
         val titleStr = frame.title.toString().replace(Regex("\\s+"), " ").trim().take(MAX_SECTION_TITLE_CHARS)
 
         if (hasBodyContent) {
-            val heading = titleStr.ifBlank { "Глава ${state.emittedSections.size + 1}" }
+            val heading = titleStr.ifBlank { docStr(R.string.doc_chapter_num, "Chapter %1\$d", state.emittedSections.size + 1) }
             val text = frame.paragraphs.mapNotNull { p -> p.text.takeIf { it.isNotBlank() } }.joinToString("\n\n")
             state.emittedSections.add(
                 DocumentSection(heading, text, level = frame.level, id = frame.id, paragraphs = frame.paragraphs.toList()),
@@ -532,7 +533,7 @@ object Fb2Parser {
         return if (paragraphs.isEmpty()) emptyList() else {
             paragraphs.chunked(FALLBACK_PARAS_PER_SECTION).mapIndexed { idx, chunk ->
                 DocumentSection(
-                    title = bookTitle.ifBlank { "Раздел ${idx + 1}" },
+                    title = bookTitle.ifBlank { docStr(R.string.doc_section_num, "Section %1\$d", idx + 1) },
                     text = chunk.joinToString("\n\n") { it.text },
                     level = 0,
                     paragraphs = chunk,

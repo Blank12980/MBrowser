@@ -166,6 +166,9 @@ internal class GeckoSessionController(
         state.sessions.remove(tabId)?.close()
         if (isIncognito) {
             offlineBridge.clearTab(tabId)
+            if (state.lastKnownTabs.values.none { it.incognito }) {
+                state.incognitoSitePermissions.clear()
+            }
         }
         engine.onWebPromptDismissedByTab?.invoke(tabId)
     }
@@ -241,10 +244,12 @@ internal class GeckoSessionController(
         session.navigationDelegate = delegates.buildNavigationDelegate(tab, { lastDocumentUrl }) { lastDocumentUrl = it }
         session.progressDelegate = delegates.buildProgressDelegate(tab)
         session.contentDelegate = delegates.buildContentDelegate(tab) { lastDocumentUrl }
-        session.permissionDelegate = delegates.buildPermissionDelegate()
+        session.permissionDelegate = delegates.buildPermissionDelegate(tab.incognito)
         session.selectionActionDelegate = selectionController.createDelegate()
         session.promptDelegate = promptDelegate.build(tab.id)
-        session.autofillDelegate = autofillBridge.delegate
+        if (!tab.incognito) {
+            session.autofillDelegate = autofillBridge.delegate
+        }
         session.printDelegate = printBridge.buildDelegate { state.lastKnownTabs[tab.id]?.title.orEmpty() }
         session.mediaSessionDelegate = mediaBridge.buildDelegate(
             tabId = tab.id,

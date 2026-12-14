@@ -33,8 +33,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalResources
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.ChromeRevealMode
 import app.mbrowser.data.ChromeScrollSensitivity
 import app.mbrowser.data.DefaultData
@@ -70,6 +73,7 @@ fun AppearanceSubScreen(
     onBack: () -> Unit,
 ) {
     val c = MBrowserColors
+    val resources = LocalResources.current
     val cust = state.customization
     val systemDark = isSystemInDarkTheme()
     val appliedHex = remember(c.accent) { c.accent.toHexString() }
@@ -88,11 +92,11 @@ fun AppearanceSubScreen(
     }
 
     val themeSubtitles = mapOf(
-        ThemePreference.SYSTEM.label to "Повторяет системную тему устройства",
-        ThemePreference.LIGHT.label to "Тёплый светлый фон · стандартный контраст",
-        ThemePreference.LIGHT_HIGH_CONTRAST.label to "Светлый фон · повышенный контраст WCAG AAA и усиленные границы",
-        ThemePreference.DARK.label to "Тёплый тёмный фон · стандартный контраст",
-        ThemePreference.DARK_HIGH_CONTRAST.label to "Чистый чёрный OLED-фон · максимальный контраст и чёткие границы",
+        ThemePreference.SYSTEM to stringResource(R.string.theme_sub_system),
+        ThemePreference.LIGHT to stringResource(R.string.theme_sub_light),
+        ThemePreference.LIGHT_HIGH_CONTRAST to stringResource(R.string.theme_sub_light_hc),
+        ThemePreference.DARK to stringResource(R.string.theme_sub_dark),
+        ThemePreference.DARK_HIGH_CONTRAST to stringResource(R.string.theme_sub_dark_hc),
     )
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
@@ -106,16 +110,16 @@ fun AppearanceSubScreen(
         ) {
             item {
                 SectionIntroHeader(
-                    title = "Оформление",
-                    lead = "Тема и настраиваемый акцент проверяются по контрасту независимо от режима сайтов.",
+                    title = stringResource(R.string.screen_appearance),
+                    lead = stringResource(R.string.appearance_lead),
                 )
             }
 
             item {
                 MBrowserRuleList {
                     MBrowserToggleRow(
-                        title = "Автоматически скрывать шапку",
-                        subtitle = "При прокрутке вниз или касании страницы",
+                        title = stringResource(R.string.appearance_auto_hide_chrome),
+                        subtitle = stringResource(R.string.appearance_auto_hide_chrome_sub),
                         checked = cust.autoHideChrome,
                         onCheckedChange = { enabled ->
                             viewModel.profiles.updateCustomization { copy(autoHideChrome = enabled) }
@@ -123,16 +127,16 @@ fun AppearanceSubScreen(
                         },
                     )
                     MBrowserToggleRow(
-                        title = "Скрывать по одиночному нажатию",
-                        subtitle = "Касание пустой области страницы",
+                        title = stringResource(R.string.appearance_hide_single_tap),
+                        subtitle = stringResource(R.string.appearance_hide_single_tap_sub),
                         checked = cust.chromeHideOnSingleTap,
                         onCheckedChange = { enabled ->
                             viewModel.profiles.updateCustomization { copy(chromeHideOnSingleTap = enabled) }
                         },
                     )
                     MBrowserToggleRow(
-                        title = "Не показывать при переходах по сайту",
-                        subtitle = "Удобно при чтении глав манги подряд",
+                        title = stringResource(R.string.appearance_keep_hidden_nav),
+                        subtitle = stringResource(R.string.appearance_keep_hidden_nav_sub),
                         checked = cust.keepChromeHiddenOnSameHostNavigation,
                         onCheckedChange = { enabled ->
                             viewModel.profiles.updateCustomization {
@@ -141,8 +145,8 @@ fun AppearanceSubScreen(
                         },
                     )
                     MBrowserToggleRow(
-                        title = "Клавиатура поверх интерфейса",
-                        subtitle = "В выключенном режиме экран поднимается над клавиатурой",
+                        title = stringResource(R.string.appearance_keyboard_overlay),
+                        subtitle = stringResource(R.string.appearance_keyboard_overlay_sub),
                         checked = cust.keyboardOverlaysContent,
                         showBottomDivider = false,
                         onCheckedChange = { enabled ->
@@ -153,39 +157,40 @@ fun AppearanceSubScreen(
             }
 
             item {
-                val revealSubtitles = remember { ChromeRevealMode.entries.associate { it.label to it.subtitle } }
-                val cooldownOptions = remember {
-                    listOf("Без паузы" to 0, "0,5 с" to 500, "0,75 с" to 750, "1 с" to 1000, "1,5 с" to 1500)
-                }
-                val selectedCooldown = cooldownOptions.firstOrNull { it.second == cust.chromeToggleCooldownMs }?.first ?: "0,75 с"
+                val cooldownOptions = listOf(
+                    0 to stringResource(R.string.appearance_cooldown_none),
+                    500 to stringResource(R.string.appearance_cooldown_0_5s),
+                    750 to stringResource(R.string.appearance_cooldown_0_75s),
+                    1000 to stringResource(R.string.appearance_cooldown_1s),
+                    1500 to stringResource(R.string.appearance_cooldown_1_5s),
+                )
+                val selectedCooldownMs = cooldownOptions.firstOrNull { it.first == cust.chromeToggleCooldownMs }?.first ?: 750
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     MBrowserSelectField(
-                        label = "Как возвращать шапку",
-                        options = ChromeRevealMode.entries.map { it.label },
-                        selected = cust.chromeRevealMode.label,
-                        optionSubtitles = revealSubtitles,
-                        onSelect = { label ->
-                            val mode = ChromeRevealMode.entries.firstOrNull { it.label == label }
-                                ?: ChromeRevealMode.SCROLL_OR_DOUBLE_TAP
+                        label = stringResource(R.string.appearance_reveal_mode),
+                        options = ChromeRevealMode.entries,
+                        selected = cust.chromeRevealMode,
+                        optionLabel = { it.label },
+                        optionSubtitle = { it.subtitle },
+                        onSelect = { mode ->
                             viewModel.profiles.updateCustomization { copy(chromeRevealMode = mode) }
                         },
                     )
                     MBrowserSelectField(
-                        label = "Пауза между скрытием и показом",
+                        label = stringResource(R.string.appearance_cooldown_label),
                         options = cooldownOptions.map { it.first },
-                        selected = selectedCooldown,
-                        onSelect = { label ->
-                            val ms = cooldownOptions.firstOrNull { it.first == label }?.second ?: 750
+                        selected = selectedCooldownMs,
+                        optionLabel = { ms -> cooldownOptions.firstOrNull { it.first == ms }?.second.orEmpty() },
+                        onSelect = { ms ->
                             viewModel.profiles.updateCustomization { copy(chromeToggleCooldownMs = ms) }
                         },
                     )
                     MBrowserSelectField(
-                        label = "Чувствительность прокрутки",
-                        options = ChromeScrollSensitivity.entries.map { it.label },
-                        selected = cust.chromeScrollSensitivity.label,
-                        onSelect = { label ->
-                            val sens = ChromeScrollSensitivity.entries.firstOrNull { it.label == label }
-                                ?: ChromeScrollSensitivity.MEDIUM
+                        label = stringResource(R.string.appearance_scroll_sensitivity),
+                        options = ChromeScrollSensitivity.entries,
+                        selected = cust.chromeScrollSensitivity,
+                        optionLabel = { it.label },
+                        onSelect = { sens ->
                             viewModel.profiles.updateCustomization { copy(chromeScrollSensitivity = sens) }
                         },
                     )
@@ -193,13 +198,17 @@ fun AppearanceSubScreen(
             }
 
             item {
+                AppearanceLanguageSelector()
+            }
+
+            item {
                 MBrowserSelectField(
-                    label = "Тема интерфейса",
-                    options = ThemePreference.entries.map { it.label },
-                    selected = cust.theme.label,
-                    optionSubtitles = themeSubtitles,
-                    onSelect = { label ->
-                        val nextTheme = ThemePreference.entries.firstOrNull { it.label == label } ?: ThemePreference.SYSTEM
+                    label = stringResource(R.string.agent_setting_theme),
+                    options = ThemePreference.entries,
+                    selected = cust.theme,
+                    optionLabel = { it.label },
+                    optionSubtitle = { themeSubtitles[it] },
+                    onSelect = { nextTheme ->
                         val nextPalette = resolveThemePalette(nextTheme, systemDark)
                         val nextAccent = if (cust.accentColorHex.isBlank()) {
                             ""
@@ -220,18 +229,20 @@ fun AppearanceSubScreen(
 
             item {
                 val durations = listOf(2, 3, 5, 8, 10, 15, 30)
+                val durationLabels = durations.associateWith { stringResource(R.string.appearance_seconds_short, it) }
                 MBrowserSelectField(
-                    label = "Время показа уведомлений",
-                    options = durations.map { "$it с" },
-                    selected = "${cust.bannerDurationSeconds} с",
-                    onSelect = { label ->
-                        viewModel.profiles.updateCustomization { copy(bannerDurationSeconds = label.substringBefore(' ').toInt()) }
+                    label = stringResource(R.string.appearance_banner_duration),
+                    options = durations,
+                    selected = cust.bannerDurationSeconds,
+                    optionLabel = { sec -> durationLabels[sec].orEmpty() },
+                    onSelect = { sec ->
+                        viewModel.profiles.updateCustomization { copy(bannerDurationSeconds = sec) }
                     },
                 )
             }
 
             item {
-                SubheadTitle("Акцент интерфейса")
+                SubheadTitle(stringResource(R.string.appearance_accent_title))
                 Row(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -274,7 +285,7 @@ fun AppearanceSubScreen(
 
             item {
                 MBrowserTextField(
-                    label = "Цвет HEX",
+                    label = stringResource(R.string.appearance_hex_label),
                     value = customAccentHex,
                     onValueChange = { customAccentHex = it; accentError = null; accentNote = null },
                     placeholder = appliedHex,
@@ -282,30 +293,30 @@ fun AppearanceSubScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = accentNote ?: "Цвет текста и фон действия пересчитываются по контрасту автоматически.",
+                    text = accentNote ?: stringResource(R.string.appearance_accent_hint),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (accentNote != null) c.accent else c.inkSecondary,
                 )
                 MBrowserActionsRow {
                     MBrowserPrimaryButton(
-                        label = "Применить",
+                        label = stringResource(R.string.common_apply),
                         onClick = {
                             val adapted = AccentContrastValidator.adaptAccentForTheme(customAccentHex, c.isDark, c.isHighContrast)
                             if (adapted.valid) {
                                 val resolvedHex = if (customAccentHex.trim().isEmpty()) "" else adapted.accentColor.toHexString()
                                 accentError = null
                                 accentNote = if (adapted.adjusted) {
-                                    "Оттенок адаптирован до $resolvedHex для читаемого контраста."
+                                    resources.getString(R.string.appearance_accent_adapted, resolvedHex)
                                 } else null
                                 if (resolvedHex.isNotEmpty()) customAccentHex = resolvedHex
                                 viewModel.profiles.updateCustomization { copy(accentColorHex = resolvedHex) }
                             } else {
-                                accentError = adapted.errorMessage
+                                accentError = adapted.errorMessageRes?.let { resources.getString(it) } ?: adapted.errorMessage
                             }
                         },
                     )
                     MBrowserTextButton(
-                        label = "Вернуть стандартный акцент",
+                        label = stringResource(R.string.appearance_reset_accent),
                         onClick = {
                             accentError = null
                             accentNote = null
@@ -318,12 +329,12 @@ fun AppearanceSubScreen(
             item {
                 MBrowserRuleList {
                     RuleListRow(
-                        title = "Пример выбранного элемента",
-                        detail = "Тема страницы сайта настраивается отдельно",
+                        title = stringResource(R.string.appearance_sample_title),
+                        detail = stringResource(R.string.appearance_sample_sub),
                         leadingIcon = MBrowserIcons.Check,
                         active = true,
                         showChevron = false,
-                        trailing = { StatusTag("Активен", SemanticTone.POSITIVE) },
+                        trailing = { StatusTag(stringResource(R.string.appearance_sample_active), SemanticTone.POSITIVE) },
                     )
                 }
             }

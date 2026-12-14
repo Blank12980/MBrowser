@@ -13,6 +13,7 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.UUID
@@ -130,107 +131,134 @@ class LocalDubbingStreamServer : Closeable {
         }
     }
 
+    private data class DubbingHttpRequest(
+        val method: String,
+        val path: String,
+        val query: Map<String, String>,
+        val headers: Map<String, String>,
+        val requestOrigin: String?,
+        val hasValidToken: Boolean,
+    )
+
     private fun handleClient(client: Socket) {
         client.use { socket ->
             runCatching { socket.soTimeout = SOCKET_TIMEOUT_MS }
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
-            val requestLine = readAsciiLine(input) ?: return
-            val headers = readHeaders(input)
-            val parts = requestLine.trim().split(' ')
-            if (parts.size < 2) {
-                sendText(output, HTTP_BAD_REQUEST, "Bad Request")
-                return
+            val requestLine = readAsciiLine(input)
+            val headers = if (requestLine != null) readHeadersOrNull(input) else null
+            val parts = requestLine?.trim()?.split(' ').orEmpty()
+            val req = when {
+                requestLine == null -> null
+                headers == null -> {
+                    sendText(output, HTTP_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large")
+                    null
+                }
+                parts.size < 2 -> {
+                    sendText(output, HTTP_BAD_REQUEST, "Bad Request")
+                    null
+                }
+                else -> {
+                    val rawTarget = parts[1].substringBefore('#')
+                    DubbingHttpRequest(
+                        method = parts[0].uppercase(Locale.ROOT),
+                        path = rawTarget.substringBefore('?'),
+                        query = parseQuery(rawTarget.substringAfter('?', "")),
+                        headers = headers,
+                        requestOrigin = sanitizeCorsOrigin(headers["origin"]),
+                        hasValidToken = constantTimeEquals(headers["x-mbrowser-token"], token),
+                    )
+                }
             }
-            val method = parts[0].uppercase(Locale.ROOT)
-            if (method == "OPTIONS") {
-                sendOptionsOk(output)
-                return
-            }
-            if (headers["x-mbrowser-token"] != token) {
-                sendText(output, HTTP_FORBIDDEN, "Forbidden")
-                return
-            }
-            val rawTarget = parts[1].substringBefore('#')
-            val path = rawTarget.substringBefore('?')
-            val query = parseQuery(rawTarget.substringAfter('?', ""))
-            dispatchRoute(method, path, query, headers, input, output)
+            if (req != null) processValidatedRequest(req, input, output)
         }
     }
 
-    private fun dispatchRoute(
-        method: String,
-        path: String,
-        query: Map<String, String>,
-        headers: Map<String, String>,
-        input: InputStream,
-        output: OutputStream,
-    ) {
-        val sessionId = query["session"].orEmpty()
+    private fun processValidatedRequest(req: DubbingHttpRequest, input: InputStream, output: OutputStream) {
+        if (req.method == "OPTIONS") {
+            sendOptionsResponse(
+                output = output,
+                requestOrigin = req.requestOrigin,
+                hasValidToken = req.hasValidToken,
+                requestedHeaders = req.headers["access-control-request-headers"],
+            )
+            return
+        }
+        if (!req.hasValidToken) {
+            sendText(output, HTTP_FORBIDDEN, "Forbidden")
+            return
+        }
+        dispatchRoute(req, input, output)
+    }
+
+    private fun dispatchRoute(req: DubbingHttpRequest, input: InputStream, output: OutputStream) {
+        val sessionId = req.query["session"].orEmpty()
         when {
-            method == "POST" && path == "/upload" -> handleUpload(sessionId, query["req"].orEmpty(), headers, input, output)
-            method == "POST" && path == "/live-pcm" -> handleLivePcm(sessionId, query, headers, input, output)
-            method == "GET" && path == "/cue" -> handleGetCue(sessionId, query["id"].orEmpty(), output)
-            else -> sendText(output, HTTP_NOT_FOUND, "Not Found")
+            req.method == "POST" && req.path == "/upload" ->
+                handleUpload(sessionId, req.query["req"].orEmpty(), req, input, output)
+            req.method == "POST" && req.path == "/live-pcm" ->
+                handleLivePcm(sessionId, req, input, output)
+            req.method == "GET" && req.path == "/cue" ->
+                handleGetCue(sessionId, req.query["id"].orEmpty(), req.requestOrigin, output)
+            else -> sendText(output, HTTP_NOT_FOUND, "Not Found", req.requestOrigin)
         }
     }
 
     private fun handleUpload(
         sessionId: String,
         reqId: String,
-        headers: Map<String, String>,
+        req: DubbingHttpRequest,
         input: InputStream,
         output: OutputStream,
     ) {
-        val body = readBody(input, headers) ?: run {
-            sendText(output, HTTP_BAD_REQUEST, "Invalid Body")
+        val body = readBody(input, req.headers) ?: run {
+            sendText(output, HTTP_BAD_REQUEST, "Invalid Body", req.requestOrigin)
             return
         }
         val deferred = pendingUploads.remove(uploadKey(sessionId, reqId))
         if (deferred == null) {
-            sendText(output, HTTP_NOT_FOUND, "Unknown Request")
+            sendText(output, HTTP_NOT_FOUND, "Unknown Request", req.requestOrigin)
             return
         }
         deferred.complete(body)
-        sendText(output, HTTP_OK, "OK")
+        sendText(output, HTTP_OK, "OK", req.requestOrigin)
     }
 
     private fun handleLivePcm(
         sessionId: String,
-        query: Map<String, String>,
-        headers: Map<String, String>,
+        req: DubbingHttpRequest,
         input: InputStream,
         output: OutputStream,
     ) {
-        val body = readBody(input, headers) ?: run {
-            sendText(output, HTTP_BAD_REQUEST, "Invalid Body")
+        val body = readBody(input, req.headers) ?: run {
+            sendText(output, HTTP_BAD_REQUEST, "Invalid Body", req.requestOrigin)
             return
         }
         val ch = liveChannels[sessionId]
         if (ch == null) {
-            sendText(output, HTTP_NOT_FOUND, "No Session")
+            sendText(output, HTTP_NOT_FOUND, "No Session", req.requestOrigin)
             return
         }
-        val sampleRate = query["rate"]?.toIntOrNull()?.coerceIn(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE) ?: DEFAULT_SAMPLE_RATE
-        val atMs = query["at"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        val sampleRate = req.query["rate"]?.toIntOrNull()?.coerceIn(MIN_SAMPLE_RATE, MAX_SAMPLE_RATE) ?: DEFAULT_SAMPLE_RATE
+        val atMs = req.query["at"]?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
         val sampleCount = body.size / Short.SIZE_BYTES
         val samples = ShortArray(sampleCount)
         ByteBuffer.wrap(body, 0, sampleCount * Short.SIZE_BYTES).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer().get(samples)
         ch.trySend(AudioWindow(atMs, samples, sampleRate, 1))
-        sendText(output, HTTP_OK, "OK")
+        sendText(output, HTTP_OK, "OK", req.requestOrigin)
     }
 
-    private fun handleGetCue(sessionId: String, cueId: String, output: OutputStream) {
+    private fun handleGetCue(sessionId: String, cueId: String, requestOrigin: String?, output: OutputStream) {
         val bytes = sessionCues[sessionId]?.get(cueId)
         if (bytes == null) {
-            sendText(output, HTTP_NOT_FOUND, "Not Found")
+            sendText(output, HTTP_NOT_FOUND, "Not Found", requestOrigin)
             return
         }
         val head = buildString {
             append("HTTP/1.1 200 OK\r\n")
             append("Content-Type: application/octet-stream\r\n")
             append("Content-Length: ").append(bytes.size).append("\r\n")
-            appendCorsHeaders()
+            appendCorsHeaders(requestOrigin)
             append("Cache-Control: no-store\r\n")
             append("Connection: close\r\n\r\n")
         }
@@ -252,11 +280,18 @@ class LocalDubbingStreamServer : Closeable {
         return out
     }
 
-    private fun readHeaders(input: InputStream): Map<String, String> {
+    private fun readHeadersOrNull(input: InputStream): Map<String, String>? {
         val map = LinkedHashMap<String, String>()
-        while (map.size < MAX_HEADERS) {
+        var totalBytes = 0
+        var count = 0
+        while (true) {
             val line = readAsciiLine(input)
             if (line.isNullOrEmpty()) break
+            count++
+            totalBytes += line.length + 2
+            if (count > MAX_HEADERS || totalBytes > MAX_TOTAL_HEADER_BYTES || line.length >= MAX_HEADER_LINE_CHARS) {
+                return null
+            }
             val colon = line.indexOf(':')
             if (colon > 0) {
                 map[line.substring(0, colon).trim().lowercase(Locale.ROOT)] = line.substring(colon + 1).trim()
@@ -279,10 +314,19 @@ class LocalDubbingStreamServer : Closeable {
         return out
     }
 
-    private fun sendOptionsOk(output: OutputStream) {
+    private fun sendOptionsResponse(
+        output: OutputStream,
+        requestOrigin: String?,
+        hasValidToken: Boolean,
+        requestedHeaders: String?,
+    ) {
+        val requestsTokenHeader = requestedHeaders
+            ?.split(',')
+            ?.any { it.trim().equals("x-mbrowser-token", ignoreCase = true) } == true
+        val allowOrigin = if (hasValidToken || (requestOrigin != null && requestsTokenHeader)) requestOrigin else null
         val head = buildString {
             append("HTTP/1.1 204 No Content").append(CRLF)
-            appendCorsHeaders()
+            appendCorsHeaders(allowOrigin)
             append("Content-Length: 0").append(CRLF)
             append("Connection: close").append(CRLF).append(CRLF)
         }
@@ -292,13 +336,13 @@ class LocalDubbingStreamServer : Closeable {
         }
     }
 
-    private fun sendText(output: OutputStream, status: Int, reason: String) {
+    private fun sendText(output: OutputStream, status: Int, reason: String, allowOrigin: String? = null) {
         val body = reason.toByteArray(Charsets.US_ASCII)
         val head = buildString {
             append("HTTP/1.1 ").append(status).append(' ').append(reason).append("\r\n")
             append("Content-Type: text/plain; charset=utf-8\r\n")
             append("Content-Length: ").append(body.size).append("\r\n")
-            appendCorsHeaders()
+            appendCorsHeaders(allowOrigin)
             append("Cache-Control: no-store\r\n")
             append("Connection: close\r\n\r\n")
         }
@@ -309,10 +353,33 @@ class LocalDubbingStreamServer : Closeable {
         }
     }
 
-    private fun StringBuilder.appendCorsHeaders() {
-        append("Access-Control-Allow-Origin: *\r\n")
-        append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
-        append("Access-Control-Allow-Headers: X-MBrowser-Token, Content-Type\r\n")
+    private fun StringBuilder.appendCorsHeaders(allowOrigin: String?) {
+        if (!allowOrigin.isNullOrBlank()) {
+            append("Access-Control-Allow-Origin: ").append(allowOrigin).append("\r\n")
+            append("Vary: Origin\r\n")
+            append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n")
+            append("Access-Control-Allow-Headers: X-MBrowser-Token, Content-Type\r\n")
+        }
+    }
+
+    private fun isDisallowedOriginChar(ch: Char): Boolean =
+        ch == '\r' || ch == '\n' || ch.isWhitespace()
+
+    private fun sanitizeCorsOrigin(origin: String?): String? {
+        val trimmed = origin?.trim().orEmpty()
+        if (trimmed.isEmpty() || trimmed.any(::isDisallowedOriginChar)) return null
+        val lower = trimmed.lowercase(Locale.ROOT)
+        return trimmed.takeIf {
+            lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("moz-extension://")
+        }
+    }
+
+    private fun constantTimeEquals(provided: String?, expected: String): Boolean {
+        if (provided == null) return false
+        return MessageDigest.isEqual(
+            provided.toByteArray(Charsets.UTF_8),
+            expected.toByteArray(Charsets.UTF_8),
+        )
     }
 
     private fun readAsciiLine(input: InputStream): String? {
@@ -365,6 +432,7 @@ class LocalDubbingStreamServer : Closeable {
         const val MAX_HEADER_LINE_CHARS = 8192
         const val HEADER_LINE_BUF_SIZE = 128
         const val MAX_HEADERS = 64
+        const val MAX_TOTAL_HEADER_BYTES = 16 * 1024
         const val MAX_BODY_BYTES = 1024 * 1024
         const val TOKEN_BYTES = 16
         const val CRLF = "\r\n"
@@ -379,6 +447,7 @@ class LocalDubbingStreamServer : Closeable {
         const val HTTP_BAD_REQUEST = 400
         const val HTTP_FORBIDDEN = 403
         const val HTTP_NOT_FOUND = 404
+        const val HTTP_HEADER_FIELDS_TOO_LARGE = 431
 
         val random = SecureRandom()
 

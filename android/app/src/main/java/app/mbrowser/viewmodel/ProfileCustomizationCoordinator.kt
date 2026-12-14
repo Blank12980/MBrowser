@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Typeface
 import android.net.Uri
 import android.util.Base64
+import app.mbrowser.R
 import app.mbrowser.data.AgentAttachment
 import app.mbrowser.data.BrowserProfile
 import app.mbrowser.data.BrowserTabState
@@ -15,6 +16,7 @@ import app.mbrowser.data.DefaultData
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.HomeBackgroundType
 import app.mbrowser.data.MBrowserRepository
+import app.mbrowser.data.NewTabTitleUtil.isDefaultNewTabTitle
 import app.mbrowser.data.OcrSettings
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
@@ -23,6 +25,7 @@ import app.mbrowser.data.ReadingListEntry
 import app.mbrowser.data.SearchEngineEntry
 import app.mbrowser.data.ThemePreference
 import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.readBounded
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.withinImageBudget
@@ -46,7 +49,7 @@ internal class AndroidProfileMediaGateway(
     override fun saveCompressedAvatar(source: LocalDocumentSource): String? = runCatching {
         val bytes = source.open(appContext).use { it.readBounded(MAX_AVATAR_BYTES) }
         val image = RustBridge.compressImage(bytes, AVATAR_SIZE_PX, AVATAR_WEBP_QUALITY)
-        check(image.dataBase64.isNotBlank()) { "Не удалось обработать изображение" }
+        check(image.dataBase64.isNotBlank()) { appStr(R.string.point_image_process_failed, "Could not process image.") }
         val avatar = Base64.decode(image.dataBase64, Base64.DEFAULT)
         repo.saveAgentAttachmentFromMemory(
             AgentAttachment(
@@ -185,7 +188,7 @@ class ProfileCustomizationCoordinator internal constructor(
         activeTab: BrowserTabState,
         profilePasswords: List<PasswordVaultEntry>,
     ): MBrowserUiState {
-        val isHomeTab = activeTab.title == "Новая вкладка" && activeTab.url == loaded.customization.homepageUrl
+        val isHomeTab = isDefaultNewTabTitle(activeTab.title) && activeTab.url == loaded.customization.homepageUrl
         return st.copy(
             activeProfileId = profile.id,
             tabs = tabs,
@@ -224,6 +227,7 @@ class ProfileCustomizationCoordinator internal constructor(
             translationSettings = loaded.translationSettings,
             agentConversations = loaded.agentConversations,
             privateAgentConversations = emptyList(),
+            privateAiLogs = emptyList(),
             agentPendingAttachments = emptyList(),
             pendingQuote = null,
             pendingAttachment = null,
@@ -234,14 +238,14 @@ class ProfileCustomizationCoordinator internal constructor(
                 .firstOrNull { it.id == loaded.activeConversationId }?.selectedModelId,
             siteCachedImageHosts = loaded.siteCachedImageHosts,
             backStack = emptyList(),
-            statusBanner = "Активный профиль · ${profile.name}",
+            statusBanner = appStr(R.string.profile_active_named, "Active profile · %1\$s", profile.name),
         )
     }
 
     fun deleteProfile(profileId: String) {
         val st = state.value
         if (st.profiles.size <= 1) {
-            state.setStatus("Нельзя удалить единственный профиль")
+            state.setStatus(appStr(R.string.profile_cannot_delete_only, "Cannot delete the only profile"))
             return
         }
         val target = st.profiles.firstOrNull { it.id == profileId } ?: return
@@ -252,7 +256,7 @@ class ProfileCustomizationCoordinator internal constructor(
         state.update { cur ->
             cur.copy(
                 profiles = cur.profiles.filterNot { it.id == profileId },
-                statusBanner = "Профиль «${target.name}» удалён",
+                statusBanner = appStr(R.string.profile_deleted_named, "Profile \"%1\$s\" deleted", target.name),
             )
         }
         if (!persistence.suppressPersistenceForPendingRestart) {
@@ -285,7 +289,7 @@ class ProfileCustomizationCoordinator internal constructor(
         val clean = rawUrl.trim().ifBlank { DEFAULT_HOMEPAGE_URL }
         val normalized = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) clean else "https://$clean"
         updateCustomization { copy(homepageUrl = normalized) }
-        state.setStatus("Домашняя страница сохранена")
+        state.setStatus(appStr(R.string.home_page_saved, "Start page saved"))
     }
 
     fun markHomeConfigured() {
@@ -299,7 +303,12 @@ class ProfileCustomizationCoordinator internal constructor(
 
     fun hideTranslationBar() {
         updateCustomization { copy(translationBarHidden = true) }
-        state.setStatus("Плашка свёрнута. Её можно вернуть в настройках перевода.")
+        state.setStatus(
+            appStr(
+                R.string.banner_collapsed_hint,
+                "Banner collapsed. You can re-enable it in translation settings.",
+            ),
+        )
     }
 
     fun setTranslationBarVisible(visible: Boolean) {
@@ -339,7 +348,7 @@ class ProfileCustomizationCoordinator internal constructor(
         updateCustomization {
             copy(searchEngines = searchEngines + entry, activeSearchEngineId = entry.id)
         }
-        state.setStatus("Поисковая система «$cleanName» добавлена")
+        state.setStatus(appStr(R.string.search_engine_added, "Search engine \"%1\$s\" added", cleanName))
     }
 
     fun deleteSearchEngine(engineId: String) {
@@ -359,13 +368,18 @@ class ProfileCustomizationCoordinator internal constructor(
         setProfileAvatar(LocalDocumentSource(attachment.filename, path = attachment.localPath, bytes = attachment.memoryBytes))
     }
 
-    fun setProfileAvatarFromUri(uri: Uri) = setProfileAvatar(LocalDocumentSource("Аватар", uri = uri))
+    fun setProfileAvatarFromUri(uri: Uri) =
+        setProfileAvatar(LocalDocumentSource(appStr(R.string.profile_avatar_title, "Avatar"), uri = uri))
 
     private fun setProfileAvatar(source: LocalDocumentSource) {
         val profile = state.value.activeProfileId
         scope.launch {
             val path = withContext(ioDispatcher) { mediaGateway.saveCompressedAvatar(source) }
-            applySavedAvatarPath(profile, path, "Не удалось сохранить аватар")
+            applySavedAvatarPath(
+                profile,
+                path,
+                appStr(R.string.profile_avatar_save_failed, "Could not save avatar"),
+            )
         }
     }
 
@@ -373,7 +387,11 @@ class ProfileCustomizationCoordinator internal constructor(
         val profile = state.value.activeProfile
         scope.launch {
             val path = withContext(ioDispatcher) { mediaGateway.savePresetAvatar(presetIndex, profile.initials) }
-            applySavedAvatarPath(profile.id, path, "Не удалось создать аватар")
+            applySavedAvatarPath(
+                profile.id,
+                path,
+                appStr(R.string.profile_avatar_generate_failed, "Could not create avatar"),
+            )
         }
     }
 
@@ -385,7 +403,7 @@ class ProfileCustomizationCoordinator internal constructor(
             } else {
                 current.copy(
                     profiles = current.profiles.map { if (it.id == profileId) it.copy(avatarPath = path) else it },
-                    statusBanner = "Аватар профиля обновлён",
+                    statusBanner = appStr(R.string.profile_avatar_updated, "Profile avatar updated"),
                 )
             }
         }
@@ -399,7 +417,7 @@ class ProfileCustomizationCoordinator internal constructor(
         state.update { st ->
             st.copy(
                 profiles = st.profiles.map { if (it.id == profile) it.copy(avatarPath = null) else it },
-                statusBanner = "Аватар сброшен",
+                statusBanner = appStr(R.string.profile_avatar_reset, "Avatar reset"),
             )
         }
         if (!persistence.suppressPersistenceForPendingRestart) {
@@ -414,7 +432,7 @@ class ProfileCustomizationCoordinator internal constructor(
                 updateCustomization {
                     copy(homeBackgroundType = HomeBackgroundType.IMAGE_FILE, homeBackgroundImagePath = savedPath)
                 }
-                state.setStatus("Фон домашней страницы обновлён")
+                state.setStatus(appStr(R.string.home_wallpaper_updated, "Start page wallpaper updated"))
             }
         }
     }

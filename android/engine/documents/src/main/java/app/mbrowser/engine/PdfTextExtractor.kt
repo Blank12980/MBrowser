@@ -1,6 +1,7 @@
 package app.mbrowser.engine
 
 import android.content.Context
+import app.mbrowser.engine.documents.R
 import app.mbrowser.engine.ocr.NormalizedRect
 import app.mbrowser.engine.ocr.OcrLine
 import app.mbrowser.engine.ocr.OcrWord
@@ -13,10 +14,17 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.Closeable
 import java.io.File
+import java.util.Collections
+import java.util.IdentityHashMap
 import kotlin.math.max
 import kotlin.math.min
+
+private const val MAX_PDF_BYTES = 150 * 1024 * 1024
+private const val PDF_READ_BUF_BYTES = 32 * 1024
+private const val MAX_OUTLINE_DEPTH = 32
 
 data class PdfOutlineEntry(
     val title: String,
@@ -118,15 +126,38 @@ object PdfTextExtractor {
             return openPdDocumentFromFile(context, file, password)
         }
         val bytes = when {
-            source.bytes != null -> source.bytes
-            source.uri != null -> context.contentResolver.openInputStream(source.uri)?.use { it.readBytes() }
+            source.bytes != null -> {
+                check(source.bytes.size <= MAX_PDF_BYTES) {
+                    docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
+                }
+                source.bytes
+            }
+            source.uri != null -> context.contentResolver.openInputStream(source.uri)?.use { input ->
+                readBoundedPdfStream(input)
+            }
             else -> null
-        } ?: error("Не удалось открыть PDF")
+        } ?: error(docStr(R.string.doc_pdf_open_failed, "Failed to open PDF"))
         return if (password != null) PDDocument.load(bytes, password) else PDDocument.load(bytes)
+    }
+
+    private fun readBoundedPdfStream(input: java.io.InputStream): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(PDF_READ_BUF_BYTES)
+        while (true) {
+            val read = input.read(buf)
+            if (read < 0) return out.toByteArray()
+            check(read <= MAX_PDF_BYTES - out.size()) {
+                docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
+            }
+            out.write(buf, 0, read)
+        }
     }
 
     fun openPdDocumentFromFile(context: Context, file: File, password: String?): PDDocument {
         ensureInit(context)
+        check(file.length() <= MAX_PDF_BYTES.toLong()) {
+            docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
+        }
         return if (password != null) PDDocument.load(file, password) else PDDocument.load(file)
     }
 
@@ -187,9 +218,11 @@ object PdfTextExtractor {
             pageToIdx[doc.getPage(i)] = i
         }
 
+        val visited = Collections.newSetFromMap(IdentityHashMap<PDOutlineItem, Boolean>())
         fun walk(node: PDOutlineItem?, level: Int) {
+            if (level > MAX_OUTLINE_DEPTH) return
             var cur = node
-            while (cur != null) {
+            while (cur != null && visited.add(cur)) {
                 val destPage = runCatching { cur.findDestinationPage(doc) }.getOrNull()
                 val pageIdx = destPage?.let { pageToIdx[it] } ?: 0
                 val title = cur.title?.trim().orEmpty()

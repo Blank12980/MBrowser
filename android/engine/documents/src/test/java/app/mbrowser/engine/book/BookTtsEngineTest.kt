@@ -134,7 +134,7 @@ class BookTtsEngineTest {
 
         val md = store.exportNotesAsMarkdown("Тестовая книга", listOf("Автор Один"), reloaded.notes)
         assertTrue(md.contains("# Тестовая книга"))
-        assertTrue(md.contains("**Авторы:** Автор Один"))
+        assertTrue(md.contains("**Authors:** Автор Один"))
         assertTrue(md.contains("> Цитата из книги"))
         assertTrue(md.contains("Моя мысль к главе"))
     }
@@ -754,7 +754,7 @@ class BookTtsEngineTest {
                 ),
             )
             assertTrue(resD.isFailure)
-            assertTrue(resD.exceptionOrNull()?.message.orEmpty().contains("не аудио"))
+            assertTrue(resD.exceptionOrNull()?.message.orEmpty().contains("non-audio"))
         } finally {
             server.stop(0)
         }

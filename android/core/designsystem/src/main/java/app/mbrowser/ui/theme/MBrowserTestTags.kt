@@ -48,6 +48,8 @@ object MBrowserTestTags {
 
     // Settings hub & subscreens
     const val SETTINGS_HUB_SCREEN = "mb_settings_hub_screen"
+    const val SETTINGS_LANGUAGE_ROW = "mb_settings_language_row"
+    const val LANGUAGE_PICKER_SHEET = "mb_language_picker_sheet"
     const val DATA_MEMORY_SCREEN = "mb_data_memory_screen"
     const val PRIVACY_PROXY_SCREEN = "mb_privacy_proxy_screen"
     const val PROFILES_SUBSCREEN = "mb_profiles_subscreen"

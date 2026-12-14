@@ -1,6 +1,7 @@
 package app.mbrowser.viewmodel
 
 import android.util.Base64
+import app.mbrowser.R
 import app.mbrowser.data.AgentAttachment
 import app.mbrowser.data.AgentChatMessage
 import app.mbrowser.data.AgentChatQuote
@@ -8,6 +9,8 @@ import app.mbrowser.data.AgentSourceLink
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
 import app.mbrowser.data.ResolvedAiModelRuntime
+import app.mbrowser.engine.AgentSecretRedactor
+import app.mbrowser.engine.appStr
 import app.mbrowser.rust.AgentToolEventDto
 import app.mbrowser.rust.PromptImageRefDto
 import app.mbrowser.rust.RustBridge
@@ -75,7 +78,11 @@ internal object AiAgentCloudHelpers {
             images.add(PromptImageRefDto(attItem.filename, "data:$mime;base64,$b64", kb))
         } else {
             val text = gateway.extractAttachmentText(attItem, MAX_ATT_TEXT_CHARS)
-            val body = if (!text.isNullOrBlank()) text else "[Текст файла недоступен]"
+            val body = if (!text.isNullOrBlank()) {
+                text
+            } else {
+                appStr(R.string.agent_attachment_text_unavailable, "[File text unavailable]")
+            }
             textParts.add("=== ${attItem.filename} ===\n$body")
         }
     }
@@ -148,11 +155,14 @@ internal object AiAgentCloudHelpers {
     ): AgentLiveReply = when (kind) {
         "phase" -> live.copy(phase = text, model = event.optString("model", live.model))
         "text" -> live.copy(
-            phase = "Пишет ответ",
+            phase = appStr(R.string.agent_phase_writing, "Writing response"),
             text = (live.text + text).take(MAX_LIVE_TEXT_CHARS),
             ttftMs = live.ttftMs ?: (elapsedNowMs - started).takeIf { text.isNotEmpty() && live.text.isEmpty() },
         )
-        "reasoning" -> live.copy(phase = "Рассуждает", reasoning = (live.reasoning + text).take(MAX_REASONING_CHARS))
+        "reasoning" -> live.copy(
+            phase = appStr(R.string.agent_phase_reasoning, "Reasoning"),
+            reasoning = (live.reasoning + text).take(MAX_REASONING_CHARS),
+        )
         "usage" -> live.copy(
             reasoningTokens = if (event.has("tokens") && !event.isNull("tokens")) event.optLong("tokens") else live.reasoningTokens,
             inputTokens = event.optInt("inputTokens", -1).takeIf { it > 0 } ?: live.inputTokens,
@@ -178,7 +188,14 @@ internal object AiAgentCloudHelpers {
         val tool = RustBridge.json.decodeFromString<AgentToolEventDto>(raw)
         val existing = live.tools.indexOfLast { it.id == tool.id && it.name == tool.name && it.state == "running" }
         val tools = if (existing < 0) live.tools + tool else live.tools.toMutableList().apply { set(existing, tool) }
-        return live.copy(phase = if (tool.state == "running") "Вызов инструмента" else live.phase, tools = tools)
+        return live.copy(
+            phase = if (tool.state == "running") {
+                appStr(R.string.agent_phase_tool_call, "Calling tool")
+            } else {
+                live.phase
+            },
+            tools = tools,
+        )
     }
 
     fun saveGeneratedAgentImage(
@@ -191,12 +208,41 @@ internal object AiAgentCloudHelpers {
         val bytes = Base64.decode(dataUrl.substringAfter("base64,", ""), Base64.DEFAULT)
         check(bytes.isNotEmpty())
         val memory = AgentAttachment(
-            "Изображение.$ext",
+            appStr(R.string.agent_generated_image_name, "Image.%1\$s", ext),
             "memory:${UUID.randomUUID()}",
             bytes.size.toLong(),
             isImage = true,
             memoryBytes = bytes,
         )
         return if (incognito) memory else gateway.saveAgentAttachmentFromMemory(memory)
+    }
+
+    suspend fun buildOfflineTurnPrompt(
+        userPrompt: String,
+        quote: AgentChatQuote?,
+        allAttachments: List<AgentAttachment>,
+        gateway: AgentPlatformGateway,
+        maxChars: Int,
+    ): String {
+        val attachmentSnippet = allAttachments
+            .filter { !it.isImage }
+            .mapNotNull { att ->
+                gateway.extractAttachmentText(att, maxChars)
+                    ?.let(AgentSecretRedactor::redactSecrets)
+                    ?.takeIf { it.isNotBlank() }
+                    ?.let { "${att.filename}:\n$it" }
+            }
+            .joinToString("\n\n")
+        return buildString {
+            append(userPrompt)
+            if (quote != null) {
+                val safeQuote = AgentSecretRedactor.redactSecrets(quote.text.take(maxChars))
+                append('\n').append('\n').append(appStr(R.string.agent_quote_header, "Quote")).append('\n').append(safeQuote)
+            }
+            if (attachmentSnippet.isNotBlank()) {
+                append('\n').append('\n').append(appStr(R.string.agent_file_text_header, "File text"))
+                    .append('\n').append(attachmentSnippet.take(maxChars))
+            }
+        }
     }
 }

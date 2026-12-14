@@ -21,9 +21,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.formatTransferBytes
 import app.mbrowser.engine.formatTransferTime
 import app.mbrowser.engine.translation.ModelTransferProgress
@@ -79,10 +81,10 @@ internal fun ModelDownloadProgressCard(
             horizontalArrangement = Arrangement.End,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            MBrowserTextButton(label = "К моделям", onClick = onOpenCatalog)
+            MBrowserTextButton(label = stringResource(R.string.tr_back_to_models), onClick = onOpenCatalog)
             if (onPause != null) {
                 MBrowserSecondaryButton(
-                    label = if (transfer.isImport) "Остановить" else "Приостановить",
+                    label = stringResource(if (transfer.isImport) R.string.common_stop else R.string.common_pause),
                     onClick = onPause,
                 )
             }
@@ -109,8 +111,11 @@ internal fun ModelDownloadProgressTelemetry(transfer: ModelTransferProgress) {
         verticalAlignment = Alignment.CenterVertically,
     ) {
         val leftSummary = if (transfer.indeterminate) {
-            "${transfer.phase.label} · Google Play (${elapsedSec} с)"
+            stringResource(R.string.tr_play_phase, transfer.phase.label, elapsedSec)
         } else {
+            val speedFmt = if (transfer.speedBytesPerSec > 0L) {
+                stringResource(R.string.tr_speed_bps, formatTransferBytes(transfer.speedBytesPerSec))
+            } else null
             buildString {
                 append(transfer.phase.label)
                 if (transfer.totalBytes > 0L) {
@@ -118,9 +123,7 @@ internal fun ModelDownloadProgressTelemetry(transfer: ModelTransferProgress) {
                     val total = formatTransferBytes(transfer.totalBytes)
                     append(" · $downloaded / $total")
                 }
-                if (transfer.speedBytesPerSec > 0L) {
-                    append(" · ${formatTransferBytes(transfer.speedBytesPerSec)}/с")
-                }
+                if (speedFmt != null) append(speedFmt)
                 transfer.etaSeconds?.takeIf { it > 0L }?.let { eta ->
                     append(" · ~${formatTransferTime(eta)}")
                 }
@@ -144,7 +147,7 @@ internal fun ModelDownloadProgressTelemetry(transfer: ModelTransferProgress) {
     }
     if (transfer.totalFiles > 1 && transfer.currentFileName.isNotBlank()) {
         Text(
-            text = "Файл ${transfer.currentFileIndex} из ${transfer.totalFiles}: ${transfer.currentFileName}",
+            text = stringResource(R.string.tr_file_progress, transfer.currentFileIndex, transfer.totalFiles, transfer.currentFileName),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
             maxLines = 1,
@@ -161,13 +164,13 @@ internal fun RecommendedCoreBundleBanner(
     onDownload: () -> Unit,
 ) {
     StatusBox(
-        title = "Базовый набор для Гибрида и Офлайна (осталось $missingCount из $totalCount)",
-        detail = "Компактные локальные модели (~42 МБ): INT8-детектор облачков, PP-OCRv6 Tiny и нейро-очистка MI-GAN.",
+        title = stringResource(R.string.tr_core_pack_title, missingCount, totalCount),
+        detail = stringResource(R.string.tr_core_pack_sub),
         tone = SemanticTone.NEUTRAL,
     )
     MBrowserActionsRow(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
         MBrowserSecondaryButton(
-            label = "Скачать базовый набор (~42 МБ)",
+            label = stringResource(R.string.tr_core_pack_btn),
             enabled = !offlineOnly,
             onClick = onDownload,
         )

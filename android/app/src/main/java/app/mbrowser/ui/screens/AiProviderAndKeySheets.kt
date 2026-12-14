@@ -9,6 +9,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.R
 import app.mbrowser.data.AiApiKey
 import app.mbrowser.data.AiProvider
 import app.mbrowser.data.DefaultData
@@ -34,19 +36,23 @@ internal fun ProviderEditSheet(
     var supportsSub by remember(editingProvider) { mutableStateOf(editingProvider?.supportsSubProviders ?: false) }
     var notes by remember(editingProvider) { mutableStateOf(editingProvider?.notes ?: "") }
 
-    val presetNames = listOf("Вручную") + DefaultData.providerPresets.map { it.name }
-    val routeOptions = listOf("global" to "Наследовать", "direct" to "Прямой") +
-        state.proxyProfiles.filter { it.id != "direct" }.map { it.id to it.name }
+    val manualLabel = stringResource(R.string.ai_provider_manual)
+    val presetNames = listOf(manualLabel) + DefaultData.providerPresets.map { it.name }
+    val inheritLabel = stringResource(R.string.site_inherit)
+    val routeOptions = listOf(
+        "global" to inheritLabel,
+        "direct" to stringResource(R.string.proxy_route_direct_label),
+    ) + state.proxyProfiles.filter { it.id != "direct" }.map { it.id to it.name }
 
     MBrowserBottomSheet(
-        title = "Настройка провайдера",
+        title = stringResource(R.string.ai_provider_setup_title),
         onDismiss = onDismiss,
     ) {
         if (editingProvider == null) {
             MBrowserSelectField(
-                label = "Шаблон провайдера",
+                label = stringResource(R.string.ai_provider_template),
                 options = presetNames,
-                selected = DefaultData.providerPresets.firstOrNull { it.name == name }?.name ?: "Вручную",
+                selected = DefaultData.providerPresets.firstOrNull { it.name == name }?.name ?: manualLabel,
                 onSelect = { chosen ->
                     DefaultData.providerPresets.firstOrNull { it.name == chosen }?.let { tpl ->
                         name = tpl.name
@@ -56,31 +62,30 @@ internal fun ProviderEditSheet(
                 },
             )
         }
-        MBrowserTextField(label = "Название", value = name, onValueChange = { name = it })
+        MBrowserTextField(label = stringResource(R.string.search_name_label), value = name, onValueChange = { name = it })
         MBrowserTextField(
-            label = "Базовый URL",
+            label = stringResource(R.string.ai_base_url),
             value = baseUrl,
             onValueChange = { baseUrl = it },
             placeholder = "https://openrouter.ai/api/v1",
         )
         MBrowserSelectField(
-            label = "Маршрут",
-            options = routeOptions.map { it.second },
-            selected = routeOptions.firstOrNull { it.first == proxyId }?.second ?: "Наследовать",
-            onSelect = { chosen ->
-                proxyId = routeOptions.firstOrNull { it.second == chosen }?.first ?: "global"
-            },
+            label = stringResource(R.string.loader_route),
+            options = routeOptions.map { it.first },
+            selected = proxyId,
+            optionLabel = { key -> routeOptions.firstOrNull { it.first == key }?.second ?: inheritLabel },
+            onSelect = { proxyId = it },
         )
         MBrowserToggleRow(
-            title = "Подпровайдеры",
-            subtitle = "Например, через OpenRouter",
+            title = stringResource(R.string.ai_subproviders),
+            subtitle = stringResource(R.string.ai_subproviders_hint),
             checked = supportsSub,
             onCheckedChange = { supportsSub = it },
             showBottomDivider = false,
         )
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Сохранить",
+                label = stringResource(R.string.common_save),
                 enabled = name.isNotBlank() && baseUrl.isNotBlank(),
                 onClick = {
                     viewModel.aiModels.addOrUpdateProvider(
@@ -116,44 +121,46 @@ internal fun ApiKeyEditSheet(
     }
     var proxyOverride by remember(editingKey) { mutableStateOf(editingKey?.proxyProfileIdOverride ?: "") }
 
-    val routeOptions = listOf("" to "Наследовать", "direct" to "Прямой") +
-        state.proxyProfiles.filter { it.id != "direct" }.map { it.id to it.name }
+    val inheritLabel = stringResource(R.string.site_inherit)
+    val routeOptions = listOf(
+        "" to inheritLabel,
+        "direct" to stringResource(R.string.proxy_route_direct_label),
+    ) + state.proxyProfiles.filter { it.id != "direct" }.map { it.id to it.name }
 
     MBrowserBottomSheet(
-        title = "Настройка ключа",
+        title = stringResource(R.string.ai_key_setup_title),
         onDismiss = onDismiss,
     ) {
         MBrowserSelectField(
-            label = "Провайдер",
+            label = stringResource(R.string.ai_provider_label),
             options = state.aiProviders.map { it.name },
             selected = selectedProvider?.name ?: "",
             onSelect = { chosen ->
                 state.aiProviders.firstOrNull { it.name == chosen }?.let { selectedProvId = it.id }
             },
         )
-        MBrowserTextField(label = "Название ключа", value = label, onValueChange = { label = it })
+        MBrowserTextField(label = stringResource(R.string.ai_key_name_label), value = label, onValueChange = { label = it })
         MBrowserTextField(
-            label = "Ключ API",
+            label = stringResource(R.string.ai_api_key_label),
             value = secret,
             onValueChange = { secret = it },
             visualTransformation = PasswordVisualTransformation(),
         )
         MBrowserTextField(
-            label = "Base URL (опционально)",
+            label = stringResource(R.string.ai_base_url_opt),
             value = baseUrlOverride,
             onValueChange = { baseUrlOverride = it },
         )
         MBrowserSelectField(
-            label = "Маршрут",
-            options = routeOptions.map { it.second },
-            selected = routeOptions.firstOrNull { it.first == proxyOverride }?.second ?: "Наследовать",
-            onSelect = { chosen ->
-                proxyOverride = routeOptions.firstOrNull { it.second == chosen }?.first ?: ""
-            },
+            label = stringResource(R.string.loader_route),
+            options = routeOptions.map { it.first },
+            selected = proxyOverride,
+            optionLabel = { key -> routeOptions.firstOrNull { it.first == key }?.second ?: inheritLabel },
+            onSelect = { proxyOverride = it },
         )
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Сохранить",
+                label = stringResource(R.string.common_save),
                 enabled = selectedProvId.isNotBlank() && secret.isNotBlank(),
                 onClick = {
                     viewModel.aiModels.addOrUpdateApiKey(

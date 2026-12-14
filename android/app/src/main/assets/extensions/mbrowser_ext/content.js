@@ -33,6 +33,17 @@
   const TRANSIENT_IMAGE_RETRY_DELAYS_MS = [1500, 3500, 7000];
   const TRANSIENT_IMAGE_URL_TTL_MS = 45_000;
   const transientFailedImageUrls = new Map();
+  let extUiLang = "en";
+  function extTr(en, ru) {
+    return extUiLang === "ru" ? ru : en;
+  }
+  try {
+    browser.runtime.sendMessage({ type: "getUiLang" }).then((resp) => {
+      if (resp && typeof resp.uiLang === "string" && resp.uiLang) {
+        extUiLang = resp.uiLang;
+      }
+    }).catch(() => {});
+  } catch (_) {}
   const imageRetryState = new WeakMap();
   const activeImageRetryTimers = new Set();
   let cachedDataUriImageAllowed = null;
@@ -1093,7 +1104,7 @@
           chk.className = "mb-chk";
           chk.textContent = "✓";
           const lbl = document.createElement("span");
-          lbl.textContent = "Переведено";
+          lbl.textContent = extTr("Translated", "Переведено");
           badgeEl.appendChild(chk);
           badgeEl.appendChild(lbl);
         }
@@ -1688,6 +1699,7 @@
 
   if (topFrame && /^https?:$/i.test(location.protocol) && !isOfflineSnapshotLocation()) {
     browser.runtime.sendMessage({ type: "getSiteCacheConfig", url: location.href, host: location.hostname }).then((resp) => {
+      if (resp && typeof resp.uiLang === "string" && resp.uiLang) extUiLang = resp.uiLang;
       siteUseCachedImages = Boolean(resp && resp.enabled);
       if (siteUseCachedImages) startImageObservers();
     }).catch(() => {});
@@ -3101,16 +3113,40 @@
     }
   }
 
-  function applyAgentPatch(css, bannerText, domOpsJson, jsCode) {
+  const SAFE_STYLE_PROPS = new Set([
+    "color", "background", "background-color", "display", "visibility", "opacity",
+    "font-size", "font-family", "font-weight", "line-height", "margin", "margin-top",
+    "margin-right", "margin-bottom", "margin-left", "padding", "padding-top",
+    "padding-right", "padding-bottom", "padding-left", "border", "border-radius",
+    "width", "max-width", "min-width", "height", "max-height", "min-height",
+    "text-align", "position", "top", "right", "bottom", "left", "z-index",
+    "flex", "gap", "overflow", "filter", "zoom",
+  ]);
+  const UNSAFE_CSS_VALUE_RE = /url\s*\(|image-set\s*\(|@import|expression\s*\(|javascript:|vbscript:|behavior\s*:|-moz-binding|\\|<\s*\/?\s*style\b/i;
+
+  function applySafeStyleDecls(el, rawStyle) {
+    const str = String(rawStyle || "");
+    if (!str || UNSAFE_CSS_VALUE_RE.test(str)) return;
+    for (const part of str.split(";")) {
+      const idx = part.indexOf(":");
+      if (idx <= 0) continue;
+      const prop = part.slice(0, idx).trim().toLowerCase();
+      const val = part.slice(idx + 1).trim();
+      if (!SAFE_STYLE_PROPS.has(prop) || !val || UNSAFE_CSS_VALUE_RE.test(val)) continue;
+      el.style.setProperty(prop, val);
+    }
+  }
+
+  function applyAgentPatch(css, bannerText, domOpsJson) {
     undoAgentPatch();
     let styleEl = document.getElementById("mbrowser-agent-style");
-    if (css) {
+    if (css && !UNSAFE_CSS_VALUE_RE.test(String(css))) {
       if (!styleEl) {
         styleEl = document.createElement("style");
         styleEl.id = "mbrowser-agent-style";
         (document.head || document.documentElement).appendChild(styleEl);
       }
-      styleEl.textContent = css;
+      styleEl.textContent = String(css);
     }
 
     let bannerEl = document.getElementById("mbrowser-agent-banner");
@@ -3144,7 +3180,7 @@
                 el.textContent = String(op.value || "");
               } else if (op.action === "set_style") {
                 agentUndoSnapshots.push({ type: "restoreAttr", el, prevStyle: el.getAttribute("style"), hasText: false });
-                el.style.cssText += ";" + String(op.value || "");
+                applySafeStyleDecls(el, op.value);
               } else if (op.action === "insert_html") {
                 const wrap = document.createElement("div");
                 wrap.dataset.mbrowserAgentNode = "1";
@@ -3154,15 +3190,6 @@
               }
             });
           }
-        }
-      } catch (_) {}
-    }
-
-    if (jsCode && String(jsCode).trim()) {
-      try {
-        const targetWin = window.wrappedJSObject || window;
-        if (typeof targetWin.eval === "function") {
-          targetWin.eval(String(jsCode));
         }
       } catch (_) {}
     }
@@ -3220,16 +3247,30 @@
   let agentDomLinks = [];
 
   function agentVisible(element, inViewport = false) {
-    if (!element.isConnected || element.closest("form, input, textarea, select, [contenteditable], [hidden], [inert], [aria-hidden='true']")) return false;
+    if (!element || !element.isConnected) return false;
+    if (element.closest("form, input, textarea, select, [contenteditable], [hidden], [inert], [aria-hidden='true']")) return false;
     if (element.checkVisibility && !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+    const style = getComputedStyle(element);
+    if (style.visibility !== "visible" || style.display === "none") return false;
+    if (parseFloat(style.opacity) <= 0.05 || parseFloat(style.fontSize) <= 1) return false;
     const rect = element.getBoundingClientRect();
-    if (!rect.width || !rect.height || getComputedStyle(element).visibility !== "visible") return false;
+    if (rect.width <= 1 || rect.height <= 1) return false;
+    if (style.overflow === "hidden" && (rect.width <= 2 || rect.height <= 2)) return false;
+    if (rect.right < -200 || rect.left > innerWidth + 200) return false;
     return !inViewport || (rect.bottom > 0 && rect.top < innerHeight && rect.right > 0 && rect.left < innerWidth);
   }
 
+  function redactAgentSecrets(value) {
+    return String(value || "")
+      .replace(/(?:Bearer|Basic)\s+[A-Za-z0-9\-._~+/]+=*/gi, "[REDACTED]")
+      .replace(/\beyJ[A-Za-z0-9_-]{4,}\.eyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}\b/g, "[REDACTED_JWT]")
+      .replace(/\b(?:sk-|AIza|ghp_|gho_|AKIA|xox[baprs]-)[A-Za-z0-9_-]{12,}/g, "[REDACTED_KEY]")
+      .replace(/([?&](?:token|key|secret|auth|password|passwd|session|sig|access_token|api_key)=)[^&#\s"'()]+/gi, "$1[REDACTED]")
+      .replace(/(?:password|passwd|token|api[_-]?key|secret)\s*[:=]\s*[^\s,;]+/gi, "[REDACTED]");
+  }
+
   function agentReadableText(value) {
-    return value.replace(/(?:Bearer\s+|(?:password|passwd|token|api[_-]?key|secret)\s*[:=]\s*)[^\s,;]+/gi, "[скрыто]")
-      .replace(/\s+/g, " ").trim();
+    return redactAgentSecrets(value).replace(/\s+/g, " ").trim();
   }
 
   function agentElementText(element, limit) {
@@ -3679,11 +3720,14 @@
       if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
       const blob = await resp.blob();
       if (!blob || !blob.size || blob.size > 25 * 1024 * 1024) {
-        return { ok: false, error: "Размер аудио превышает лимит 25 МБ" };
+        return {
+          ok: false,
+          error: extTr("Audio size exceeds the 25 MB limit", "Размер аудио превышает лимит 25 МБ"),
+        };
       }
       const dataUrl = await blobAsDataUrl(blob);
       const comma = dataUrl.indexOf(",");
-      if (comma < 0) return { ok: false, error: "Не удалось прочитать аудио" };
+      if (comma < 0) return { ok: false, error: extTr("Failed to read audio", "Не удалось прочитать аудио") };
       return {
         ok: true,
         base64: dataUrl.slice(comma + 1),
@@ -3810,7 +3854,7 @@
         return extractReaderArticle();
       case "extractAgentContext": {
         const { text, url } = extractReaderArticle(18_000);
-        return { text, url, domSummary: msg.includeDom ? extractDomSummary() : "" };
+        return { text: redactAgentSecrets(text), url, domSummary: msg.includeDom ? redactAgentSecrets(extractDomSummary()) : "" };
       }
       case "extractDomSummary":
         return { url: location.href, domSummary: extractDomSummary() };
@@ -3819,7 +3863,7 @@
       case "offlineAgentDomAction":
         return offlineAgentDomAction(msg);
       case "applyAgentPatch":
-        applyAgentPatch(msg.css || "", msg.banner || "", msg.domOpsJson || "", msg.js || "");
+        applyAgentPatch(msg.css || "", msg.banner || "", msg.domOpsJson || "");
         return { ok: true };
       case "undoAgentPatch":
         undoAgentPatch();

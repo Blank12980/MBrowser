@@ -9,6 +9,7 @@ import android.os.Build
 import android.os.CancellationSignal
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
+import app.mbrowser.R
 
 /**
  * Platform biometric & device-credential lock helper using framework APIs (zero extra deps).
@@ -18,7 +19,6 @@ object BiometricLockController {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
             val manager = context.getSystemService(BiometricManager::class.java)
             val allowed = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
             manager?.canAuthenticate(allowed) == BiometricManager.BIOMETRIC_SUCCESS
         }
@@ -33,9 +33,10 @@ object BiometricLockController {
 
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun canAuthenticateApi29(context: Context): Boolean {
-        val manager = context.getSystemService(BiometricManager::class.java) ?: return false
-        return manager.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS ||
-            context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+        val manager = context.getSystemService(BiometricManager::class.java)
+        val hasBiometric = manager?.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
+        val hasDeviceLock = context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+        return hasBiometric || hasDeviceLock
     }
 
     fun authenticate(
@@ -46,12 +47,18 @@ object BiometricLockController {
         onError: (String) -> Unit,
     ) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) {
-            onError("Биометрическая блокировка требует Android 9 или выше")
+            onError(
+                appStr(
+                    R.string.biometric_requires_android_9,
+                    "Biometric lock requires Android 9 or later",
+                ),
+            )
             return
         }
         authenticateApi28(activity, title, subtitle, onSuccess, onError)
     }
 
+    @Suppress("DEPRECATION") // Needed on API 29 for device-credential fallback.
     @RequiresApi(Build.VERSION_CODES.P)
     private fun authenticateApi28(
         activity: Activity,
@@ -66,12 +73,13 @@ object BiometricLockController {
             .setSubtitle(subtitle)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val allowed = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.BIOMETRIC_WEAK or
                 BiometricManager.Authenticators.DEVICE_CREDENTIAL
             builder.setAllowedAuthenticators(allowed)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            builder.setDeviceCredentialAllowed(true)
         } else {
-            builder.setNegativeButton("Отмена", executor) { _, _ ->
-                onError("Проверка отменена")
+            builder.setNegativeButton(appStr(R.string.common_cancel, "Cancel"), executor) { _, _ ->
+                onError(appStr(R.string.biometric_cancelled, "Verification cancelled"))
             }
         }
         val callback = object : BiometricPrompt.AuthenticationCallback() {
@@ -80,7 +88,10 @@ object BiometricLockController {
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
-                onError(errString?.toString()?.takeIf { it.isNotBlank() } ?: "Не удалось подтвердить личность")
+                onError(
+                    errString?.toString()?.takeIf { it.isNotBlank() }
+                        ?: appStr(R.string.biometric_verify_failed, "Could not verify identity"),
+                )
             }
 
             override fun onAuthenticationFailed() {
@@ -90,7 +101,7 @@ object BiometricLockController {
         runCatching {
             builder.build().authenticate(CancellationSignal(), executor, callback)
         }.onFailure { err ->
-            onError(err.message ?: "Биометрия недоступна")
+            onError(err.message ?: appStr(R.string.biometric_unavailable, "Biometrics unavailable"))
         }
     }
 }

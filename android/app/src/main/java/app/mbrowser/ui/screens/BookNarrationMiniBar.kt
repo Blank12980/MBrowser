@@ -28,9 +28,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.BookNarrationController
 import app.mbrowser.engine.book.BookNarrationPhase
 import app.mbrowser.engine.book.BookNarrationState
@@ -61,9 +64,13 @@ internal fun formatAudioMs(ms: Long): String {
 }
 
 internal fun formatBytesCompact(bytes: Long): String = when {
-    bytes < BYTES_PER_KB -> "$bytes Б"
-    bytes < BYTES_PER_MB -> "${bytes / BYTES_PER_KB} КБ"
-    else -> String.format(Locale.US, "%.1f МБ", bytes / MB_DIVISOR)
+    bytes < BYTES_PER_KB -> appStr(R.string.nar_bytes_b, "%1\$d B", bytes.toInt())
+    bytes < BYTES_PER_MB -> appStr(R.string.nar_bytes_kb, "%1\$d KB", (bytes / BYTES_PER_KB).toInt())
+    else -> appStr(
+        R.string.nar_bytes_mb,
+        "%1\$s MB",
+        String.format(Locale.getDefault(), "%.1f", bytes / MB_DIVISOR),
+    )
 }
 
 @Composable
@@ -80,7 +87,7 @@ internal fun BookNarrationMiniBar(
         narrationState.phase == BookNarrationPhase.SYNTHESIZING ||
         narrationState.isBuffering
     val isPlaying = narrationState.phase == BookNarrationPhase.PLAYING
-    val chapterLabel = sectionTitle.ifBlank { "Глава ${narrationState.sectionIndex + 1}" }
+    val chapterLabel = sectionTitle.ifBlank { stringResource(R.string.nar_chapter_n, narrationState.sectionIndex + 1) }
     val totalChunks = narrationState.totalChunksInSection.coerceAtLeast(1)
 
     Column(
@@ -129,24 +136,41 @@ internal fun BookNarrationMiniBar(
             } else {
                 MBrowserIconButton(
                     icon = if (isPlaying) MBrowserIcons.Pause else MBrowserIcons.Play,
-                    contentDescription = if (isPlaying) "Пауза" else "Воспроизвести",
+                    contentDescription = stringResource(if (isPlaying) R.string.common_pause else R.string.common_play),
                     onClick = { controller.togglePlayPause() },
                     tint = c.accent,
                 )
             }
             Column(modifier = Modifier.weight(1f)) {
                 val statusTitle = when {
-                    narrationState.phase == BookNarrationPhase.PREPARING_MARKUP -> "Разметка скиллом…"
-                    narrationState.phase == BookNarrationPhase.SYNTHESIZING -> "Синтез речи…"
-                    narrationState.phase == BookNarrationPhase.ERROR -> narrationState.errorMessage ?: "Ошибка озвучки"
-                    narrationState.isBuffering -> "Буферизация · Чанк ${narrationState.chunkIndex + 1}/$totalChunks"
+                    narrationState.phase == BookNarrationPhase.PREPARING_MARKUP ->
+                        stringResource(R.string.nar_tagging_skill)
+                    narrationState.phase == BookNarrationPhase.SYNTHESIZING ->
+                        stringResource(R.string.nar_synthesizing)
+                    narrationState.phase == BookNarrationPhase.ERROR ->
+                        narrationState.errorMessage ?: stringResource(R.string.nar_error_title)
+                    narrationState.isBuffering -> stringResource(
+                        R.string.nar_buffering_chunk,
+                        narrationState.chunkIndex + 1,
+                        totalChunks,
+                    )
                     narrationState.phase == BookNarrationPhase.IDLE && narrationState.hasSavedPosition -> {
                         val posText = if (narrationState.positionMs > 0L) " · ${formatAudioMs(narrationState.positionMs)}" else ""
-                        "Продолжить · Чанк ${narrationState.chunkIndex + 1}/$totalChunks$posText"
+                        stringResource(
+                            R.string.nar_resume_chunk_pos,
+                            narrationState.chunkIndex + 1,
+                            totalChunks,
+                            posText,
+                        )
                     }
-                    narrationState.phase == BookNarrationPhase.IDLE -> "Озвучка · $chapterLabel"
+                    narrationState.phase == BookNarrationPhase.IDLE ->
+                        stringResource(R.string.nar_playing_chapter, chapterLabel)
                     else -> {
-                        val chunkLabel = "Чанк ${narrationState.chunkIndex + 1}/$totalChunks"
+                        val chunkLabel = stringResource(
+                            R.string.nar_chunk_short,
+                            narrationState.chunkIndex + 1,
+                            totalChunks,
+                        )
                         val timeLabel = if (narrationState.durationMs > 0L) {
                             " · ${formatAudioMs(narrationState.positionMs)} / ${formatAudioMs(narrationState.durationMs)}"
                         } else ""
@@ -160,27 +184,27 @@ internal fun BookNarrationMiniBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val subtitle = remember(
-                    chapterLabel,
-                    narrationState.bufferedAheadMs,
-                    narrationState.isReserveSynthesizing,
-                    narrationState.sleepTimerOption,
-                    narrationState.sleepTimerRemainingMs,
-                ) {
-                    buildList {
-                        add(chapterLabel)
-                        if (narrationState.bufferedAheadMs >= RESERVE_MIN_VISIBLE_MS) {
-                            val arrow = if (narrationState.isReserveSynthesizing) "↑" else ""
-                            add("Запас +${formatAudioMs(narrationState.bufferedAheadMs)}$arrow")
-                        } else if (narrationState.isReserveSynthesizing) {
-                            add("Готовим запас…")
-                        }
-                        when {
-                            narrationState.sleepTimerOption == SleepTimerOption.END_OF_CHAPTER -> add("Сон: конец гл.")
-                            narrationState.sleepTimerRemainingMs > 0L -> add("Сон ${formatAudioMs(narrationState.sleepTimerRemainingMs)}")
-                        }
-                    }.joinToString(" · ")
-                }
+                val subtitle = buildList {
+                    add(chapterLabel)
+                    if (narrationState.bufferedAheadMs >= RESERVE_MIN_VISIBLE_MS) {
+                        val arrow = if (narrationState.isReserveSynthesizing) "↑" else ""
+                        add(
+                            stringResource(
+                                R.string.nar_buffer_ahead_val,
+                                formatAudioMs(narrationState.bufferedAheadMs),
+                                arrow,
+                            ),
+                        )
+                    } else if (narrationState.isReserveSynthesizing) {
+                        add(stringResource(R.string.nar_preparing_buffer))
+                    }
+                    when {
+                        narrationState.sleepTimerOption == SleepTimerOption.END_OF_CHAPTER ->
+                            add(stringResource(R.string.nar_sleep_chapter_end))
+                        narrationState.sleepTimerRemainingMs > 0L ->
+                            add(stringResource(R.string.nar_sleep_remaining_short, formatAudioMs(narrationState.sleepTimerRemainingMs)))
+                    }
+                }.joinToString(" · ")
                 Text(
                     text = subtitle,
                     style = MaterialTheme.typography.bodySmall,
@@ -197,14 +221,14 @@ internal fun BookNarrationMiniBar(
                     .padding(horizontal = 7.dp, vertical = 6.dp),
             ) {
                 Text(
-                    text = "-15с",
+                    text = stringResource(R.string.nar_rewind_15s),
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                     color = c.ink,
                 )
             }
             MBrowserIconButton(
                 icon = MBrowserIcons.SkipNext,
-                contentDescription = "Следующий чанк",
+                contentDescription = stringResource(R.string.nar_next_chunk),
                 onClick = { controller.nextChunk() },
             )
             val speedText = String.format(Locale.US, "%.2g×", narrationState.playbackSpeed)
@@ -229,7 +253,7 @@ internal fun BookNarrationMiniBar(
             }
             MBrowserIconButton(
                 icon = MBrowserIcons.Close,
-                contentDescription = "Скрыть плеер",
+                contentDescription = stringResource(R.string.nar_hide_player),
                 onClick = onCloseBar,
             )
         }
@@ -306,18 +330,20 @@ internal fun NarrationControlsSection(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Запас озвучки вперёд",
+                text = stringResource(R.string.nar_prefetch_label),
                 style = MaterialTheme.typography.labelMedium,
                 color = c.inkSecondary,
             )
+            val chunksSuffix = if (narrationState.bufferedAheadChunks > 0) {
+                stringResource(R.string.nar_chunks_suffix, narrationState.bufferedAheadChunks)
+            } else ""
+            val prefetchSuffix = if (narrationState.isReserveSynthesizing) {
+                stringResource(R.string.nar_prefetching_suffix)
+            } else ""
             val reserveSummary = buildString {
                 append("${formatAudioMs(narrationState.bufferedAheadMs)} / ${narrationState.bufferAheadMinutes}:00")
-                if (narrationState.bufferedAheadChunks > 0) {
-                    append(" · ${narrationState.bufferedAheadChunks} ч.")
-                }
-                if (narrationState.isReserveSynthesizing) {
-                    append(" · докачка…")
-                }
+                append(chunksSuffix)
+                append(prefetchSuffix)
             }
             Text(
                 text = reserveSummary,
@@ -332,7 +358,7 @@ internal fun NarrationControlsSection(
         ) {
             BUFFER_MINUTE_PRESETS.forEach { mins ->
                 SelectableChip(
-                    label = "$mins мин",
+                    label = stringResource(R.string.nar_mins_val, mins),
                     active = narrationState.bufferAheadMinutes == mins,
                     onClick = { controller.setBufferAheadMinutes(mins) },
                 )
@@ -345,7 +371,7 @@ internal fun NarrationControlsSection(
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         Text(
-            text = "Скорость воспроизведения",
+            text = stringResource(R.string.nar_playback_speed),
             style = MaterialTheme.typography.labelMedium,
             color = c.inkSecondary,
         )
@@ -374,13 +400,15 @@ internal fun NarrationControlsSection(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             Text(
-                text = "Таймер сна",
+                text = stringResource(R.string.nar_sleep_timer),
                 style = MaterialTheme.typography.labelMedium,
                 color = c.inkSecondary,
             )
             val timerHint = when {
-                narrationState.sleepTimerOption == SleepTimerOption.END_OF_CHAPTER -> "Пауза в конце главы"
-                narrationState.sleepTimerRemainingMs > 0L -> "Осталось ${formatAudioMs(narrationState.sleepTimerRemainingMs)}"
+                narrationState.sleepTimerOption == SleepTimerOption.END_OF_CHAPTER ->
+                    stringResource(R.string.nar_sleep_pause_chapter)
+                narrationState.sleepTimerRemainingMs > 0L ->
+                    stringResource(R.string.nar_time_remaining, formatAudioMs(narrationState.sleepTimerRemainingMs))
                 else -> null
             }
             if (timerHint != null) {

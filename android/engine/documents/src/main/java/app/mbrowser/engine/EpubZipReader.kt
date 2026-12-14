@@ -1,6 +1,7 @@
 package app.mbrowser.engine
 
 import android.content.Context
+import app.mbrowser.engine.documents.R
 import java.io.File
 import java.io.InputStream
 import java.util.Locale
@@ -34,7 +35,7 @@ object EpubZipReader {
         val directFile = source.path?.let(::File)?.takeIf { it.isFile }
         if (directFile != null) {
             check(directFile.length() <= MAX_EPUB_FILE_BYTES) {
-                "Файл EPUB превышает лимит 256 МБ"
+                docStr(R.string.doc_epub_too_large, "EPUB file exceeds 256 MB limit")
             }
             return ZipFile(directFile).use(::readZip)
         }
@@ -57,39 +58,22 @@ object EpubZipReader {
         val imageTracker = EpubImageBudgetTracker()
         val coverPath = opf.findCoverPath()
         val coverImage = coverPath?.let { path ->
-            loadImageIntoMap(index, path, altCaption = "Обложка", imagesByPath, imageTracker)
+            loadImageIntoMap(
+                index,
+                path,
+                altCaption = docStr(R.string.doc_epub_cover, "Cover"),
+                imagesByPath,
+                imageTracker,
+            )
         }
 
         val rawSections = opf.spineOrder.mapIndexedNotNull { spineIdx, itemId ->
-            val item = opf.itemsById[itemId] ?: return@mapIndexedNotNull null
-            val bytes = index.readBytes(item.href, MAX_EPUB_CHAPTER_BYTES) ?: return@mapIndexedNotNull null
-            val html = decodeText(bytes)
-            val paragraphs = extractChapterParagraphs(
-                html = html,
-                chapterPath = item.href,
-                index = index,
-                imagesByPath = imagesByPath,
-                tracker = imageTracker,
-            )
-            if (paragraphs.isEmpty()) return@mapIndexedNotNull null
-            val tocEntry = tocMap[item.href]
-            val title = tocEntry?.title?.takeIf { it.isNotBlank() }
-                ?: extractFirstHeading(html).takeIf { it.isNotBlank() }
-                ?: "Глава ${spineIdx + 1}"
-            val sectionText = paragraphs
-                .filter { it.kind != BookParagraphKind.IMAGE && it.text.isNotBlank() }
-                .joinToString("\n\n") { it.text }
-            DocumentSection(
-                title = title.take(EPUB_HEADING_MAX_CHARS),
-                text = sectionText,
-                level = tocEntry?.level ?: 1,
-                id = item.id,
-                paragraphs = paragraphs,
-            )
+            extractZipChapter(spineIdx, opf.itemsById[itemId], index, tocMap, imagesByPath, imageTracker)
         }
-
         val sections = withBookOffsets(rawSections)
-        check(sections.isNotEmpty()) { "В файле EPUB нет текстовых глав для чтения" }
+        check(sections.isNotEmpty()) {
+            docStr(R.string.doc_epub_no_chapters, "EPUB file has no text chapters to read")
+        }
         val meta = BookMetadata(
             title = opf.title,
             authors = opf.authors,
@@ -108,11 +92,39 @@ object EpubZipReader {
         )
     }
 
+    private fun extractZipChapter(
+        spineIdx: Int,
+        item: EpubManifestItem?,
+        index: EpubZipIndex,
+        tocMap: Map<String, TocItem>,
+        imagesByPath: LinkedHashMap<String, DocumentImage>,
+        imageTracker: EpubImageBudgetTracker,
+    ): DocumentSection? {
+        val manifestItem = item ?: return null
+        val bytes = index.readBytes(manifestItem.href, MAX_EPUB_CHAPTER_BYTES) ?: return null
+        val html = decodeText(bytes)
+        val paragraphs = extractChapterParagraphs(html, manifestItem.href, index, imagesByPath, imageTracker)
+        if (paragraphs.isEmpty()) return null
+        val tocEntry = tocMap[manifestItem.href]
+        val title = tocEntry?.title?.takeIf { it.isNotBlank() }
+            ?: extractFirstHeading(html).takeIf { it.isNotBlank() }
+            ?: docStr(R.string.doc_chapter_num, "Chapter %1\$d", spineIdx + 1)
+        val sectionText = paragraphs.filter { it.kind != BookParagraphKind.IMAGE && it.text.isNotBlank() }
+            .joinToString("\n\n") { it.text }
+        return DocumentSection(
+            title = title.take(EPUB_HEADING_MAX_CHARS),
+            text = sectionText,
+            level = tocEntry?.level ?: 1,
+            id = manifestItem.id,
+            paragraphs = paragraphs,
+        )
+    }
+
     private fun stageToTempFile(context: Context, source: LocalDocumentSource, dest: File) {
         val rawBytes = source.bytes
         if (rawBytes != null) {
             check(rawBytes.size.toLong() <= MAX_EPUB_FILE_BYTES) {
-                "Файл EPUB превышает лимит 256 МБ"
+                docStr(R.string.doc_epub_too_large, "EPUB file exceeds 256 MB limit")
             }
             dest.writeBytes(rawBytes)
             return
@@ -130,7 +142,9 @@ object EpubZipReader {
                 val read = input.read(buf)
                 if (read < 0) break
                 written += read
-                check(written <= limitBytes) { "Файл EPUB превышает лимит 256 МБ" }
+                check(written <= limitBytes) {
+                    docStr(R.string.doc_epub_too_large, "EPUB file exceeds 256 MB limit")
+                }
                 out.write(buf, 0, read)
             }
         }
@@ -224,14 +238,15 @@ private fun normalizeZipPath(raw: String): String =
 
 private fun resolveContainerRootPath(index: EpubZipIndex): String {
     val containerBytes = index.readBytes("META-INF/container.xml", MAX_EPUB_XML_BYTES)
-        ?: error("Не найден контейнер EPUB")
+        ?: error(docStr(R.string.doc_epub_no_container, "EPUB container not found"))
     var root: String? = null
     elements(containerBytes) { tag, event ->
         if (event == XmlPullParser.START_TAG && tag.name == "rootfile" && root == null) {
             root = tag.attr("full-path")
         }
     }
-    return root?.takeIf { it.isNotBlank() } ?: error("Не найдено оглавление EPUB")
+    return root?.takeIf { it.isNotBlank() }
+        ?: error(docStr(R.string.doc_epub_no_toc, "EPUB table of contents not found"))
 }
 
 private class OpfParserState(private val packageFile: String) {
@@ -348,7 +363,7 @@ private class OpfParserState(private val packageFile: String) {
 
 private fun parseOpfPackage(index: EpubZipIndex, packageFile: String): OpfPackage {
     val bytes = index.readBytes(packageFile, MAX_EPUB_XML_BYTES)
-        ?: error("Не найдено описание книги EPUB")
+        ?: error(docStr(R.string.doc_epub_no_opf, "EPUB book package description not found"))
     val state = OpfParserState(packageFile)
     elements(bytes) { tag, event -> state.onEvent(tag, event) }
     return state.toPackage()
@@ -445,7 +460,6 @@ private fun parseNcxToc(
 }
 
 private val epubBodyRegex = Regex("""(?is)<body\b[^>]*>(.*?)</body\s*>""")
-private val epubStripNoiseRegex = Regex("""(?is)<(script|style|head|noscript|iframe)\b[^>]*>.*?</\1\s*>""")
 private val epubHeadingRegex = Regex("""(?is)<h[1-3]\b[^>]*>(.*?)</h[1-3]\s*>""")
 private val epubBlockRegex = Regex(
     """(?is)<(h[1-6]|blockquote|p|li|pre)\b[^>]*>(.*?)</\1\s*>|""" +
@@ -466,7 +480,7 @@ private fun extractChapterParagraphs(
     tracker: EpubImageBudgetTracker,
 ): List<BookParagraph> {
     val body = epubBodyRegex.find(html)?.groupValues?.get(1) ?: html
-    val cleaned = body.replace(epubStripNoiseRegex, "")
+    val cleaned = stripNoiseHtmlBlocks(body)
     val result = mutableListOf<BookParagraph>()
     for (match in epubBlockRegex.findAll(cleaned)) {
         val tagName = match.groupValues[1].lowercase(Locale.ROOT)

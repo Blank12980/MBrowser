@@ -2,12 +2,14 @@ package app.mbrowser.viewmodel
 
 import android.content.Context
 import android.net.Uri
+import app.mbrowser.R
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.AudioTranscriptState
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.resolveEffectiveTtsVoice
 import app.mbrowser.engine.LocalDubbingStreamServer
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.TtsEndpointConfig
 import app.mbrowser.engine.sts.SpeechMedia
 import app.mbrowser.engine.sts.SpeechProcessor
@@ -154,8 +156,14 @@ internal class DubbingCoordinator(
         val isTranscript = options.mode == StsMode.TRANSCRIBE_ONLY
         current.update {
             it.copy(
-                running = true, error = "", message = "Подготовка моделей…", progress = null,
-                options = options, llmId = llmId, transcriptMode = isTranscript, transcriptText = "",
+                running = true,
+                error = "",
+                message = appStr(R.string.dub_preparing_models, "Preparing models…"),
+                progress = null,
+                options = options,
+                llmId = llmId,
+                transcriptMode = isTranscript,
+                transcriptText = "",
             )
         }
         task = scope.launch {
@@ -192,9 +200,11 @@ internal class DubbingCoordinator(
     ) {
         val dir = File(File(context.cacheDir, "dubbing"), UUID.randomUUID().toString())
         try {
-            withContext(Dispatchers.IO) { check(dir.mkdirs()) { "Не удалось создать временную папку" } }
+            withContext(Dispatchers.IO) {
+                check(dir.mkdirs()) { appStr(R.string.dub_temp_dir_failed, "Could not create temporary folder") }
+            }
             val transcriptTitle = initial.file?.lastPathSegment?.substringAfterLast('/')
-                ?: initial.selected?.title ?: "Веб-поток"
+                ?: initial.selected?.title ?: appStr(R.string.dub_web_stream, "Web stream")
             val resultSummary = if (initial.file != null) {
                 val transcriptRes = processor.exportTranscript(
                     source = SpeechMedia.Document(context, initial.file),
@@ -203,7 +213,12 @@ internal class DubbingCoordinator(
                     markdownFile = File(dir, MARKDOWN),
                 ) { progress ->
                     val ratio = progress.totalMs.takeIf { it > 0 }?.let { (progress.positionMs.toFloat() / it).coerceIn(0f, 1f) }
-                    updateIfCurrent(id) { it.copy(message = "Распознано реплик — ${progress.phrases}", progress = ratio) }
+                    updateIfCurrent(id) {
+                        it.copy(
+                            message = appStr(R.string.dub_transcribed_lines, "Transcribed lines — %1\$d", progress.phrases),
+                            progress = ratio,
+                        )
+                    }
                 }
                 transcriptRes.cues.joinToString("\n") { it.text }
             } else {
@@ -229,8 +244,12 @@ internal class DubbingCoordinator(
             result = dir
             current.update {
                 it.copy(
-                    visible = true, message = "Транскрибация готова", running = false, done = true,
-                    transcriptMode = true, transcriptText = resultSummary,
+                    visible = true,
+                    message = appStr(R.string.dub_transcription_ready, "Transcription ready"),
+                    running = false,
+                    done = true,
+                    transcriptMode = true,
+                    transcriptText = resultSummary,
                 )
             }
             awaitCancellation()
@@ -240,17 +259,23 @@ internal class DubbingCoordinator(
     }
 
     private fun endpoints(snapshot: MBrowserUiState, options: StsOptions, llmId: String): StsCloud {
-        check(!snapshot.translationSettings.offlineOnly) { "Включён режим «Только офлайн»" }
+        if (snapshot.translationSettings.offlineOnly) {
+            throw DubbingUserError(appStr(R.string.dub_offline_only_enabled, "Offline-only mode is enabled"))
+        }
         val llm = snapshot.aiModels.firstOrNull { it.enabled && it.id == llmId }
-            ?.let { ai.resolveModelRuntime(it, snapshot) } ?: error("Добавьте модель перевода в «Модели ИИ»")
-        val tts = ai.resolveFeatureModels(AiRoutingFeature.TTS, snapshot).first ?: error("Добавьте TTS в «Модели ИИ»")
+            ?.let { ai.resolveModelRuntime(it, snapshot) }
+            ?: throw DubbingUserError(appStr(R.string.dub_add_translation_model, "Add a translation model in AI Models"))
+        val tts = ai.resolveFeatureModels(AiRoutingFeature.TTS, snapshot).first
+            ?: throw DubbingUserError(appStr(R.string.dub_add_tts_model, "Add a TTS model in AI Models"))
         val voice = resolveEffectiveTtsVoice(tts.model, snapshot.ttsVoices, options.voice)
         return StsCloud(endpoint(llm), endpoint(tts).copy(voiceId = voice.effectiveVoiceId), tts.model.ttsConfig.skillContent)
     }
 
     private fun endpoint(runtime: ResolvedAiModelRuntime): TtsEndpointConfig {
         val (proxy, credentials) = ai.resolveJavaProxyForRuntime(runtime)
-        check(runtime.effectiveSecretKey.isNotBlank()) { "Проверьте API-ключ в «Модели ИИ»" }
+        if (runtime.effectiveSecretKey.isBlank()) {
+            throw DubbingUserError(appStr(R.string.dub_check_api_key, "Check your API key in AI Models"))
+        }
         return TtsEndpointConfig(
             runtime.provider.name, runtime.effectiveBaseUrl, runtime.effectiveSecretKey, runtime.model.modelId,
             apiFormat = runtime.model.ttsConfig.apiFormat, audioFormat = runtime.model.ttsConfig.audioFormat,
@@ -262,15 +287,27 @@ internal class DubbingCoordinator(
         val dir = File(File(context.cacheDir, "dubbing"), UUID.randomUUID().toString())
         try {
             withContext(Dispatchers.IO) {
-                check(dir.mkdirs()) { "Не удалось создать временную папку" }
+                check(dir.mkdirs()) { appStr(R.string.dub_temp_dir_failed, "Could not create temporary folder") }
                 processor.export(SpeechMedia.Document(context, uri), File(dir, MOVIE), File(dir, SRT)) { progress ->
                     val ratio = progress.totalMs.takeIf { it > 0 }?.let { (progress.positionMs.toFloat() / it).coerceIn(0f, 1f) }
-                    updateIfCurrent(id) { it.copy(message = "Переведено реплик — ${progress.phrases}", progress = ratio) }
+                    updateIfCurrent(id) {
+                        it.copy(
+                            message = appStr(R.string.dub_translated_lines, "Translated lines — %1\$d", progress.phrases),
+                            progress = ratio,
+                        )
+                    }
                 }
             }
             currentCoroutineContext().ensureActive()
             result = dir
-            current.update { it.copy(visible = true, message = "Перевод готов", running = false, done = true) }
+            current.update {
+                it.copy(
+                    visible = true,
+                    message = appStr(R.string.dub_translation_ready, "Translation ready"),
+                    running = false,
+                    done = true,
+                )
+            }
             // Keep the files for both SAF exports. Closing the sheet or the ViewModel cancels this job.
             awaitCancellation()
         } finally {
@@ -308,8 +345,14 @@ internal class DubbingCoordinator(
             }
             currentCoroutineContext().ensureActive()
             updateIfCurrent(id) {
-                if (saved.isSuccess) it.copy(saving = false, message = "Файл сохранён")
-                else it.copy(saving = false, error = "Не удалось сохранить. Выберите другую папку")
+                if (saved.isSuccess) {
+                    it.copy(saving = false, message = appStr(R.string.dub_file_saved, "File saved"))
+                } else {
+                    it.copy(
+                        saving = false,
+                        error = appStr(R.string.dub_save_choose_another, "Could not save. Choose another folder"),
+                    )
+                }
             }
         }
     }
@@ -326,12 +369,23 @@ internal class DubbingCoordinator(
     }
 
     private fun describe(failure: Throwable): String = when (failure) {
-        is IllegalStateException -> failure.message?.takeIf { it.isNotEmpty() && it.first() in 'А'..'Я' }
-            ?: "Не удалось обработать дорожку. Проверьте формат медиа и настройки моделей"
-        is java.io.IOException -> "Не удалось прочитать данные. Проверьте источник, сеть и настройки прокси"
-        is org.json.JSONException -> "Неверный формат ответа. Проверьте поддержку аудио и JSON у модели"
-        else -> "Проверьте формат файла, свободное место и установленные модели"
+        is DubbingUserError -> failure.message.orEmpty()
+        is IllegalStateException -> appStr(
+            R.string.dub_track_process_failed,
+            "Could not process audio track. Check media format and model settings",
+        )
+        is java.io.IOException -> appStr(
+            R.string.dub_io_read_failed,
+            "Could not read data. Check source, network, and proxy settings",
+        )
+        is org.json.JSONException -> appStr(
+            R.string.dub_invalid_model_response,
+            "Invalid model response format. Verify audio & JSON support",
+        )
+        else -> appStr(R.string.dub_generic_failed, "Check the file format, free storage, and installed models")
     }
+
+    private class DubbingUserError(message: String) : IllegalStateException(message)
 
     internal enum class ExportKind { MOVIE, SRT, MARKDOWN }
 

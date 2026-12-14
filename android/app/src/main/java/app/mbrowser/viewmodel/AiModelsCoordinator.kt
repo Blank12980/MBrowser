@@ -1,6 +1,7 @@
 package app.mbrowser.viewmodel
 
 import android.net.Uri
+import app.mbrowser.R
 import app.mbrowser.data.AiApiKey
 import app.mbrowser.data.AiLogVisibilityConfig
 import app.mbrowser.data.AiModelConfig
@@ -8,6 +9,7 @@ import app.mbrowser.data.AiModelMetadata
 import app.mbrowser.data.AiModelRole
 import app.mbrowser.data.AiProvider
 import app.mbrowser.data.AiRoutingFeature
+import app.mbrowser.data.LocalLlmEntry
 import app.mbrowser.data.MBrowserRepository
 import app.mbrowser.data.ProxyProtocol
 import app.mbrowser.data.ResolvedAiModelRuntime
@@ -19,6 +21,7 @@ import app.mbrowser.data.resolveFeatureModelConfigs
 import app.mbrowser.engine.HttpProxyCredentials
 import app.mbrowser.engine.PROXY_BLOCKED_MESSAGE
 import app.mbrowser.engine.ProxyRoute
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.proxyEndpointHost
 import app.mbrowser.engine.book.LOCAL_PIPER_TTS_MODEL_ID
 import app.mbrowser.engine.book.LlmEndpointConfig
@@ -100,7 +103,10 @@ class AiModelsCoordinator internal constructor(
         state.update { st ->
             val next = if (existingId != null) st.aiProviders.map { if (it.id == existingId) provider else it }
             else st.aiProviders + provider
-            st.copy(aiProviders = next, statusBanner = "Провайдер «${provider.name}» сохранён")
+            st.copy(
+                aiProviders = next,
+                statusBanner = appStr(R.string.ai_provider_saved, "Provider \"%1\$s\" saved", provider.name),
+            )
         }
         persistence.persistActiveProfile()
     }
@@ -140,7 +146,10 @@ class AiModelsCoordinator internal constructor(
         state.update { st ->
             val next = if (existingId != null) st.aiApiKeys.map { if (it.id == existingId) key else it }
             else st.aiApiKeys + key
-            st.copy(aiApiKeys = next, statusBanner = "API-ключ «${key.label}» сохранён в Keystore")
+            st.copy(
+                aiApiKeys = next,
+                statusBanner = appStr(R.string.ai_api_key_saved_keystore, "API key \"%1\$s\" saved in Keystore", key.label),
+            )
         }
         persistence.persistActiveProfile()
     }
@@ -197,7 +206,11 @@ class AiModelsCoordinator internal constructor(
                 aiModels = next,
                 ttsVoices = pruneTtsVoices(st.ttsVoices, next),
                 aiFeatureRouting = pruneFeatureRouting(st.aiFeatureRouting, next),
-                statusBanner = "Модель ${model.modelId} сохранена · обновляем бенчмарки…",
+                statusBanner = appStr(
+                    R.string.ai_model_saved_updating_bench,
+                    "Model %1\$s saved · updating benchmarks…",
+                    model.modelId,
+                ),
             )
         }
         persistence.persistActiveProfile()
@@ -228,10 +241,18 @@ class AiModelsCoordinator internal constructor(
                 state.update { cur ->
                     cur.copy(
                         aiModels = cur.aiModels.map { if (it.id == modelConfigId) it.copy(benchmark = online) else it },
-                        statusBanner = if (silent && online.source.contains("офлайн", true)) {
-                            "Модель ${model.modelId} сохранена · локальные бенчмарки"
+                        statusBanner = if (
+                            silent &&
+                            (online.source.contains("офлайн", true) || online.source.contains("offline", true))
+                        ) {
+                            appStr(R.string.ai_model_saved_local_bench, "Model %1\$s saved · local benchmarks", model.modelId)
                         } else {
-                            "Бенчмарки ${model.modelId} обновлены (${online.source})"
+                            appStr(
+                                R.string.ai_model_bench_updated,
+                                "Benchmarks for %1\$s updated (%2\$s)",
+                                model.modelId,
+                                online.source,
+                            )
                         },
                     )
                 }
@@ -259,8 +280,8 @@ class AiModelsCoordinator internal constructor(
     fun recordBookAiTelemetry(logs: List<AiRequestTelemetryDto>) {
         if (logs.isEmpty()) return
         val tab = state.value.activeTab
-        state.update { st -> st.copy(aiLogs = prependAiLogs(logs, st.aiLogs, tab.incognito)) }
-        persistence.persistActiveProfile()
+        state.update { st -> appendLogsToState(st, logs, tab.incognito) }
+        if (!tab.incognito) persistence.persistActiveProfile()
     }
 
     fun openModelsSettingsFromReader() {
@@ -274,18 +295,38 @@ class AiModelsCoordinator internal constructor(
         persistence.persistActiveProfile()
     }
 
-    fun setAiFeatureRoute(feature: AiRoutingFeature, modelId: String?) {
+    fun setAiFeatureRoute(feature: AiRoutingFeature, modelId: String?, displayNameOverride: String? = null) {
         state.update { st ->
             if (modelId == null) {
                 st.copy(
                     aiFeatureRouting = st.aiFeatureRouting - feature.wire,
-                    statusBanner = "Маршрут «${feature.title}» сброшен на автовыбор",
+                    statusBanner = appStr(
+                        R.string.ai_route_reset_auto,
+                        "Route \"%1\$s\" reset to auto selection",
+                        feature.title,
+                    ),
+                )
+            } else if (LocalLlmEntry.isLocalRoutingId(modelId)) {
+                val label = displayNameOverride?.takeIf { it.isNotBlank() } ?: LocalLlmEntry.stripRoutingPrefix(modelId)
+                st.copy(
+                    aiFeatureRouting = st.aiFeatureRouting + (feature.wire to modelId),
+                    statusBanner = appStr(
+                        R.string.ai_route_selected_local,
+                        "Selected local model %2\$s for \"%1\$s\"",
+                        feature.title,
+                        label,
+                    ),
                 )
             } else {
                 val target = st.aiModels.firstOrNull { it.id == modelId } ?: return@update st
                 st.copy(
                     aiFeatureRouting = st.aiFeatureRouting + (feature.wire to modelId),
-                    statusBanner = "Для «${feature.title}» выбрана модель ${target.displayName}",
+                    statusBanner = appStr(
+                        R.string.ai_route_selected_cloud,
+                        "Selected model %2\$s for \"%1\$s\"",
+                        feature.title,
+                        target.displayName,
+                    ),
                 )
             }
         }
@@ -294,7 +335,10 @@ class AiModelsCoordinator internal constructor(
 
     fun clearAllAiFeatureRoutes() {
         state.update { st ->
-            st.copy(aiFeatureRouting = emptyMap(), statusBanner = "Маршрутизация моделей сброшена на автовыбор")
+            st.copy(
+                aiFeatureRouting = emptyMap(),
+                statusBanner = appStr(R.string.ai_all_routes_reset, "Model routing reset to auto selection"),
+            )
         }
         persistence.persistActiveProfile()
     }
@@ -305,7 +349,7 @@ class AiModelsCoordinator internal constructor(
     }
 
     fun clearAiLogs() {
-        state.update { it.copy(aiLogs = emptyList()) }
+        state.update { it.copy(aiLogs = emptyList(), privateAiLogs = emptyList()) }
         persistence.persistActiveProfile()
     }
 
@@ -482,6 +526,16 @@ class AiModelsCoordinator internal constructor(
         ): List<AiRequestTelemetryDto> =
             (added.withoutPrivatePayload(incognito) + existing).take(MAX_AI_LOG_ENTRIES).withinImageBudget()
 
+        fun appendLogsToState(
+            st: MBrowserUiState,
+            added: List<AiRequestTelemetryDto>,
+            incognito: Boolean,
+        ): MBrowserUiState = when {
+            added.isEmpty() -> st
+            incognito -> st.copy(privateAiLogs = prependAiLogs(added, st.privateAiLogs, incognito = true))
+            else -> st.copy(aiLogs = prependAiLogs(added, st.aiLogs, incognito = false))
+        }
+
         fun resolvedToDtoJson(rt: ResolvedAiModelRuntime): String {
             val m = rt.model
             return """
@@ -510,6 +564,7 @@ class AiModelsCoordinator internal constructor(
             val byId = models.associateBy { it.id }
             return routing.filter { (wire, modelId) ->
                 val feature = AiRoutingFeature.entries.firstOrNull { it.wire == wire } ?: return@filter false
+                if (LocalLlmEntry.isLocalRoutingId(modelId)) return@filter true
                 val model = byId[modelId] ?: return@filter false
                 isModelSelectableForFeature(feature, model.copy(enabled = true))
             }

@@ -29,14 +29,17 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.TranslationMode
+import app.mbrowser.engine.appStr
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -54,16 +57,17 @@ import app.mbrowser.viewmodel.activeProxyRoute
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 
-val TranslationLanguagePresets = listOf(
-    "ru" to "Русский",
-    "en" to "Английский",
-    "de" to "Немецкий",
-    "fr" to "Французский",
-    "es" to "Испанский",
-    "ja" to "Японский",
-    "zh" to "Китайский",
-    "ko" to "Корейский",
-)
+val TranslationLanguagePresets: List<Pair<String, String>>
+    get() = listOf(
+        "ru" to appStr(R.string.lang_name_ru, "Russian"),
+        "en" to appStr(R.string.lang_name_en, "English"),
+        "de" to appStr(R.string.lang_name_de, "German"),
+        "fr" to appStr(R.string.lang_name_fr, "French"),
+        "es" to appStr(R.string.lang_name_es, "Spanish"),
+        "ja" to appStr(R.string.lang_name_ja, "Japanese"),
+        "zh" to appStr(R.string.lang_name_zh, "Chinese"),
+        "ko" to appStr(R.string.lang_name_ko, "Korean"),
+    )
 
 fun translationLanguageLabel(code: String): String =
     TranslationLanguagePresets.firstOrNull { it.first.equals(code.trim(), true) }?.second
@@ -151,7 +155,14 @@ fun BrowserMenuModalSheet(
         onSaveOffline = { viewModel.downloads.saveActivePageToReadingList(); onDismiss() },
         onArchivePage = { viewModel.downloads.archiveActivePageInBackground(); onDismiss() },
         onBookmarkPage = {
-            viewModel.library.addOrUpdateBookmark(tab.title, tab.url, "Общее", "", "", false)
+            viewModel.library.addOrUpdateBookmark(
+                tab.title,
+                tab.url,
+                appStr(R.string.bm_folder_general, "General"),
+                "",
+                "",
+                false,
+            )
             onDismiss()
         },
         onCopyCleanLink = {
@@ -201,7 +212,7 @@ internal fun BrowserMenuSheetContent(
         dubbingActive
 
     MBrowserBottomSheet(
-        title = "Меню браузера",
+        title = stringResource(R.string.dock_browser_menu),
         onDismiss = callbacks.onDismiss,
     ) {
         BrowserMenuQuickTilesRow(
@@ -221,20 +232,20 @@ internal fun BrowserMenuSheetContent(
             )
         }
 
-        SubheadTitle("Перейти к")
+        SubheadTitle(stringResource(R.string.menu_go_to))
         MBrowserRuleList(modifier = Modifier.testTag(MBrowserTestTags.BROWSER_MENU_SHEET)) {
             RuleListRow(
-                title = "Библиотека",
+                title = stringResource(R.string.screen_library),
                 leadingIcon = MBrowserIcons.Bookmark,
                 onClick = callbacks.onOpenLibrary,
             )
             RuleListRow(
-                title = "Настройки",
+                title = stringResource(R.string.common_settings),
                 leadingIcon = MBrowserIcons.Settings,
                 onClick = callbacks.onOpenSettingsHub,
             )
             RuleListRow(
-                title = "Инкогнито",
+                title = stringResource(R.string.common_incognito),
                 leadingIcon = MBrowserIcons.Private,
                 privateHighlight = true,
                 showBottomDivider = false,
@@ -258,62 +269,66 @@ private fun BrowserMenuQuickTilesRow(
         if (isHome) {
             MenuQuickTile(
                 icon = MBrowserIcons.Plus,
-                label = "Новая",
-                contentDescription = "Новая вкладка",
+                label = stringResource(R.string.menu_quick_new),
+                contentDescription = stringResource(R.string.nav_new_tab),
                 modifier = Modifier.weight(1f),
                 onClick = callbacks.onCreateTab,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Lang,
-                label = "Перевод",
-                contentDescription = "Перевод",
+                label = stringResource(R.string.dock_translate),
+                contentDescription = stringResource(R.string.dock_translate),
                 active = translateActive,
                 modifier = Modifier.weight(1f).testTag(MBrowserTestTags.MENU_TRANSLATE_TILE),
                 onClick = callbacks.onOpenTranslator,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Route,
-                label = "Прокси",
-                contentDescription = if (proxyActive) "Отключить прокси" else "Включить прокси",
+                label = stringResource(R.string.menu_quick_proxy),
+                contentDescription = stringResource(
+                    if (proxyActive) R.string.menu_disable_proxy else R.string.menu_enable_proxy,
+                ),
                 active = proxyActive,
                 modifier = Modifier.weight(1f),
                 onClick = callbacks.onQuickProxyTileClick,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Settings,
-                label = "Настройки",
-                contentDescription = "Настройки",
+                label = stringResource(R.string.common_settings),
+                contentDescription = stringResource(R.string.common_settings),
                 modifier = Modifier.weight(1f).testTag(MBrowserTestTags.MENU_SETTINGS_TILE),
                 onClick = callbacks.onOpenSettingsHub,
             )
         } else {
             MenuQuickTile(
                 icon = MBrowserIcons.Home,
-                label = "Домой",
-                contentDescription = "Домой",
+                label = stringResource(R.string.menu_quick_home),
+                contentDescription = stringResource(R.string.menu_quick_home),
                 modifier = Modifier.weight(1f),
                 onClick = callbacks.onGoHome,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Lang,
-                label = "Перевод",
-                contentDescription = "Перевод",
+                label = stringResource(R.string.dock_translate),
+                contentDescription = stringResource(R.string.dock_translate),
                 active = translateActive,
                 modifier = Modifier.weight(1f).testTag(MBrowserTestTags.MENU_TRANSLATE_TILE),
                 onClick = callbacks.onOpenTranslator,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Route,
-                label = "Прокси",
-                contentDescription = if (proxyActive) "Отключить прокси" else "Включить прокси",
+                label = stringResource(R.string.menu_quick_proxy),
+                contentDescription = stringResource(
+                    if (proxyActive) R.string.menu_disable_proxy else R.string.menu_enable_proxy,
+                ),
                 active = proxyActive,
                 modifier = Modifier.weight(1f),
                 onClick = callbacks.onQuickProxyTileClick,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Share,
-                label = "Ссылка",
-                contentDescription = "Поделиться ссылкой",
+                label = stringResource(R.string.common_link),
+                contentDescription = stringResource(R.string.device_share_link),
                 modifier = Modifier.weight(1f),
                 onClick = callbacks.onShareLink,
             )
@@ -332,24 +347,24 @@ private fun BrowserMenuPageActionsSection(
     val c = MBrowserColors
     var showMorePageActions by remember { mutableStateOf(false) }
 
-    SubheadTitle("Эта страница")
+    SubheadTitle(stringResource(R.string.menu_this_page))
     MBrowserRuleList {
         if (tab.isPdfPage || tab.url.lowercase().contains(".pdf")) {
             RuleListRow(
-                title = "Открыть PDF в просмотрщике",
-                detail = "Выделение текста, OCR, аннотации",
+                title = stringResource(R.string.menu_open_pdf_viewer),
+                detail = stringResource(R.string.menu_open_pdf_viewer_sub),
                 leadingIcon = MBrowserIcons.TextScan,
                 onClick = callbacks.onOpenWebPdf,
             )
         }
         RuleListRow(
-            title = if (tab.readerMode) "Выйти из режима чтения" else "Режим чтения",
+            title = stringResource(if (tab.readerMode) R.string.menu_exit_reader_mode else R.string.menu_reader_mode),
             leadingIcon = MBrowserIcons.Book,
             onClick = callbacks.onToggleReaderMode,
         )
         RuleListRow(
-            title = "Сохранить офлайн",
-            detail = "Копия для чтения",
+            title = stringResource(R.string.menu_save_offline),
+            detail = stringResource(R.string.menu_save_offline_sub),
             showChevron = false,
             onClick = callbacks.onSaveOffline,
             trailing = {
@@ -357,8 +372,8 @@ private fun BrowserMenuPageActionsSection(
             },
         )
         RuleListRow(
-            title = "Скачать архив сайта",
-            detail = "ZIP в загрузках",
+            title = stringResource(R.string.menu_download_site_archive),
+            detail = stringResource(R.string.menu_zip_in_downloads),
             showChevron = false,
             onClick = callbacks.onArchivePage,
             trailing = {
@@ -366,84 +381,89 @@ private fun BrowserMenuPageActionsSection(
             },
         )
         RuleListRow(
-            title = "Маршрут сайта",
+            title = stringResource(R.string.menu_site_route),
             detail = activeSiteProxyName,
             leadingIcon = MBrowserIcons.Route,
             onClick = callbacks.onOpenProxyCurrentSite,
         )
         MBrowserControlledDisclosure(
-            title = "Другие действия со страницей",
+            title = stringResource(R.string.menu_more_page_actions),
             expanded = showMorePageActions,
             onToggle = { showMorePageActions = !showMorePageActions },
         ) {
             MBrowserActionsRow(modifier = Modifier.padding(vertical = 2.dp)) {
                 MBrowserTextButton(
-                    label = "В закладки",
+                    label = stringResource(R.string.menu_add_bookmark),
                     icon = MBrowserIcons.Bookmark,
                     onClick = callbacks.onBookmarkPage,
                     modifier = Modifier.testTag(MBrowserTestTags.MENU_BOOKMARK_TILE),
                 )
                 MBrowserTextButton(
-                    label = "Копировать ссылку",
+                    label = stringResource(R.string.menu_copy_link),
                     icon = MBrowserIcons.Copy,
                     onClick = callbacks.onCopyCleanLink,
                 )
                 if (!tab.readerMode && !tab.isOffline) {
                     MBrowserTextButton(
-                        label = if (state.customization.chromePinned) "Открепить шапку" else "Закрепить шапку",
+                        label = stringResource(
+                            if (state.customization.chromePinned) R.string.menu_unpin_chrome else R.string.menu_pin_chrome,
+                        ),
                         icon = if (state.customization.chromePinned) MBrowserIcons.Check else MBrowserIcons.Layout,
                         onClick = callbacks.onToggleChromePin,
                     )
                     if (!state.customization.chromePinned) {
                         MBrowserTextButton(
-                            label = "Скрыть шапку",
+                            label = stringResource(R.string.menu_hide_chrome),
                             icon = MBrowserIcons.Collapse,
                             onClick = callbacks.onHideChrome,
                         )
                     }
                     MBrowserTextButton(
-                        label = "Возврат: ${state.customization.chromeRevealMode.shortLabel}",
+                        label = stringResource(R.string.menu_reveal_mode_btn, state.customization.chromeRevealMode.shortLabel),
                         onClick = callbacks.onCycleChromeRevealMode,
                     )
                 }
                 MBrowserTextButton(
-                    label = if (tab.desktopMode) "Мобильная версия" else "Версия для ПК",
+                    label = stringResource(if (tab.desktopMode) R.string.menu_mobile_version else R.string.menu_desktop_version),
                     icon = MBrowserIcons.Device,
                     onClick = callbacks.onToggleDesktopMode,
                 )
                 MBrowserTextButton(
-                    label = if (tab.frozen) "Разморозить" else "Заморозить",
+                    label = stringResource(if (tab.frozen) R.string.menu_unfreeze else R.string.menu_freeze),
                     onClick = callbacks.onToggleFreezeTab,
                 )
                 MBrowserTextButton(
-                    label = "Найти на странице",
+                    label = stringResource(R.string.find_in_page),
                     icon = MBrowserIcons.Search,
                     onClick = callbacks.onOpenFindInPage,
                 )
                 MBrowserTextButton(
-                    label = "Масштаб: $siteZoomPct%",
+                    label = stringResource(R.string.menu_zoom_pct, siteZoomPct),
                     onClick = callbacks.onOpenSiteInfo,
                 )
                 MBrowserTextButton(
-                    label = "Печать страницы",
+                    label = stringResource(R.string.menu_print_page),
                     icon = MBrowserIcons.File,
                     onClick = callbacks.onPrintPage,
                 )
                 MBrowserTextButton(
-                    label = "Сохранить как PDF",
+                    label = stringResource(R.string.menu_save_as_pdf),
                     icon = MBrowserIcons.Archive,
                     onClick = callbacks.onSaveAsPdf,
                 )
-                MBrowserTextButton(label = "О сайте", onClick = callbacks.onOpenSiteInfo)
+                MBrowserTextButton(label = stringResource(R.string.dock_site_info), onClick = callbacks.onOpenSiteInfo)
                 if (tab.readerMode) {
-                    MBrowserTextButton(label = "Настройки чтения", onClick = callbacks.onOpenReaderSettings)
+                    MBrowserTextButton(label = stringResource(R.string.menu_reader_settings), onClick = callbacks.onOpenReaderSettings)
                 }
                 MBrowserTextButton(
-                    label = "OCR и модели текста",
+                    label = stringResource(R.string.menu_ocr_and_models),
                     onClick = callbacks.onOpenOcrSettings,
                 )
-                MBrowserTextButton(label = "Добавить ярлык", onClick = callbacks.onAddShortcut)
-                MBrowserTextButton(label = "Открыть в другом браузере", onClick = callbacks.onOpenInExternalBrowser)
+                MBrowserTextButton(label = stringResource(R.string.menu_add_shortcut), onClick = callbacks.onAddShortcut)
+                MBrowserTextButton(
+                    label = stringResource(R.string.device_open_in_external_browser),
+                    onClick = callbacks.onOpenInExternalBrowser,
+                )
             }
         }
     }

@@ -1,5 +1,6 @@
 package app.mbrowser.e2e
 
+import androidx.annotation.StringRes
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
@@ -15,6 +16,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextClearance
 import androidx.compose.ui.test.performTextInput
 import androidx.test.platform.app.InstrumentationRegistry
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserTestTags
 import org.junit.rules.ExternalResource
 import java.io.File
@@ -80,13 +82,23 @@ fun ComposeTestRule.openBrowserMenu() {
     waitForTag(MBrowserTestTags.BROWSER_MENU_SHEET)
 }
 
+fun e2eString(@StringRes resId: Int, vararg args: Any): String =
+    InstrumentationRegistry.getInstrumentation().targetContext.getString(resId, *args)
+
 fun ComposeTestRule.openSettingsHub() {
     openBrowserMenu()
     onNode(
-        hasText("Настройки") and hasAnyAncestor(hasTestTag(MBrowserTestTags.BROWSER_MENU_SHEET)),
+        hasText(e2eString(R.string.common_settings)) and hasAnyAncestor(hasTestTag(MBrowserTestTags.BROWSER_MENU_SHEET)),
         useUnmergedTree = true,
     ).performClick()
     waitForTag(MBrowserTestTags.SETTINGS_HUB_SCREEN)
+}
+
+fun ComposeTestRule.scrollAndClickSettingsRow(
+    @StringRes titleRes: Int,
+    listTag: String = MBrowserTestTags.SETTINGS_HUB_SCREEN,
+) {
+    scrollAndClickSettingsRow(e2eString(titleRes), listTag = listTag)
 }
 
 fun ComposeTestRule.scrollAndClickSettingsRow(
@@ -100,5 +112,5 @@ fun ComposeTestRule.scrollAndClickSettingsRow(
 }
 
 fun ComposeTestRule.clickNavigateBack() {
-    onNodeWithContentDescription("Назад", useUnmergedTree = true).performClick()
+    onNodeWithContentDescription(e2eString(R.string.common_back), useUnmergedTree = true).performClick()
 }

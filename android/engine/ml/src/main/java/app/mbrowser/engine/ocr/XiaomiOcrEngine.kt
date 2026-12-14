@@ -2,6 +2,8 @@ package app.mbrowser.engine.ocr
 
 import android.graphics.Bitmap
 import android.util.Base64
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -86,7 +88,7 @@ class XiaomiOcrEngine {
     private fun postChatCompletions(endpoint: EndpointConfig, payload: JsonObject): String {
         val cleanBase = endpoint.baseUrl.trim().trimEnd('/')
         check(cleanBase.startsWith("http://", true) || cleanBase.startsWith("https://", true)) {
-            "Укажите корректный URL сервера Xiaomi-OCR-0 (vLLM / Ollama)"
+            mlStr(R.string.ml_ocr_xiaomi_url, "Enter a valid Xiaomi-OCR-0 server URL (vLLM / Ollama)")
         }
         val url = if (cleanBase.endsWith("/chat/completions")) cleanBase else "$cleanBase/chat/completions"
         val conn = (URL(url).openConnection(endpoint.proxy) as HttpURLConnection).apply {

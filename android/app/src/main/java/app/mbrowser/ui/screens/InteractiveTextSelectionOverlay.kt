@@ -43,6 +43,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
@@ -288,36 +290,36 @@ internal fun OcrSelectionActionBar(
             horizontalArrangement = Arrangement.spacedBy(2.dp),
         ) {
             SelectionActionPill(
-                label = "Копировать",
+                label = stringResource(R.string.common_copy),
                 icon = MBrowserIcons.Copy,
                 onClick = onCopy,
             )
             if (canSelectAll) {
                 SelectionActionPill(
-                    label = "Всё",
+                    label = stringResource(R.string.sel_all),
                     icon = null,
                     onClick = onSelectAll,
                 )
             }
             SelectionActionPill(
-                label = "Перевести",
+                label = stringResource(R.string.dock_translate),
                 icon = MBrowserIcons.Lang,
                 onClick = onTranslate,
             )
             SelectionActionPill(
-                label = "В чат ИИ",
+                label = stringResource(R.string.pdf_to_ai_chat),
                 icon = MBrowserIcons.Agent,
                 onClick = onAskAi,
             )
             if (onSearch != null) {
                 SelectionActionPill(
-                    label = "Искать",
+                    label = stringResource(R.string.sel_search),
                     icon = MBrowserIcons.Search,
                     onClick = onSearch,
                 )
             }
             SelectionActionPill(
-                label = "Снять",
+                label = stringResource(R.string.sel_clear),
                 icon = MBrowserIcons.Close,
                 onClick = onClear,
             )

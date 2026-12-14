@@ -37,8 +37,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.LocalDocumentSource
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.ComicCbzExporter
 import app.mbrowser.engine.book.ComicExportFormat
 import app.mbrowser.engine.book.ComicReadingMode
@@ -131,7 +134,7 @@ internal fun LocalComicViewer(
             current = saved.lastPageIndex.coerceIn(0, (loadedPages.size - 1).coerceAtLeast(0))
         }.onFailure { failure ->
             if (failure is CancellationException) throw failure
-            message = failure.message ?: "Не удалось открыть комикс"
+            message = failure.message ?: appStr(R.string.comic_open_failed, "Failed to open comic")
         }
     }
 
@@ -214,15 +217,17 @@ internal fun LocalComicViewer(
                             format = pendingExportFormat,
                             uri = uri,
                             onTranslate = onTranslate,
-                            onProgress = { done, total -> exportStatus = "Экспорт CBZ: $done / $total" },
+                            onProgress = { done, total ->
+                                exportStatus = appStr(R.string.comic_export_progress, "Export CBZ: %1\$d / %2\$d", done, total)
+                            },
                         )
                     }
                     exportStatus = null
-                    message = "Переведённый CBZ сохранён (${pendingExportFormat.name})"
+                    message = appStr(R.string.comic_export_saved, "Translated CBZ saved (%1\$s)", pendingExportFormat.name)
                 }.onFailure { failure ->
                     exportStatus = null
                     if (failure is CancellationException) throw failure
-                    message = failure.message ?: "Не удалось сохранить CBZ"
+                    message = failure.message ?: appStr(R.string.comic_save_failed, "Failed to save CBZ")
                 }
                 job = null
             }
@@ -250,15 +255,27 @@ internal fun LocalComicViewer(
                     source.name,
                     onBack = onExit,
                     trailing = {
-                        MBrowserIconButton(MBrowserIcons.Filter, "Фильтр чтения", onClick = { showFilterSheet = true })
-                        MBrowserIconButton(MBrowserIcons.Fullscreen, "На весь экран", onClick = { fullscreen = true })
-                        MBrowserIconButton(MBrowserIcons.More, "Меню файла", onClick = { showComicMenuSheet = true })
+                        MBrowserIconButton(
+                            MBrowserIcons.Filter,
+                            stringResource(R.string.doc_reading_filter),
+                            onClick = { showFilterSheet = true },
+                        )
+                        MBrowserIconButton(
+                            MBrowserIcons.Fullscreen,
+                            stringResource(R.string.pdf_fullscreen_short),
+                            onClick = { fullscreen = true },
+                        )
+                        MBrowserIconButton(
+                            MBrowserIcons.More,
+                            stringResource(R.string.pdf_file_menu),
+                            onClick = { showComicMenuSheet = true },
+                        )
                     },
                 )
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     val isRtl = readingMode == ComicReadingMode.MANGA_RTL
-                    val leftLabel = if (isRtl) "След." else "Назад"
-                    val rightLabel = if (isRtl) "Пред." else "Дальше"
+                    val leftLabel = stringResource(if (isRtl) R.string.comic_next_short else R.string.common_back)
+                    val rightLabel = stringResource(if (isRtl) R.string.comic_prev_short else R.string.comic_forward_btn)
                     val leftEnabled = if (isRtl) current < pages.lastIndex else current > 0
                     val rightEnabled = if (isRtl) current > 0 else current < pages.lastIndex
                     MBrowserTextButton(leftLabel, enabled = leftEnabled && job == null, onClick = {
@@ -274,12 +291,14 @@ internal fun LocalComicViewer(
                     })
                 }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
-                    val title = when {
-                        job != null -> "Остановить"
-                        showTranslation -> "Оригинал"
-                        translated != null -> "Перевод ✓"
-                        else -> "Перевести страницу"
-                    }
+                    val title = stringResource(
+                        when {
+                            job != null -> R.string.common_stop
+                            showTranslation -> R.string.dock_original
+                            translated != null -> R.string.comic_translated_check
+                            else -> R.string.tr_translate_page_btn
+                        },
+                    )
                     MBrowserTextButton(
                         label = title,
                         enabled = original != null || job != null,
@@ -302,7 +321,7 @@ internal fun LocalComicViewer(
                                                 translated = resultBmp
                                                 showTranslation = true
                                             }
-                                        }.onFailure { message = it.message ?: "Ошибка перевода" }
+                                        }.onFailure { message = it.message ?: appStr(R.string.pt_translation_error, "Translation error") }
                                     } finally {
                                         job = null
                                     }
@@ -311,7 +330,7 @@ internal fun LocalComicViewer(
                         },
                     )
                     MBrowserTextButton(
-                        label = "Сохранить CBZ",
+                        label = stringResource(R.string.comic_save_cbz),
                         enabled = job == null && pages.isNotEmpty(),
                         onClick = { showExportFormatSheet = true },
                     )
@@ -410,7 +429,7 @@ internal fun LocalComicViewer(
                 comicId?.let { cid -> scope.launch(Dispatchers.IO) { translatedCache.clearForComic(cid) } }
                 translated = null
                 showTranslation = false
-                message = "Кэш перевода страниц очищен"
+                message = appStr(R.string.comic_cache_cleared, "Page translation cache cleared")
             },
             onEnterFullscreen = { fullscreen = true },
             onDismiss = { showComicMenuSheet = false },
@@ -442,7 +461,7 @@ private fun ComicFullscreenPill(
         ) {
             if (current > 0) {
                 Text(
-                    text = "‹ Пред.",
+                    text = stringResource(R.string.comic_prev_arrow),
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
                     modifier = Modifier.clip(CircleShape).clickable(onClick = onPrev).padding(horizontal = 6.dp, vertical = 4.dp),
@@ -455,14 +474,14 @@ private fun ComicFullscreenPill(
             ) {
                 Icon(MBrowserIcons.Filter, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                 Text(
-                    text = if (colorFilter == ReaderColorFilter.ORIGINAL) "Фильтр" else colorFilter.label,
+                    text = if (colorFilter == ReaderColorFilter.ORIGINAL) stringResource(R.string.pdf_filter) else colorFilter.label,
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
                 )
             }
             if (current < lastIndex) {
                 Text(
-                    text = "След. ›",
+                    text = stringResource(R.string.comic_next_arrow),
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
                     modifier = Modifier.clip(CircleShape).clickable(onClick = onNext).padding(horizontal = 6.dp, vertical = 4.dp),
@@ -474,7 +493,7 @@ private fun ComicFullscreenPill(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(MBrowserIcons.FullscreenExit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Text("Выйти", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                Text(stringResource(R.string.pdf_exit_fullscreen), style = MaterialTheme.typography.labelMedium, color = Color.White)
             }
         }
     }
@@ -493,7 +512,9 @@ private suspend fun prepareComicArchiveFile(context: Context, source: LocalDocum
                     val count = input.read(bytes)
                     if (count < 0) break
                     total += count
-                    check(total <= MAX_COMIC_ARCHIVE_BYTES) { "Архив превышает допустимый объём" }
+                    check(total <= MAX_COMIC_ARCHIVE_BYTES) {
+                        appStr(R.string.comic_archive_too_large, "Archive exceeds maximum size")
+                    }
                     output.write(bytes, 0, count)
                 }
             }
@@ -509,13 +530,13 @@ private fun loadSortedComicPages(file: File, cbr: Boolean): List<ComicPageDto> {
     val result = RustBridge.comicPages(file.absolutePath, cbr)
     check(result.error == null) { result.error.orEmpty() }
     return result.pages.sortedBy { naturalKey(it.name) }.also {
-        check(it.isNotEmpty()) { "В архиве нет изображений" }
+        check(it.isNotEmpty()) { appStr(R.string.comic_no_images, "No images found in archive") }
     }
 }
 
 private fun readComicPageBitmap(file: File, cbr: Boolean, item: ComicPageDto): Bitmap =
     checkNotNull(decodeOcrBitmap(RustBridge.comicImage(file.absolutePath, cbr, item.index), COMIC_MAX_DECODE_PX)) {
-        "Не удалось открыть страницу ${item.name}"
+        appStr(R.string.comic_open_page_failed, "Failed to open page %1\$s", item.name)
     }
 
 private suspend fun exportTranslatedComicCbz(

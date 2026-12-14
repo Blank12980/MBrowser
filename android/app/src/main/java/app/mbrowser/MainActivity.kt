@@ -2,6 +2,7 @@ package app.mbrowser
 
 import android.app.PictureInPictureParams
 import android.content.ComponentCallbacks2
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -32,13 +33,22 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalResources
 import androidx.core.content.ContextCompat
+import app.mbrowser.data.AppLanguage
 import app.mbrowser.data.ThemePreference
+import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.engine.AppShortcutsManager
 import app.mbrowser.engine.DownloadNotifications
 import app.mbrowser.ui.MBrowserRootScreen
@@ -58,6 +68,19 @@ import org.mozilla.geckoview.GeckoSession
 class MainActivity : ComponentActivity() {
     private val viewModel: MBrowserViewModel by viewModels()
     private var pendingAndroidPermCallback: GeckoSession.PermissionDelegate.Callback? = null
+    private var systemLocaleRevision by mutableIntStateOf(0)
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(AppLocaleManager.localizedContext(newBase))
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (AppLocaleManager.language.value == AppLanguage.SYSTEM) {
+            AppLocaleManager.refreshDefaultLocale(this)
+            systemLocaleRevision += 1
+        }
+    }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -72,22 +95,33 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         viewModel.geckoEngine.pageActions.attachActivity(this)
-        AppShortcutsManager.syncDynamicShortcuts(applicationContext)
         configureAndroidPermissionCallback()
         handleIncomingIntent(intent)
 
-        val initial = viewModel.uiState.value.customization
         setContent {
-            val appearance = remember(viewModel) {
-                viewModel.uiState.map {
-                    Triple(it.customization.theme, it.customization.accentColorHex, it.customization.keyboardOverlaysContent)
-                }.distinctUntilChanged()
+            MainActivityContent()
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun MainActivityContent() {
+        val uiState by viewModel.uiState.collectAsState()
+        val (theme, accent, overlayKeyboard) = remember {
+            derivedStateOf {
+                val cust = uiState.customization
+                Triple(cust.theme, cust.accentColorHex, cust.keyboardOverlaysContent)
             }
-            val (theme, accent, overlayKeyboard) = appearance.collectAsState(
-                Triple(initial.theme, initial.accentColorHex, initial.keyboardOverlaysContent),
-            ).value
+        }.value
             val ready = viewModel.ready.collectAsState().value
             val startupPhase = viewModel.startupPhase.collectAsState().value
+            val appLanguage by AppLocaleManager.language.collectAsState()
+            val localeRev = systemLocaleRevision
+            val localizedContext = remember(appLanguage, localeRev) {
+                AppLocaleManager.localizedContext(this@MainActivity, appLanguage)
+            }
+            LaunchedEffect(appLanguage, localeRev) {
+                AppShortcutsManager.syncDynamicShortcuts(localizedContext)
+            }
             val fullscreenState = viewModel.mediaFind.fullscreenState.collectAsState().value
             val isFullscreenWindow = fullscreenState.isFullscreen || fullscreenState.inPip
             LaunchedEffect(isFullscreenWindow) {
@@ -102,7 +136,11 @@ class MainActivity : ComponentActivity() {
             val isSensitiveScreen = remember(viewModel) {
                 viewModel.uiState.map {
                     it.activeTab.incognito ||
-                        (it.activeScreen == MBrowserScreen.LIBRARY && it.activeLibraryTab == LibrarySubTab.PASSWORDS)
+                        (it.activeScreen == MBrowserScreen.TABS && it.activeTabsCollection == 1) ||
+                        (it.activeScreen == MBrowserScreen.LIBRARY && it.activeLibraryTab == LibrarySubTab.PASSWORDS) ||
+                        it.activeScreen == MBrowserScreen.MODELS ||
+                        it.activeScreen == MBrowserScreen.PRIVACY ||
+                        it.activeScreen == MBrowserScreen.BACKUP
                 }.distinctUntilChanged()
             }.collectAsState(initial = false).value
             LaunchedEffect(isSensitiveScreen) {
@@ -120,9 +158,14 @@ class MainActivity : ComponentActivity() {
             ConfigureWindowAppearance(theme, palette.isDark, palette.canvas, overlayKeyboard)
 
             MBrowserTheme(preference = theme, accentColorHex = accent) {
-                SplashScreenHost(ready = ready, overlayKeyboard = overlayKeyboard, startupPhase = startupPhase)
+                CompositionLocalProvider(
+                    LocalContext provides localizedContext,
+                    LocalConfiguration provides localizedContext.resources.configuration,
+                    LocalResources provides localizedContext.resources,
+                ) {
+                    SplashScreenHost(ready = ready, overlayKeyboard = overlayKeyboard, startupPhase = startupPhase)
+                }
             }
-        }
     }
 
     private fun configureAndroidPermissionCallback() {
@@ -206,6 +249,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        AppLocaleManager.syncFromSystemIfNeeded(this)
         viewModel.onAppForegrounded()
     }
 
@@ -303,8 +347,16 @@ class MainActivity : ComponentActivity() {
         val incomingUrl = intent.dataString?.takeIf {
             it.startsWith("http://", true) || it.startsWith("https://", true)
         } ?: return
-        val profileId = intent.getStringExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_PROFILE_ID)
-        val incognito = if (intent.hasExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_INCOGNITO)) {
+        val hasValidToken = AppShortcutsManager.isValidInternalShortcutToken(
+            this,
+            intent.getStringExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_TOKEN),
+        )
+        val profileId = if (hasValidToken) {
+            intent.getStringExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_PROFILE_ID)
+        } else {
+            null
+        }
+        val incognito = if (hasValidToken && intent.hasExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_INCOGNITO)) {
             intent.getBooleanExtra(app.mbrowser.engine.MBrowserGeckoEngine.EXTRA_SHORTCUT_INCOGNITO, false)
         } else null
         viewModel.tabs.openExternalUrl(incomingUrl, profileId = profileId, incognito = incognito)

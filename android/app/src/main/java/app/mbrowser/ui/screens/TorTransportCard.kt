@@ -18,8 +18,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.DefaultData
 import app.mbrowser.engine.LocalNetworkAccessHelper
 import app.mbrowser.ui.theme.HairlineCard
@@ -59,26 +61,27 @@ internal fun TorTransportCard(
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(
-                        text = "Режим Tor (Orbot SOCKS5)",
+                        text = stringResource(R.string.tor_title),
                         style = MaterialTheme.typography.titleMedium,
                         color = c.ink,
                         modifier = Modifier.weight(1f),
                     )
                     val (tagLabel, tagTone) = when {
-                        torGlobalActive -> "Tor активен" to SemanticTone.PRIVATE
-                        torIncognitoActive -> "В инкогнито" to SemanticTone.POSITIVE
-                        else -> "Выключен" to SemanticTone.NEUTRAL
+                        torGlobalActive -> stringResource(R.string.tor_status_active) to SemanticTone.PRIVATE
+                        torIncognitoActive -> stringResource(R.string.tor_status_incognito) to SemanticTone.POSITIVE
+                        else -> stringResource(R.string.tor_status_off) to SemanticTone.NEUTRAL
                     }
                     StatusTag(tagLabel, tagTone)
                 }
                 Text(
-                    text = "Маршрутизация трафика и DNS через локальный Orbot (127.0.0.1:9050) " +
-                        "с включённым Kill Switch и усиленным анти-фингерпринтом WebRTC/Client Hints.",
+                    text = stringResource(R.string.tor_detail),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
-                val orbotSummary = if (torState.orbotInstalled) "Orbot установлен" else "Orbot не установлен"
-                val probeSummary = torState.lastProbe?.detail ?: "Нажмите «Проверить» для опроса 127.0.0.1:9050"
+                val orbotSummary = stringResource(
+                    if (torState.orbotInstalled) R.string.tor_orbot_installed else R.string.tor_orbot_not_installed,
+                )
+                val probeSummary = torState.lastProbe?.detail ?: stringResource(R.string.tor_probe_hint)
                 Text(
                     text = "$orbotSummary · $probeSummary",
                     style = MaterialTheme.typography.labelSmall,
@@ -87,33 +90,33 @@ internal fun TorTransportCard(
                 MBrowserActionsRow {
                     if (torGlobalActive || torIncognitoActive) {
                         MBrowserSecondaryButton(
-                            label = "Отключить Tor",
+                            label = stringResource(R.string.tor_disable_btn),
                             icon = MBrowserIcons.Close,
                             onClick = { viewModel.tor.disableTorMode() },
                         )
                     }
                     if (!torGlobalActive) {
                         MBrowserPrimaryButton(
-                            label = "Включить Tor",
+                            label = stringResource(R.string.tor_enable_btn),
                             icon = MBrowserIcons.Private,
                             onClick = { viewModel.tor.enableTorMode(incognitoOnly = false) },
                         )
                     }
                     if (!torIncognitoActive || torGlobalActive) {
                         MBrowserSecondaryButton(
-                            label = "Только инкогнито",
+                            label = stringResource(R.string.tor_incognito_only_btn),
                             icon = MBrowserIcons.Shield,
                             onClick = { viewModel.tor.enableTorMode(incognitoOnly = true) },
                         )
                     }
                     MBrowserSecondaryButton(
-                        label = if (torState.isChecking) "Проверка…" else "Проверить",
+                        label = stringResource(if (torState.isChecking) R.string.tor_checking else R.string.tor_check_btn),
                         icon = MBrowserIcons.Refresh,
                         enabled = !torState.isChecking,
                         onClick = { viewModel.tor.refreshStatus() },
                     )
                     MBrowserSecondaryButton(
-                        label = if (torState.orbotInstalled) "Открыть Orbot" else "Скачать Orbot",
+                        label = stringResource(if (torState.orbotInstalled) R.string.tor_open_orbot else R.string.tor_download_orbot),
                         icon = MBrowserIcons.Route,
                         onClick = { viewModel.tor.openOrbot(context) },
                     )
@@ -123,12 +126,12 @@ internal fun TorTransportCard(
 
         if (LocalNetworkAccessHelper.requiresRuntimePermission() && !lanGranted) {
             StatusBox(
-                title = "Доступ к локальной сети (Android 17)",
-                detail = "Разрешите ACCESS_LOCAL_NETWORK для подключения к LAN-прокси и домашним OPDS-серверам.",
+                title = stringResource(R.string.lan_access_title),
+                detail = stringResource(R.string.lan_access_sub),
                 tone = SemanticTone.WARNING,
             )
             MBrowserSecondaryButton(
-                label = "Разрешить локальную сеть",
+                label = stringResource(R.string.lan_allow_btn),
                 icon = MBrowserIcons.Settings,
                 onClick = { lanLauncher.launch(LocalNetworkAccessHelper.PERMISSION_ACCESS_LOCAL_NETWORK) },
             )

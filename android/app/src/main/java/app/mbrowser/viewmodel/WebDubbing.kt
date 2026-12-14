@@ -1,9 +1,11 @@
 package app.mbrowser.viewmodel
 
 import android.media.MediaDataSource
+import app.mbrowser.R
 import app.mbrowser.data.AudioTranscriptState
 import app.mbrowser.engine.LocalDubbingStreamServer
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.sts.SpeechBuffer
 import app.mbrowser.engine.sts.SpeechMedia
 import app.mbrowser.engine.sts.SpeechProcessor
@@ -28,7 +30,8 @@ import java.io.IOException
 import java.util.Base64
 import java.util.UUID
 
-internal class LiveCaptureSwitchException : IllegalStateException("Переключение на прямой захват аудио")
+internal class LiveCaptureSwitchException :
+    IllegalStateException(appStr(R.string.dub_switching_direct_capture, "Switching to direct audio capture"))
 
 internal class WebDubbing(
     private val gecko: MBrowserGeckoEngine,
@@ -50,8 +53,11 @@ internal class WebDubbing(
             extras()
         }
         check(reply != null && !reply.has("error")) {
-            if (action == "read") "Поток недоступен для чтения. Откройте локальный файл"
-            else "Плеер недоступен. Удерживайте аудио или видео и повторите"
+            if (action == "read") {
+                appStr(R.string.dub_stream_unreadable, "Stream cannot be read. Open a local file")
+            } else {
+                appStr(R.string.dub_player_unavailable, "Player unavailable. Long-press audio or video and retry")
+            }
         }
         return reply
     }
@@ -85,7 +91,13 @@ internal class WebDubbing(
                     ready = from
                     position = from
                     finished = false
-                    status(if (useLiveCapture) "Захват аудио потока…" else "Подготовка озвучки…")
+                    status(
+                        if (useLiveCapture) {
+                            appStr(R.string.dub_capturing_audio, "Capturing audio stream…")
+                        } else {
+                            appStr(R.string.dub_preparing_dubbing, "Preparing dubbing…")
+                        },
+                    )
                     val offset = from
                     val liveMode = useLiveCapture
                     worker = launch(Dispatchers.IO) {
@@ -99,7 +111,9 @@ internal class WebDubbing(
                 val state = command("state")
                 if (state.optBoolean("ended")) break
                 suspended = if (!state.optBoolean("paused") && state.optString("audio") == "suspended") suspended + 1 else 0
-                check(suspended < RESUME_LIMIT) { "Нажмите воспроизведение на странице и повторите перевод" }
+                check(suspended < RESUME_LIMIT) {
+                    appStr(R.string.dub_press_play_and_retry, "Press play on the page and retry translation")
+                }
                 position = time(state)
                 val earliest = (state.getDouble("since") * MILLIS).toLong()
                 if (needsReset(useLiveCapture, earliest)) {
@@ -181,7 +195,7 @@ internal class WebDubbing(
         status: (String) -> Unit,
     ) {
         onCue(cue)
-        status("Распознано до ${until / MILLIS} с")
+        status(appStr(R.string.dub_transcribed_until_sec, "Transcribed up to %1\$d s", until / MILLIS))
         gecko.requestTabCommand("dubbing", tab, TIMEOUT) {
             put("action", "subtitle")
             put("session", session)
@@ -203,7 +217,13 @@ internal class WebDubbing(
                 push(part)
                 ready = part.until
                 finished = part.finished
-                status(if (finished) "Перевод готов" else "Переведено до ${ready / MILLIS} с")
+                status(
+                    if (finished) {
+                        appStr(R.string.dub_translation_ready, "Translation ready")
+                    } else {
+                        appStr(R.string.dub_translated_until_sec, "Translated up to %1\$d s", ready / MILLIS)
+                    },
+                )
             }
             return
         }
@@ -229,7 +249,13 @@ internal class WebDubbing(
                 push(part)
                 ready = part.until
                 finished = part.finished
-                status(if (finished) "Перевод готов" else "Переведено до ${ready / MILLIS} с")
+                status(
+                    if (finished) {
+                        appStr(R.string.dub_translation_ready, "Translation ready")
+                    } else {
+                        appStr(R.string.dub_translated_until_sec, "Translated up to %1\$d s", ready / MILLIS)
+                    },
+                )
                 while (!finished && ready - position > LOOKAHEAD) delay(POLL)
             }
         }
@@ -311,7 +337,9 @@ internal class PageDataSource(
             throw LiveCaptureSwitchException()
         }
         val total = result.getLong("total")
-        check(total > alignedStart && (length == 0L || total == length)) { "Источник видео изменился" }
+        check(total > alignedStart && (length == 0L || total == length)) {
+            appStr(R.string.dub_video_source_changed, "Video source changed")
+        }
         val data = if (result.optBoolean("uploaded") && pendingUpload != null) {
             pendingUpload.await()
         } else {
@@ -321,7 +349,7 @@ internal class PageDataSource(
             Base64.getDecoder().decode(encoded)
         }
         check(data.isNotEmpty() && data.size <= minOf(DUBBING_BLOCK_SIZE.toLong(), total - alignedStart)) {
-            "Неверный диапазон аудио"
+            appStr(R.string.dub_invalid_audio_range, "Invalid audio range")
         }
         synchronized(cacheLock) {
             length = total
@@ -365,7 +393,9 @@ internal class PageDataSource(
         val block = synchronized(cacheLock) { blockCache[alignedStart] }
             ?: runCatching {
                 runBlocking { withTimeout(READ_TIMEOUT) { job.ensureActive(); loadBlock(alignedStart) } }
-            }.getOrElse { throw IOException("Не удалось получить фрагмент медиа", it) }
+            }.getOrElse {
+                throw IOException(appStr(R.string.dub_fetch_media_chunk_failed, "Could not retrieve media segment"), it)
+            }
         val start = (position - alignedStart).toInt()
         val n = minOf(size, block.size - start)
         if (n <= 0) return -1

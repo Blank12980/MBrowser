@@ -23,13 +23,16 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.BuildConfig
+import app.mbrowser.R
 import app.mbrowser.engine.AppReleaseInfo
 import app.mbrowser.engine.AppUpdateEngine
 import app.mbrowser.engine.AppUpdateInstaller
 import app.mbrowser.engine.GITHUB_RELEASES_PAGE_URL
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.EmptyStateView
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserColors
@@ -92,7 +95,7 @@ fun UpdateCenterScreen(
             contentPadding = PaddingValues(top = LIST_TOP_PAD, bottom = LIST_BOTTOM_PAD),
             verticalArrangement = Arrangement.spacedBy(SMALL_GAP),
         ) {
-            item { SectionIntroHeader("Центр обновлений", "Официальные релизы MBrowser из GitHub") }
+            item { SectionIntroHeader(stringResource(R.string.screen_updates), stringResource(R.string.updates_subtitle)) }
             item {
                 UpdateStatusSection(
                     updateState = updateState,
@@ -136,14 +139,14 @@ private fun LazyListScope.updateReleasesItems(
     onInstall: () -> Unit,
     onOpenUrl: (String) -> Unit,
 ) {
-    item { SubheadTitle("Релизы GitHub") }
+    item { SubheadTitle(stringResource(R.string.updates_github_releases)) }
     if (updateState.releases.isEmpty() && !updateState.isChecking) {
         item {
             EmptyStateView(
                 icon = MBrowserIcons.Download,
-                title = "Список релизов не загружен",
-                detail = "Нажмите «Проверить обновления», чтобы загрузить список с GitHub.",
-                actionLabel = "Проверить",
+                title = stringResource(R.string.updates_list_empty_title),
+                detail = stringResource(R.string.updates_list_empty_sub),
+                actionLabel = stringResource(R.string.updates_check_short),
                 onAction = onCheck,
             )
         }
@@ -180,10 +183,10 @@ private fun UpdateStatusSection(
         StatusBox(title = status.first, detail = status.second, tone = status.third)
         MBrowserMetricGrid(
             items = listOf(
-                "Текущая версия" to "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
-                "На GitHub" to (latest?.tagName ?: "—"),
-                "Архитектура" to (Build.SUPPORTED_ABIS.firstOrNull() ?: "—"),
-                "Проверка" to formatUpdateTimestamp(updateState.lastCheckedAtMs),
+                stringResource(R.string.updates_current_ver) to "v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                stringResource(R.string.updates_on_github) to (latest?.tagName ?: "—"),
+                stringResource(R.string.updates_arch) to (Build.SUPPORTED_ABIS.firstOrNull() ?: "—"),
+                stringResource(R.string.updates_checked_col) to formatUpdateTimestamp(updateState.lastCheckedAtMs),
             ),
         )
         UpdateStatusActions(
@@ -198,33 +201,34 @@ private fun UpdateStatusSection(
     }
 }
 
+@Composable
 private fun resolveStatusBanner(
     updateState: AppUpdateUiState,
     latest: AppReleaseInfo?,
 ): Triple<String, String, SemanticTone> = when {
     updateState.isChecking -> Triple(
-        "Проверка обновлений…",
-        "Запрашиваем список релизов на GitHub…",
+        stringResource(R.string.updates_checking_title),
+        stringResource(R.string.updates_checking_sub),
         SemanticTone.NEUTRAL,
     )
     updateState.errorMessage != null -> Triple(
-        "Ошибка проверки обновлений",
+        stringResource(R.string.updates_check_err_title),
         updateState.errorMessage,
         SemanticTone.ERROR,
     )
     updateState.updateAvailable && latest != null -> Triple(
-        "Доступна новая версия ${latest.tagName}",
+        stringResource(R.string.updates_new_available, latest.tagName),
         "${latest.apkAsset.name} · ${formatFileSizeRu(latest.apkAsset.sizeBytes)}",
         SemanticTone.POSITIVE,
     )
     latest != null -> Triple(
-        "Установлена актуальная версия",
-        "Текущая сборка v${BuildConfig.VERSION_NAME} соответствует релизу ${latest.tagName}.",
+        stringResource(R.string.updates_latest_installed),
+        stringResource(R.string.updates_latest_sub, BuildConfig.VERSION_NAME, latest.tagName),
         SemanticTone.NEUTRAL,
     )
     else -> Triple(
-        "Статус обновлений неизвестен",
-        "Нажмите «Проверить обновления» для связи с GitHub Releases.",
+        stringResource(R.string.updates_unknown_title),
+        stringResource(R.string.updates_unknown_sub),
         SemanticTone.NEUTRAL,
     )
 }
@@ -246,28 +250,28 @@ private fun UpdateStatusActions(
     MBrowserActionsRow {
         if (latestDownloaded && latest != null) {
             MBrowserPrimaryButton(
-                label = "Установить ${latest.tagName}",
+                label = stringResource(R.string.updates_install_tag, latest.tagName),
                 icon = MBrowserIcons.Download,
                 onClick = onInstall,
             )
-            MBrowserTextButton(label = "Удалить файл", onClick = onDeleteApk)
+            MBrowserTextButton(label = stringResource(R.string.updates_delete_file), onClick = onDeleteApk)
         } else if (updateState.updateAvailable && latest != null && updateState.downloadingTag == null) {
             MBrowserPrimaryButton(
-                label = "Скачать ${latest.tagName}",
+                label = stringResource(R.string.updates_download_tag, latest.tagName),
                 icon = MBrowserIcons.Download,
                 onClick = { onDownload(latest) },
             )
         }
         if (hasPrimaryUpdateAction) {
             MBrowserSecondaryButton(
-                label = "Проверить обновления",
+                label = stringResource(R.string.updates_check_btn),
                 icon = MBrowserIcons.Refresh,
                 enabled = !updateState.isChecking,
                 onClick = onCheck,
             )
         } else {
             MBrowserPrimaryButton(
-                label = "Проверить обновления",
+                label = stringResource(R.string.updates_check_btn),
                 icon = MBrowserIcons.Refresh,
                 enabled = !updateState.isChecking,
                 onClick = onCheck,
@@ -293,38 +297,44 @@ private fun UpdateTransferSection(
                 (updateState.downloadedBytes.toFloat() / updateState.totalBytes.toFloat()).coerceIn(0f, 1f)
             }
             val label = if (updateState.verifyingSha256) {
-                "Проверка SHA-256…"
+                stringResource(R.string.updates_verifying_sha256)
             } else {
                 val speed = if (updateState.speedBytesPerSec > 0L) {
-                    " · ${formatFileSizeRu(updateState.speedBytesPerSec)}/с"
+                    stringResource(R.string.updates_speed_suffix, formatFileSizeRu(updateState.speedBytesPerSec))
                 } else ""
                 val totalStr = if (updateState.totalBytes > 0L) {
                     " / ${formatFileSizeRu(updateState.totalBytes)}"
                 } else ""
-                "Загрузка ${updateState.downloadingTag}: ${formatFileSizeRu(updateState.downloadedBytes)}$totalStr$speed"
+                stringResource(
+                    R.string.updates_downloading_tag,
+                    updateState.downloadingTag,
+                    formatFileSizeRu(updateState.downloadedBytes),
+                    totalStr,
+                    speed,
+                )
             }
             Text(text = label, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
             MBrowserProgressBar(progress = fraction)
             MBrowserActionsRow {
-                MBrowserSecondaryButton(label = "Отменить", icon = MBrowserIcons.Stop, onClick = onCancel)
+                MBrowserSecondaryButton(label = stringResource(R.string.common_cancel), icon = MBrowserIcons.Stop, onClick = onCancel)
             }
         }
         if (updateState.downloadedApkPath != null) {
             val shaLabel = when {
                 updateState.sha256Verified ->
-                    "Контрольная сумма SHA-256 подтверждена (${updateState.sha256Hash.orEmpty().take(HASH_PREVIEW_LEN)})"
+                    stringResource(R.string.updates_sha256_verified, updateState.sha256Hash.orEmpty().take(HASH_PREVIEW_LEN))
                 updateState.sha256Hash != null ->
-                    "Файл загружен (SHA-256: ${updateState.sha256Hash.take(HASH_PREVIEW_LEN)}…)"
-                else -> "Файл APK готов к установке"
+                    stringResource(R.string.updates_file_downloaded_sha, updateState.sha256Hash.take(HASH_PREVIEW_LEN))
+                else -> stringResource(R.string.updates_apk_ready_title)
             }
             StatusBox(
-                title = "APK ${updateState.downloadedApkTag.orEmpty()} загружен",
+                title = stringResource(R.string.updates_apk_downloaded, updateState.downloadedApkTag.orEmpty()),
                 detail = shaLabel,
                 tone = SemanticTone.POSITIVE,
             )
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = "Установить обновление",
+                    label = stringResource(R.string.updates_install_btn),
                     icon = MBrowserIcons.Download,
                     onClick = onInstall,
                 )
@@ -332,12 +342,12 @@ private fun UpdateTransferSection(
         }
         if (updateState.needsInstallPermission) {
             StatusBox(
-                title = "Требуется разрешение на установку APK",
-                detail = "Разрешите установку приложений из этого источника в настройках Android.",
+                title = stringResource(R.string.updates_perm_title),
+                detail = stringResource(R.string.updates_perm_sub),
                 tone = SemanticTone.WARNING,
             )
             MBrowserActionsRow {
-                MBrowserSecondaryButton(label = "Открыть разрешение", onClick = onOpenSettings)
+                MBrowserSecondaryButton(label = stringResource(R.string.updates_open_perm), onClick = onOpenSettings)
             }
         }
     }
@@ -349,19 +359,19 @@ private fun UpdatePreferencesSection(
     viewModel: MBrowserViewModel,
 ) {
     Column {
-        SubheadTitle("Параметры")
+        SubheadTitle(stringResource(R.string.updates_options_title))
         MBrowserRuleList {
             MBrowserToggleRow(
-                title = "Проверять обновления автоматически",
-                subtitle = "Раз в сутки через GitHub Releases без телеметрии",
+                title = stringResource(R.string.updates_auto_check_title),
+                subtitle = stringResource(R.string.updates_auto_check_sub),
                 checked = state.customization.autoCheckUpdates,
                 onCheckedChange = { enabled ->
                     viewModel.profiles.updateCustomization { copy(autoCheckUpdates = enabled) }
                 },
             )
             MBrowserToggleRow(
-                title = "Предварительные релизы",
-                subtitle = "Показывать pre-release сборки (beta / rc)",
+                title = stringResource(R.string.updates_prerelease_title),
+                subtitle = stringResource(R.string.updates_prerelease_sub),
                 checked = state.customization.includePrereleaseUpdates,
                 showBottomDivider = false,
                 onCheckedChange = { enabled ->
@@ -403,30 +413,34 @@ private fun ReleaseDisclosureItem(
             onToggle = onToggle,
             badge = {
                 Row(horizontalArrangement = Arrangement.spacedBy(SMALL_GAP)) {
-                    if (isCurrent) StatusTag("Установлена", SemanticTone.NEUTRAL)
-                    if (isNewer) StatusTag("Новая", SemanticTone.POSITIVE)
+                    if (isCurrent) StatusTag(stringResource(R.string.updates_installed_badge), SemanticTone.NEUTRAL)
+                    if (isNewer) StatusTag(stringResource(R.string.settings_badge_new), SemanticTone.POSITIVE)
                     if (release.isPrerelease) StatusTag("Pre-release", SemanticTone.WARNING)
                 }
             },
         ) {
             MarkdownContent(
-                text = release.notes.ifBlank { "Описание изменений не указано." },
+                text = release.notes.ifBlank { stringResource(R.string.updates_no_changelog) },
                 fontSizeSp = MARKDOWN_FONT_SP,
                 onOpenUrl = onOpenUrl,
             )
             Spacer(Modifier.height(SMALL_GAP))
             MBrowserActionsRow {
                 if (isDownloaded) {
-                    MBrowserPrimaryButton(label = "Установить", icon = MBrowserIcons.Download, onClick = onInstall)
+                    MBrowserPrimaryButton(
+                        label = stringResource(R.string.common_install),
+                        icon = MBrowserIcons.Download,
+                        onClick = onInstall,
+                    )
                 } else {
                     MBrowserSecondaryButton(
-                        label = if (isDownloading) "Загрузка…" else "Скачать APK",
+                        label = stringResource(if (isDownloading) R.string.updates_downloading_btn else R.string.updates_download_apk),
                         icon = MBrowserIcons.Download,
                         enabled = !isDownloading,
                         onClick = onDownload,
                     )
                 }
-                MBrowserTextButton(label = "Страница релиза", onClick = { onOpenUrl(release.htmlUrl) })
+                MBrowserTextButton(label = stringResource(R.string.updates_release_page), onClick = { onOpenUrl(release.htmlUrl) })
             }
         }
         HorizontalDivider(thickness = 1.dp, color = c.divider)
@@ -435,7 +449,7 @@ private fun ReleaseDisclosureItem(
 
 private fun formatUpdateTimestamp(epochMs: Long): String =
     if (epochMs <= 0L) {
-        "Не проверялось"
+        appStr(R.string.updates_not_checked, "Not checked")
     } else {
         SimpleDateFormat("dd.MM.yyyy HH:mm", Locale.getDefault()).format(Date(epochMs))
     }

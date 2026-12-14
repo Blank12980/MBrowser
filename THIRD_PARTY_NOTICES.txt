@@ -1,0 +1,30 @@
+MBrowser Third-Party Notices & Attributions
+=============================================
+
+MBrowser is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+Core Native & Platform Dependencies
+-----------------------------------
+- Mozilla GeckoView (MPL-2.0) — web rendering & WebExtension runtime
+- llama.cpp (MIT) — on-device GGUF LLM inference engine
+- adblock-rust (MPL-2.0) — AdGuard / uBlock Origin filter engine
+- Rust Ecosystem (Apache-2.0 / MIT / BSD / ISC / MPL-2.0 / Unicode-3.0 / Zlib) — tokio, reqwest, rustls, image, zip, lru, sentencepiece-rs, rar-reader, serde, chrono, sha2
+- AndroidX / Jetpack Compose / Material 3 / Security Crypto / WorkManager (Apache-2.0)
+- PDFBox-Android (Apache-2.0), Apache Commons Compress (Apache-2.0), ZXing (Apache-2.0)
+- ONNX Runtime & Google LiteRT / ML Kit (MIT / Apache-2.0)
+- tesseract4android (Apache-2.0)
+
+Optional Curated On-Device Model Catalog
+----------------------------------------
+Models listed in android/app/src/main/assets/translation-models.json are downloaded on demand by the user from their upstream repositories under their respective licenses:
+- Qwen3.5 / Qwen3 GGUF (bartowski quantized exports) — Apache-2.0
+- Llama 3.2 1B Instruct GGUF — Llama 3.2 Community License
+- Gemma 3 1B IT GGUF — Gemma Terms of Use
+- Phi-4 Mini Instruct GGUF — MIT
+- Hy-MT2-1.8B GGUF — Apache-2.0
+- Helsinki-NLP OPUS-MT & MarianMT exports — Apache-2.0
+- NLLB-200 Distilled 600M (debug catalog only) — CC-BY-NC-4.0
+- SenseVoice, Piper Dmitri/Irina, Silero VAD — MIT
+- PaddleOCR / MangaOCR / Comic Detector / LaMa — Apache-2.0; MI-GAN — MIT
+
+Full per-artifact versions, hashes, and licenses are exported in CI via the CycloneDX unified SBOM artifact.

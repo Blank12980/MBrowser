@@ -3,6 +3,7 @@ package app.mbrowser.engine
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
+import app.mbrowser.engine.documents.R
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.zip.ZipEntry
@@ -90,7 +91,8 @@ object LocalDocumentWriters {
     private const val MIN_XML_CONTROL_CODE = 0x20
 
     fun writeXlsxBytes(sheets: List<DocumentSection>): ByteArray {
-        val safeSheets = sheets.ifEmpty { listOf(DocumentSection("Лист 1", rows = listOf(listOf("")))) }
+        val defaultSheetTitle = docStr(R.string.doc_doc_sheet_num, "Sheet %1\$d", 1)
+        val safeSheets = sheets.ifEmpty { listOf(DocumentSection(defaultSheetTitle, rows = listOf(listOf("")))) }
         val bos = ByteArrayOutputStream()
         ZipOutputStream(bos).use { zip ->
             val sheetOverrides = safeSheets.indices.joinToString("\n") { idx ->
@@ -126,8 +128,9 @@ $sheetOverrides
 </Relationships>""",
         )
         val wbSheets = safeSheets.mapIndexed { idx, s ->
+            val fallbackSheet = docStr(R.string.doc_doc_sheet_num, "Sheet %1\$d", idx + 1)
             val cleanName = xmlEscape(
-                s.title.ifBlank { "Лист ${idx + 1}" }.replace(Regex("""[\\/?*\[\]:]"""), " ").take(MAX_SHEET_NAME_CHARS),
+                s.title.ifBlank { fallbackSheet }.replace(Regex("""[\\/?*\[\]:]"""), " ").take(MAX_SHEET_NAME_CHARS),
             )
             """    <sheet name="$cleanName" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>"""
         }.joinToString("\n")
@@ -184,7 +187,8 @@ $sheetRowsXml
     }
 
     fun writePptxBytes(slides: List<DocumentSection>): ByteArray {
-        val safeSlides = slides.ifEmpty { listOf(DocumentSection("Слайд 1", "")) }
+        val defaultSlideTitle = docStr(R.string.doc_doc_slide_num, "Slide %1\$d", 1)
+        val safeSlides = slides.ifEmpty { listOf(DocumentSection(defaultSlideTitle, "")) }
         val bos = ByteArrayOutputStream()
         ZipOutputStream(bos).use { zip ->
             writePptxManifestEntries(zip, safeSlides)
@@ -244,11 +248,12 @@ $presRels
 
     private fun writePptxSlides(zip: ZipOutputStream, safeSlides: List<DocumentSection>) {
         safeSlides.forEachIndexed { idx, slide ->
-            val titleText = slide.title.ifBlank { "Слайд ${idx + 1}" }
+            val titleText = slide.title.ifBlank { docStr(R.string.doc_doc_slide_num, "Slide %1\$d", idx + 1) }
+            val runLang = if (AppLocaleManager.isRussian()) "ru-RU" else "en-US"
             val bodyParas = slide.text.lineSequence()
                 .filter { it.isNotBlank() }
                 .joinToString("") { line ->
-                    """<a:p><a:r><a:rPr lang="ru-RU" sz="2000"/><a:t>${xmlEscape(line)}</a:t></a:r></a:p>"""
+                    """<a:p><a:r><a:rPr lang="$runLang" sz="2000"/><a:t>${xmlEscape(line)}</a:t></a:r></a:p>"""
                 }
                 .ifBlank { "<a:p><a:endParaRPr/></a:p>" }
             zip.putTextEntry(

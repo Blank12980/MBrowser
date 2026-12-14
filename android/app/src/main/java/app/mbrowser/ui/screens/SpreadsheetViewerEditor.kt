@@ -37,10 +37,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.DocumentSection
 import app.mbrowser.engine.LocalDocumentWriters
 import app.mbrowser.ui.theme.MBrowserColors
@@ -58,11 +60,13 @@ internal fun SpreadsheetViewerEditor(
     modifier: Modifier = Modifier,
 ) {
     val c = MBrowserColors
-    val sheets = remember(initialSheets) {
-        val normalized = initialSheets.ifEmpty { listOf(DocumentSection("Лист 1", rows = listOf(listOf("")))) }
+    val defaultFirstSheet = stringResource(R.string.sheet_tab_n, 1)
+    val defaultSheetTitle = stringResource(R.string.sheet_tab_default)
+    val sheets = remember(initialSheets, defaultFirstSheet, defaultSheetTitle) {
+        val normalized = initialSheets.ifEmpty { listOf(DocumentSection(defaultFirstSheet, rows = listOf(listOf("")))) }
             .map { s ->
                 val safeRows = s.rows.ifEmpty { listOf(listOf("")) }.map { it.toMutableList() }.toMutableList()
-                s.title.ifBlank { "Лист" } to safeRows
+                s.title.ifBlank { defaultSheetTitle } to safeRows
             }
         normalized.toMutableStateList()
     }
@@ -133,16 +137,16 @@ internal fun SpreadsheetViewerEditor(
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 ) {
                     Text(
-                        text = title.ifBlank { "Лист ${idx + 1}" },
+                        text = title.ifBlank { stringResource(R.string.sheet_tab_n, idx + 1) },
                         style = MaterialTheme.typography.labelMedium,
                         color = if (active) c.onAccent else c.ink,
                     )
                 }
             }
             if (editable) {
-                MBrowserTextButton("+ Лист", onClick = {
-                    val nextNum = sheets.size + 1
-                    sheets.add("Лист $nextNum" to mutableListOf(MutableList(colCount) { "" }))
+                val nextSheetName = stringResource(R.string.sheet_tab_n, sheets.size + 1)
+                MBrowserTextButton(stringResource(R.string.sheet_add_btn), onClick = {
+                    sheets.add(nextSheetName to mutableListOf(MutableList(colCount) { "" }))
                     activeSheetIdx = sheets.lastIndex
                     selectedRow = 0
                     selectedCol = 0
@@ -181,7 +185,7 @@ internal fun SpreadsheetViewerEditor(
                             editBarText = it
                             commitCell(selectedRow, selectedCol, it)
                         },
-                        placeholder = "Значение ячейки",
+                        placeholder = stringResource(R.string.sheet_cell_value),
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -189,14 +193,14 @@ internal fun SpreadsheetViewerEditor(
                     modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    SheetMiniChip("+ Строка") {
+                    SheetMiniChip(stringResource(R.string.sheet_add_row)) {
                         val next = activeRows.toMutableList()
                         next.add((selectedRow + 1).coerceAtMost(next.size), MutableList(colCount) { "" })
                         sheets[safeSheetIdx] = sheets[safeSheetIdx].first to next
                         selectedRow = (selectedRow + 1).coerceAtMost(next.lastIndex)
                         emitUpdated()
                     }
-                    SheetMiniChip("− Строка") {
+                    SheetMiniChip(stringResource(R.string.sheet_remove_row)) {
                         if (activeRows.size > 1 && selectedRow in activeRows.indices) {
                             val next = activeRows.toMutableList()
                             next.removeAt(selectedRow)
@@ -205,12 +209,12 @@ internal fun SpreadsheetViewerEditor(
                             emitUpdated()
                         }
                     }
-                    SheetMiniChip("+ Столбец") {
+                    SheetMiniChip(stringResource(R.string.sheet_add_col)) {
                         val next = activeRows.map { r -> r.toMutableList().apply { add("") } }.toMutableList()
                         sheets[safeSheetIdx] = sheets[safeSheetIdx].first to next
                         emitUpdated()
                     }
-                    SheetMiniChip(if (sortAscending) "Сортировать А→Я" else "Сортировать Я→А") {
+                    SheetMiniChip(stringResource(if (sortAscending) R.string.sheet_sort_asc else R.string.sheet_sort_desc)) {
                         if (activeRows.size > 1) {
                             val header = activeRows.first()
                             val body = activeRows.drop(1).sortedWith { a, b ->

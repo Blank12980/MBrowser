@@ -10,18 +10,21 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.mbrowser.R
 import app.mbrowser.engine.DocumentFormat
 import app.mbrowser.engine.DocumentSection
 import app.mbrowser.engine.LocalDocument
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.LocalDocumentWriters
 import app.mbrowser.engine.LocalMediaSource
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.book.BookAudioChunkStore
 import app.mbrowser.engine.book.BookNarrationController
 import app.mbrowser.engine.book.BookNarrationPhase
@@ -162,7 +165,7 @@ internal fun LocalDocumentBodySwitch(
     CompositionLocalProvider(LocalMBrowserColors provides filteredColors) {
         when {
             error != null -> Box(modifier.padding(20.dp)) {
-                StatusBox("Не удалось открыть файл", error, SemanticTone.ERROR)
+                StatusBox(stringResource(R.string.doc_open_failed), error, SemanticTone.ERROR)
             }
             doc == null -> Box(modifier.padding(20.dp)) {
                 LinearProgressIndicator(Modifier.fillMaxWidth(), color = c.accent)
@@ -214,7 +217,12 @@ internal fun LocalDocumentBodySwitch(
                         onSaveMessage(null)
                     },
                     onOpenImage = { img ->
-                        viewModel.docs.openLocalMedia(LocalMediaSource(title = img.caption.ifBlank { "Иллюстрация" }, bytes = img.bytes))
+                        viewModel.docs.openLocalMedia(
+                            LocalMediaSource(
+                                title = img.caption.ifBlank { appStr(R.string.doc_illustration, "Illustration") },
+                                bytes = img.bytes,
+                            ),
+                        )
                     },
                     modifier = modifier,
                     colorFilter = colorFilter,

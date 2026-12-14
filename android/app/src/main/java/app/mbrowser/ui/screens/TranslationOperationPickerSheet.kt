@@ -14,8 +14,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import app.mbrowser.BuildConfig
+import app.mbrowser.R
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.resolveFeatureModelConfigs
 import app.mbrowser.data.selectableModelsForFeature
@@ -69,14 +71,18 @@ internal fun TranslationOperationModelPickerSheet(
     val checkTrailing: @Composable () -> Unit = {
         Icon(
             imageVector = MBrowserIcons.Check,
-            contentDescription = "Выбрано",
+            contentDescription = stringResource(R.string.prompt_selected),
             tint = c.accent,
             modifier = Modifier.size(20.dp),
         )
     }
 
-    MBrowserBottomSheet(title = operation.title, onDismiss = onDismiss) {
-        Text(text = operation.description, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+    MBrowserBottomSheet(title = stringResource(operation.titleRes), onDismiss = onDismiss) {
+        Text(
+            text = stringResource(operation.descriptionRes),
+            style = MaterialTheme.typography.bodySmall,
+            color = c.inkSecondary,
+        )
 
         when (operation) {
             TranslationOperationKind.TEXT_TRANSLATION -> TextTranslationPickerBody(
@@ -166,13 +172,12 @@ private fun TextTranslationPickerBody(
     onOpenModelCatalog: () -> Unit,
 ) {
     MBrowserSelectField(
-        label = "Движок перевода текста",
-        options = engines.map { it.label },
-        selected = settings.engine(false).label,
-        onSelect = { label ->
-            engines.firstOrNull { it.label == label }?.let { chosen ->
-                viewModel.translation.updateTranslationSettings(settings.copy(nativeEngine = chosen))
-            }
+        label = stringResource(R.string.tr_text_engine_title),
+        options = engines,
+        selected = settings.engine(false),
+        optionLabel = { it.label },
+        onSelect = { chosen ->
+            viewModel.translation.updateTranslationSettings(settings.copy(nativeEngine = chosen))
         },
     )
     when (settings.engine(false)) {
@@ -197,33 +202,33 @@ private fun TextTranslationPickerBody(
         TranslationEngineKind.ML_KIT -> {
             StatusBox(
                 title = "Google ML Kit",
-                detail = "Языковые пакеты выбираются автоматически по языку страницы и цели.",
+                detail = stringResource(R.string.tr_mlkit_auto_packs_note),
                 tone = SemanticTone.NEUTRAL,
             )
             MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-                MBrowserSecondaryButton(label = "Языки ML Kit", onClick = onOpenModelCatalog)
+                MBrowserSecondaryButton(label = stringResource(R.string.tr_mlkit_langs_label), onClick = onOpenModelCatalog)
             }
         }
         TranslationEngineKind.NLLB -> {
             val ready = packages.any { it.runtime == "nllb" && it.id in installedIds }
             StatusBox(
-                title = if (ready) "NLLB-200 установлен" else "Требуется загрузка NLLB-200",
-                detail = "Единая многоязычная модель для перевода на 200 языков.",
+                title = stringResource(if (ready) R.string.tr_nllb_installed else R.string.tr_nllb_required),
+                detail = stringResource(R.string.tr_nllb_text_sub),
                 tone = if (ready) SemanticTone.POSITIVE else SemanticTone.WARNING,
             )
             MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-                MBrowserSecondaryButton(label = "Каталог моделей", onClick = onOpenModelCatalog)
+                MBrowserSecondaryButton(label = stringResource(R.string.tr_offline_catalog_btn), onClick = onOpenModelCatalog)
             }
         }
         TranslationEngineKind.HY_MT2 -> {
             val ready = "hy-mt2-1.8b-q4" in installedIds
             StatusBox(
-                title = if (ready) "Hy-MT2-1.8B установлен" else "Требуется загрузка Hy-MT2-1.8B",
-                detail = "Локальная модель GGUF для качественного литературного перевода и полировки.",
+                title = stringResource(if (ready) R.string.tr_hymt_installed else R.string.tr_hymt_required),
+                detail = stringResource(R.string.tr_hymt_text_sub),
                 tone = if (ready) SemanticTone.POSITIVE else SemanticTone.WARNING,
             )
             MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-                MBrowserSecondaryButton(label = "Каталог моделей", onClick = onOpenModelCatalog)
+                MBrowserSecondaryButton(label = stringResource(R.string.tr_offline_catalog_btn), onClick = onOpenModelCatalog)
             }
         }
     }
@@ -245,30 +250,28 @@ private fun ImageTextTranslationPickerBody(
     onOpenModelCatalog: () -> Unit,
 ) {
     MBrowserSelectField(
-        label = "Движок перевода на изображениях",
-        options = engines.map { it.label },
-        selected = settings.engine(true).label,
-        onSelect = { label ->
-            engines.firstOrNull { it.label == label }?.let { chosen ->
-                viewModel.translation.updateTranslationSettings(settings.copy(imageEngine = chosen))
-            }
+        label = stringResource(R.string.tr_img_engine_title),
+        options = engines,
+        selected = settings.engine(true),
+        optionLabel = { it.label },
+        onSelect = { chosen ->
+            viewModel.translation.updateTranslationSettings(settings.copy(imageEngine = chosen))
         },
     )
     when (settings.engine(true)) {
         TranslationEngineKind.LEGACY -> {
             StatusBox(
-                title = "Действующий режим (ИИ)",
-                detail = "Для режима «С сохранением вёрстки» используется Vision-модель, " +
-                    "для режима «Текст и изображения» — модель генерации фото.",
+                title = stringResource(R.string.tr_ai_mode_active),
+                detail = stringResource(R.string.tr_ai_mode_desc),
                 tone = SemanticTone.NEUTRAL,
             )
             MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
                 MBrowserSecondaryButton(
-                    label = "Настроить Vision",
+                    label = stringResource(R.string.tr_config_vision),
                     onClick = { onSwitchOperation(TranslationOperationKind.IMAGE_OVERLAY_VISION) },
                 )
                 MBrowserSecondaryButton(
-                    label = "Настроить перерисовку",
+                    label = stringResource(R.string.tr_config_redraw),
                     onClick = { onSwitchOperation(TranslationOperationKind.IMAGE_REDRAW) },
                 )
             }
@@ -288,8 +291,10 @@ private fun ImageTextTranslationPickerBody(
             ).primary
             MBrowserRuleList {
                 RuleListRow(
-                    title = "Как для перевода текста",
-                    detail = textLlm?.let { "Сейчас: ${it.displayName}" } ?: "Использует основную LLM для текста",
+                    title = stringResource(R.string.tr_same_as_text),
+                    detail = textLlm?.let {
+                        stringResource(R.string.tr_now_named, it.displayName)
+                    } ?: stringResource(R.string.tr_uses_primary_llm),
                     active = settings.imageLlmModelId.isBlank(),
                     showBottomDivider = selectable.isNotEmpty(),
                     showChevron = false,
@@ -320,7 +325,7 @@ private fun ImageTextTranslationPickerBody(
                 }
             }
             MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-                MBrowserTextButton(label = "Модели ИИ", onClick = onOpenAiModels)
+                MBrowserTextButton(label = stringResource(R.string.screen_models), onClick = onOpenAiModels)
             }
         }
         TranslationEngineKind.MARIAN -> MarianPackPickerList(
@@ -329,7 +334,8 @@ private fun ImageTextTranslationPickerBody(
             selectedId = settings.imageModelId,
             includeFollowText = true,
             followTextDetail = packages.firstOrNull { it.id == settings.modelId }?.displayTitle
-                ?.let { "Сейчас: $it" } ?: "Использует модель перевода текста",
+                ?.let { stringResource(R.string.tr_now_named, it) }
+                ?: stringResource(R.string.tr_uses_text_model),
             onSelect = { id ->
                 viewModel.translation.updateTranslationSettings(settings.copy(imageModelId = id))
                 onDismiss()
@@ -339,33 +345,33 @@ private fun ImageTextTranslationPickerBody(
         TranslationEngineKind.ML_KIT -> {
             StatusBox(
                 title = "Google ML Kit",
-                detail = "Языковые пакеты для перевода распознанного текста работают локально.",
+                detail = stringResource(R.string.tr_mlkit_img_note),
                 tone = SemanticTone.NEUTRAL,
             )
             MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-                MBrowserSecondaryButton(label = "Языки ML Kit", onClick = onOpenModelCatalog)
+                MBrowserSecondaryButton(label = stringResource(R.string.tr_mlkit_langs_label), onClick = onOpenModelCatalog)
             }
         }
         TranslationEngineKind.NLLB -> {
             val ready = packages.any { it.runtime == "nllb" && it.id in installedIds }
             StatusBox(
-                title = if (ready) "NLLB-200 установлен" else "Требуется загрузка NLLB-200",
-                detail = "Многоязычная модель для перевода текста с изображений.",
+                title = stringResource(if (ready) R.string.tr_nllb_installed else R.string.tr_nllb_required),
+                detail = stringResource(R.string.tr_nllb_img_sub),
                 tone = if (ready) SemanticTone.POSITIVE else SemanticTone.WARNING,
             )
             MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-                MBrowserSecondaryButton(label = "Каталог моделей", onClick = onOpenModelCatalog)
+                MBrowserSecondaryButton(label = stringResource(R.string.tr_offline_catalog_btn), onClick = onOpenModelCatalog)
             }
         }
         TranslationEngineKind.HY_MT2 -> {
             val ready = "hy-mt2-1.8b-q4" in installedIds
             StatusBox(
-                title = if (ready) "Hy-MT2-1.8B установлен" else "Требуется загрузка Hy-MT2-1.8B",
-                detail = "Контекстный перевод реплик на изображениях через локальный llama.cpp.",
+                title = stringResource(if (ready) R.string.tr_hymt_installed else R.string.tr_hymt_required),
+                detail = stringResource(R.string.tr_hymt_img_sub),
                 tone = if (ready) SemanticTone.POSITIVE else SemanticTone.WARNING,
             )
             MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-                MBrowserSecondaryButton(label = "Каталог моделей", onClick = onOpenModelCatalog)
+                MBrowserSecondaryButton(label = stringResource(R.string.tr_offline_catalog_btn), onClick = onOpenModelCatalog)
             }
         }
     }
@@ -390,20 +396,19 @@ private fun ImageOcrPickerBody(
             val detail = when (ocr) {
                 TranslationOcr.PADDLE -> {
                     val ready = "paddle-v6-det" in installedIds && settings.effectivePaddleRecPack() in installedIds
-                    if (ready) "Локальный нейросетевой OCR · пакеты готовы"
-                    else "Локальный нейросетевой OCR · требуется загрузка пакетов"
+                    stringResource(if (ready) R.string.tr_ocr_nn_ready else R.string.tr_ocr_nn_needed)
                 }
-                TranslationOcr.PADDLE_TINY -> if ("paddle-v6-tiny-rec" in installedIds) {
-                    "Быстрый Crop OCR без тяжелого DBNet · готов"
-                } else "Быстрый Crop OCR без тяжелого DBNet · требуется загрузка"
-                TranslationOcr.TESSERACT -> "Классический офлайн-движок (.traineddata)"
-                TranslationOcr.ML_KIT -> "Встроенный OCR Google ML Kit"
-                TranslationOcr.MANGA -> if ("manga-ocr" in installedIds) {
-                    "Только японская манга · установлен"
-                } else "Только японская манга · требуется загрузка"
+                TranslationOcr.PADDLE_TINY -> stringResource(
+                    if ("paddle-v6-tiny-rec" in installedIds) R.string.tr_ocr_crop_ready else R.string.tr_ocr_crop_needed,
+                )
+                TranslationOcr.TESSERACT -> stringResource(R.string.tr_ocr_tess_sub)
+                TranslationOcr.ML_KIT -> stringResource(R.string.tr_ocr_mlkit_sub)
+                TranslationOcr.MANGA -> stringResource(
+                    if ("manga-ocr" in installedIds) R.string.tr_ocr_manga_ready else R.string.tr_ocr_manga_needed,
+                )
                 TranslationOcr.PADDLE_VL -> if (settings.paddleVlEndpoint.isNotBlank()) {
-                    "Сервер: ${settings.paddleVlEndpoint}"
-                } else "Удалённый сервер PaddleOCR-VL"
+                    stringResource(R.string.tr_paddlevl_server_val, settings.paddleVlEndpoint)
+                } else stringResource(R.string.tr_paddlevl_remote)
             }
             RuleListRow(
                 title = ocr.label,
@@ -419,18 +424,18 @@ private fun ImageOcrPickerBody(
 
     if (activeOcr == TranslationOcr.PADDLE || activeOcr == TranslationOcr.PADDLE_TINY) {
         val recOptions = listOf(
-            "" to "Авто по языку",
-            "paddle-v6-tiny-rec" to "PP-OCRv6 Tiny · Быстрый (EN/ZH)",
-            "paddle-v6-rec" to "PaddleOCR v6 · Латиница и общие",
-            "paddle-v5-ko" to "PaddleOCR v5 · Корейский",
-            "paddle-v5-cyrillic" to "PaddleOCR v5 · Кириллица",
+            "" to stringResource(R.string.tr_ocr_lang_auto),
+            "paddle-v6-tiny-rec" to stringResource(R.string.tr_ocr_pp_tiny),
+            "paddle-v6-rec" to stringResource(R.string.tr_ocr_pp_latin),
+            "paddle-v5-ko" to stringResource(R.string.tr_ocr_pp_korean),
+            "paddle-v5-cyrillic" to stringResource(R.string.tr_ocr_pp_cyrillic),
         )
         MBrowserSelectField(
-            label = "Пакет распознавания PaddleOCR",
-            options = recOptions.map { it.second },
-            selected = recOptions.firstOrNull { it.first == settings.paddleRecPackageId }?.second ?: "Авто по языку",
-            onSelect = { label ->
-                val chosenId = recOptions.firstOrNull { it.second == label }?.first ?: ""
+            label = stringResource(R.string.tr_ocr_pp_pack_label),
+            options = recOptions.map { it.first },
+            selected = settings.paddleRecPackageId,
+            optionLabel = { id -> recOptions.firstOrNull { it.first == id }?.second ?: recOptions.first().second },
+            onSelect = { chosenId ->
                 viewModel.translation.updateTranslationSettings(settings.copy(paddleRecPackageId = chosenId))
             },
         )
@@ -439,14 +444,14 @@ private fun ImageOcrPickerBody(
     if (activeOcr == TranslationOcr.PADDLE_VL) {
         var endpoint by remember(settings.paddleVlEndpoint) { mutableStateOf(settings.paddleVlEndpoint) }
         MBrowserTextField(
-            label = "Сервер PaddleOCR-VL",
+            label = stringResource(R.string.tr_paddlevl_server_label),
             value = endpoint,
             onValueChange = { endpoint = it },
             placeholder = "http://127.0.0.1:8080",
         )
         if (endpoint.trim() != settings.paddleVlEndpoint) {
             MBrowserPrimaryButton(
-                label = "Сохранить адрес сервера",
+                label = stringResource(R.string.tr_save_server_url),
                 onClick = {
                     viewModel.translation.updateTranslationSettings(settings.copy(paddleVlEndpoint = endpoint.trim()))
                 },
@@ -456,10 +461,10 @@ private fun ImageOcrPickerBody(
         MBrowserRuleList {
             val detReady = "comic-detector-v4-int8" in installedIds || "comic-detector" in installedIds
             MBrowserToggleRow(
-                title = "Детектор текста и облачков",
-                subtitle = if (detReady) {
-                    "Размечает границы реплик манги и текст вне облачков"
-                } else "Требуется пакет «Детектор комиксов v4 INT8» или «Детектор комиксов»",
+                title = stringResource(R.string.tr_bubble_detector_title),
+                subtitle = stringResource(
+                    if (detReady) R.string.tr_bubble_detector_sub else R.string.tr_bubble_detector_needed,
+                ),
                 checked = settings.comicDetector,
                 showBottomDivider = false,
                 onCheckedChange = { viewModel.translation.updateTranslationSettings(settings.copy(comicDetector = it)) },
@@ -468,9 +473,9 @@ private fun ImageOcrPickerBody(
     }
 
     MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-        MBrowserSecondaryButton(label = "Каталог OCR-моделей", onClick = onOpenModelCatalog)
+        MBrowserSecondaryButton(label = stringResource(R.string.tr_ocr_catalog_btn), onClick = onOpenModelCatalog)
         if (settings.ocr == TranslationOcr.TESSERACT) {
-            MBrowserTextButton(label = "Пакеты Tesseract", onClick = onOpenOcrSettings)
+            MBrowserTextButton(label = stringResource(R.string.tr_tess_packs_btn), onClick = onOpenOcrSettings)
         }
     }
 }
@@ -488,17 +493,17 @@ private fun BackgroundRetouchPickerBody(
         TranslationRetouch.entries.forEachIndexed { idx, retouch ->
             val selected = settings.retouch == retouch
             val detail = when (retouch) {
-                TranslationRetouch.AUTO -> "Подбирается автоматически под тип изображения"
-                TranslationRetouch.OVERLAY -> "Перекрывает исходный текст подложкой"
-                TranslationRetouch.FILL -> "Заливает область текста преобладающим фоном"
-                TranslationRetouch.TELEA -> "Быстрая реставрация фона OpenCV Telea"
-                TranslationRetouch.NAVIER_STOKES -> "Плавное восстановление текстур OpenCV Navier–Stokes"
-                TranslationRetouch.MIGAN -> if ("migan" in installedIds) {
-                    "Быстрая нейросетевая очистка MI-GAN · модель готова"
-                } else "Быстрая нейросетевая очистка MI-GAN · требуется загрузка"
-                TranslationRetouch.LAMA -> if ("lama" in installedIds) {
-                    "Нейросетевая очистка фона · модель установлена"
-                } else "Нейросетевая очистка фона · требуется загрузка LaMa"
+                TranslationRetouch.AUTO -> stringResource(R.string.tr_inpaint_auto)
+                TranslationRetouch.OVERLAY -> stringResource(R.string.tr_inpaint_overlay)
+                TranslationRetouch.FILL -> stringResource(R.string.tr_inpaint_fill)
+                TranslationRetouch.TELEA -> stringResource(R.string.tr_inpaint_telea)
+                TranslationRetouch.NAVIER_STOKES -> stringResource(R.string.tr_inpaint_ns)
+                TranslationRetouch.MIGAN -> stringResource(
+                    if ("migan" in installedIds) R.string.tr_inpaint_migan_ready else R.string.tr_inpaint_migan_needed,
+                )
+                TranslationRetouch.LAMA -> stringResource(
+                    if ("lama" in installedIds) R.string.tr_inpaint_lama_ready else R.string.tr_inpaint_lama_needed,
+                )
             }
             RuleListRow(
                 title = retouch.label,
@@ -516,7 +521,7 @@ private fun BackgroundRetouchPickerBody(
     }
     if ("migan" !in installedIds || "lama" !in installedIds) {
         MBrowserActionsRow(modifier = Modifier.fillMaxWidth()) {
-            MBrowserSecondaryButton(label = "Скачать MI-GAN / LaMa", onClick = onOpenModelCatalog)
+            MBrowserSecondaryButton(label = stringResource(R.string.tr_download_inpaint_btn), onClick = onOpenModelCatalog)
         }
     }
 }

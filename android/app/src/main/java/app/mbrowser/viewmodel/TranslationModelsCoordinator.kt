@@ -4,12 +4,14 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
+import app.mbrowser.R
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.PdfPageTextLayer
 import app.mbrowser.engine.agent.OFFLINE_AGENT_ID
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.MlKitTranslation
 import app.mbrowser.engine.translation.ModelDownloads
 import app.mbrowser.engine.translation.ModelTransferPhase
@@ -36,8 +38,6 @@ import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.TranslatedBlockResultDto
 import app.mbrowser.rust.translateChunks
-import app.mbrowser.rust.withinImageBudget
-import app.mbrowser.rust.withoutPrivatePayload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -81,6 +81,15 @@ class TranslationModelsCoordinator internal constructor(
     val hasModelDownloads = modelDownloads.mapState { it.isNotEmpty() }
     val modelCatalogRevision = ModelDownloads.revision
     private val localModelJobs = mutableMapOf<String, Job>()
+    val localLlms: LocalLlmCoordinator = LocalLlmCoordinator(
+        appContext = appContext,
+        state = state,
+        logger = logger,
+        proxyPort = proxyPort,
+        translationModels = translationModels,
+        scope = scope,
+        ioDispatcher = ioDispatcher,
+    )
 
     val offlineAgentPack: TranslationModelPackage
         get() = translationModels.packages.single { it.id == OFFLINE_AGENT_ID }
@@ -98,13 +107,10 @@ class TranslationModelsCoordinator internal constructor(
             if (current.activeProfileId != tab.profileId) {
                 current
             } else {
-                val merged = (logs.withoutPrivatePayload(tab.incognito) + current.aiLogs)
-                    .take(AiModelsCoordinator.MAX_AI_LOG_ENTRIES)
-                    .withinImageBudget()
-                current.copy(aiLogs = merged)
+                AiModelsCoordinator.appendLogsToState(current, logs, tab.incognito)
             }
         }
-        if (state.value.activeProfileId == tab.profileId) persistence.persistActiveProfile()
+        if (!tab.incognito && state.value.activeProfileId == tab.profileId) persistence.persistActiveProfile()
     }
 
     fun updateTranslationSettings(settings: TranslationSettings) {
@@ -134,16 +140,18 @@ class TranslationModelsCoordinator internal constructor(
             }
         }
         if (started > 0) {
-            logger.notifyStatus("Скачиваем базовый набор перевода ($started пак.)…")
+            logger.notifyStatus(appStr(R.string.tr_downloading_base_pack, "Downloading base translation pack (%1\$d pkgs)…", started))
         } else {
-            logger.notifyStatus("Базовый набор для быстрого перевода уже установлен")
+            logger.notifyStatus(
+                appStr(R.string.tr_base_pack_already_installed, "Base pack for fast translation is already installed"),
+            )
         }
     }
 
     fun clearSeriesGlossaries() {
         scope.launch(ioDispatcher) {
             seriesGlossaryCache.clearAll()
-            logger.notifyStatus("Словари имён и терминов серий очищены")
+            logger.notifyStatus(appStr(R.string.tr_glossaries_cleared, "Series name & term glossaries cleared"))
         }
     }
 
@@ -177,7 +185,7 @@ class TranslationModelsCoordinator internal constructor(
 
     private fun importModelFile(packageId: String, uri: Uri, archive: Boolean) {
         val pack = translationModels.packages.firstOrNull { it.id == packageId } ?: return
-        runLocalModelOperation(packageId, "Не удалось импортировать модель") {
+        runLocalModelOperation(packageId, appStr(R.string.tr_model_import_failed, "Could not import model")) {
             _modelImports.update {
                 it + (packageId to ModelTransferProgress(
                     pack.id,
@@ -189,7 +197,9 @@ class TranslationModelsCoordinator internal constructor(
                 ))
             }
             withContext(ioDispatcher) {
-                val stream = checkNotNull(appContext.contentResolver.openInputStream(uri)) { "Не удалось открыть файл модели" }
+                val stream = checkNotNull(appContext.contentResolver.openInputStream(uri)) {
+                    appStr(R.string.tr_model_file_open_failed, "Could not open model file")
+                }
                 stream.use {
                     val publish: (ModelTransferProgress) -> Unit = { progress ->
                         _modelImports.update { transfers -> transfers + (packageId to progress) }
@@ -198,16 +208,16 @@ class TranslationModelsCoordinator internal constructor(
                     else translationModels.importSingleFileDetailed(pack.id, it, publish)
                 }
             }
-            logger.notifyStatus("Модель импортирована: ${pack.displayTitle}")
+            logger.notifyStatus(appStr(R.string.tr_model_imported_named, "Model imported: %1\$s", pack.displayTitle))
         }
     }
 
     fun deleteTranslationModel(packageId: String) {
         if (packageId == OFFLINE_AGENT_ID && state.value.isAgentBusy && state.value.agentSelectedModelId == OFFLINE_AGENT_ID) return
         val pack = translationModels.packages.firstOrNull { it.id == packageId } ?: return
-        runLocalModelOperation(packageId, "Не удалось удалить пакет модели") {
+        runLocalModelOperation(packageId, appStr(R.string.tr_model_delete_failed, "Could not delete model package")) {
             translationModels.delete(pack.id)
-            logger.notifyStatus("Модель удалена: ${pack.displayTitle}")
+            logger.notifyStatus(appStr(R.string.tr_model_deleted_named, "Model deleted: %1\$s", pack.displayTitle))
         }
     }
 
@@ -217,26 +227,31 @@ class TranslationModelsCoordinator internal constructor(
         val wifiOnly = state.value.translationSettings.mlKitWifiOnly
         ModelDownloads.start(
             appContext,
-            ModelTransferProgress(packageId, "Язык Google ML Kit · $displayName", ModelTransferPhase.DOWNLOADING, indeterminate = true),
+            ModelTransferProgress(
+                packageId,
+                appStr(R.string.tr_mlkit_lang_label, "Google ML Kit language · %1\$s", displayName),
+                ModelTransferPhase.DOWNLOADING,
+                indeterminate = true,
+            ),
         ) {
             MlKitTranslation.download(code, wifiOnly)
         }
     }
 
     fun deleteMlKitLanguage(code: String, displayName: String) {
-        runLocalModelOperation("mlkit:$code", "Не удалось удалить языковой пакет") {
+        runLocalModelOperation("mlkit:$code", appStr(R.string.tr_mlkit_delete_failed, "Could not delete language pack")) {
             MlKitTranslation.delete(code)
-            logger.notifyStatus("Языковой пакет удалён: $displayName")
+            logger.notifyStatus(appStr(R.string.tr_mlkit_deleted_named, "Language pack deleted: %1\$s", displayName))
         }
     }
 
     fun pauseModelTransfer(packageId: String) {
         if (packageId in _modelImports.value) {
             localModelJobs[packageId]?.cancel()
-            logger.notifyStatus("Импорт модели остановлен")
+            logger.notifyStatus(appStr(R.string.tr_model_import_stopped, "Model import stopped"))
         } else {
             ModelDownloads.pause(packageId)
-            logger.notifyStatus("Загрузка модели приостановлена")
+            logger.notifyStatus(appStr(R.string.tr_model_download_paused, "Model download paused"))
         }
     }
 
@@ -260,7 +275,7 @@ class TranslationModelsCoordinator internal constructor(
 
     suspend fun testTranslationApi(settings: TranslationSettings): String = withContext(ioDispatcher) {
         val model = checkNotNull(aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first) {
-            "Добавьте LLM в разделе «Модели ИИ»"
+            appStr(R.string.tr_add_llm_hint, "Add an LLM in AI Models")
         }
         val tab = state.value.activeTab
         val scope = pageTranslationCache.pageKey(
@@ -287,7 +302,7 @@ class TranslationModelsCoordinator internal constructor(
                 is CancellationException -> throw failure
                 is OutOfMemoryError -> {
                     OfflineMlRuntimePool.evictHeavyOnMemoryPressure()
-                    throw IllegalStateException("Недостаточно памяти для модели перевода", failure)
+                    throw IllegalStateException(appStr(R.string.tr_model_oom, "Not enough memory for translation model"), failure)
                 }
                 else -> throw failure
             }
@@ -318,7 +333,7 @@ class TranslationModelsCoordinator internal constructor(
     ): Bitmap {
         val regions = captureHelper.recognizeTranslationBitmap(bitmap, "photo", tab, settings)
         if (regions.isEmpty() && allowNoText) return bitmap.copy(Bitmap.Config.ARGB_8888, false)
-        check(regions.isNotEmpty()) { "На изображении не найден текст для перевода" }
+        check(regions.isNotEmpty()) { appStr(R.string.tr_no_image_text_to_translate, "No translatable text found on image") }
         val scope = pageTranslationCache.imageScope(tab.profileId, language, tab.id.takeIf { tab.incognito })
         val model = aiModels.resolveImageTextLlm(settings)
         val effectiveSettings = settings.copy(modelId = settings.effectiveMarianModelId(images = true))
@@ -333,7 +348,7 @@ class TranslationModelsCoordinator internal constructor(
             onLogs = { saveTranslationLogs(tab, it) },
         )
         currentCoroutineContext().ensureActive()
-        check(state.value.activeProfileId == tab.profileId) { "Профиль изменился" }
+        check(state.value.activeProfileId == tab.profileId) { appStr(R.string.tr_profile_changed, "Profile changed") }
         return composeTranslationImage(
             bitmap,
             regions,
@@ -395,7 +410,9 @@ class TranslationModelsCoordinator internal constructor(
                 else -> Bitmap.CompressFormat.PNG
             }
             return ByteArrayOutputStream().use { stream ->
-                check(translated.compress(format, DOC_IMAGE_QUALITY, stream)) { "Не удалось сохранить иллюстрацию" }
+                check(translated.compress(format, DOC_IMAGE_QUALITY, stream)) {
+                    appStr(R.string.tr_save_illustration_failed, "Could not save illustration")
+                }
                 stream.toByteArray()
             }
         } finally {
@@ -424,7 +441,7 @@ class TranslationModelsCoordinator internal constructor(
         settings: TranslationSettings,
         documentId: String = tab.id,
     ): PdfPageTranslation {
-        check(state.value.activeProfileId == tab.profileId) { "Профиль изменился" }
+        check(state.value.activeProfileId == tab.profileId) { appStr(R.string.tr_profile_changed, "Profile changed") }
         val native = layer.nativeTranslationRegions(documentId)
         val imageEngine = settings.engine(true)
         val raster = if (bitmap != null && (native.isEmpty() || layer.hasRaster)) {
@@ -537,7 +554,7 @@ class TranslationModelsCoordinator internal constructor(
                     },
                 )
                 ensureActive()
-                check(state.value.activeProfileId == tab.profileId) { "Профиль изменился" }
+                check(state.value.activeProfileId == tab.profileId) { appStr(R.string.tr_profile_changed, "Profile changed") }
                 checkNotNull(appContext.contentResolver.openOutputStream(destination)).use { output ->
                     temp.inputStream().use { input -> input.copyTo(output) }
                     Unit
@@ -554,7 +571,7 @@ class TranslationModelsCoordinator internal constructor(
         settings: TranslationSettings = state.value.translationSettings,
     ): List<TranslatedBlockResultDto> {
         val st = state.value
-        check(st.activeProfileId == tab.profileId) { "Профиль изменился" }
+        check(st.activeProfileId == tab.profileId) { appStr(R.string.tr_profile_changed, "Profile changed") }
         val engine = settings.engine(false).let { if (it == TranslationEngineKind.LEGACY) TranslationEngineKind.LLM else it }
         val scope = pageTranslationCache.pageKey(
             tab.profileId, "translation-document", "translation-document", tab.targetLanguage, tab.id.takeIf { tab.incognito },
@@ -587,7 +604,8 @@ class TranslationModelsCoordinator internal constructor(
         val effectiveTarget = targetLanguage?.trim()?.takeIf { it.isNotEmpty() } ?: tab.targetLanguage
         if (engine != TranslationEngineKind.LEGACY) {
             return@withContext translationResult {
-                val clean = text.trim().takeIf(String::isNotEmpty) ?: error("Пустой фрагмент")
+                val clean = text.trim().takeIf(String::isNotEmpty)
+                    ?: error(appStr(R.string.tr_empty_fragment, "Empty fragment"))
                 val cache = pageTranslationCache.pageKey(
                     tab.profileId, "translation-selection", "selection", effectiveTarget, tab.id.takeIf { tab.incognito },
                 )
@@ -606,10 +624,10 @@ class TranslationModelsCoordinator internal constructor(
         }
         runCatching {
             val clean = text.trim()
-            check(clean.isNotEmpty()) { "Пустой фрагмент" }
+            check(clean.isNotEmpty()) { appStr(R.string.tr_empty_fragment, "Empty fragment") }
             val (llm, fallback) = aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION)
             val (decision, _) = aiModels.resolveFeatureModels(AiRoutingFeature.DECISION_GATE)
-            checkNotNull(llm) { "Добавьте LLM модель в разделе «Модели ИИ»" }
+            checkNotNull(llm) { appStr(R.string.point_add_llm_model, "Add an LLM model in AI Models") }
             val cfg = st.concurrencySettings
             val toDto = AiModelsCoordinator::resolvedToDtoJson
             val payload = """
@@ -629,7 +647,7 @@ class TranslationModelsCoordinator internal constructor(
             val resp = RustBridge.translateChunks(payload)
             if (resp.logs.isNotEmpty()) saveTranslationLogs(tab, resp.logs)
             resp.blocks.firstOrNull()?.translatedText?.takeIf { it.isNotBlank() }
-                ?: error("Не удалось получить перевод фрагмента")
+                ?: error(appStr(R.string.point_snippet_translate_failed, "Could not translate fragment"))
         }
     }
 

@@ -1,12 +1,14 @@
 package app.mbrowser.viewmodel
 
 import android.content.Context
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
 import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.DomBlockInput
 import app.mbrowser.engine.translation.ImageJobInput
 import app.mbrowser.engine.translation.ImageTranslationStage
@@ -26,8 +28,6 @@ import app.mbrowser.engine.translation.TranslationStage
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.TextBlockInputDto
 import app.mbrowser.rust.TranslatedBlockResultDto
-import app.mbrowser.rust.withinImageBudget
-import app.mbrowser.rust.withoutPrivatePayload
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -129,8 +129,19 @@ internal object WebPageTranslationHelpers {
                     } else {
                         TranslationStage.TRANSLATING
                     }
-                    val workerSuffix = if (bp.activeWorkers > 1) " · параллельно ${bp.activeWorkers}" else ""
-                    val batchText = "Текст: пакет ${bp.completedBatches}/${bp.totalBatches} (${bp.completedBlocks}/${bp.totalBlocks})"
+                    val workerSuffix = if (bp.activeWorkers > 1) {
+                        appStr(R.string.web_tr_parallel_workers, " · %1\$d parallel", bp.activeWorkers)
+                    } else {
+                        ""
+                    }
+                    val batchText = appStr(
+                        R.string.web_tr_batch_progress,
+                        "Text: batch %1\$d/%2\$d (%3\$d/%4\$d)",
+                        bp.completedBatches,
+                        bp.totalBatches,
+                        bp.completedBlocks,
+                        bp.totalBlocks,
+                    )
                     cur.copy(
                         stage = nextStage,
                         totalTextBatches = bp.totalBatches,
@@ -156,11 +167,20 @@ internal object WebPageTranslationHelpers {
         llm: ResolvedAiModelRuntime?,
         hasHyMt2: Boolean,
     ): String = when (pipelineMode) {
-        TranslationPipelineMode.HYBRID -> llm?.model?.displayName?.let { "Гибрид · $it" } ?: "Гибрид · авто-офлайн"
+        TranslationPipelineMode.HYBRID -> llm?.model?.displayName?.let {
+            appStr(R.string.web_tr_hybrid_model, "Hybrid · %1\$s", it)
+        } ?: appStr(R.string.web_tr_hybrid_auto_offline, "Hybrid · auto-offline")
         TranslationPipelineMode.OFFLINE ->
-            if (hasHyMt2 && settings.dualGearPolish) "Офлайн-каскад · 2 ступени" else "Офлайн-каскад"
+            if (hasHyMt2 && settings.dualGearPolish) {
+                appStr(R.string.web_tr_offline_cascade_2, "Offline cascade · 2-stage")
+            } else {
+                appStr(R.string.web_tr_offline_cascade, "Offline cascade")
+            }
         TranslationPipelineMode.CUSTOM -> when (textEngine) {
-            TranslationEngineKind.LLM -> "LLM · ${llm?.model?.displayName ?: "пакетный перевод"}"
+            TranslationEngineKind.LLM -> "LLM · ${
+                llm?.model?.displayName
+                    ?: appStr(R.string.web_tr_batch_translate_fallback, "batch translate")
+            }"
             TranslationEngineKind.LEGACY -> llm?.model?.displayName?.let { "LLM · $it" } ?: textEngine.label
             else -> textEngine.label
         }
@@ -176,13 +196,13 @@ internal object WebPageTranslationHelpers {
     ): String {
         if (mode == TranslationMode.MODE_A_TEXT_CHUNKS) return ""
         return when (pipelineMode) {
-            TranslationPipelineMode.HYBRID -> "SoM Атлас + MI-GAN/Telea"
-            TranslationPipelineMode.OFFLINE -> "Detector + Crop OCR + Каскад"
+            TranslationPipelineMode.HYBRID -> appStr(R.string.web_tr_hybrid_img_label, "SoM Atlas + MI-GAN/Telea")
+            TranslationPipelineMode.OFFLINE -> appStr(R.string.web_tr_offline_img_label, "Detector + Crop OCR + Cascade")
             TranslationPipelineMode.CUSTOM -> when (imageEngine) {
                 TranslationEngineKind.LEGACY -> if (mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) {
                     "Vision · ${overlayLlm?.model?.displayName ?: "LLM"}"
                 } else {
-                    "Отрисовка · ${imgGen?.model?.displayName ?: "Image Gen"}"
+                    appStr(R.string.web_tr_rendering_model, "Rendering · %1\$s", imgGen?.model?.displayName ?: "Image Gen")
                 }
                 TranslationEngineKind.LLM -> "${settings.effectiveOcr().label} + LLM"
                 else -> "${settings.effectiveOcr().label} + ${imageEngine.label}"
@@ -220,7 +240,7 @@ internal object WebPageTranslationHelpers {
                 imageUrl = item.optString("src"),
                 stage = ImageTranslationStage.QUEUED,
                 progress = ImageTranslationStage.QUEUED.defaultProgress,
-                detail = "В очереди: ${i + 1} из $totalImagesCount",
+                detail = appStr(R.string.tr_queued_of, "Queued: %1\$d of %2\$d", i + 1, totalImagesCount),
                 queuePosition = i + 1,
                 queueTotal = totalImagesCount,
             )
@@ -287,10 +307,7 @@ internal object WebPageTranslationHelpers {
         val nextStage = if (error == null) stage else TranslationStage.FAILED
         val cleanedStatuses =
             if (error != null) st.imageTranslationStatuses.filterValues { !it.stage.isInFlight } else st.imageTranslationStatuses
-        val mergedLogs = (logs.withoutPrivatePayload(tab.incognito) + st.aiLogs)
-            .take(AiModelsCoordinator.MAX_AI_LOG_ENTRIES)
-            .withinImageBudget()
-        return st.copy(
+        return AiModelsCoordinator.appendLogsToState(st, logs, tab.incognito).copy(
             isTranslating = false,
             translationStage = nextStage,
             translationError = error,
@@ -304,8 +321,7 @@ internal object WebPageTranslationHelpers {
                 currentDetail = error ?: banner ?: nextStage.label,
             ),
             imageTranslationStatuses = cleanedStatuses,
-            aiLogs = mergedLogs,
-            statusBanner = error?.let { "Ошибка перевода: $it" } ?: banner,
+            statusBanner = error?.let { appStr(R.string.web_tr_error_prefixed, "Translation error: %1\$s", it) } ?: banner,
         )
     }
 

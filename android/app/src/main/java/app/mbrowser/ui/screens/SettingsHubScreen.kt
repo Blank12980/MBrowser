@@ -14,9 +14,11 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.BuildConfig
+import app.mbrowser.R
 import app.mbrowser.engine.AppUpdateEngine
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
@@ -67,38 +69,39 @@ internal fun SettingsHubScreenContent(
                 .padding(horizontal = hPad),
             contentPadding = PaddingValues(top = 10.dp, bottom = 28.dp),
         ) {
-            item { SectionIntroHeader("Настройки") }
+            item { SectionIntroHeader(stringResource(R.string.common_settings)) }
 
             item {
-                SubheadTitle("Браузер")
+                SubheadTitle(stringResource(R.string.settings_sec_browser))
                 MBrowserRuleList {
                     RuleListRow(
-                        title = "Профили",
+                        title = stringResource(R.string.screen_profiles),
                         detail = state.activeProfile.name,
                         leadingIcon = MBrowserIcons.User,
                         onClick = { onNavigate(MBrowserScreen.PROFILES) },
                     )
                     RuleListRow(
-                        title = "Оформление",
+                        title = stringResource(R.string.screen_appearance),
                         detail = state.customization.theme.label,
                         leadingIcon = MBrowserIcons.Palette,
                         onClick = { onNavigate(MBrowserScreen.APPEARANCE) },
                     )
+                    SettingsLanguageRow()
                     RuleListRow(
-                        title = "Поисковые системы",
+                        title = stringResource(R.string.screen_search_settings),
                         detail = state.activeSearchEngine.name,
                         leadingIcon = MBrowserIcons.Search,
                         onClick = { onNavigate(MBrowserScreen.SEARCH_SETTINGS) },
                     )
                     RuleListRow(
-                        title = "Стартовая страница",
-                        detail = "Фон, плашка и виджеты",
+                        title = stringResource(R.string.screen_home_settings),
+                        detail = stringResource(R.string.settings_home_sub),
                         leadingIcon = MBrowserIcons.Home,
                         onClick = { onNavigate(MBrowserScreen.HOME_SETTINGS) },
                     )
                     RuleListRow(
-                        title = "Расширения (AMO)",
-                        detail = "Каталог Mozilla Add-ons и установка .xpi",
+                        title = stringResource(R.string.screen_extensions),
+                        detail = stringResource(R.string.settings_ext_sub),
                         leadingIcon = MBrowserIcons.Layers,
                         onClick = { onNavigate(MBrowserScreen.EXTENSIONS) },
                     )
@@ -106,41 +109,41 @@ internal fun SettingsHubScreenContent(
             }
 
             item {
-                SubheadTitle("Данные и ИИ")
+                SubheadTitle(stringResource(R.string.settings_sec_data_ai))
                 MBrowserRuleList {
                     RuleListRow(
-                        title = "Приватность",
-                        detail = "Блокировка, прокси, камера и разрешения",
+                        title = stringResource(R.string.screen_privacy),
+                        detail = stringResource(R.string.settings_privacy_sub),
                         leadingIcon = MBrowserIcons.Shield,
                         onClick = { onNavigate(MBrowserScreen.PRIVACY) },
                     )
                     RuleListRow(
-                        title = "Данные и память",
-                        detail = "Хранилище, память и очистка",
+                        title = stringResource(R.string.screen_data_memory),
+                        detail = stringResource(R.string.settings_data_memory_sub),
                         leadingIcon = MBrowserIcons.Device,
                         onClick = { onNavigate(MBrowserScreen.DATA_MEMORY) },
                     )
                     RuleListRow(
-                        title = "Резервная копия и перенос",
-                        detail = "Экспорт и импорт профилей, сессий и моделей",
+                        title = stringResource(R.string.screen_backup),
+                        detail = stringResource(R.string.settings_backup_sub),
                         leadingIcon = MBrowserIcons.Archive,
                         onClick = { onNavigate(MBrowserScreen.BACKUP) },
                     )
                     RuleListRow(
-                        title = "Лимиты и потоки",
-                        detail = "Кэш, сжатие и пределы",
+                        title = stringResource(R.string.screen_storage),
+                        detail = stringResource(R.string.settings_storage_sub),
                         leadingIcon = MBrowserIcons.Archive,
                         onClick = { onNavigate(MBrowserScreen.STORAGE) },
                     )
                     RuleListRow(
-                        title = "ИИ и перевод",
-                        detail = "Перевод, распознавание, модели, маршрутизация и статистика",
+                        title = stringResource(R.string.screen_ai_hub),
+                        detail = stringResource(R.string.settings_ai_hub_sub),
                         leadingIcon = MBrowserIcons.Agent,
                         onClick = { onNavigate(MBrowserScreen.AI_HUB) },
                     )
                     RuleListRow(
-                        title = "Справка",
-                        detail = "Ответы на вопросы о браузере",
+                        title = stringResource(R.string.screen_help_faq),
+                        detail = stringResource(R.string.settings_help_sub),
                         leadingIcon = MBrowserIcons.Help,
                         onClick = { onNavigate(MBrowserScreen.HELP_FAQ) },
                     )
@@ -148,14 +151,14 @@ internal fun SettingsHubScreenContent(
             }
 
             item {
-                SubheadTitle("Обновления и диагностика")
+                SubheadTitle(stringResource(R.string.settings_sec_updates_diag))
                 MBrowserRuleList {
                     RuleListRow(
-                        title = "Центр обновлений",
+                        title = stringResource(R.string.screen_updates),
                         detail = if (hasAvailableUpdate && availableTag.isNotBlank()) {
-                            "Доступна версия $availableTag"
+                            stringResource(R.string.settings_update_available, availableTag)
                         } else {
-                            "Версия ${BuildConfig.VERSION_NAME} · релизы GitHub"
+                            stringResource(R.string.settings_version_github, BuildConfig.VERSION_NAME)
                         },
                         leadingIcon = MBrowserIcons.Download,
                         trailing = if (hasAvailableUpdate) {
@@ -164,7 +167,7 @@ internal fun SettingsHubScreenContent(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    StatusTag(text = "Новая", tone = SemanticTone.POSITIVE)
+                                    StatusTag(text = stringResource(R.string.settings_badge_new), tone = SemanticTone.POSITIVE)
                                     Icon(
                                         imageVector = MBrowserIcons.Next,
                                         contentDescription = null,
@@ -177,8 +180,8 @@ internal fun SettingsHubScreenContent(
                         onClick = { onNavigate(MBrowserScreen.UPDATES) },
                     )
                     RuleListRow(
-                        title = "Для разработчиков",
-                        detail = "Журнал, стресс-тест и проверки",
+                        title = stringResource(R.string.settings_dev_title),
+                        detail = stringResource(R.string.settings_dev_sub),
                         leadingIcon = MBrowserIcons.Settings,
                         onClick = { onNavigate(MBrowserScreen.DEVELOPER_HUB) },
                     )

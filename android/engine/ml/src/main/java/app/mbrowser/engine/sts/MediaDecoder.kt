@@ -8,6 +8,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.net.Uri
 import android.os.SystemClock
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
@@ -34,7 +36,9 @@ sealed interface SpeechMedia {
 internal fun SpeechMedia.bind(extractor: MediaExtractor) {
     when (this) {
         is SpeechMedia.Document -> {
-            require(uri.scheme == "content") { "Выберите файл через системный проводник" }
+            require(uri.scheme == "content") {
+                mlStr(R.string.ml_media_pick_file, "Select a file using the system file picker")
+            }
             extractor.setDataSource(context, uri, null)
         }
         is SpeechMedia.Web -> extractor.setDataSource(data)
@@ -50,7 +54,9 @@ internal suspend fun decodeVoice(data: MediaDataSource): FloatArray {
     val buffer = ByteArrayOutputStream()
     decode(SpeechMedia.Web(data)).collect { window ->
         val bytes = pcmBytes(window.mono())
-        check(buffer.size() + bytes.size <= VOICE_LIMIT) { "Слишком длинный ответ TTS" }
+        check(buffer.size() + bytes.size <= VOICE_LIMIT) {
+            mlStr(R.string.ml_tts_too_long, "TTS response too long")
+        }
         buffer.write(bytes)
     }
     val pcm = ByteBuffer.wrap(buffer.toByteArray()).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
@@ -65,7 +71,9 @@ internal fun decode(source: SpeechMedia, startMs: Long = 0, overlapMs: Long = 0L
     val extractor = MediaExtractor()
     try {
         source.bind(extractor)
-        val track = checkNotNull(extractor.track("audio/")) { "Нет доступной звуковой дорожки" }
+        val track = checkNotNull(extractor.track("audio/")) {
+            mlStr(R.string.ml_media_no_avail_audio, "No available audio track")
+        }
         val format = extractor.getTrackFormat(track)
         extractor.selectTrack(track)
         if (startMs > 0) extractor.seekTo(startMs * US_PER_MS, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
@@ -96,7 +104,9 @@ private suspend fun pump(
     var last = SystemClock.elapsedRealtime()
     while (true) {
         currentCoroutineContext().ensureActive()
-        check(SystemClock.elapsedRealtime() - last < STALL_MS) { "Декодер перестал отвечать" }
+        check(SystemClock.elapsedRealtime() - last < STALL_MS) {
+            mlStr(R.string.ml_media_decoder_stall, "Decoder stopped responding")
+        }
         if (!eof) {
             val index = codec.dequeueInputBuffer(WAIT_US)
             if (index >= 0) {
@@ -127,7 +137,9 @@ private fun feed(extractor: MediaExtractor, codec: MediaCodec, index: Int): Bool
     if (eof) {
         codec.queueInputBuffer(index, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
     } else {
-        check(extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0) { "Дорожка защищена" }
+        check(extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0) {
+            mlStr(R.string.ml_track_protected, "Protected track")
+        }
         codec.queueInputBuffer(index, 0, n, extractor.sampleTime, 0)
         extractor.advance()
     }
@@ -146,10 +158,16 @@ internal class WindowBuffer(private val seekMs: Long, private val overlapMs: Lon
     fun configure(format: MediaFormat) {
         val newRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
         val count = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-        check(count in 1..2 && newRate in 8000..MAX_RATE) { "Нужна моно- или стереодорожка до 96 кГц" }
+        check(count in 1..2 && newRate in 8000..MAX_RATE) {
+            mlStr(R.string.ml_media_audio_channels, "Mono or stereo track up to 96 kHz required")
+        }
         check(!format.containsKey(MediaFormat.KEY_PCM_ENCODING) ||
-            format.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_16BIT) { "Нужен PCM 16 бит" }
-        check(rate == 0 || (rate == newRate && count == channels)) { "Формат аудио изменился" }
+            format.getInteger(MediaFormat.KEY_PCM_ENCODING) == AudioFormat.ENCODING_PCM_16BIT) {
+            mlStr(R.string.ml_media_pcm16, "16-bit PCM required")
+        }
+        check(rate == 0 || (rate == newRate && count == channels)) {
+            mlStr(R.string.ml_media_fmt_changed, "Audio format changed")
+        }
         if (rate == 0) {
             rate = newRate
             channels = count

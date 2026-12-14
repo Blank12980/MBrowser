@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.data.biStr
 import kotlin.math.ceil
 
 private const val RATE_WINDOW_MS = 10_000L
@@ -40,7 +41,15 @@ fun estimateTransferSeconds(remainingBytes: Long, speedBytesPerSec: Long): Long?
     } else null
 
 fun formatTransferTime(seconds: Long): String = when {
-    seconds >= SECONDS_PER_HOUR -> "${seconds / SECONDS_PER_HOUR} ч ${seconds / SECONDS_PER_MINUTE % SECONDS_PER_MINUTE} мин"
-    seconds >= SECONDS_PER_MINUTE -> "${seconds / SECONDS_PER_MINUTE} мин ${seconds % SECONDS_PER_MINUTE} с"
-    else -> "$seconds с"
+    seconds >= SECONDS_PER_HOUR -> {
+        val h = seconds / SECONDS_PER_HOUR
+        val m = seconds / SECONDS_PER_MINUTE % SECONDS_PER_MINUTE
+        biStr("${h}h ${m}m", "$h ч $m мин")
+    }
+    seconds >= SECONDS_PER_MINUTE -> {
+        val m = seconds / SECONDS_PER_MINUTE
+        val s = seconds % SECONDS_PER_MINUTE
+        biStr("${m}m ${s}s", "$m мин $s с")
+    }
+    else -> biStr("${seconds}s", "$seconds с")
 }

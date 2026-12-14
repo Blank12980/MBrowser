@@ -1,6 +1,7 @@
 package app.mbrowser.engine
 
 import android.util.Log
+import app.mbrowser.R
 import app.mbrowser.data.AdBlockConfig
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.FingerprintConfig
@@ -352,7 +353,11 @@ internal class GeckoExtensionBridge(
         val route = configBuilder.resolveProxy(url, incognito, privateEnabled)
         val awaitingConfig = requireAck && route.required && appliedConfigRevision != configRevision
         if (!route.blocked && !awaitingConfig) return false
-        val message = if (route.blocked) PROXY_BLOCKED_MESSAGE else "Прокси ещё не готов. Повторите загрузку."
+        val message = if (route.blocked) {
+            PROXY_BLOCKED_MESSAGE
+        } else {
+            appStr(R.string.proxy_not_ready, "Proxy is not ready yet. Please retry loading.")
+        }
         engine.onLoadError?.invoke(tabId, url, message, true)
         return true
     }
@@ -636,7 +641,7 @@ internal class GeckoExtensionBridge(
                 engine.onLoadError?.invoke(
                     tabId,
                     urlHint,
-                    "Маршрут прокси ещё не инициализирован. Повторите загрузку.",
+                    appStr(R.string.proxy_route_uninitialized, "Proxy route is not initialized yet. Please retry loading."),
                     true,
                 )
             }

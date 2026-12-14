@@ -2,6 +2,8 @@ package app.mbrowser.engine.book
 
 import android.content.Context
 import app.mbrowser.engine.DocumentSection
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -85,7 +87,10 @@ internal class BookNarrationPlaybackHelper(
                 it.copy(
                     visible = true,
                     phase = BookNarrationPhase.ERROR,
-                    errorMessage = "Не настроена TTS-модель. Добавьте модель с ролью TTS в разделе «Модели ИИ».",
+                    errorMessage = docStr(
+                        R.string.doc_tts_not_configured,
+                        "TTS model not configured. Add a TTS model under AI Models.",
+                    ),
                 )
             }
             return
@@ -178,7 +183,8 @@ internal class BookNarrationPlaybackHelper(
                 onAfterChunkStarted(sectionIndex)
             }.onFailure { err ->
                 if (err is CancellationException) throw err
-                val errMsg = err.message ?: "Не удалось озвучить фрагмент"
+                val errMsg = err.message
+                    ?: docStr(R.string.doc_narration_chunk_failed, "Failed to narrate fragment")
                 state.update { it.copy(phase = BookNarrationPhase.ERROR, isBuffering = false, errorMessage = errMsg) }
                 BookNarrationServiceBridge.stop(appContext)
             }

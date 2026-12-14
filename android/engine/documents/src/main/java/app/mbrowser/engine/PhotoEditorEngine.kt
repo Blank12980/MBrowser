@@ -11,7 +11,9 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.net.Uri
+import androidx.annotation.StringRes
 import androidx.exifinterface.media.ExifInterface
+import app.mbrowser.engine.documents.R
 import app.mbrowser.engine.ocr.NormalizedRect
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -42,32 +44,51 @@ fun isSupportedImageFilename(name: String): Boolean =
 fun isSupportedImageMime(mime: String?): Boolean =
     mime?.startsWith("image/", ignoreCase = true) == true
 
-enum class CropAspectPreset(val label: String, val ratio: Float?) {
-    FREE("Свободно", null),
-    SQUARE("1:1", 1f),
-    RATIO_4_3("4:3", 4f / 3f),
-    RATIO_16_9("16:9", 16f / 9f),
-    RATIO_3_4("3:4", 3f / 4f),
+enum class CropAspectPreset(
+    @param:StringRes val labelRes: Int?,
+    private val fallbackLabel: String,
+    val ratio: Float?,
+) {
+    FREE(R.string.doc_crop_free, "Free", null),
+    SQUARE(null, "1:1", 1f),
+    RATIO_4_3(null, "4:3", 4f / 3f),
+    RATIO_16_9(null, "16:9", 16f / 9f),
+    RATIO_3_4(null, "3:4", 3f / 4f);
+
+    val label: String
+        get() = labelRes?.let { docStr(it, fallbackLabel) } ?: fallbackLabel
 }
 
-enum class PhotoFilterPreset(val label: String) {
-    ORIGINAL("Оригинал"),
-    AUTO("Авто"),
-    VIVID("Сочно"),
-    WARM("Тёплый"),
-    COOL("Холодный"),
-    BW("Ч/Б"),
-    DOCUMENT("Документ"),
+enum class PhotoFilterPreset(
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    ORIGINAL(R.string.doc_filter_original, "Original"),
+    AUTO(R.string.doc_filter_auto, "Auto"),
+    VIVID(R.string.doc_filter_vivid, "Vivid"),
+    WARM(R.string.doc_filter_warm, "Warm"),
+    COOL(R.string.doc_filter_cool, "Cool"),
+    BW(R.string.doc_filter_bw, "B&W"),
+    DOCUMENT(R.string.doc_filter_doc, "Document");
+
+    val label: String
+        get() = docStr(labelRes, fallbackLabel)
 }
 
-enum class PhotoMarkupTool(val label: String) {
-    BRUSH("Кисть"),
-    HIGHLIGHTER("Маркер"),
-    ARROW("Стрелка"),
-    RECT("Рамка"),
-    OVAL("Овал"),
-    BLUR("Размытие"),
-    TEXT("Текст"),
+enum class PhotoMarkupTool(
+    @param:StringRes val labelRes: Int,
+    private val fallbackLabel: String,
+) {
+    BRUSH(R.string.doc_tool_brush, "Brush"),
+    HIGHLIGHTER(R.string.doc_tool_highlighter, "Highlighter"),
+    ARROW(R.string.doc_tool_arrow, "Arrow"),
+    RECT(R.string.doc_tool_rect, "Rectangle"),
+    OVAL(R.string.doc_tool_oval, "Oval"),
+    BLUR(R.string.doc_tool_blur, "Blur"),
+    TEXT(R.string.doc_tool_text, "Text");
+
+    val label: String
+        get() = docStr(labelRes, fallbackLabel)
 }
 
 enum class PhotoExportFormat(val label: String, val ext: String, val mime: String) {
@@ -191,8 +212,10 @@ object PhotoEditorEngine {
         fun openStream(): InputStream = when {
             source.bytes != null -> ByteArrayInputStream(source.bytes)
             source.path != null -> File(source.path).inputStream()
-            source.uri != null -> checkNotNull(context.contentResolver.openInputStream(source.uri)) { "Изображение недоступно" }
-            else -> error("Источник изображения не задан")
+            source.uri != null -> checkNotNull(context.contentResolver.openInputStream(source.uri)) {
+                docStr(R.string.doc_img_unavailable, "Image unavailable")
+            }
+            else -> error(docStr(R.string.doc_img_no_source, "Image source not specified"))
         }
 
         val orientation = runCatching {
@@ -203,7 +226,9 @@ object PhotoEditorEngine {
 
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         openStream().use { BitmapFactory.decodeStream(it, null, bounds) }
-        check(bounds.outWidth > 0 && bounds.outHeight > 0) { "Не удалось декодировать изображение" }
+        check(bounds.outWidth > 0 && bounds.outHeight > 0) {
+            docStr(R.string.doc_img_decode_err, "Failed to decode image")
+        }
 
         var sample = 1
         val maxDim = max(bounds.outWidth, bounds.outHeight)
@@ -215,7 +240,7 @@ object PhotoEditorEngine {
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
         val raw = openStream().use { BitmapFactory.decodeStream(it, null, opts) }
-            ?: error("Не удалось открыть изображение")
+            ?: error(docStr(R.string.doc_img_open_err, "Failed to open image"))
 
         val oriented = orientDecodedBitmap(raw, orientation)
         val curMax = max(oriented.width, oriented.height)

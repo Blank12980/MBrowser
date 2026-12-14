@@ -6,6 +6,8 @@ import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.os.SystemClock
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.Closeable
@@ -31,7 +33,9 @@ internal class DubbedMovie(private val output: File, private val options: StsOpt
 
     fun open(source: SpeechMedia.Document): Long {
         source.bind(extractor)
-        val id = checkNotNull(extractor.track("audio/")) { "Нет звуковой дорожки" }
+        val id = checkNotNull(extractor.track("audio/")) {
+            mlStr(R.string.ml_media_no_audio_track, "No audio track found")
+        }
         val audio = extractor.getTrackFormat(id)
         val video = extractor.track("video/")
         val writer = MediaMuxer(output.absolutePath, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
@@ -39,7 +43,11 @@ internal class DubbedMovie(private val output: File, private val options: StsOpt
         if (video != null) {
             val format = extractor.getTrackFormat(video)
             if (format.containsKey(MediaFormat.KEY_ROTATION)) writer.setOrientationHint(format.getInteger(MediaFormat.KEY_ROTATION))
-            sourceTracks[video] = addTrackOrThrow(writer, format, "Видеокодек несовместим с экспортом в MP4")
+            sourceTracks[video] = addTrackOrThrow(
+                writer,
+                format,
+                mlStr(R.string.ml_mp4_bad_video_codec, "Video codec is incompatible with MP4 export"),
+            )
             extractor.selectTrack(video)
         }
         return if (audio.containsKey(MediaFormat.KEY_DURATION)) audio.getLong(MediaFormat.KEY_DURATION) / US_PER_MS else 0L
@@ -67,7 +75,9 @@ internal class DubbedMovie(private val output: File, private val options: StsOpt
         var last = SystemClock.elapsedRealtime()
         while (offset < pcm.size) {
             currentCoroutineContext().ensureActive()
-            check(SystemClock.elapsedRealtime() - last < STALL_MS) { "Кодировщик перестал отвечать" }
+            check(SystemClock.elapsedRealtime() - last < STALL_MS) {
+                mlStr(R.string.ml_mp4_encoder_stall, "Encoder stopped responding")
+            }
             val index = codec.dequeueInputBuffer(WAIT_US)
             if (index >= 0) {
                 val input = checkNotNull(codec.getInputBuffer(index)).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
@@ -93,7 +103,12 @@ internal class DubbedMovie(private val output: File, private val options: StsOpt
             val id = checkNotNull(extractor.track("audio/"))
             val format = extractor.getTrackFormat(id)
             sourceTracks[id] = addTrackOrThrow(
-                writer, format, "Исходная дорожка несовместима с MP4. Отключите «Добавить оригинальную дорожку»",
+                writer,
+                format,
+                mlStr(
+                    R.string.ml_mp4_bad_orig_audio,
+                    "Original audio track is incompatible with MP4. Disable Keep original track",
+                ),
             )
             extractor.selectTrack(id)
         }
@@ -129,10 +144,12 @@ internal class DubbedMovie(private val output: File, private val options: StsOpt
         while (extractor.sampleTrackIndex >= 0 && extractor.sampleTime < endUs) {
             currentCoroutineContext().ensureActive()
             val id = sourceTracks.getValue(extractor.sampleTrackIndex)
-            check(extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0) { "Защищённая дорожка" }
+            check(extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0) {
+                mlStr(R.string.ml_track_protected, "Protected track")
+            }
             packet.clear()
             val n = extractor.readSampleData(packet, 0)
-            check(n >= 0) { "Повреждённая дорожка" }
+            check(n >= 0) { mlStr(R.string.ml_track_corrupt, "Corrupted track") }
             val sync = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
             info.set(0, n, extractor.sampleTime, if (sync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             checkNotNull(muxer).writeSampleData(id, packet, info)
@@ -141,12 +158,14 @@ internal class DubbedMovie(private val output: File, private val options: StsOpt
     }
 
     suspend fun finish() {
-        val codec = checkNotNull(encoder) { "Пустая звуковая дорожка" }
+        val codec = checkNotNull(encoder) { mlStr(R.string.ml_track_empty, "Empty audio track") }
         val start = SystemClock.elapsedRealtime()
         var queued = false
         while (!done) {
             currentCoroutineContext().ensureActive()
-            check(SystemClock.elapsedRealtime() - start < STALL_MS) { "Не удалось завершить запись MP4" }
+            check(SystemClock.elapsedRealtime() - start < STALL_MS) {
+                mlStr(R.string.ml_mp4_finish_err, "Failed to finalize MP4 output")
+            }
             if (!queued) {
                 val index = codec.dequeueInputBuffer(WAIT_US)
                 if (index >= 0) {

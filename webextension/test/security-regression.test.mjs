@@ -53,3 +53,57 @@ test("content ignores change events on password inputs and captures on form subm
     content.cleanup();
   }
 });
+
+test("background getUiLang defaults to en and tracks native updateConfig", async () => {
+  const bg = await loadBackground();
+  try {
+    const initial = await bg.sendRuntimeMessage({ type: "getUiLang" }, {});
+    assert.deepEqual(initial, { uiLang: "en" });
+
+    bg.sendNativeConfig({ uiLang: "ru" }, 2);
+    const ruResp = await bg.sendRuntimeMessage({ type: "getUiLang" }, {});
+    assert.deepEqual(ruResp, { uiLang: "ru" });
+
+    bg.sendNativeConfig({ uiLang: "en" }, 3);
+    const enResp = await bg.sendRuntimeMessage({ type: "getUiLang" }, {});
+    assert.deepEqual(enResp, { uiLang: "en" });
+  } finally {
+    bg.cleanup();
+  }
+});
+
+test("content applyAgentPatch strips unsafe CSS and rejects spoofed documentId", async () => {
+  const content = await loadContent({
+    url: "https://example.org/post",
+    html: `<div id="ad">Promo</div><p id="text">Body</p>`,
+  });
+  try {
+    const spoofed = await content.sendCommand("applyAgentPatch", {
+      documentId: "spoofed-document-id",
+      css: "#ad { display: none; }",
+    });
+    assert.deepEqual(spoofed, { error: "document_changed" });
+    assert.equal(content.document.getElementById("mbrowser-agent-style"), null);
+
+    await content.sendCommand("applyAgentPatch", {
+      css: "@import url('https://evil.test/steal.css');",
+    });
+    assert.equal(content.document.getElementById("mbrowser-agent-style"), null);
+
+    await content.sendCommand("applyAgentPatch", {
+      css: "body { background: url(https://evil.test/track.png); }",
+      domOpsJson: JSON.stringify([{ action: "hide", selector: "#ad" }]),
+    });
+    assert.equal(content.document.getElementById("mbrowser-agent-style"), null);
+    assert.equal(content.document.getElementById("ad").style.display, "none");
+
+    await content.sendCommand("applyAgentPatch", {
+      css: "#text { color: red; }",
+      banner: "Updated",
+    });
+    assert.equal(content.document.getElementById("mbrowser-agent-style")?.textContent, "#text { color: red; }");
+    assert.equal(content.document.getElementById("mbrowser-agent-banner")?.textContent, "Updated");
+  } finally {
+    content.cleanup();
+  }
+});

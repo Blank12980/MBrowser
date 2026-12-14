@@ -4,6 +4,7 @@ import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.AiModelRole
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.TranslationMode
+import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.engine.translation.TranslationModelFile
 import app.mbrowser.engine.translation.TranslationModelPackage
@@ -11,12 +12,30 @@ import app.mbrowser.engine.translation.TranslationOcr
 import app.mbrowser.engine.translation.TranslationRetouch
 import app.mbrowser.engine.translation.TranslationSettings
 import app.mbrowser.viewmodel.MBrowserUiState
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import java.util.Locale
 
 class TranslationOperationSummariesTest {
+
+    private lateinit var prevLocale: Locale
+
+    @Before
+    fun setUpLocale() {
+        prevLocale = Locale.getDefault()
+        AppLocaleManager.resetForTests()
+        Locale.setDefault(Locale.US)
+    }
+
+    @After
+    fun tearDownLocale() {
+        Locale.setDefault(prevLocale)
+        AppLocaleManager.resetForTests()
+    }
 
     private val samplePackages = listOf(
         TranslationModelPackage(
@@ -150,13 +169,13 @@ class TranslationOperationSummariesTest {
             translationSettings = TranslationSettings(nativeEngine = TranslationEngineKind.LLM),
         )
         assertEquals(
-            "LLM · пакетный перевод · GPT Mini",
+            "LLM · batch translation · GPT Mini",
             translationOperationSummary(TranslationOperationKind.TEXT_TRANSLATION, routedState, samplePackages, emptySet()) { true },
         )
 
         val mlKitState = routedState.copy(translationSettings = TranslationSettings(nativeEngine = TranslationEngineKind.ML_KIT))
         assertEquals(
-            "Google ML Kit · офлайн-пакеты",
+            "Google ML Kit · offline packs",
             translationOperationSummary(TranslationOperationKind.TEXT_TRANSLATION, mlKitState, samplePackages, emptySet()) { true },
         )
 
@@ -165,7 +184,7 @@ class TranslationOperationSummariesTest {
         )
         assertTrue(
             translationOperationSummary(TranslationOperationKind.TEXT_TRANSLATION, marianState, samplePackages, emptySet()) { true }
-                .contains("требуется загрузка"),
+                .contains("download required"),
         )
         assertFalse(
             translationOperationSummary(
@@ -173,7 +192,7 @@ class TranslationOperationSummariesTest {
                 marianState,
                 samplePackages,
                 setOf("opus-mt-en-ru"),
-            ) { true }.contains("требуется загрузка"),
+            ) { true }.contains("download required"),
         )
 
         val nllbAndHy = routedState.copy(
@@ -183,11 +202,11 @@ class TranslationOperationSummariesTest {
             ),
         )
         assertEquals(
-            "NLLB-200 · установлен",
+            "NLLB-200 · installed",
             translationOperationSummary(TranslationOperationKind.TEXT_TRANSLATION, nllbAndHy, samplePackages, setOf("nllb-200-distilled")) { true },
         )
         assertEquals(
-            "Hy-MT2-1.8B · требуется загрузка",
+            "Hy-MT2-1.8B · download required",
             translationOperationSummary(TranslationOperationKind.IMAGE_TEXT_TRANSLATION, nllbAndHy, samplePackages, emptySet()) { true },
         )
 
@@ -199,7 +218,7 @@ class TranslationOperationSummariesTest {
         )
         assertTrue(
             translationOperationSummary(TranslationOperationKind.IMAGE_TEXT_TRANSLATION, imageLlm, samplePackages, emptySet()) { true }
-                .endsWith("(как текст)"),
+                .endsWith("(same as text)"),
         )
     }
 
@@ -227,12 +246,12 @@ class TranslationOperationSummariesTest {
             translationOperationSummary(TranslationOperationKind.IMAGE_REDRAW, state, samplePackages, emptySet()) { true },
         )
         assertEquals(
-            "Авто: Gate Mini",
+            "Auto: Gate Mini",
             translationOperationSummary(TranslationOperationKind.DECISION_GATE, state, samplePackages, emptySet()) { true },
         )
         val ocrMissing = translationOperationSummary(TranslationOperationKind.IMAGE_OCR, state, samplePackages, emptySet()) { true }
-        assertTrue(ocrMissing.contains("пакеты не скачаны"))
-        assertTrue(ocrMissing.contains("детектор не скачан"))
+        assertTrue(ocrMissing.contains("packs missing"))
+        assertTrue(ocrMissing.contains("detector missing"))
 
         val ocrReady = translationOperationSummary(
             TranslationOperationKind.IMAGE_OCR,
@@ -240,7 +259,7 @@ class TranslationOperationSummariesTest {
             samplePackages,
             setOf("paddle-v6-det", "paddle-v5-cyrillic", "comic-detector-v4-int8"),
         ) { true }
-        assertTrue(ocrReady.contains("детектор комиксов"))
+        assertTrue(ocrReady.contains("comic detector"))
 
         val vlState = state.copy(
             translationSettings = TranslationSettings(
@@ -254,7 +273,7 @@ class TranslationOperationSummariesTest {
                 .contains("127.0.0.1:8080/vl"),
         )
         assertEquals(
-            "MI-GAN · модель готова",
+            "MI-GAN · model ready",
             translationOperationSummary(TranslationOperationKind.BACKGROUND_RETOUCH, vlState, samplePackages, setOf("migan")) { true },
         )
     }

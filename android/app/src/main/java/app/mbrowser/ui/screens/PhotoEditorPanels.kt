@@ -27,9 +27,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.CropAspectPreset
 import app.mbrowser.engine.PhotoEditState
 import app.mbrowser.engine.PhotoExportFormat
@@ -73,7 +75,7 @@ internal fun PhotoEditorTopBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(2.dp),
     ) {
-        MBrowserIconButton(MBrowserIcons.Back, "Закрыть", onClick = onClose, tint = Color.White)
+        MBrowserIconButton(MBrowserIcons.Back, stringResource(R.string.common_close), onClick = onClose, tint = Color.White)
         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
             Text(
                 text = title,
@@ -90,12 +92,24 @@ internal fun PhotoEditorTopBar(
             )
         }
         if (activeTab != PhotoEditorTab.VIEW_OCR) {
-            MBrowserIconButton(MBrowserIcons.Undo, "Отменить", onClick = onUndo, enabled = canUndo, tint = Color.White)
-            MBrowserIconButton(MBrowserIcons.Redo, "Повторить", onClick = onRedo, enabled = canRedo, tint = Color.White)
+            MBrowserIconButton(
+                MBrowserIcons.Undo,
+                stringResource(R.string.common_undo),
+                onClick = onUndo,
+                enabled = canUndo,
+                tint = Color.White,
+            )
+            MBrowserIconButton(
+                MBrowserIcons.Redo,
+                stringResource(R.string.pe_redo),
+                onClick = onRedo,
+                enabled = canRedo,
+                tint = Color.White,
+            )
         }
         if (hasChanges) {
             Text(
-                text = if (compareOriginal) "Оригинал" else "Сравнить",
+                text = stringResource(if (compareOriginal) R.string.dock_original else R.string.pe_compare_btn),
                 style = MaterialTheme.typography.labelSmall,
                 color = if (compareOriginal) c.accent else Color.White,
                 modifier = Modifier
@@ -104,8 +118,12 @@ internal fun PhotoEditorTopBar(
                     .padding(horizontal = 8.dp, vertical = 6.dp),
             )
         }
-        MBrowserIconButton(MBrowserIcons.Share, "Поделиться", onClick = onShare, tint = Color.White)
-        MBrowserTextButton(label = if (hasApplyAction) "Готово" else "Сохранить", onClick = onSaveOrApply, tint = c.accent)
+        MBrowserIconButton(MBrowserIcons.Share, stringResource(R.string.common_share), onClick = onShare, tint = Color.White)
+        MBrowserTextButton(
+            label = stringResource(if (hasApplyAction) R.string.common_done else R.string.common_save),
+            onClick = onSaveOrApply,
+            tint = c.accent,
+        )
     }
 }
 
@@ -141,8 +159,8 @@ internal fun PhotoEditorBottomDeck(
                 DarkToolChip("−", enabled = zoom > 1.05f) { onZoomChange((zoom - 0.5f).coerceIn(1f, 6f)) }
                 DarkToolChip("${(zoom * 100).roundToInt()}%") { onZoomChange(1f) }
                 DarkToolChip("+", enabled = zoom < 5.9f) { onZoomChange((zoom + 0.5f).coerceIn(1f, 6f)) }
-                if (hasOcrLines) DarkToolChip("Копировать весь текст", onClick = onCopyAllOcrText)
-                DarkToolChip("OCR движок", onClick = onOpenOcrSettings)
+                if (hasOcrLines) DarkToolChip(stringResource(R.string.pe_copy_all_text), onClick = onCopyAllOcrText)
+                DarkToolChip(stringResource(R.string.pdf_ocr_engine), onClick = onOpenOcrSettings)
             }
             PhotoEditorTab.CROP -> PhotoEditorCropControls(
                 editState = editState,
@@ -195,7 +213,7 @@ internal fun PhotoEditorBottomDeck(
                         .padding(horizontal = 12.dp, vertical = 8.dp),
                 ) {
                     Text(
-                        text = tab.label,
+                        text = stringResource(tab.labelRes),
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
                         ),
@@ -221,8 +239,12 @@ private fun PhotoEditorCropControls(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             DarkToolChip("↺ 90°") { onApplyEdit { copy(rotationQuarterTurns = (rotationQuarterTurns + 1) % 4) } }
-            DarkToolChip("Отр. H", active = editState.flipHorizontal) { onApplyEdit { copy(flipHorizontal = !flipHorizontal) } }
-            DarkToolChip("Отр. V", active = editState.flipVertical) { onApplyEdit { copy(flipVertical = !flipVertical) } }
+            DarkToolChip(stringResource(R.string.pe_flip_h), active = editState.flipHorizontal) {
+                onApplyEdit { copy(flipHorizontal = !flipHorizontal) }
+            }
+            DarkToolChip(stringResource(R.string.pe_flip_v), active = editState.flipVertical) {
+                onApplyEdit { copy(flipVertical = !flipVertical) }
+            }
             CropAspectPreset.entries.forEach { preset ->
                 DarkToolChip(preset.label, active = editState.aspectPreset == preset) {
                     val ratio = preset.ratio
@@ -238,7 +260,7 @@ private fun PhotoEditorCropControls(
                     onApplyEdit { copy(aspectPreset = preset, cropRect = nextCrop) }
                 }
             }
-            DarkToolChip("Сброс кадра") {
+            DarkToolChip(stringResource(R.string.pe_reset_crop)) {
                 onApplyEdit {
                     copy(
                         rotationQuarterTurns = 0,
@@ -257,7 +279,7 @@ private fun PhotoEditorCropControls(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "Горизонт: ${editState.straightenDegrees.roundToInt()}°",
+                text = stringResource(R.string.pe_straighten_deg, editState.straightenDegrees.roundToInt()),
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.8f),
                 modifier = Modifier.width(86.dp),
@@ -306,7 +328,7 @@ private fun PhotoEditorAdjustControls(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             AdjustParam.entries.forEach { p ->
-                DarkToolChip(p.label, active = selectedAdjustParam == p) { onSelectAdjustParam(p) }
+                DarkToolChip(stringResource(p.labelRes), active = selectedAdjustParam == p) { onSelectAdjustParam(p) }
             }
         }
         Row(
@@ -315,7 +337,7 @@ private fun PhotoEditorAdjustControls(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
         ) {
             Text(
-                text = "${selectedAdjustParam.label}: ${currentVal.roundToInt()}",
+                text = "${stringResource(selectedAdjustParam.labelRes)}: ${currentVal.roundToInt()}",
                 style = MaterialTheme.typography.labelSmall,
                 color = Color.White.copy(alpha = 0.85f),
                 modifier = Modifier.width(120.dp),
@@ -350,7 +372,7 @@ private fun PhotoEditorMarkupControls(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             PhotoMarkupTool.entries.forEach { t -> DarkToolChip(t.label, active = markupTool == t) { onSelectTool(t) } }
-            if (hasMarkups) DarkToolChip("Очистить разметку", onClick = onClearMarkups)
+            if (hasMarkups) DarkToolChip(stringResource(R.string.pe_clear_markup), onClick = onClearMarkups)
         }
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp),
@@ -372,9 +394,11 @@ private fun PhotoEditorMarkupControls(
                         .clickable { onSelectColor(sw) },
                 )
             }
-            DarkToolChip("Тонк.", active = markupStrokeNorm < 0.006f) { onSelectStroke(0.004f) }
-            DarkToolChip("Средн.", active = markupStrokeNorm in 0.006f..0.011f) { onSelectStroke(0.008f) }
-            DarkToolChip("Толст.", active = markupStrokeNorm > 0.011f) { onSelectStroke(0.016f) }
+            DarkToolChip(stringResource(R.string.pe_stroke_thin), active = markupStrokeNorm < 0.006f) { onSelectStroke(0.004f) }
+            DarkToolChip(stringResource(R.string.pe_stroke_medium), active = markupStrokeNorm in 0.006f..0.011f) {
+                onSelectStroke(0.008f)
+            }
+            DarkToolChip(stringResource(R.string.pe_stroke_thick), active = markupStrokeNorm > 0.011f) { onSelectStroke(0.016f) }
         }
     }
 }
@@ -393,25 +417,35 @@ internal fun PhotoEditorSaveSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
-    MBrowserBottomSheet(title = "Сохранить изображение", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.pe_save_image_title), onDismiss = onDismiss) {
         MBrowserSelectField(
-            label = "Формат файла",
-            options = PhotoExportFormat.entries.map { it.label },
-            selected = exportFormat.label,
-            onSelect = { label -> onSelectFormat(PhotoExportFormat.entries.first { it.label == label }) },
+            label = stringResource(R.string.pe_file_format_label),
+            options = PhotoExportFormat.entries,
+            selected = exportFormat,
+            optionLabel = { it.label },
+            onSelect = onSelectFormat,
         )
         if (exportFormat != PhotoExportFormat.PNG) {
-            Text("Качество: $exportQuality%", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+            Text(
+                text = stringResource(R.string.pe_quality_pct, exportQuality),
+                style = MaterialTheme.typography.bodySmall,
+                color = c.inkSecondary,
+            )
             Slider(
                 value = exportQuality.toFloat(),
                 onValueChange = { onChangeQuality(it.roundToInt().coerceIn(40, 100)) },
                 valueRange = 40f..100f,
             )
         }
-        if (isModified) MBrowserTextButton("Сбросить все правки", onClick = onResetAllEdits)
+        if (isModified) MBrowserTextButton(stringResource(R.string.pe_reset_all_edits), onClick = onResetAllEdits)
         MBrowserActionsRow {
-            MBrowserSecondaryButton("Сохранить копию", enabled = !savingNow, onClick = onSaveCopy)
-            MBrowserPrimaryButton("В галерею и загрузки", icon = MBrowserIcons.Download, enabled = !savingNow, onClick = onSaveToGallery)
+            MBrowserSecondaryButton(stringResource(R.string.doc_save_copy), enabled = !savingNow, onClick = onSaveCopy)
+            MBrowserPrimaryButton(
+                label = stringResource(R.string.pe_save_to_gallery),
+                icon = MBrowserIcons.Download,
+                enabled = !savingNow,
+                onClick = onSaveToGallery,
+            )
         }
     }
 }
@@ -423,11 +457,16 @@ internal fun PhotoEditorTextStickerSheet(
     onAdd: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    MBrowserBottomSheet(title = "Добавить текст на фото", onDismiss = onDismiss) {
-        MBrowserTextField(label = "Надпись", value = draft, onValueChange = onDraftChange, placeholder = "Введите текст")
+    MBrowserBottomSheet(title = stringResource(R.string.pe_add_text_title), onDismiss = onDismiss) {
+        MBrowserTextField(
+            label = stringResource(R.string.pe_caption_label),
+            value = draft,
+            onValueChange = onDraftChange,
+            placeholder = stringResource(R.string.pe_enter_text_hint),
+        )
         MBrowserActionsRow {
-            MBrowserSecondaryButton("Отмена", onClick = onDismiss)
-            MBrowserPrimaryButton("Добавить", enabled = draft.isNotBlank(), onClick = onAdd)
+            MBrowserSecondaryButton(stringResource(R.string.common_cancel), onClick = onDismiss)
+            MBrowserPrimaryButton(stringResource(R.string.common_add), enabled = draft.isNotBlank(), onClick = onAdd)
         }
     }
 }
@@ -440,11 +479,11 @@ internal fun PhotoEditorMarkdownSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
-    MBrowserBottomSheet(title = "Распознанный текст (Markdown)", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.pe_recognized_md), onDismiss = onDismiss) {
         SelectionContainer { Text(markdown, style = MaterialTheme.typography.bodySmall, color = c.ink) }
         MBrowserActionsRow {
-            MBrowserSecondaryButton("Копировать", icon = MBrowserIcons.Copy, onClick = onCopy)
-            MBrowserPrimaryButton("В чат ИИ", icon = MBrowserIcons.Agent, onClick = onAskAi)
+            MBrowserSecondaryButton(stringResource(R.string.common_copy), icon = MBrowserIcons.Copy, onClick = onCopy)
+            MBrowserPrimaryButton(stringResource(R.string.pdf_to_ai_chat), icon = MBrowserIcons.Agent, onClick = onAskAi)
         }
     }
 }
@@ -459,26 +498,26 @@ internal fun PhotoEditorTranslationSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
-    MBrowserBottomSheet(title = "Перевод текста с фото", onDismiss = onDismiss) {
-        SubheadTitle("Оригинал")
+    MBrowserBottomSheet(title = stringResource(R.string.pe_photo_text_translation), onDismiss = onDismiss) {
+        SubheadTitle(stringResource(R.string.dock_original))
         SelectionContainer { Text(sourceText, style = MaterialTheme.typography.bodySmall, color = c.inkSecondary) }
-        SubheadTitle("Перевод")
+        SubheadTitle(stringResource(R.string.tr_sheet_title))
         if (translationBusy) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = c.accent)
-                Text("Переводим...", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                Text(stringResource(R.string.tr_quick_translating), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
             }
         } else {
             SelectionContainer { Text(translationResult.orEmpty(), style = MaterialTheme.typography.bodyMedium, color = c.ink) }
         }
         MBrowserActionsRow {
             MBrowserSecondaryButton(
-                label = "Копировать перевод",
+                label = stringResource(R.string.pdf_copy_translation),
                 icon = MBrowserIcons.Copy,
                 enabled = !translationBusy && !translationResult.isNullOrBlank(),
                 onClick = onCopyTranslation,
             )
-            MBrowserPrimaryButton("В чат ИИ", icon = MBrowserIcons.Agent, onClick = onAskAi)
+            MBrowserPrimaryButton(stringResource(R.string.pdf_to_ai_chat), icon = MBrowserIcons.Agent, onClick = onAskAi)
         }
     }
 }

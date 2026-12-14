@@ -18,6 +18,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserSectionScaffold
@@ -77,36 +79,36 @@ fun LibraryScreen(
             if (!historySelection) {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Refresh,
-                    contentDescription = "Обновить библиотеку",
+                    contentDescription = stringResource(R.string.lib_refresh_action),
                     onClick = viewModel.chrome::refreshLibraryTab,
                 )
             }
             when (state.activeLibraryTab) {
                 LibrarySubTab.BOOKMARKS -> MBrowserIconButton(
                     icon = MBrowserIcons.More,
-                    contentDescription = "Управление закладками",
+                    contentDescription = stringResource(R.string.bm_manage),
                     onClick = { showBookmarksMenu = true },
                 )
                 LibrarySubTab.BOOKS -> MBrowserIconButton(
                     icon = MBrowserIcons.Plus,
-                    contentDescription = "Добавить книгу",
+                    contentDescription = stringResource(R.string.books_add_action),
                     onClick = { addBookLauncher.launch(arrayOf("*/*")) },
                 )
                 LibrarySubTab.OPDS -> MBrowserIconButton(
                     icon = MBrowserIcons.Plus,
-                    contentDescription = "Добавить OPDS-каталог",
+                    contentDescription = stringResource(R.string.opds_add_catalog),
                     onClick = { showAddOpdsSheet = true },
                 )
                 LibrarySubTab.HISTORY -> if (!historySelection) {
                     MBrowserIconButton(
                         icon = MBrowserIcons.More,
-                        contentDescription = "Очистить историю",
+                        contentDescription = stringResource(R.string.history_clear_title),
                         onClick = { showClearHistorySheet = true },
                     )
                 }
                 LibrarySubTab.PASSWORDS -> MBrowserIconButton(
                     icon = MBrowserIcons.Plus,
-                    contentDescription = "Новый пароль",
+                    contentDescription = stringResource(R.string.lib_add_password_action),
                     onClick = { showAddPasswordSheet = true },
                 )
                 else -> Unit

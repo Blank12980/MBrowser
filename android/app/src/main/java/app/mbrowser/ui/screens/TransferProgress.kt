@@ -31,8 +31,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.engine.downloadProgress
 import app.mbrowser.engine.downloadEta
@@ -71,13 +73,17 @@ internal fun TransferProgress(
             }
             TransferCard(
                 cardKey = "archive-${item.id}",
-                title = "Сохранение страницы",
+                title = stringResource(R.string.transfer_saving_page),
                 subtitle = item.title,
                 detail = item.phase,
                 progress = item.progress,
                 icon = MBrowserIcons.Archive,
                 stageIndex = stage,
-                stageLabels = listOf("Сбор", "Ресурсы", "Сохранение"),
+                stageLabels = listOf(
+                    stringResource(R.string.transfer_step_collect),
+                    stringResource(R.string.transfer_step_resources),
+                    stringResource(R.string.transfer_step_save),
+                ),
             )
         }
         download?.let { entry ->
@@ -89,46 +95,51 @@ internal fun TransferProgress(
             }
             TransferCard(
                 cardKey = "download-${entry.id}",
-                title = "Скачивание файла",
+                title = stringResource(R.string.download_notif_active),
                 subtitle = entry.filename,
                 detail = byteSummary,
                 progress = progress,
                 icon = MBrowserIcons.Download,
-                actionLabel = "Загрузки",
+                actionLabel = stringResource(R.string.downloads_channel_name),
                 onAction = onDownloads,
             )
         }
         if (modelTransfers.size > 1) {
             TransferCard(
                 cardKey = "models",
-                title = "Загрузка моделей",
-                subtitle = "Операций · ${modelTransfers.size}",
+                title = stringResource(R.string.download_models_title),
+                subtitle = stringResource(R.string.transfer_ops_count, modelTransfers.size),
                 detail = "",
                 progress = null,
                 icon = MBrowserIcons.Lang,
-                actionLabel = "Модели",
+                actionLabel = stringResource(R.string.transfer_models_short),
                 onAction = onOpenTranslationModels,
             )
         }
         modelTransfers.singleOrNull()?.let { transfer ->
+            val speedSuffix = if (transfer.speedBytesPerSec > 0L) {
+                stringResource(R.string.transfer_speed_per_sec, formatTransferBytes(transfer.speedBytesPerSec))
+            } else {
+                ""
+            }
             val detail = buildString {
                 append(transfer.phase.label)
                 if (transfer.totalBytes > 0L) {
                     append(" · ${formatTransferBytes(transfer.downloadedBytes)} / ${formatTransferBytes(transfer.totalBytes)}")
                 }
-                if (transfer.speedBytesPerSec > 0L) {
-                    append(" · ${formatTransferBytes(transfer.speedBytesPerSec)}/с")
-                }
+                append(speedSuffix)
                 transfer.etaSeconds?.let { append(" · ~${formatTransferTime(it)}") }
             }
             TransferCard(
                 cardKey = "model-${transfer.packageId}",
-                title = if (transfer.isImport) "Импорт модели" else "Скачивание модели",
+                title = stringResource(
+                    if (transfer.isImport) R.string.transfer_import_model else R.string.transfer_download_model,
+                ),
                 subtitle = transfer.label,
                 detail = detail,
                 progress = transfer.fraction,
                 icon = MBrowserIcons.Lang,
-                actionLabel = "Модели",
+                actionLabel = stringResource(R.string.transfer_models_short),
                 onAction = onOpenTranslationModels,
             )
         }
@@ -170,7 +181,7 @@ private fun TransferCard(
             trailing = {
                 MBrowserIconButton(
                     if (expanded) MBrowserIcons.Collapse else MBrowserIcons.Expand,
-                    if (expanded) "Свернуть уведомление" else "Развернуть уведомление",
+                    stringResource(if (expanded) R.string.transfer_collapse_notif else R.string.transfer_expand_notif),
                     onClick = { expanded = !expanded },
                 )
             },

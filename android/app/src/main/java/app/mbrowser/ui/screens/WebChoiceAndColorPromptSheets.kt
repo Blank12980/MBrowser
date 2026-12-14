@@ -34,11 +34,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.FlatWebChoiceRow
 import app.mbrowser.engine.WebChoiceType
 import app.mbrowser.engine.WebPromptRequest
@@ -99,12 +101,16 @@ internal fun WebChoicePromptSheet(
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
                     MBrowserSecondaryButton(
-                        label = "Сбросить",
+                        label = stringResource(R.string.common_reset),
                         enabled = selectedIds.isNotEmpty(),
                         modifier = Modifier.weight(1f),
                         onClick = { selectedIds.clear() },
                     )
-                    val doneLabel = if (selectedIds.isNotEmpty()) "Готово (${selectedIds.size})" else "Готово"
+                    val doneLabel = if (selectedIds.isNotEmpty()) {
+                        stringResource(R.string.prompt_done_count, selectedIds.size)
+                    } else {
+                        stringResource(R.string.common_done)
+                    }
                     MBrowserPrimaryButton(
                         label = doneLabel,
                         modifier = Modifier.weight(1f),
@@ -124,7 +130,7 @@ internal fun WebChoicePromptSheet(
             MBrowserTextField(
                 value = query,
                 onValueChange = { query = it },
-                placeholder = "Поиск по списку",
+                placeholder = stringResource(R.string.prompt_search_list),
                 leading = {
                     Icon(MBrowserIcons.Search, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(18.dp))
                 },
@@ -132,7 +138,7 @@ internal fun WebChoicePromptSheet(
                     {
                         MBrowserIconButton(
                             icon = MBrowserIcons.Close,
-                            contentDescription = "Очистить поиск",
+                            contentDescription = stringResource(R.string.prompt_clear_search),
                             onClick = { query = "" },
                             iconSize = 18.dp,
                         )
@@ -143,9 +149,11 @@ internal fun WebChoicePromptSheet(
         if (rows.isEmpty()) {
             EmptyStateView(
                 icon = MBrowserIcons.Search,
-                title = "Ничего не найдено",
-                detail = if (query.isNotBlank()) "Попробуйте изменить запрос" else "Список вариантов пуст",
-                actionLabel = if (query.isNotBlank()) "Сбросить поиск" else null,
+                title = stringResource(R.string.prompt_nothing_found),
+                detail = stringResource(
+                    if (query.isNotBlank()) R.string.prompt_try_another_query else R.string.prompt_empty_options,
+                ),
+                actionLabel = if (query.isNotBlank()) stringResource(R.string.prompt_reset_search) else null,
                 onAction = if (query.isNotBlank()) { { query = "" } } else null,
             )
         } else {
@@ -208,6 +216,7 @@ private fun WebChoiceRowItem(
         is FlatWebChoiceRow.Option -> {
             val isSelected = if (isMultiple) row.id in selectedIds else row.selected
             val textAlpha = if (row.disabled) 0.45f else 1f
+            val selectedStateText = stringResource(if (isSelected) R.string.prompt_selected else R.string.prompt_not_selected)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -220,7 +229,7 @@ private fun WebChoiceRowItem(
                     ) {
                         if (isMultiple) onToggleMultiple(row.id) else onSelectSingle(row.id)
                     }
-                    .semantics { stateDescription = if (isSelected) "Выбрано" else "Не выбрано" }
+                    .semantics { stateDescription = selectedStateText }
                     .padding(
                         start = if (row.indented) 22.dp else 12.dp,
                         end = 12.dp,
@@ -256,7 +265,7 @@ private fun WebChoiceRowItem(
                 } else if (isSelected) {
                     Icon(
                         imageVector = MBrowserIcons.Check,
-                        contentDescription = "Выбрано",
+                        contentDescription = stringResource(R.string.prompt_selected),
                         tint = c.accent.copy(alpha = textAlpha),
                         modifier = Modifier.size(20.dp),
                     )
@@ -300,9 +309,9 @@ internal fun WebColorPromptSheet(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                MBrowserSecondaryButton(label = "Отмена", modifier = Modifier.weight(1f), onClick = dismiss)
+                MBrowserSecondaryButton(label = stringResource(R.string.common_cancel), modifier = Modifier.weight(1f), onClick = dismiss)
                 MBrowserPrimaryButton(
-                    label = "Применить",
+                    label = stringResource(R.string.common_apply),
                     enabled = normalizedHex != null,
                     modifier = Modifier.weight(1f),
                     onClick = {
@@ -330,9 +339,11 @@ internal fun WebColorPromptSheet(
             MBrowserTextField(
                 value = hexInput,
                 onValueChange = { hexInput = it },
-                label = "Код цвета",
+                label = stringResource(R.string.prompt_color_code),
                 placeholder = "#RRGGBB",
-                errorText = if (hexInput.isNotBlank() && normalizedHex == null) "Укажите цвет в формате #RRGGBB" else null,
+                errorText = if (hexInput.isNotBlank() && normalizedHex == null) {
+                    stringResource(R.string.prompt_color_format_hint)
+                } else null,
                 modifier = Modifier.weight(1f),
             )
         }
@@ -363,7 +374,12 @@ internal fun WebColorPromptSheet(
                         } else {
                             Color.Black
                         }
-                        Icon(MBrowserIcons.Check, contentDescription = "Выбрано", tint = onSwatch, modifier = Modifier.size(18.dp))
+                        Icon(
+                            MBrowserIcons.Check,
+                            contentDescription = stringResource(R.string.prompt_selected),
+                            tint = onSwatch,
+                            modifier = Modifier.size(18.dp),
+                        )
                     }
                 }
             }

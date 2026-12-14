@@ -7,6 +7,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
 import androidx.test.filters.LargeTest
 import app.mbrowser.MainActivity
+import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserTestTags
 import org.junit.Rule
 import org.junit.Test
@@ -33,15 +34,15 @@ class AiAssistantAndModelsE2ETest {
         composeRule.waitForTag(MBrowserTestTags.BOTTOM_DOCK)
 
         composeRule.openSettingsHub()
-        composeRule.scrollAndClickSettingsRow("ИИ и перевод")
+        composeRule.scrollAndClickSettingsRow(R.string.screen_ai_hub)
         composeRule.waitForTag(MBrowserTestTags.AI_HUB_SCREEN)
 
-        composeRule.scrollAndClickSettingsRow("Модели ИИ", listTag = MBrowserTestTags.AI_HUB_SCREEN)
+        composeRule.scrollAndClickSettingsRow(R.string.screen_models, listTag = MBrowserTestTags.AI_HUB_SCREEN)
         composeRule.waitForTag(MBrowserTestTags.MODELS_SCREEN)
         composeRule.clickNavigateBack()
         composeRule.waitForTag(MBrowserTestTags.AI_HUB_SCREEN)
 
-        composeRule.scrollAndClickSettingsRow("Статистика и журнал ИИ", listTag = MBrowserTestTags.AI_HUB_SCREEN)
+        composeRule.scrollAndClickSettingsRow(R.string.ai_hub_stats_title, listTag = MBrowserTestTags.AI_HUB_SCREEN)
         composeRule.waitForTag(MBrowserTestTags.AI_STATS_SCREEN)
         composeRule.onNodeWithTag(MBrowserTestTags.AI_STATS_SCREEN, useUnmergedTree = true).assertIsDisplayed()
         composeRule.clickNavigateBack()

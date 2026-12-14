@@ -1,5 +1,6 @@
 package app.mbrowser.ui.screens
 
+import android.app.Application
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -20,6 +21,8 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
+import androidx.test.core.app.ApplicationProvider
+import app.mbrowser.R
 import app.mbrowser.data.CameraLocationMode
 import app.mbrowser.data.CameraPrivacyConfig
 import app.mbrowser.data.DataMemoryReport
@@ -57,9 +60,10 @@ class LibraryAndSettingsUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Все").assertIsDisplayed()
-        composeRule.onNode(hasSetTextAction()).performTextInput("прокси")
-        composeRule.onNodeWithText("прокси").assertIsDisplayed()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_all)).assertIsDisplayed()
+        composeRule.onNode(hasSetTextAction()).performTextInput("proxy")
+        composeRule.onNodeWithText("proxy").assertIsDisplayed()
         assertEquals(0, backClicks)
     }
 
@@ -96,7 +100,8 @@ class LibraryAndSettingsUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Готово").performClick()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_done)).performClick()
         assertEquals(CameraLocationMode.CUSTOM, appliedConfig?.locationMode)
         assertTrue(hostSelected.isEmpty())
     }
@@ -187,11 +192,12 @@ class LibraryAndSettingsUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Системе не хватает памяти").performScrollTo().assertIsDisplayed()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        composeRule.onNodeWithText(ctx.getString(R.string.mem_low_system_title)).performScrollTo().assertIsDisplayed()
         composeRule.onAllNodesWithText("Путь разработчика")[0].performScrollTo().performClick()
         assertEquals(1, openCount)
         showSortSheet = true
-        composeRule.onNodeWithText(BookLibrarySort.TITLE.label).performClick()
+        composeRule.onNodeWithText(ctx.getString(BookLibrarySort.TITLE.labelRes)).performClick()
         assertEquals(BookLibrarySort.TITLE, chosenSort)
     }
 
@@ -219,20 +225,22 @@ class LibraryAndSettingsUiTest {
             }
         }
 
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
         composeRule.onNodeWithTag(MBrowserTestTags.SETTINGS_HUB_SCREEN).assertIsDisplayed()
-        composeRule.onNodeWithText("Перевод страниц").assertDoesNotExist()
-        composeRule.onNodeWithText("Модели ИИ").assertDoesNotExist()
-        composeRule.onNodeWithText("Статистика и журнал ИИ").assertDoesNotExist()
+        composeRule.onNodeWithText(ctx.getString(R.string.screen_translation_settings)).assertDoesNotExist()
+        composeRule.onNodeWithText(ctx.getString(R.string.screen_models)).assertDoesNotExist()
+        composeRule.onNodeWithText(ctx.getString(R.string.ai_hub_stats_title)).assertDoesNotExist()
 
-        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("ИИ и перевод"))
-        composeRule.onNodeWithText("ИИ и перевод").assertIsDisplayed().performClick()
+        val aiHubLabel = ctx.getString(R.string.screen_ai_hub)
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText(aiHubLabel))
+        composeRule.onNodeWithText(aiHubLabel).assertIsDisplayed().performClick()
         assertEquals(listOf(MBrowserScreen.AI_HUB), navigated)
 
         showAiHub = true
         composeRule.onNodeWithTag(MBrowserTestTags.AI_HUB_SCREEN).assertIsDisplayed()
-        composeRule.onNodeWithText("Перевод и распознавание").performClick()
-        composeRule.onNodeWithText("Модели ИИ").performClick()
-        composeRule.onNodeWithText("Статистика и журнал ИИ").performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.screen_translation_settings)).performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.screen_models)).performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.ai_hub_stats_title)).performClick()
         assertEquals(
             listOf(
                 MBrowserScreen.AI_HUB,

@@ -42,12 +42,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.mbrowser.R
 import app.mbrowser.data.LibraryBookEntry
 import app.mbrowser.engine.book.BookLibrarySort
 import app.mbrowser.engine.book.DEFAULT_BOOK_SHELVES
@@ -92,7 +94,11 @@ internal fun ContinueReadingHeroCard(
         ) {
             BookCoverThumbnail(entry = entry, width = 64.dp, height = 94.dp)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(text = "Продолжить чтение", style = MaterialTheme.typography.labelSmall, color = c.accent)
+                Text(
+                    text = stringResource(R.string.book_continue_reading),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = c.accent,
+                )
                 Text(
                     text = entry.title,
                     style = MaterialTheme.typography.titleMedium.copy(
@@ -124,13 +130,14 @@ internal fun ContinueReadingHeroCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
+                    val notesSuffix = stringResource(R.string.book_notes_suffix, entry.notesCount)
                     val info = buildString {
                         append(entry.format)
                         if (entry.currentLocationLabel.isNotBlank()) {
                             append(" · ")
                             append(entry.currentLocationLabel)
                         }
-                        if (entry.notesCount > 0) append(" · Заметок: ${entry.notesCount}")
+                        if (entry.notesCount > 0) append(notesSuffix)
                     }
                     Text(
                         text = info,
@@ -147,7 +154,7 @@ internal fun ContinueReadingHeroCard(
                     )
                 }
             }
-            MBrowserPrimaryButton(label = "Читать", onClick = onOpen)
+            MBrowserPrimaryButton(label = stringResource(R.string.book_read_btn), onClick = onOpen)
         }
     }
 }
@@ -184,7 +191,7 @@ internal fun BookLibraryListRow(
                 if (entry.favorite) {
                     Icon(
                         imageVector = MBrowserIcons.Bookmark,
-                        contentDescription = "Избранное",
+                        contentDescription = stringResource(R.string.book_favorite_desc),
                         tint = c.accent,
                         modifier = Modifier.size(14.dp),
                     )
@@ -215,14 +222,15 @@ internal fun BookLibraryListRow(
                     trackColor = c.surfaceQuiet,
                 )
                 val statusLabel = when {
-                    pct >= 99 -> "Прочитано"
+                    pct >= 99 -> stringResource(R.string.book_completed_label)
                     pct > 0 -> "$pct%"
-                    else -> "Не начато"
+                    else -> stringResource(R.string.book_not_started_label)
                 }
+                val notesShortSuffix = stringResource(R.string.book_notes_short_suffix, entry.notesCount)
                 Text(
                     text = buildString {
                         append(statusLabel)
-                        if (entry.notesCount > 0) append(" · ${entry.notesCount} зам.")
+                        if (entry.notesCount > 0) append(notesShortSuffix)
                     },
                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                     color = if (pct > 0) c.accent else c.inkSecondary,
@@ -231,7 +239,7 @@ internal fun BookLibraryListRow(
         }
         MBrowserIconButton(
             icon = MBrowserIcons.More,
-            contentDescription = "Действия с книгой «${entry.title}»",
+            contentDescription = stringResource(R.string.book_actions_title, entry.title),
             onClick = onMore,
         )
     }
@@ -383,8 +391,9 @@ internal fun BookSortBottomSheet(
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
-    MBrowserBottomSheet(title = "Сортировка книг", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.book_sort_title), onDismiss = onDismiss) {
         MBrowserRuleList {
+            val selectedDesc = stringResource(R.string.prompt_selected)
             BookLibrarySort.entries.forEachIndexed { idx, option ->
                 RuleListRow(
                     title = option.label,
@@ -393,7 +402,7 @@ internal fun BookSortBottomSheet(
                     showBottomDivider = idx < BookLibrarySort.entries.lastIndex,
                     onClick = { onSelectSort(option) },
                     trailing = if (sortOrder == option) {
-                        { Icon(MBrowserIcons.Check, contentDescription = "Выбрано", tint = c.accent, modifier = Modifier.size(20.dp)) }
+                        { Icon(MBrowserIcons.Check, contentDescription = selectedDesc, tint = c.accent, modifier = Modifier.size(20.dp)) }
                     } else null,
                 )
             }
@@ -414,7 +423,7 @@ internal fun BookManageBottomSheet(
     val c = MBrowserColors
     val pct = (book.progressFraction * 100f).roundToInt().coerceIn(0, 100)
     val sizeStr = if (book.fileSizeBytes > 0L) formatFileSizeRu(book.fileSizeBytes) else "—"
-    MBrowserBottomSheet(title = "Книга", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.book_type_label), onDismiss = onDismiss) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -439,14 +448,14 @@ internal fun BookManageBottomSheet(
                 )
                 if (book.notesCount > 0 || book.bookmarksCount > 0) {
                     Text(
-                        text = "Заметок: ${book.notesCount} · Закладок: ${book.bookmarksCount}",
+                        text = stringResource(R.string.book_notes_bookmarks_line, book.notesCount, book.bookmarksCount),
                         style = MaterialTheme.typography.labelSmall,
                         color = c.inkSecondary,
                     )
                 }
             }
         }
-        Text("Полка", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
+        Text(stringResource(R.string.book_shelf_label), style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -459,30 +468,36 @@ internal fun BookManageBottomSheet(
                 )
             }
         }
+        val readingShelf = stringResource(R.string.book_shelf_reading)
+        val completedShelf = stringResource(R.string.book_completed_label)
         MBrowserRuleList {
             RuleListRow(
-                title = "Открыть книгу",
+                title = stringResource(R.string.book_open_btn),
                 leadingIcon = MBrowserIcons.Book,
                 onClick = { onDismiss(); viewModel.docs.openLibraryBook(book) },
             )
             RuleListRow(
-                title = if (book.favorite) "Убрать из избранного" else "В избранное",
+                title = stringResource(if (book.favorite) R.string.book_unfavorite_btn else R.string.book_favorite_btn),
                 leadingIcon = MBrowserIcons.Bookmark,
                 active = book.favorite,
                 onClick = { viewModel.docs.toggleLibraryBookFavorite(book.id) },
             )
-            RuleListRow(title = "Изменить метаданные и полку", leadingIcon = MBrowserIcons.Pencil, onClick = onEditMetadata)
             RuleListRow(
-                title = if (pct >= 99) "Сбросить прогресс" else "Отметить прочитанной",
+                title = stringResource(R.string.book_edit_meta_shelf),
+                leadingIcon = MBrowserIcons.Pencil,
+                onClick = onEditMetadata,
+            )
+            RuleListRow(
+                title = stringResource(if (pct >= 99) R.string.book_reset_progress else R.string.book_mark_completed),
                 leadingIcon = MBrowserIcons.Check,
                 onClick = {
-                    if (pct >= 99) viewModel.docs.markLibraryBookProgress(book.id, 0f, "Читаю")
-                    else viewModel.docs.markLibraryBookProgress(book.id, 1f, "Прочитано")
+                    if (pct >= 99) viewModel.docs.markLibraryBookProgress(book.id, 0f, readingShelf)
+                    else viewModel.docs.markLibraryBookProgress(book.id, 1f, completedShelf)
                 },
             )
-            RuleListRow(title = "Поделиться файлом", leadingIcon = MBrowserIcons.Share, onClick = onShare)
+            RuleListRow(title = stringResource(R.string.book_share_file), leadingIcon = MBrowserIcons.Share, onClick = onShare)
             RuleListRow(
-                title = "Удалить из библиотеки",
+                title = stringResource(R.string.book_remove_from_lib),
                 leadingIcon = MBrowserIcons.Trash,
                 showBottomDivider = false,
                 onClick = onDeleteConfirm,
@@ -501,19 +516,23 @@ internal fun BookMetadataEditSheet(
     var draftAuthor by remember(target) { mutableStateOf(target.author) }
     var draftShelf by remember(target) { mutableStateOf(target.shelf) }
 
-    MBrowserBottomSheet(title = "Сведения о книге", onDismiss = onDismiss) {
-        MBrowserTextField(label = "Название", value = draftTitle, onValueChange = { draftTitle = it })
+    MBrowserBottomSheet(title = stringResource(R.string.book_details_title), onDismiss = onDismiss) {
         MBrowserTextField(
-            label = "Автор",
-            value = draftAuthor,
-            onValueChange = { draftAuthor = it },
-            placeholder = "Не указан",
+            label = stringResource(R.string.search_name_label),
+            value = draftTitle,
+            onValueChange = { draftTitle = it },
         )
         MBrowserTextField(
-            label = "Полка",
+            label = stringResource(R.string.book_author_label),
+            value = draftAuthor,
+            onValueChange = { draftAuthor = it },
+            placeholder = stringResource(R.string.book_not_specified),
+        )
+        MBrowserTextField(
+            label = stringResource(R.string.book_shelf_label),
             value = draftShelf,
             onValueChange = { draftShelf = it },
-            placeholder = "Читаю",
+            placeholder = stringResource(R.string.book_shelf_reading),
         )
         Row(
             modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
@@ -529,14 +548,14 @@ internal fun BookMetadataEditSheet(
         }
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Сохранить",
+                label = stringResource(R.string.common_save),
                 enabled = draftTitle.isNotBlank(),
                 onClick = {
                     viewModel.docs.updateLibraryBookMetadata(target.id, draftTitle, draftAuthor, draftShelf)
                     onDismiss()
                 },
             )
-            MBrowserTextButton(label = "Отмена", onClick = onDismiss)
+            MBrowserTextButton(label = stringResource(R.string.common_cancel), onClick = onDismiss)
         }
     }
 }

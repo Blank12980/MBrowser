@@ -4,6 +4,8 @@ import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.AiModelRole
 import app.mbrowser.data.TtsModelConfig
 import app.mbrowser.data.TtsVoice
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 
 const val LOCAL_PIPER_TTS_MODEL_ID = "local-piper-tts"
 const val LOCAL_PIPER_VOICE_DMITRI = "piper:dmitri"
@@ -43,7 +45,7 @@ interface LocalTtsSynthesizer {
 fun buildLocalPiperModelConfig(): AiModelConfig = AiModelConfig(
     id = LOCAL_PIPER_TTS_MODEL_ID,
     modelId = "vits-piper-ru",
-    displayName = "Piper · Офлайн",
+    displayName = docStr(R.string.doc_piper_title, "Piper · Offline"),
     apiKeyId = LOCAL_PIPER_TTS_MODEL_ID,
     role = AiModelRole.TTS,
     priority = LOCAL_PIPER_MODEL_PRIORITY,
@@ -63,7 +65,10 @@ fun buildLocalPiperTtsVoices(voices: List<LocalTtsVoiceInfo>): List<TtsVoice> =
         TtsVoice(
             id = info.id,
             name = info.displayName,
-            description = "Офлайн-голос Piper (22 кГц WAV, без интернета)",
+            description = docStr(
+                R.string.doc_piper_voice_desc,
+                "Offline Piper voice (22 kHz WAV, no internet required)",
+            ),
             voiceId = info.voiceKey,
             supportedModelIds = listOf(LOCAL_PIPER_TTS_MODEL_ID),
         )

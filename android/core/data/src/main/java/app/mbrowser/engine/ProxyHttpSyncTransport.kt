@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.core.data.R
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -75,10 +76,12 @@ object ProxyHttpSyncTransport {
         resolveProxy: (String) -> Pair<Proxy, HttpProxyCredentials?> = { Proxy.NO_PROXY to null },
     ): SyncHttpResponse {
         val method = request.method.uppercase(Locale.ROOT)
-        require(method in allowedMethods) { "Неподдерживаемый HTTP-метод: $method" }
+        require(method in allowedMethods) {
+            dataStr(R.string.proxy_sync_method, "Unsupported HTTP method: %1\$s", method)
+        }
         val cleanUrl = request.url.trim()
         require(cleanUrl.startsWith("http://", true) || cleanUrl.startsWith("https://", true)) {
-            "Поддерживаются только HTTP/HTTPS адреса"
+            dataStr(R.string.transfer_err_http_schemes, "Only HTTP and HTTPS links are supported")
         }
         val parsedUrl = URL(cleanUrl)
         val (proxy, credentials) = resolveProxy(cleanUrl)
@@ -117,7 +120,7 @@ object ProxyHttpSyncTransport {
         conn.setRequestProperty("Accept-Encoding", "gzip")
         request.headers.forEach { (k, v) ->
             val hasCrlf = k.any { it == '\r' || it == '\n' } || v.any { it == '\r' || it == '\n' }
-            require(!hasCrlf) { "Недопустимый HTTP-заголовок" }
+            require(!hasCrlf) { dataStr(R.string.proxy_err_header_bad, "Invalid HTTP header") }
             val cleanKey = k.trim()
             val cleanVal = v.trim()
             if (cleanKey.isNotEmpty()) conn.setRequestProperty(cleanKey, cleanVal)
@@ -158,7 +161,9 @@ object ProxyHttpSyncTransport {
             val read = input.read(buf)
             if (read < 0) return out.toByteArray()
             if (read > maxBytes - out.size()) {
-                throw IOException("Ответ сервера превышает лимит $maxBytes байт")
+                throw IOException(
+                    dataStr(R.string.proxy_get_max_bytes, "Server response exceeds %1\$d byte limit", maxBytes),
+                )
             }
             out.write(buf, 0, read)
         }

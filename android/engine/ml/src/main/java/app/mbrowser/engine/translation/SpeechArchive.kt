@@ -1,5 +1,7 @@
 package app.mbrowser.engine.translation
 
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
@@ -23,11 +25,13 @@ internal suspend fun extractSpeechArchive(
             var count = 0
             while (remaining.isNotEmpty()) {
                 currentCoroutineContext().ensureActive()
-                check(++count <= MAX_ENTRIES) { "Слишком много файлов в архиве" }
-                val entry = checkNotNull(tar.nextEntry) { "В архиве нет нужных файлов модели" }
+                check(++count <= MAX_ENTRIES) { mlStr(R.string.ml_archive_too_many, "Too many files in archive") }
+                val entry = checkNotNull(tar.nextEntry) {
+                    mlStr(R.string.ml_archive_missing_files, "Required model files missing from archive")
+                }
                 val file = remaining.remove(entry.name.removePrefix("./")) ?: continue
                 check(entry.isFile && !entry.isSparse && !entry.isLink && !entry.isSymbolicLink && entry.size == file.bytes) {
-                    "Неверная запись в архиве модели"
+                    mlStr(R.string.ml_archive_bad_entry, "Invalid entry in model archive")
                 }
                 extract(file, tar)
             }

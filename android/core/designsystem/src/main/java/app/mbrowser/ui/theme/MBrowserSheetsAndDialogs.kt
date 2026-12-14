@@ -56,6 +56,8 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.core.designsystem.R
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
@@ -95,7 +97,7 @@ fun SheetHeaderBar(
                 if (extraActions != null) extraActions()
                 MBrowserIconButton(
                     icon = MBrowserIcons.Close,
-                    contentDescription = "Закрыть",
+                    contentDescription = stringResource(R.string.action_close),
                     onClick = onClose,
                 )
             }

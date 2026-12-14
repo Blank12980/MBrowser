@@ -24,8 +24,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.ProxyProfile
 import app.mbrowser.data.ProxyProtocol
 import app.mbrowser.ui.theme.ActionTabRow
@@ -59,7 +61,13 @@ fun PrivacyProxyScreen(
 ) {
     val c = MBrowserColors
     val blockedEvents by viewModel.blockedEvents.collectAsStateWithLifecycle()
-    val subTabs = listOf("Блокировка", "Прокси", "Отпечаток", "Разрешения", "Камера")
+    val subTabs = listOf(
+        stringResource(R.string.priv_tab_blocking),
+        stringResource(R.string.priv_tab_proxy),
+        stringResource(R.string.priv_tab_fingerprint),
+        stringResource(R.string.priv_tab_permissions),
+        stringResource(R.string.media_camera_short),
+    )
     val subTab = state.activePrivacyTab.coerceIn(0, subTabs.lastIndex)
 
     var newCustomRule by remember { mutableStateOf("") }
@@ -83,7 +91,7 @@ fun PrivacyProxyScreen(
                 .padding(horizontal = hPad),
             contentPadding = PaddingValues(top = 10.dp, bottom = 24.dp),
         ) {
-            item { SectionIntroHeader("Приватность") }
+            item { SectionIntroHeader(stringResource(R.string.screen_privacy)) }
             item {
                 ActionTabRow(
                     tabs = subTabs,
@@ -108,23 +116,23 @@ fun PrivacyProxyScreen(
                         items(state.adBlockConfig.customRules) { rule ->
                             RuleListRow(
                                 title = rule,
-                                detail = "Добавлено вручную",
+                                detail = stringResource(R.string.priv_added_manually),
                                 showChevron = false,
                                 trailing = {
                                     MBrowserIconButton(
                                         icon = MBrowserIcons.Close,
-                                        contentDescription = "Удалить правило",
+                                        contentDescription = stringResource(R.string.priv_delete_rule),
                                         onClick = { viewModel.integrations.removeCustomAdBlockRule(rule) },
                                     )
                                 },
                             )
                         }
                     }
-                    item { SubheadTitle("Последние блокировки") }
+                    item { SubheadTitle(stringResource(R.string.priv_recent_blocks)) }
                     if (blockedEvents.isEmpty()) {
                         item {
                             Text(
-                                text = "События блокировки появятся при загрузке сайтов с трекерами.",
+                                text = stringResource(R.string.priv_blocks_empty_hint),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = c.inkSecondary,
                             )
@@ -136,7 +144,7 @@ fun PrivacyProxyScreen(
                                 title = evt.domain,
                                 detail = "${evt.engine} · ${evt.rule}",
                                 leadingIcon = MBrowserIcons.Shield,
-                                trailing = { StatusTag("Заблокировано", SemanticTone.POSITIVE) },
+                                trailing = { StatusTag(stringResource(R.string.priv_blocked_label), SemanticTone.POSITIVE) },
                             )
                         }
                     }
@@ -147,7 +155,7 @@ fun PrivacyProxyScreen(
                         TorTransportCard(state = state, viewModel = viewModel)
                     }
                     item {
-                        SubheadTitle("Профили")
+                        SubheadTitle(stringResource(R.string.screen_profiles))
                         HorizontalDivider(thickness = 1.dp, color = c.divider)
                     }
                     items(state.proxyProfiles, key = { it.id }) { p ->
@@ -175,10 +183,13 @@ fun PrivacyProxyScreen(
                         item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
                         items(state.siteProxyRules, key = { it.id }) { rule ->
                             val prof = state.proxyProfiles.firstOrNull { it.id == rule.proxyProfileId }
-                            val scopeLabel = if (rule.proxyAllSubresources) "все ресурсы сайта" else "только документ"
+                            val scopeLabel = stringResource(
+                                if (rule.proxyAllSubresources) R.string.priv_scope_all_site else R.string.priv_scope_doc_only,
+                            )
+                            val profLabel = prof?.name ?: stringResource(R.string.proxy_profile_missing)
                             RuleListRow(
                                 title = rule.domainPattern,
-                                detail = "${prof?.name ?: "Профиль не найден"} · $scopeLabel",
+                                detail = "$profLabel · $scopeLabel",
                                 leadingIcon = MBrowserIcons.Globe,
                                 showChevron = false,
                                 trailing = {
@@ -189,7 +200,7 @@ fun PrivacyProxyScreen(
                                         )
                                         MBrowserIconButton(
                                             icon = MBrowserIcons.Close,
-                                            contentDescription = "Удалить правило",
+                                            contentDescription = stringResource(R.string.priv_delete_rule),
                                             onClick = { viewModel.privacy.removeSiteProxyRule(rule.id) },
                                         )
                                     }
@@ -221,17 +232,24 @@ fun PrivacyProxyScreen(
                     }
                     if (state.sitePermissions.isNotEmpty()) {
                         item {
-                            SubheadTitle("Все сайты с правилами")
+                            SubheadTitle(stringResource(R.string.priv_all_sites_with_rules))
                             HorizontalDivider(thickness = 1.dp, color = c.divider)
                         }
                         items(state.sitePermissions, key = { it.host }) { perm ->
-                            val yn = { b: Boolean -> if (b) "да" else "нет" }
-                            val notifLabel = if (perm.notifications) "да" else "запрос"
+                            val yesText = stringResource(R.string.common_yes).lowercase()
+                            val noText = stringResource(R.string.common_no).lowercase()
+                            val yn = { b: Boolean -> if (b) yesText else noText }
+                            val notifLabel = if (perm.notifications) yesText else stringResource(R.string.priv_ask_short)
                             RuleListRow(
                                 title = perm.host,
-                                detail = "Камера: ${yn(perm.camera)} · Микрофон: ${yn(perm.microphone)} · " +
-                                    "Гео: ${yn(perm.geolocation)} · Увед.: $notifLabel · " +
-                                    "Буфер: ${yn(perm.clipboard)}",
+                                detail = stringResource(
+                                    R.string.priv_site_perms_summary,
+                                    yn(perm.camera),
+                                    yn(perm.microphone),
+                                    yn(perm.geolocation),
+                                    notifLabel,
+                                    yn(perm.clipboard),
+                                ),
                                 leadingIcon = MBrowserIcons.Globe,
                                 active = perm.host == selectedPermissionHost,
                                 showChevron = false,
@@ -243,7 +261,7 @@ fun PrivacyProxyScreen(
 
                 else -> {
                     item {
-                        SubheadTitle("Анонимная камера и метаданные")
+                        SubheadTitle(stringResource(R.string.priv_anon_camera_meta))
                         CameraPrivacyEditorContent(
                             config = state.cameraPrivacyConfig,
                             onConfigChange = { updated -> viewModel.privacy.updateCameraPrivacy { updated } },
@@ -289,23 +307,25 @@ private fun PrivacyProxyDefaultsSection(
 ) {
     MBrowserActionsRow {
         MBrowserPrimaryButton(
-            label = "Добавить прокси",
+            label = stringResource(R.string.priv_add_proxy),
             icon = MBrowserIcons.Plus,
             onClick = onOpenAddProxy,
         )
     }
     MBrowserToggleRow(
         title = "Kill Switch",
-        subtitle = "Если назначенный прокси недоступен, блокировать запросы через него. Прямые маршруты остаются доступны.",
+        subtitle = stringResource(R.string.priv_kill_switch_sub),
         checked = state.proxyKillSwitch,
         onCheckedChange = viewModel.privacy::setProxyKillSwitch,
     )
-    SubheadTitle("Маршруты по умолчанию")
+    SubheadTitle(stringResource(R.string.priv_default_routes))
     val allNames = state.proxyProfiles.map { it.name }
-    val missingLabel = if (state.proxyKillSwitch) "Профиль не найден · Заблокировано" else "Прямой"
+    val missingLabel = if (state.proxyKillSwitch) {
+        stringResource(R.string.priv_missing_blocked)
+    } else stringResource(R.string.proxy_route_direct_label)
     val currentGlobalName = state.proxyProfiles.firstOrNull { it.id == state.globalProxyId }?.name ?: missingLabel
     MBrowserSelectField(
-        label = "Обычные вкладки",
+        label = stringResource(R.string.priv_regular_tabs),
         options = allNames,
         selected = currentGlobalName,
         onSelect = { chosen ->
@@ -315,19 +335,21 @@ private fun PrivacyProxyDefaultsSection(
     Spacer(Modifier.height(10.dp))
     val incogProxies = state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }
     val currentIncogName = incogProxies.firstOrNull { it.id == state.incognitoDefaultProxyId }?.name
-        ?: if (state.incognitoDefaultProxyId == "direct") "Прямой" else missingLabel
+        ?: if (state.incognitoDefaultProxyId == "direct") {
+            stringResource(R.string.proxy_route_direct_label)
+        } else missingLabel
     MBrowserSelectField(
-        label = "Вкладки инкогнито",
+        label = stringResource(R.string.priv_incognito_tabs),
         options = incogProxies.map { it.name },
         selected = currentIncogName,
         onSelect = { chosen ->
             incogProxies.firstOrNull { it.name == chosen }?.let { viewModel.privacy.setIncognitoDefaultProxy(it.id) }
         },
     )
-    SubheadTitle("Правила сайтов")
+    SubheadTitle(stringResource(R.string.priv_site_rules))
     MBrowserActionsRow(modifier = Modifier.padding(top = 0.dp, bottom = 6.dp)) {
         MBrowserSecondaryButton(
-            label = "Добавить правило сайта",
+            label = stringResource(R.string.priv_add_site_rule),
             icon = MBrowserIcons.Plus,
             onClick = onOpenAddSiteRule,
         )

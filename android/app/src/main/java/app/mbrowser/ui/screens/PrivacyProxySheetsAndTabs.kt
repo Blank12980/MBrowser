@@ -22,10 +22,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.ProxyProfile
 import app.mbrowser.data.ProxyProtocol
+import app.mbrowser.data.ProxyStatusKind
 import app.mbrowser.data.SitePermissionEntry
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
@@ -62,27 +65,27 @@ internal fun PrivacyFingerprintTabContent(
     }
 
     HorizontalDivider(thickness = 1.dp, color = c.divider)
-    MBrowserToggleRow("Защита Canvas", checked = fp.canvasNoise) { v ->
+    MBrowserToggleRow(stringResource(R.string.fp_canvas), checked = fp.canvasNoise) { v ->
         viewModel.privacy.updateFingerprint { copy(canvasNoise = v) }
     }
-    MBrowserToggleRow("Защита Canvas getImageData/toBlob", checked = fp.spoofCanvasReadback) { v ->
+    MBrowserToggleRow(stringResource(R.string.fp_canvas_sub), checked = fp.spoofCanvasReadback) { v ->
         viewModel.privacy.updateFingerprint { copy(spoofCanvasReadback = v) }
     }
-    MBrowserToggleRow("Защита AudioContext", checked = fp.audioContextNoise) { v ->
+    MBrowserToggleRow(stringResource(R.string.fp_audio), checked = fp.audioContextNoise) { v ->
         viewModel.privacy.updateFingerprint { copy(audioContextNoise = v) }
     }
-    MBrowserToggleRow("Защита WebGL", checked = fp.webglSpoof) { v ->
+    MBrowserToggleRow(stringResource(R.string.fp_webgl), checked = fp.webglSpoof) { v ->
         viewModel.privacy.updateFingerprint { copy(webglSpoof = v) }
     }
-    MBrowserToggleRow("Защита WebGL2", checked = fp.spoofWebgl2) { v ->
+    MBrowserToggleRow(stringResource(R.string.fp_webgl2), checked = fp.spoofWebgl2) { v ->
         viewModel.privacy.updateFingerprint { copy(spoofWebgl2 = v) }
     }
-    MBrowserToggleRow("Ограничить перебор шрифтов", checked = fp.spoofFonts) { v ->
+    MBrowserToggleRow(stringResource(R.string.fp_fonts), checked = fp.spoofFonts) { v ->
         viewModel.privacy.updateFingerprint { copy(spoofFonts = v) }
     }
     MBrowserToggleRow(
-        title = "Ограничить WebRTC",
-        subtitle = "Проверяйте звонки после изменения",
+        title = stringResource(R.string.fp_webrtc),
+        subtitle = stringResource(R.string.fp_webrtc_sub),
         checked = fp.webrtcPolicy == "disable_non_proxied",
         onCheckedChange = { v ->
             viewModel.privacy.updateFingerprint {
@@ -90,42 +93,45 @@ internal fun PrivacyFingerprintTabContent(
             }
         },
     )
-    MBrowserToggleRow("Скрывать Client Hints", checked = !fp.sendClientHints) { v ->
+    MBrowserToggleRow(stringResource(R.string.fp_client_hints), checked = !fp.sendClientHints) { v ->
         viewModel.privacy.updateFingerprint { copy(sendClientHints = !v) }
     }
-    MBrowserToggleRow("Заголовки DNT и Sec-GPC", checked = fp.sendDnt && fp.sendGpc) { v ->
+    MBrowserToggleRow(stringResource(R.string.fp_dnt_gpc), checked = fp.sendDnt && fp.sendGpc) { v ->
         viewModel.privacy.updateFingerprint { copy(sendDnt = v, sendGpc = v) }
     }
-    MBrowserToggleRow("Очищать сторонние cookie", checked = fp.blockThirdPartyCookies) { v ->
+    MBrowserToggleRow(stringResource(R.string.fp_clear_3p_cookies), checked = fp.blockThirdPartyCookies) { v ->
         viewModel.privacy.updateFingerprint { copy(blockThirdPartyCookies = v) }
     }
 
-    SubheadTitle("Заголовки и данные устройства")
+    SubheadTitle(stringResource(R.string.fp_headers_device_title))
+    val defaultText = stringResource(R.string.common_default)
+    val customText = stringResource(R.string.fp_custom)
     val uaPresetOptions = listOf(
-        "По умолчанию" to "default",
+        defaultText to "default",
         "Chrome Mobile" to "chrome_mobile",
         "Desktop Linux" to "desktop_linux",
-        "Свой" to "custom",
+        customText to "custom",
     )
     MBrowserSelectField(
-        label = "Профиль User-Agent",
+        label = stringResource(R.string.fp_ua_profile),
         options = uaPresetOptions.map { it.first },
-        selected = uaPresetOptions.firstOrNull { it.second == fp.userAgentPreset }?.first ?: "По умолчанию",
+        selected = uaPresetOptions.firstOrNull { it.second == fp.userAgentPreset }?.first ?: defaultText,
         onSelect = { chosen ->
             val preset = uaPresetOptions.firstOrNull { it.first == chosen }?.second ?: "default"
             viewModel.privacy.updateFingerprint { copy(userAgentPreset = preset) }
         },
     )
     Spacer(Modifier.height(10.dp))
+    val followSysText = stringResource(R.string.fp_follow_system)
     val langOptions = listOf(
-        "Как в системе" to "ru-RU,ru;q=0.9,en-US;q=0.7",
+        followSysText to "ru-RU,ru;q=0.9,en-US;q=0.7",
         "Русский" to "ru-RU,ru;q=0.9",
         "English" to "en-US,en;q=0.9",
     )
     MBrowserSelectField(
-        label = "Язык",
+        label = stringResource(R.string.fp_lang_label),
         options = langOptions.map { it.first },
-        selected = langOptions.firstOrNull { it.second == fp.acceptLanguage }?.first ?: "Как в системе",
+        selected = langOptions.firstOrNull { it.second == fp.acceptLanguage }?.first ?: followSysText,
         onSelect = { chosen ->
             val hdr = langOptions.firstOrNull { it.first == chosen }?.second ?: fp.acceptLanguage
             viewModel.privacy.updateFingerprint { copy(acceptLanguage = hdr) }
@@ -139,7 +145,7 @@ internal fun PrivacyFingerprintTabContent(
         "strict-origin-when-cross-origin",
     )
     MBrowserSelectField(
-        label = "Политика Referrer",
+        label = stringResource(R.string.fp_referrer_policy),
         options = refPolicies,
         selected = fp.referrerPolicy.takeIf { it in refPolicies } ?: "strict-origin",
         onSelect = { policy -> viewModel.privacy.updateFingerprint { copy(referrerPolicy = policy) } },
@@ -149,7 +155,7 @@ internal fun PrivacyFingerprintTabContent(
         label = "User-Agent",
         value = fp.customUserAgent,
         onValueChange = { v -> viewModel.privacy.updateFingerprint { copy(customUserAgent = v) } },
-        placeholder = "По умолчанию (GeckoView)",
+        placeholder = stringResource(R.string.fp_default_gecko),
         singleLine = false,
         minLines = 2,
         maxLines = 4,
@@ -163,23 +169,23 @@ internal fun PrivacyFingerprintTabContent(
     )
     Spacer(Modifier.height(10.dp))
     MBrowserTextField(
-        label = "Платформа (navigator.platform)",
+        label = stringResource(R.string.fp_platform_label),
         value = fp.platformOverride,
         onValueChange = { v -> viewModel.privacy.updateFingerprint { copy(platformOverride = v) } },
-        placeholder = "Например, Linux armv81 или Win32",
+        placeholder = stringResource(R.string.fp_platform_hint),
     )
     Spacer(Modifier.height(10.dp))
     MBrowserTextField(
-        label = "Часовой пояс",
+        label = stringResource(R.string.fp_timezone_label),
         value = fp.timezoneOverride,
         onValueChange = { v -> viewModel.privacy.updateFingerprint { copy(timezoneOverride = v) } },
-        placeholder = "Например, UTC или Europe/Moscow",
+        placeholder = stringResource(R.string.fp_timezone_hint),
     )
     Spacer(Modifier.height(10.dp))
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.weight(1f)) {
             MBrowserTextField(
-                label = "Ядра CPU",
+                label = stringResource(R.string.fp_cpu_cores),
                 value = hwDraft,
                 onValueChange = { raw ->
                     val clean = raw.filter(Char::isDigit)
@@ -193,7 +199,7 @@ internal fun PrivacyFingerprintTabContent(
         }
         Box(Modifier.weight(1f)) {
             MBrowserTextField(
-                label = "ОЗУ (ГБ)",
+                label = stringResource(R.string.fp_ram_gb),
                 value = memDraft,
                 onValueChange = { raw ->
                     val clean = raw.filter(Char::isDigit)
@@ -207,10 +213,11 @@ internal fun PrivacyFingerprintTabContent(
         }
     }
     Spacer(Modifier.height(10.dp))
+    val autoLabel = stringResource(R.string.fp_auto)
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.weight(1f)) {
             MBrowserTextField(
-                label = "Ширина экрана (px)",
+                label = stringResource(R.string.fp_screen_width),
                 value = screenWDraft,
                 onValueChange = { raw ->
                     val clean = raw.filter(Char::isDigit)
@@ -218,13 +225,13 @@ internal fun PrivacyFingerprintTabContent(
                     val valInt = if (clean.isBlank()) 0 else (clean.toIntOrNull() ?: fp.screenWidthOverride)
                     viewModel.privacy.updateFingerprint { copy(screenWidthOverride = valInt.coerceAtLeast(0)) }
                 },
-                placeholder = "Авто",
+                placeholder = autoLabel,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
         }
         Box(Modifier.weight(1f)) {
             MBrowserTextField(
-                label = "Высота экрана (px)",
+                label = stringResource(R.string.fp_screen_height),
                 value = screenHDraft,
                 onValueChange = { raw ->
                     val clean = raw.filter(Char::isDigit)
@@ -232,14 +239,14 @@ internal fun PrivacyFingerprintTabContent(
                     val valInt = if (clean.isBlank()) 0 else (clean.toIntOrNull() ?: fp.screenHeightOverride)
                     viewModel.privacy.updateFingerprint { copy(screenHeightOverride = valInt.coerceAtLeast(0)) }
                 },
-                placeholder = "Авто",
+                placeholder = autoLabel,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
             )
         }
     }
     Spacer(Modifier.height(10.dp))
     MBrowserTextField(
-        label = "Масштаб пикселей (DPR, 0 = авто)",
+        label = stringResource(R.string.fp_dpr_label),
         value = dprDraft,
         onValueChange = { raw ->
             val clean = raw.replace(',', '.').filter { it.isDigit() || it == '.' }
@@ -249,12 +256,12 @@ internal fun PrivacyFingerprintTabContent(
                 viewModel.privacy.updateFingerprint { copy(devicePixelRatioOverride = valDouble) }
             }
         },
-        placeholder = "Авто",
+        placeholder = autoLabel,
         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
     )
     Spacer(Modifier.height(10.dp))
     MBrowserTextField(
-        label = "Дополнительные HTTP-заголовки (JSON)",
+        label = stringResource(R.string.fp_extra_headers_json),
         value = fp.customHeadersJson,
         onValueChange = { v -> viewModel.privacy.updateFingerprint { copy(customHeadersJson = v) } },
         placeholder = """{"X-Example":"1"}""",
@@ -273,16 +280,16 @@ internal fun PrivacySitePermissionHostCard(
     onSelectHost: (String) -> Unit,
     onClearDraft: () -> Unit,
 ) {
-    SubheadTitle("Выбор сайта для настройки")
+    SubheadTitle(stringResource(R.string.perm_pick_site_title))
     MBrowserTextField(
-        label = "Домен сайта",
+        label = stringResource(R.string.perm_site_domain),
         value = customHostDraft,
         onValueChange = onCustomHostChange,
-        placeholder = "example.com (текущий: $activeHost)",
+        placeholder = stringResource(R.string.perm_site_hint_cur, activeHost),
     )
     MBrowserActionsRow {
         MBrowserPrimaryButton(
-            label = "Выбрать",
+            label = stringResource(R.string.perm_select_btn),
             enabled = customHostDraft.isNotBlank(),
             onClick = {
                 val normalized = customHostDraft.trim()
@@ -299,7 +306,7 @@ internal fun PrivacySitePermissionHostCard(
         )
         if (selectedHost != activeHost) {
             MBrowserTextButton(
-                label = "Текущий ($activeHost)",
+                label = stringResource(R.string.perm_current_chip, activeHost),
                 onClick = { onSelectHost(activeHost) },
             )
         }
@@ -315,26 +322,26 @@ internal fun PrivacySitePermissionTogglesCard(
     val c = MBrowserColors
     val currentPerm = state.sitePermissions.firstOrNull { it.host == selectedHost }
         ?: SitePermissionEntry(host = selectedHost)
-    SubheadTitle("Разрешения: $selectedHost")
+    SubheadTitle(stringResource(R.string.perm_site_header, selectedHost))
     HorizontalDivider(thickness = 1.dp, color = c.divider)
-    MBrowserToggleRow("Камера", checked = currentPerm.camera) { v ->
+    MBrowserToggleRow(stringResource(R.string.media_camera_short), checked = currentPerm.camera) { v ->
         viewModel.privacy.setSitePermission(selectedHost) { copy(camera = v) }
     }
-    MBrowserToggleRow("Микрофон", checked = currentPerm.microphone) { v ->
+    MBrowserToggleRow(stringResource(R.string.perm_microphone), checked = currentPerm.microphone) { v ->
         viewModel.privacy.setSitePermission(selectedHost) { copy(microphone = v) }
     }
-    MBrowserToggleRow("Геолокация", checked = currentPerm.geolocation) { v ->
+    MBrowserToggleRow(stringResource(R.string.perm_geolocation_short), checked = currentPerm.geolocation) { v ->
         viewModel.privacy.setSitePermission(selectedHost) { copy(geolocation = v) }
     }
-    MBrowserToggleRow("Уведомления", checked = currentPerm.notifications) { v ->
+    MBrowserToggleRow(stringResource(R.string.perm_notifications_short), checked = currentPerm.notifications) { v ->
         viewModel.privacy.setSitePermission(selectedHost) { copy(notifications = v) }
     }
-    MBrowserToggleRow("Буфер обмена", checked = currentPerm.clipboard) { v ->
+    MBrowserToggleRow(stringResource(R.string.perm_clipboard_short), checked = currentPerm.clipboard) { v ->
         viewModel.privacy.setSitePermission(selectedHost) { copy(clipboard = v) }
     }
     MBrowserActionsRow {
         MBrowserDangerButton(
-            label = "Сбросить разрешения",
+            label = stringResource(R.string.perm_reset_site),
             onClick = { viewModel.privacy.resetSitePermissions(selectedHost) },
         )
     }
@@ -349,22 +356,27 @@ internal fun ProxyProfileDetailSheet(
 ) {
     val c = MBrowserColors
     val p = state.proxyProfiles.firstOrNull { it.id == latestRef.id } ?: latestRef
-    MBrowserBottomSheet(title = "Профиль прокси", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.proxy_profile_title), onDismiss = onDismiss) {
         Text("${p.protocol.label} · ${p.host}:${p.port}", style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
         StatusBox(
             title = p.testStatus,
-            detail = if (p.reachable && p.latencyMs > 0) "Ответ получен · ${p.latencyMs} мс" else "Проверка ещё не выполнялась",
-            tone = when (p.testStatus) {
-                "Проверен", "Прямой" -> SemanticTone.POSITIVE
-                "Ошибка" -> SemanticTone.ERROR
-                "Проверяется" -> SemanticTone.WARNING
-                else -> SemanticTone.NEUTRAL
+            detail = if (p.reachable && p.latencyMs > 0) {
+                stringResource(R.string.proxy_latency_ms, p.latencyMs)
+            } else stringResource(R.string.proxy_not_checked),
+            tone = when (ProxyStatusKind.fromStatus(p.testStatus)) {
+                ProxyStatusKind.VERIFIED, ProxyStatusKind.DIRECT -> SemanticTone.POSITIVE
+                ProxyStatusKind.ERROR -> SemanticTone.ERROR
+                ProxyStatusKind.CHECKING -> SemanticTone.WARNING
+                ProxyStatusKind.UNKNOWN -> SemanticTone.NEUTRAL
             },
         )
         MBrowserActionsRow {
-            MBrowserPrimaryButton(label = "Проверить", onClick = { viewModel.privacy.testProxyProfile(p.id) })
+            MBrowserPrimaryButton(
+                label = stringResource(R.string.proxy_check_btn),
+                onClick = { viewModel.privacy.testProxyProfile(p.id) },
+            )
             MBrowserTextButton(
-                label = "По умолчанию",
+                label = stringResource(R.string.common_default),
                 onClick = {
                     viewModel.privacy.setGlobalProxy(p.id)
                     onDismiss()
@@ -372,7 +384,7 @@ internal fun ProxyProfileDetailSheet(
             )
             if (p.protocol != ProxyProtocol.DIRECT) {
                 MBrowserTextButton(
-                    label = "Для инкогнито",
+                    label = stringResource(R.string.proxy_for_incognito),
                     onClick = {
                         viewModel.privacy.setIncognitoDefaultProxy(p.id)
                         onDismiss()
@@ -395,27 +407,35 @@ internal fun AddProxyProfileSheet(
     var user by remember { mutableStateOf("") }
     var pass by remember { mutableStateOf("") }
 
-    MBrowserBottomSheet(title = "Добавить прокси", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.priv_add_proxy), onDismiss = onDismiss) {
         MBrowserSelectField(
-            label = "Протокол",
-            options = listOf("SOCKS5", "HTTP"),
-            selected = proto.label,
+            label = stringResource(R.string.proxy_protocol_label),
+            options = listOf(ProxyProtocol.SOCKS5, ProxyProtocol.HTTP),
+            selected = proto,
+            optionLabel = { it.name },
             onSelect = { chosen ->
-                proto = if (chosen == "HTTP") ProxyProtocol.HTTP else ProxyProtocol.SOCKS5
+                proto = chosen
                 port = if (proto == ProxyProtocol.HTTP) "8080" else "1080"
             },
         )
-        MBrowserTextField(label = "Название", value = name, onValueChange = { name = it })
-        MBrowserTextField(label = "Сервер", value = host, onValueChange = { host = it }, placeholder = "proxy.example")
-        MBrowserTextField(label = "Порт", value = port, onValueChange = { port = it })
-        MBrowserTextField(label = "Логин", value = user, onValueChange = { user = it })
+        MBrowserTextField(label = stringResource(R.string.search_name_label), value = name, onValueChange = { name = it })
         MBrowserTextField(
-            label = "Пароль", value = pass, onValueChange = { pass = it },
+            label = stringResource(R.string.proxy_server_label),
+            value = host,
+            onValueChange = { host = it },
+            placeholder = "proxy.example",
+        )
+        MBrowserTextField(label = stringResource(R.string.proxy_port_label), value = port, onValueChange = { port = it })
+        MBrowserTextField(label = stringResource(R.string.opds_username_short), value = user, onValueChange = { user = it })
+        MBrowserTextField(
+            label = stringResource(R.string.prompt_password_label),
+            value = pass,
+            onValueChange = { pass = it },
             visualTransformation = PasswordVisualTransformation(),
         )
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Сохранить",
+                label = stringResource(R.string.common_save),
                 enabled = isValidProxyEndpoint(host, port.toIntOrNull() ?: 0),
                 onClick = {
                     viewModel.privacy.addProxyProfile(name, proto, host, port.toInt(), user, pass, proto.name)
@@ -434,35 +454,41 @@ internal fun AddSiteProxyRuleSheet(
 ) {
     val incogProxies = state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }
     var newSitePattern by remember { mutableStateOf("") }
-    var selectedProxyName by remember { mutableStateOf(incogProxies.firstOrNull()?.name ?: "Прямой") }
+    var selectedProxyId by remember(incogProxies) {
+        mutableStateOf(incogProxies.firstOrNull()?.id ?: "direct")
+    }
     var proxyAllSub by remember { mutableStateOf(true) }
+    val directLabel = stringResource(R.string.proxy_route_direct_label)
 
-    MBrowserBottomSheet(title = "Правило сайта", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = stringResource(R.string.proxy_site_rule_title), onDismiss = onDismiss) {
         MBrowserTextField(
-            label = "Домен или маска",
+            label = stringResource(R.string.proxy_domain_or_mask),
             value = newSitePattern,
             onValueChange = { newSitePattern = it },
             placeholder = "atlas.example",
         )
         MBrowserSelectField(
-            label = "Маршрут",
-            options = state.proxyProfiles.map { it.name },
-            selected = selectedProxyName,
-            onSelect = { selectedProxyName = it },
+            label = stringResource(R.string.loader_route),
+            options = state.proxyProfiles.map { it.id },
+            selected = selectedProxyId,
+            optionLabel = { id ->
+                state.proxyProfiles.firstOrNull { it.id == id }?.name ?: directLabel
+            },
+            onSelect = { selectedProxyId = it },
         )
         MBrowserToggleRow(
-            title = "Для всех ресурсов сайта",
-            subtitle = "Изображения, запросы страницы и WebSocket",
+            title = stringResource(R.string.proxy_all_site_resources),
+            subtitle = stringResource(R.string.proxy_all_site_resources_sub),
             checked = proxyAllSub,
             onCheckedChange = { proxyAllSub = it },
             showBottomDivider = false,
         )
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Применить",
+                label = stringResource(R.string.common_apply),
                 enabled = normalizedProxyPattern(newSitePattern) != null,
                 onClick = {
-                    val pId = state.proxyProfiles.firstOrNull { it.name == selectedProxyName }?.id ?: "direct"
+                    val pId = state.proxyProfiles.firstOrNull { it.id == selectedProxyId }?.id ?: "direct"
                     viewModel.privacy.addSiteProxyRule(newSitePattern, pId, proxyAllSub)
                     onDismiss()
                 },

@@ -1,5 +1,7 @@
 package app.mbrowser.engine.book
 
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import java.io.EOFException
 import java.io.File
 import java.io.IOException
@@ -160,10 +162,10 @@ class StreamingAudioBuffer(initialCapacity: Int = DEFAULT_INITIAL_AUDIO_BYTES) {
                 dataAvailable.await()
             } catch (ie: InterruptedException) {
                 Thread.currentThread().interrupt()
-                throw IOException("Прервано ожидание аудиопотока", ie)
+                throw IOException(docStr(R.string.doc_stream_interrupted, "Audio stream wait interrupted"), ie)
             }
         }
-        error?.let { throw IOException(it.message ?: "Ошибка аудиопотока", it) }
+        error?.let { throw IOException(it.message ?: docStr(R.string.doc_stream_error, "Audio stream error"), it) }
         size
     }
 
@@ -185,7 +187,7 @@ class StreamingAudioBuffer(initialCapacity: Int = DEFAULT_INITIAL_AUDIO_BYTES) {
             when {
                 interrupted || cancelled -> -1
                 position >= size.toLong() -> {
-                    error?.let { throw IOException(it.message ?: "Ошибка аудиопотока", it) }
+                    error?.let { throw IOException(it.message ?: docStr(R.string.doc_stream_error, "Audio stream error"), it) }
                     -1
                 }
                 else -> {

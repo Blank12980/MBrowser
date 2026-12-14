@@ -145,18 +145,29 @@ class OfflinePageHttpServer {
             val output = socket.getOutputStream()
 
             val requestLine = readAsciiLine(input) ?: return
-            drainHeaderLines(input)
+            if (!drainHeaderLinesBounded(input)) {
+                sendSimpleResponse(output, HTTP_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large")
+                return
+            }
 
             val (method, entry) = resolveRequestEntry(requestLine, output) ?: return
             writeEntryResponse(output, method, entry)
         }
     }
 
-    private fun drainHeaderLines(input: InputStream) {
+    private fun drainHeaderLinesBounded(input: InputStream): Boolean {
+        var count = 0
+        var totalBytes = 0
         var hdr = readAsciiLine(input)
         while (!hdr.isNullOrEmpty()) {
+            count++
+            totalBytes += hdr.length + 2
+            if (count > MAX_HEADERS || totalBytes > MAX_TOTAL_HEADER_BYTES || hdr.length >= MAX_HEADER_LINE_CHARS) {
+                return false
+            }
             hdr = readAsciiLine(input)
         }
+        return true
     }
 
     private fun resolveRequestEntry(requestLine: String, output: OutputStream): Pair<String, Entry>? {
@@ -267,8 +278,11 @@ class OfflinePageHttpServer {
         private const val HTTP_BAD_REQUEST = 400
         private const val HTTP_NOT_FOUND = 404
         private const val HTTP_METHOD_NOT_ALLOWED = 405
+        private const val HTTP_HEADER_FIELDS_TOO_LARGE = 431
         private const val TOKEN_BYTES = 16
         private const val HEADER_LINE_BUF_SIZE = 128
+        private const val MAX_HEADERS = 64
+        private const val MAX_TOTAL_HEADER_BYTES = 16 * 1024
         private const val SOCKET_TIMEOUT_MS = 10_000
         private const val STREAM_BUFFER_SIZE = 64 * 1024
         private const val MAX_HEADER_LINE_CHARS = 8192

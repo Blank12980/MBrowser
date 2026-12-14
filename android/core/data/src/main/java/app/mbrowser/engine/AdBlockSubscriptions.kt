@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.core.data.R
 import app.mbrowser.data.AdBlockConfig
 import app.mbrowser.data.DefaultData
 import kotlinx.serialization.Serializable
@@ -137,24 +138,33 @@ object AdBlockSubscriptionCatalog {
         return listOf(
             AdBlockSubscriptionSpec(
                 id = AdBlockListId.ADGUARD_BASE,
-                title = "AdGuard Базовый фильтр",
-                description = "Основная защита от баннеров и рекламных сетей",
+                title = dataStr(R.string.adblock_ag_base_title, "AdGuard Base Filter"),
+                description = dataStr(
+                    R.string.adblock_ag_base_desc,
+                    "Core protection against banners and ad networks",
+                ),
                 url = "https://filters.adtidy.org/android/filters/2_optimized.txt",
                 engineGroup = AdBlockEngineGroup.ADGUARD,
                 bundledRules = agBase,
             ),
             AdBlockSubscriptionSpec(
                 id = AdBlockListId.ADGUARD_TRACKING,
-                title = "AdGuard Защита от трекинга",
-                description = "Счётчики, аналитика и скрипты отслеживания",
+                title = dataStr(R.string.adblock_ag_tracking_title, "AdGuard Tracking Protection"),
+                description = dataStr(
+                    R.string.adblock_ag_tracking_desc,
+                    "Analytics counters and tracking scripts",
+                ),
                 url = "https://filters.adtidy.org/android/filters/3_optimized.txt",
                 engineGroup = AdBlockEngineGroup.ADGUARD,
                 bundledRules = agTracking,
             ),
             AdBlockSubscriptionSpec(
                 id = AdBlockListId.ADGUARD_ANNOYANCES,
-                title = "Cookie-баннеры и раздражители",
-                description = "Скрытие навязчивых cookie-окон и промо-блоков",
+                title = dataStr(R.string.adblock_ag_annoyances_title, "Cookie banners & annoyances"),
+                description = dataStr(
+                    R.string.adblock_ag_annoyances_desc,
+                    "Hides intrusive cookie notices and promo overlays",
+                ),
                 url = "https://filters.adtidy.org/android/filters/18_optimized.txt",
                 engineGroup = AdBlockEngineGroup.ADGUARD,
                 bundledRules = (agAnnoyances + annoyancesRules).distinct(),
@@ -162,7 +172,10 @@ object AdBlockSubscriptionCatalog {
             AdBlockSubscriptionSpec(
                 id = AdBlockListId.EASYLIST_RU,
                 title = "EasyList + RUAdList (AdGuard RU)",
-                description = "Фильтр для русскоязычных сайтов и сетей",
+                description = dataStr(
+                    R.string.adblock_ru_desc,
+                    "Filter for Russian-language sites and ad networks",
+                ),
                 url = "https://filters.adtidy.org/android/filters/1_optimized.txt",
                 engineGroup = AdBlockEngineGroup.ADGUARD,
                 bundledRules = (agRu + extraRuRules).distinct(),
@@ -177,16 +190,22 @@ object AdBlockSubscriptionCatalog {
         return listOf(
             AdBlockSubscriptionSpec(
                 id = AdBlockListId.UBLOCK_FILTERS,
-                title = "uBlock Origin Фильтры",
-                description = "Общие правила фильтрации и косметические селекторы",
+                title = dataStr(R.string.adblock_ub_filters_title, "uBlock Origin Filters"),
+                description = dataStr(
+                    R.string.adblock_ub_filters_desc,
+                    "General filtering rules and cosmetic selectors",
+                ),
                 url = "https://ublockorigin.github.io/uAssets/filters/filters.min.txt",
                 engineGroup = AdBlockEngineGroup.UBLOCK,
                 bundledRules = ubFilters,
             ),
             AdBlockSubscriptionSpec(
                 id = AdBlockListId.UBLOCK_PRIVACY,
-                title = "uBlock Origin Приватность",
-                description = "Блокировка телеметрии, пикселей и профилирования",
+                title = dataStr(R.string.adblock_ub_privacy_title, "uBlock Origin Privacy"),
+                description = dataStr(
+                    R.string.adblock_ub_privacy_desc,
+                    "Blocks telemetry, tracking pixels, and profiling",
+                ),
                 url = "https://ublockorigin.github.io/uAssets/filters/privacy.min.txt",
                 engineGroup = AdBlockEngineGroup.UBLOCK,
                 bundledRules = ubPrivacy,
@@ -280,21 +299,23 @@ class AdBlockSubscriptionStore(
         nowMs: Long = System.currentTimeMillis(),
     ): Result<Int> {
         if (contentBytes.isEmpty()) {
-            return Result.failure(IllegalArgumentException("Пустой ответ списка фильтров"))
+            return Result.failure(IllegalArgumentException(dataStr(R.string.adblock_err_empty, "Filter list response is empty")))
         }
         if (contentBytes.size > MAX_SUBSCRIPTION_BYTES) {
-            return Result.failure(IllegalArgumentException("Список фильтров превышает допустимый размер"))
+            val msg = dataStr(R.string.adblock_err_too_large, "Filter list exceeds maximum allowed size")
+            return Result.failure(IllegalArgumentException(msg))
         }
         val text = contentBytes.toString(Charsets.UTF_8)
         val trimmedStart = text.trimStart()
         val looksLikeHtml = trimmedStart.startsWith("<!DOCTYPE", ignoreCase = true) ||
             trimmedStart.startsWith("<html", ignoreCase = true)
         if (looksLikeHtml) {
-            return Result.failure(IllegalArgumentException("Сервер вернул HTML вместо списка фильтров"))
+            val msg = dataStr(R.string.adblock_err_html, "Server returned HTML instead of a filter list")
+            return Result.failure(IllegalArgumentException(msg))
         }
         val ruleCount = countActiveRules(text)
         if (ruleCount == 0) {
-            return Result.failure(IllegalArgumentException("Список не содержит активных правил"))
+            return Result.failure(IllegalArgumentException(dataStr(R.string.adblock_err_no_rules, "Filter list contains no active rules")))
         }
         return runCatching {
             synchronized(adBlockStoreWriteLock) {
@@ -369,7 +390,9 @@ class AdBlockSubscriptionStore(
                 return
             }
             if (target.exists()) target.delete()
-            check(tmp.renameTo(target)) { "Не удалось сохранить ${target.name}" }
+            check(tmp.renameTo(target)) {
+                dataStr(R.string.adblock_err_save, "Failed to save %1\$s", target.name)
+            }
             moved = true
         } finally {
             if (!moved) runCatching { tmp.delete() }

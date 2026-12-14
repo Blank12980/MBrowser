@@ -1,18 +1,21 @@
 package app.mbrowser.viewmodel
 
 import android.content.Context
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ClosedTabRecord
 import app.mbrowser.data.FingerprintConfig
 import app.mbrowser.data.MBrowserRepository
 import app.mbrowser.data.ReaderArticleContent
 import app.mbrowser.data.ReadingListEntry
+import app.mbrowser.data.NewTabTitleUtil.isDefaultNewTabTitle
 import app.mbrowser.data.SearchEngineEntry
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.data.UndoBannerState
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.OfflinePageFiles
 import app.mbrowser.engine.WebPromptRequest
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.rust.RustBridge
 import kotlinx.coroutines.CoroutineDispatcher
@@ -234,7 +237,7 @@ class NavigationTabsCoordinator internal constructor(
             lastLoadError = null,
             lastErrorIsProxy = false,
             isConnectionSecure = !isHttp,
-            insecureConnectionWarning = if (isHttp) "Соединение не защищено (HTTP)" else null,
+            insecureConnectionWarning = if (isHttp) appStr(R.string.tracker_http_insecure, "HTTP (not secure)") else null,
             frozen = false,
             readerMode = false,
             offlineEntryId = null,
@@ -262,7 +265,12 @@ class NavigationTabsCoordinator internal constructor(
                 tabs = st.tabs.map { if (it.id == tab.id) tab else it },
             )
         }
-        pageLoadTracker.beginOrUpdatePageLoad(activeId, url, "Подготовка перехода", "Старт перехода → $url")
+        pageLoadTracker.beginOrUpdatePageLoad(
+            activeId,
+            url,
+            appStr(R.string.nav_preparing, "Preparing navigation"),
+            appStr(R.string.nav_starting, "Navigating → %1\$s", url),
+        )
         enginePort.loadUrl(
             tabId = tab.id,
             url = url,
@@ -321,7 +329,9 @@ class NavigationTabsCoordinator internal constructor(
         state.update {
             it.copy(
                 activeTabId = previous.id,
-                showNewTabHome = origin?.wasHome ?: (previous.title == "Новая вкладка" && previous.url == it.customization.homepageUrl),
+                showNewTabHome = origin?.wasHome ?: (
+                    isDefaultNewTabTitle(previous.title) && previous.url == it.customization.homepageUrl
+                ),
                 addressInput = previous.url,
                 chromeHidden = false,
                 chromeManualHidden = false,
@@ -371,7 +381,11 @@ class NavigationTabsCoordinator internal constructor(
             id = (if (incognito) "incog-" else "tab-") + UUID.randomUUID().toString().take(TAB_UUID_PREFIX_LEN),
             profileId = state.value.activeProfileId,
             url = url,
-            title = if (incognito) "Инкогнито" else "Новая вкладка",
+            title = if (incognito) {
+                appStr(R.string.common_incognito, "Incognito")
+            } else {
+                appStr(R.string.nav_new_tab, "New tab")
+            },
             incognito = incognito,
             incognitoProxyEnabled = true,
             groupId = groupId,
@@ -397,7 +411,12 @@ class NavigationTabsCoordinator internal constructor(
         }
         hooks.syncEngineConfig()
         if (!isHome && url.startsWith("http", true)) {
-            pageLoadTracker.beginOrUpdatePageLoad(next.id, url, "Открытие новой вкладки", "Новая вкладка → $url")
+            pageLoadTracker.beginOrUpdatePageLoad(
+                next.id,
+                url,
+                appStr(R.string.nav_opening_new_tab, "Opening new tab"),
+                appStr(R.string.nav_new_tab_url, "New tab → %1\$s", url),
+            )
         }
         persistence.persistActiveProfile()
     }
@@ -413,7 +432,7 @@ class NavigationTabsCoordinator internal constructor(
         val woken = target.copy(sleeping = false, lastActiveAtMs = ts)
         if (target.sleeping) enginePort.setTabSuspended(tabId, false)
         hooks.prepareRestoredOffline(woken, state.value.readingList)
-        val isHome = woken.title == "Новая вкладка" && woken.url == state.value.customization.homepageUrl
+        val isHome = isDefaultNewTabTitle(woken.title) && woken.url == state.value.customization.homepageUrl
         state.update { st ->
             st.copy(
                 tabs = st.tabs.map { if (it.id == tabId) woken else it },
@@ -466,6 +485,7 @@ class NavigationTabsCoordinator internal constructor(
                 activePageLoads = it.activePageLoads - tabId,
                 sessionVersions = it.sessionVersions - tabId,
                 privateAgentConversations = if (clearPrivateChats) emptyList() else it.privateAgentConversations,
+                privateAiLogs = if (clearPrivateChats) emptyList() else it.privateAiLogs,
                 agentPendingAttachments = if (it.activeTabId == tabId) emptyList() else it.agentPendingAttachments,
                 pendingQuote = if (it.activeTabId == tabId) null else it.pendingQuote,
                 pendingAttachment = if (it.activeTabId == tabId) null else it.pendingAttachment,
@@ -492,8 +512,12 @@ class NavigationTabsCoordinator internal constructor(
 
     private fun resolveCloseUndoBanner(current: UndoBannerState?, offerUndo: Boolean, incognito: Boolean): UndoBannerState? = when {
         !offerUndo -> current
-        incognito -> UndoBannerState("Приватная вкладка закрыта")
-        else -> UndoBannerState("Вкладка закрыта", "Вернуть", "undo-tab")
+        incognito -> UndoBannerState(appStr(R.string.nav_private_tab_closed, "Private tab closed"))
+        else -> UndoBannerState(
+            appStr(R.string.nav_tab_closed, "Tab closed"),
+            appStr(R.string.common_undo, "Undo"),
+            "undo-tab",
+        )
     }
 
     fun closeUnpinnedTabs() {
@@ -522,7 +546,7 @@ class NavigationTabsCoordinator internal constructor(
                 addressInput = kept.first().url,
                 activePageLoads = it.activePageLoads - closeIds,
                 sessionVersions = it.sessionVersions - closeIds,
-                statusBanner = "Незакреплённые обычные вкладки закрыты",
+                statusBanner = appStr(R.string.nav_unpinned_closed, "Unpinned regular tabs closed"),
             )
         }
         persistence.persistActiveProfile()
@@ -567,7 +591,11 @@ class NavigationTabsCoordinator internal constructor(
         state.update { st ->
             st.copy(
                 tabs = st.tabs.map { if (it.id == tab.id) it.copy(frozen = nextFrozen) else it },
-                statusBanner = if (nextFrozen) "Страница заморожена · скрипты и таймеры остановлены" else "Страница разморожена",
+                statusBanner = if (nextFrozen) {
+                    appStr(R.string.nav_tab_frozen, "Page frozen · scripts & timers paused")
+                } else {
+                    appStr(R.string.nav_tab_unfrozen, "Page resumed")
+                },
             )
         }
         persistence.persistActiveProfile()
@@ -587,13 +615,13 @@ class NavigationTabsCoordinator internal constructor(
             val file = withContext(ioDispatcher) { enginePort.cacheGetPageHtmlFile(tab.id, hostOf(tab.url), tab.url) }
             if (state.value.activeTab != tab) return@launch
             if (file == null) {
-                state.update { it.copy(statusBanner = "Для этой страницы нет копии в кэше") }
+                state.update { it.copy(statusBanner = appStr(R.string.nav_no_cached_copy, "No cached copy available for this page")) }
             } else {
                 pageCache.markCachedPageTab(tab.id)
                 state.update { st ->
                     st.copy(
                         tabs = st.tabs.map { if (it.id == tab.id) it.copy(lastLoadError = null, lastErrorIsProxy = false) else it },
-                        statusBanner = "Страница открыта из кэша",
+                        statusBanner = appStr(R.string.nav_opened_from_cache, "Page opened from cache"),
                     )
                 }
                 enginePort.openCachedPage(tab.id, file)

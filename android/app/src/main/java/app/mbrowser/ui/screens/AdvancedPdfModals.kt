@@ -9,6 +9,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.OcrSettings
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.PdfAnnotation
@@ -17,6 +18,7 @@ import app.mbrowser.engine.PdfBookmark
 import app.mbrowser.engine.PdfOutlineEntry
 import app.mbrowser.engine.PdfPageTextLayer
 import app.mbrowser.engine.PdfViewerSession
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.ocr.OcrEngineKind
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.XiaomiOcrEngine
@@ -45,10 +47,10 @@ internal fun launchPdfPageTranslation(
             val layer = textLayers[pageIndex] ?: activeSession.getOrOpenTextSession(context, source).extractPage(pageIndex)
             val image = activeSession.renderPage(pageIndex, targetWidthPx = OCR_PAGE_WIDTH_PX, cache = false)
             onTranslatePage(image, layer).onSuccess(onSuccess)
-                .onFailure { onNotify(it.message ?: "Не удалось перевести страницу") }
+                .onFailure { onNotify(it.message ?: appStr(R.string.pdf_translate_page_failed, "Failed to translate page")) }
         }.onFailure { failure ->
             if (failure is kotlinx.coroutines.CancellationException) throw failure
-            onNotify(failure.message ?: "Не удалось перевести страницу")
+            onNotify(failure.message ?: appStr(R.string.pdf_translate_page_failed, "Failed to translate page"))
         }
     } finally {
         onDone()
@@ -87,14 +89,24 @@ internal fun launchPdfOcrOnPage(
             ).onSuccess { res ->
                 val md = res.markdown
                 if (markdownMode && !md.isNullOrBlank()) {
-                    onMarkdownResult("Страница ${pageIdx + 1} · ${res.engine.label}", md)
+                    onMarkdownResult(
+                        appStr(R.string.pdf_page_engine_title, "Page %1\$d · %2\$s", pageIdx + 1, res.engine.label),
+                        md,
+                    )
                 } else if (res.lines.isNotEmpty()) {
                     textLayers[pageIdx] = PdfPageTextLayer(pageIdx, res.lines, res.fullText)
-                    onNotify("Распознано строк: ${res.lines.size} (${res.engine.label})")
+                    onNotify(
+                        appStr(
+                            R.string.pdf_ocr_lines_found,
+                            "Recognized lines: %1\$d (%2\$s)",
+                            res.lines.size,
+                            res.engine.label,
+                        ),
+                    )
                 } else {
-                    onNotify("Текст на странице ${pageIdx + 1} не найден")
+                    onNotify(appStr(R.string.pdf_ocr_no_text_page, "No text found on page %1\$d", pageIdx + 1))
                 }
-            }.onFailure { err -> onNotify(err.message ?: "Ошибка распознавания текста") }
+            }.onFailure { err -> onNotify(err.message ?: appStr(R.string.pdf_ocr_failed, "Text recognition failed")) }
         } finally {
             ocrBusyPages[pageIdx] = false
         }
@@ -146,9 +158,24 @@ internal fun saveAnnotatedPdfToDownloads(
     val pdfDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
     val outFile = File(File(pdfDir, "pdf_edited"), "${base}_annotated_${System.currentTimeMillis() % PDF_EDIT_TIME_SUFFIX_MOD}.pdf")
     scope.launch {
-        PdfAnnotator.saveAnnotatedPdf(context, source, annotations, outFile, enteredPassword)
-            .onSuccess { saved -> onNotify("Сохранено: ${saved.name}") }
-            .onFailure { err -> onNotify(err.message ?: "Не удалось сохранить PDF") }
+        var encryptionRemoved = false
+        PdfAnnotator.saveAnnotatedPdf(
+            context = context,
+            source = source,
+            annotations = annotations,
+            outFile = outFile,
+            password = enteredPassword,
+            onEncryptionRemoved = { encryptionRemoved = true },
+        )
+            .onSuccess { saved ->
+                val note = if (encryptionRemoved) {
+                    appStr(R.string.pdf_saved_decrypted, "Saved without password protection: %1\$s", saved.name)
+                } else {
+                    appStr(R.string.pdf_saved_named, "Saved: %1\$s", saved.name)
+                }
+                onNotify(note)
+            }
+            .onFailure { err -> onNotify(err.message ?: appStr(R.string.pdf_save_failed, "Failed to save PDF")) }
     }
 }
 
@@ -233,7 +260,7 @@ internal fun PdfViewerModalsHost(
             onCopy = { copyPdfTextToClipboard(context, markdownSheetBody, onNotify) },
             onAskAi = {
                 onDismissMarkdownSheet()
-                onAskAi("Разбери содержимое страницы PDF:\n$markdownSheetBody")
+                onAskAi(appStr(R.string.pdf_ask_ai_page_prompt, "Analyze the contents of this PDF page:\n%1\$s", markdownSheetBody))
             },
             onDismiss = onDismissMarkdownSheet,
         )
@@ -246,7 +273,7 @@ internal fun PdfViewerModalsHost(
             onCopyTranslation = { copyPdfTextToClipboard(context, translationSheetResult.orEmpty(), onNotify) },
             onAskAi = {
                 onDismissTranslationSheet()
-                onAskAi("Объясни этот фрагмент:\n$srcText")
+                onAskAi(appStr(R.string.pdf_ask_ai_explain_prompt, "Explain this excerpt:\n%1\$s", srcText))
             },
             onDismiss = onDismissTranslationSheet,
         )
@@ -256,7 +283,7 @@ internal fun PdfViewerModalsHost(
             isInLibrary = isInLibrary,
             colorFilter = colorFilter,
             onAddToLibrary = onAddToLibrary,
-            onNotifyAlreadyInLibrary = { onNotify("Книга уже в библиотеке") },
+            onNotifyAlreadyInLibrary = { onNotify(appStr(R.string.book_already_in_library, "Book is already in the library")) },
             onOpenFilterSheet = {
                 onDismissMenuSheet()
                 onOpenFilterSheet()

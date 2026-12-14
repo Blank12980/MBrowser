@@ -15,12 +15,14 @@ import androidx.core.content.FileProvider
 import androidx.core.content.pm.ShortcutInfoCompat
 import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
+import app.mbrowser.R
 import org.mozilla.geckoview.GeckoSession
 import java.io.File
 import java.util.concurrent.ExecutorService
 
 private const val EXTRA_SHORTCUT_PROFILE_ID = "app.mbrowser.EXTRA_SHORTCUT_PROFILE_ID"
 private const val EXTRA_SHORTCUT_INCOGNITO = "app.mbrowser.EXTRA_SHORTCUT_INCOGNITO"
+private const val EXTRA_SHORTCUT_TOKEN = "app.mbrowser.EXTRA_SHORTCUT_TOKEN"
 private const val STALE_UPLOAD_WINDOW_MS = 2 * 3_600_000L
 private const val MAX_STAGED_NAME_LEN = 64
 private const val MAX_SHORTCUT_LABEL_LEN = 24
@@ -47,7 +49,7 @@ class AndroidDeviceActions internal constructor(
         }
         runCatching {
             context.startActivity(
-                Intent.createChooser(sendIntent, "Отправить файл")
+                Intent.createChooser(sendIntent, appStr(R.string.device_send_file, "Send file"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
             )
         }
@@ -90,7 +92,7 @@ class AndroidDeviceActions internal constructor(
             putExtra(Intent.EXTRA_TEXT, url)
         }
         context.startActivity(
-            Intent.createChooser(sendIntent, "Поделиться ссылкой")
+            Intent.createChooser(sendIntent, appStr(R.string.device_share_link, "Share link"))
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
@@ -105,7 +107,7 @@ class AndroidDeviceActions internal constructor(
         }
         runCatching {
             context.startActivity(
-                Intent.createChooser(sendIntent, "Поделиться изображением")
+                Intent.createChooser(sendIntent, appStr(R.string.device_share_image, "Share image"))
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION),
             )
         }
@@ -120,6 +122,7 @@ class AndroidDeviceActions internal constructor(
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
             setClassName(context.packageName, "app.mbrowser.MainActivity")
             setPackage(context.packageName)
+            putExtra(EXTRA_SHORTCUT_TOKEN, AppShortcutsManager.internalShortcutToken(context))
             if (!profileId.isNullOrBlank()) putExtra(EXTRA_SHORTCUT_PROFILE_ID, profileId)
             putExtra(EXTRA_SHORTCUT_INCOGNITO, incognito)
         }
@@ -135,7 +138,10 @@ class AndroidDeviceActions internal constructor(
     fun openInExternalBrowser(url: String) {
         val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         context.startActivity(
-            Intent.createChooser(intent, "Открыть в другом браузере")
+            Intent.createChooser(
+                intent,
+                appStr(R.string.device_open_in_external_browser, "Open in another browser"),
+            )
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
         )
     }
@@ -158,7 +164,13 @@ class AndroidDeviceActions internal constructor(
     ) {
         val session = state.sessions[tabId]
         if (session == null) {
-            onComplete(Result.failure(IllegalStateException("Активная вкладка не найдена")))
+            onComplete(
+                Result.failure(
+                    IllegalStateException(
+                        appStr(R.string.device_active_tab_not_found, "Active tab not found"),
+                    ),
+                ),
+            )
             return
         }
         runCatching {
@@ -166,7 +178,13 @@ class AndroidDeviceActions internal constructor(
                 { response -> handlePdfSaveResponse(response?.body, outFile, onComplete) },
                 { err ->
                     mainHandler.post {
-                        onComplete(Result.failure(err ?: IllegalStateException("Не удалось экспортировать PDF из вкладки")))
+                        onComplete(
+                            Result.failure(
+                                err ?: IllegalStateException(
+                                    appStr(R.string.device_export_pdf_failed, "Failed to export PDF from tab"),
+                                ),
+                            ),
+                        )
                     }
                 },
             )
@@ -249,12 +267,14 @@ class AndroidDeviceActions internal constructor(
     ) {
         uploadStagingExecutor.execute {
             val res = runCatching {
-                val stream = body ?: error("PDF-поток пуст")
+                val stream = body ?: error(appStr(R.string.device_pdf_stream_empty, "PDF stream is empty"))
                 outFile.parentFile?.mkdirs()
                 stream.use { input ->
                     outFile.outputStream().use { output -> input.copyTo(output) }
                 }
-                check(outFile.isFile && outFile.length() > 0L) { "PDF не сохранён" }
+                check(outFile.isFile && outFile.length() > 0L) {
+                    appStr(R.string.device_pdf_not_saved, "PDF was not saved")
+                }
                 outFile
             }
             mainHandler.post { onComplete(res) }

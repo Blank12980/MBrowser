@@ -9,6 +9,7 @@ import app.mbrowser.data.ConcurrencyAndCacheSettings
 import app.mbrowser.data.DefaultData
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.MBrowserRepository
+import app.mbrowser.data.NewTabTitleUtil.isDefaultNewTabTitle
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
 import app.mbrowser.data.ReadingListEntry
@@ -50,6 +51,10 @@ internal fun createPrivacyEnginePort(
     override fun cleanUrl(rawUrl: String) = RustBridge.cleanUrl(rawUrl)
     override fun consumePendingContentPermissionCallback(): ((Boolean) -> Unit)? =
         engineBinder().consumePendingContentPermissionCallback()
+    override fun setIncognitoSitePermission(
+        originKey: String,
+        update: app.mbrowser.data.SitePermissionEntry.() -> app.mbrowser.data.SitePermissionEntry,
+    ) = geckoEngine.setIncognitoSitePermission(originKey, update)
 }
 
 internal fun createProfileSwitchHooks(
@@ -404,7 +409,11 @@ internal fun loadStartupProfileBundle(
     }
     onPhase(StartupPhase.SESSION)
     val tab = profileState.tabs.firstOrNull { it.id == profileState.activeTabId } ?: profileState.tabs.first()
-    val sessionState = if (!tab.isOffline && tab.title != "Новая вкладка") repo.loadTabSessionState(activeProf.id, tab.id) else null
+    val sessionState = if (!tab.isOffline && !isDefaultNewTabTitle(tab.title)) {
+        repo.loadTabSessionState(activeProf.id, tab.id)
+    } else {
+        null
+    }
     val initialPasswords = runCatching { repo.loadPasswords(activeProf.id) }.getOrDefault(emptyList())
     return StartupProfileBundle(
         profiles = loadedProfiles,
@@ -424,7 +433,7 @@ internal fun buildInitialUiState(
     activeTab: BrowserTabState,
     initialPasswords: List<PasswordVaultEntry>,
 ): MBrowserUiState {
-    val isNewTabHome = activeTab.title == "Новая вкладка" && activeTab.url == profileState.customization.homepageUrl
+    val isNewTabHome = isDefaultNewTabTitle(activeTab.title) && activeTab.url == profileState.customization.homepageUrl
     return MBrowserUiState(
         profiles = profilesList,
         activeProfileId = activeProf.id,

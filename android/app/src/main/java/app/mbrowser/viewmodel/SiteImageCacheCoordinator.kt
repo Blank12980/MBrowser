@@ -2,9 +2,11 @@ package app.mbrowser.viewmodel
 
 import android.graphics.BitmapFactory
 import android.util.Base64
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.rust.RustBridge
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -97,8 +99,11 @@ internal class SiteImageCacheCoordinator(
             st.copy(
                 siteCachedImageHosts = next,
                 pointImageContext = updatedPoint,
-                statusBanner = if (enabled) "Кэшированные изображения включены для $normalized"
-                else "Кэшированные изображения выключены для $normalized",
+                statusBanner = if (enabled) {
+                    appStr(R.string.site_img_cache_enabled, "Cached images enabled for %1\$s", normalized)
+                } else {
+                    appStr(R.string.site_img_cache_disabled, "Cached images disabled for %1\$s", normalized)
+                },
             )
         }
         syncEngineConfig()

@@ -5,6 +5,8 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.graphics.Bitmap
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.engine.translation.configureOrtSessionOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -36,7 +38,7 @@ class PaddleOnnxOcrEngine(
     suspend fun recognize(bitmap: Bitmap): Result<OcrResult> = withContext(Dispatchers.IO) {
         runCatching {
             val status = store.paddleStatus()
-            check(status.ready) { "Пакет моделей PaddleOCR не установлен" }
+            check(status.ready) { mlStr(R.string.ml_ocr_paddle_missing, "PaddleOCR model pack is not installed") }
             recognizeWithSessions(bitmap, ensureSessions())
         }
     }

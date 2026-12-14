@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import app.mbrowser.core.data.R
 import app.mbrowser.data.MBrowserRepository
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
@@ -97,14 +98,23 @@ object DataBackupEngine {
 
     fun inspectBackup(tree: BackupTree): Pair<String, BackupManifest> {
         val backupTree = checkNotNull(resolveBackupTree(tree)) {
-            "В выбранной папке не найден файл manifest.json резервной копии MBrowser."
+            dataStr(
+                R.string.backup_err_no_manifest,
+                "manifest.json for an MBrowser backup was not found in the selected folder.",
+            )
         }
         val manifestBytes = BackupRestoreStaging.readTreeBytes(backupTree, "manifest.json")
         val manifest = backupJson.decodeFromString<BackupManifest>(manifestBytes.decodeToString())
         require(manifest.formatVersion == FORMAT_VERSION) {
-            "Неподдерживаемая версия формата резервной копии: ${manifest.formatVersion}."
+            dataStr(
+                R.string.backup_err_manifest_ver,
+                "Unsupported backup format version: %1\$d.",
+                manifest.formatVersion,
+            )
         }
-        return backupTree.displayName.ifBlank { "Выбранная папка" } to manifest
+        return backupTree.displayName.ifBlank {
+            dataStr(R.string.backup_selected_folder, "Selected folder")
+        } to manifest
     }
 
     suspend fun exportBackup(
@@ -131,10 +141,16 @@ object DataBackupEngine {
         writeBackupPrefs(context, folderTree, options.includeModels, passphrase, encryptPayload)
         val chunks = writeArchiveEntries(folderTree, entries, totalBytes, passphrase.takeIf { encryptPayload }, onProgress)
         val sections = buildList {
-            add("Профили, вкладки, книги и медиа")
-            if (hasVault) add("Пароли и API-ключи (${vaultEntries.size})")
-            if (options.includeGeckoSession) add("Сессия и cookies GeckoView")
-            if (options.includeModels) add("Модели OCR, перевода и ИИ-агента")
+            add(dataStr(R.string.backup_sec_profiles, "Profiles, tabs, books, and media"))
+            if (hasVault) {
+                add(dataStr(R.string.backup_sec_vault, "Passwords and API keys (%1\$d)", vaultEntries.size))
+            }
+            if (options.includeGeckoSession) {
+                add(dataStr(R.string.backup_sec_gecko, "GeckoView session and cookies"))
+            }
+            if (options.includeModels) {
+                add(dataStr(R.string.backup_sec_models, "OCR, translation, and AI agent models"))
+            }
         }
         val (resolvedVersionName, resolvedVersionCode) = resolveAppVersion(context, appVersionName, appVersionCode)
         val manifest = BackupManifest(
@@ -215,13 +231,27 @@ object DataBackupEngine {
                 if (processedBytes - lastReportedBytes >= PROGRESS_EMIT_INTERVAL_BYTES) {
                     lastReportedBytes = processedBytes
                     onProgress(
-                        BackupProgress("Копирование файлов", processedFiles, entries.size, processedBytes, totalBytes),
+                        BackupProgress(
+                            dataStr(R.string.backup_phase_copying, "Copying files"),
+                            processedFiles,
+                            entries.size,
+                            processedBytes,
+                            totalBytes,
+                        ),
                     )
                 }
             }
             processedFiles++
         }
-        onProgress(BackupProgress("Завершение записи", processedFiles, entries.size, processedBytes, totalBytes))
+        onProgress(
+            BackupProgress(
+                dataStr(R.string.backup_phase_finalizing, "Finalizing write"),
+                processedFiles,
+                entries.size,
+                processedBytes,
+                totalBytes,
+            ),
+        )
         return writer.finish()
     }
 
@@ -234,21 +264,36 @@ object DataBackupEngine {
         onProgress: (BackupProgress) -> Unit,
     ): BackupManifest {
         val backupTree = checkNotNull(resolveBackupTree(selectedTree)) {
-            "В выбранной папке не найден файл manifest.json резервной копии MBrowser."
+            dataStr(
+                R.string.backup_err_no_manifest,
+                "manifest.json for an MBrowser backup was not found in the selected folder.",
+            )
         }
         val manifest = backupJson.decodeFromString<BackupManifest>(
             BackupRestoreStaging.readTreeBytes(backupTree, "manifest.json").decodeToString(),
         )
         require(manifest.formatVersion == FORMAT_VERSION) {
-            "Неподдерживаемая версия формата резервной копии: ${manifest.formatVersion}."
+            dataStr(
+                R.string.backup_err_manifest_ver,
+                "Unsupported backup format version: %1\$d.",
+                manifest.formatVersion,
+            )
         }
         if (manifest.payloadEncrypted) {
-            require(passphrase.isNotEmpty()) { "Введите пароль для расшифровки резервной копии." }
+            require(passphrase.isNotEmpty()) {
+                dataStr(
+                    R.string.backup_err_passphrase_required,
+                    "Enter the passphrase to decrypt the backup.",
+                )
+            }
         }
         val decryptedVault = if (manifest.hasEncryptedVault) {
             val vaultBytes = BackupRestoreStaging.readTreeBytes(backupTree, "vault.enc")
             runCatching { BackupVaultCrypto.decryptEntries(vaultBytes, passphrase) }.getOrElse {
-                throw IllegalArgumentException("Неверный пароль или повреждён файл vault.enc.", it)
+                throw IllegalArgumentException(
+                    dataStr(R.string.backup_err_vault_decrypt, "Incorrect passphrase or corrupted vault.enc."),
+                    it,
+                )
             }
         } else null
         val prefsPayload = readBackupPrefs(backupTree, manifest, passphrase)
@@ -276,7 +321,10 @@ object DataBackupEngine {
         if (backupTree.findFileByExactOrPrefix("prefs.enc") != null) {
             val enc = BackupRestoreStaging.readTreeBytes(backupTree, "prefs.enc")
             val raw = runCatching { BackupVaultCrypto.decryptBytes(enc, passphrase) }.getOrElse {
-                throw IllegalArgumentException("Неверный пароль или повреждён файл prefs.enc.", it)
+                throw IllegalArgumentException(
+                    dataStr(R.string.backup_err_prefs_decrypt, "Incorrect passphrase or corrupted prefs.enc."),
+                    it,
+                )
             }
             return backupJson.decodeFromString<BackupPrefsPayload>(raw.decodeToString())
         }
@@ -301,7 +349,12 @@ object DataBackupEngine {
         var lastReportedBytes = -PROGRESS_EMIT_INTERVAL_BYTES
         val corCtx = currentCoroutineContext()
         val readerPass = passphrase.takeIf { manifest.payloadEncrypted }
-        BackupChunkReader(backupTree, manifest.payloadChunks, readerPass).readAll { rootKind, relPath, sizeBytes, data ->
+        BackupChunkReader(
+            sourceTree = backupTree,
+            chunks = manifest.payloadChunks,
+            passphrase = readerPass,
+            expectedEncrypted = manifest.payloadEncrypted,
+        ).readAll { rootKind, relPath, sizeBytes, data ->
             corCtx.ensureActive()
             BackupRestoreStaging.writeEntryToStaging(
                 context = context,
@@ -319,7 +372,7 @@ object DataBackupEngine {
                 lastReportedBytes = processedBytes
                 onProgress(
                     BackupProgress(
-                        stage = "Распаковка данных",
+                        stage = dataStr(R.string.backup_phase_unpacking, "Unpacking data"),
                         processedFiles = processedFiles,
                         totalFiles = manifest.totalFiles,
                         processedBytes = processedBytes,
@@ -330,7 +383,7 @@ object DataBackupEngine {
         }
         onProgress(
             BackupProgress(
-                stage = "Применение данных",
+                stage = dataStr(R.string.backup_phase_applying, "Applying data"),
                 processedFiles = processedFiles,
                 totalFiles = manifest.totalFiles,
                 processedBytes = processedBytes,

@@ -6,6 +6,8 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.res.stringResource
+import app.mbrowser.R
 import app.mbrowser.engine.translation.ComicSoundEffects
 import app.mbrowser.engine.translation.TranslationComposition
 import app.mbrowser.engine.translation.TranslationOcr
@@ -38,37 +40,36 @@ private fun TranslationOcrSettingsBlock(
     viewModel: MBrowserViewModel,
 ) {
     val ocrSubtitles = mapOf(
-        TranslationOcr.PADDLE.label to "Быстрый локальный нейросетевой OCR для текста и схем",
-        TranslationOcr.PADDLE_TINY.label to "Облегчённый Crop OCR без тяжелого полноэкранного DBNet",
-        TranslationOcr.TESSERACT.label to "Классический офлайн-движок с набором языков .traineddata",
-        TranslationOcr.ML_KIT.label to "Встроенное распознавание текста Google ML Kit",
-        TranslationOcr.MANGA.label to "Специализированный OCR для японской манги",
-        TranslationOcr.PADDLE_VL.label to "Удалённый сервер PaddleOCR-VL для сложных документов",
+        TranslationOcr.PADDLE to stringResource(R.string.tr_vis_nn_sub),
+        TranslationOcr.PADDLE_TINY to stringResource(R.string.tr_vis_crop_sub),
+        TranslationOcr.TESSERACT to stringResource(R.string.tr_vis_tess_sub),
+        TranslationOcr.ML_KIT to stringResource(R.string.tr_vis_mlkit_sub),
+        TranslationOcr.MANGA to stringResource(R.string.tr_vis_manga_sub),
+        TranslationOcr.PADDLE_VL to stringResource(R.string.tr_vis_paddlevl_sub),
     )
-    SubheadTitle("Распознавание текста (OCR)")
+    SubheadTitle(stringResource(R.string.ocr_sheet_title))
     TranslationSettingsCard {
         MBrowserSelectField(
-            label = "Движок OCR",
-            options = TranslationOcr.entries.map { it.label },
-            selected = settings.ocr.label,
-            optionSubtitles = ocrSubtitles,
-            onSelect = { label ->
-                TranslationOcr.entries.firstOrNull { it.label == label }?.let { chosen ->
-                    viewModel.translation.updateTranslationSettings(settings.copy(ocr = chosen))
-                }
+            label = stringResource(R.string.tr_vis_ocr_engine),
+            options = TranslationOcr.entries,
+            selected = settings.ocr,
+            optionLabel = { it.label },
+            optionSubtitle = { ocrSubtitles[it] },
+            onSelect = { chosen ->
+                viewModel.translation.updateTranslationSettings(settings.copy(ocr = chosen))
             },
         )
         if (settings.ocr == TranslationOcr.PADDLE_VL) {
             var endpoint by remember(settings.paddleVlEndpoint) { mutableStateOf(settings.paddleVlEndpoint) }
             MBrowserTextField(
-                label = "Сервер PaddleOCR-VL",
+                label = stringResource(R.string.tr_paddlevl_server_label),
                 value = endpoint,
                 onValueChange = { endpoint = it },
                 placeholder = "http://127.0.0.1:8080",
             )
             if (endpoint != settings.paddleVlEndpoint) {
                 MBrowserPrimaryButton(
-                    label = "Сохранить адрес сервера",
+                    label = stringResource(R.string.tr_save_server_url),
                     onClick = {
                         viewModel.translation.updateTranslationSettings(
                             settings.copy(paddleVlEndpoint = endpoint.trim()),
@@ -79,13 +80,12 @@ private fun TranslationOcrSettingsBlock(
         }
         if (settings.comicDetector && settings.ocr != TranslationOcr.PADDLE_VL) {
             MBrowserSelectField(
-                label = "Звуковые эффекты",
-                options = ComicSoundEffects.entries.map { it.label },
-                selected = settings.comicSoundEffects.label,
-                onSelect = { label ->
-                    ComicSoundEffects.entries.firstOrNull { it.label == label }?.let { chosen ->
-                        viewModel.translation.updateTranslationSettings(settings.copy(comicSoundEffects = chosen))
-                    }
+                label = stringResource(R.string.tr_vis_sfx),
+                options = ComicSoundEffects.entries,
+                selected = settings.comicSoundEffects,
+                optionLabel = { it.label },
+                onSelect = { chosen ->
+                    viewModel.translation.updateTranslationSettings(settings.copy(comicSoundEffects = chosen))
                 },
             )
         }
@@ -100,8 +100,8 @@ private fun TranslationOcrSecondaryRules(
     MBrowserRuleList {
         if (settings.ocr == TranslationOcr.TESSERACT) {
             RuleListRow(
-                title = "Языки и пакеты Tesseract",
-                detail = "Настройка .traineddata и дополнительных OCR-модулей",
+                title = stringResource(R.string.tr_vis_tess_packs),
+                detail = stringResource(R.string.tr_vis_tess_packs_sub),
                 leadingIcon = MBrowserIcons.TextScan,
                 showBottomDivider = settings.ocr != TranslationOcr.PADDLE_VL,
                 onClick = viewModel.profiles::openOcrSettings,
@@ -109,8 +109,8 @@ private fun TranslationOcrSecondaryRules(
         }
         if (settings.ocr != TranslationOcr.PADDLE_VL) {
             MBrowserToggleRow(
-                title = "Детектор текста и облачков",
-                subtitle = "Размечает границы реплик манги и текст вне облачков",
+                title = stringResource(R.string.tr_bubble_detector_title),
+                subtitle = stringResource(R.string.tr_bubble_detector_sub),
                 checked = settings.comicDetector,
                 showBottomDivider = false,
                 onCheckedChange = {
@@ -127,41 +127,39 @@ private fun TranslationRetouchAndCompositionBlock(
     viewModel: MBrowserViewModel,
 ) {
     val retouchSubtitles = mapOf(
-        TranslationRetouch.AUTO.label to "Подбирается автоматически под тип изображения",
-        TranslationRetouch.OVERLAY.label to "Перекрывает исходный текст аккуратной подложкой",
-        TranslationRetouch.FILL.label to "Заливает область текста преобладающим фоном",
-        TranslationRetouch.TELEA.label to "Быстрая реставрация фона методом OpenCV Telea",
-        TranslationRetouch.NAVIER_STOKES.label to "Плавное восстановление текстур OpenCV Navier–Stokes",
-        TranslationRetouch.MIGAN.label to "Быстрая нейросетевая очистка фона MI-GAN на устройстве",
-        TranslationRetouch.LAMA.label to "Нейросетевая очистка фона LaMa (требуется пакет модели)",
+        TranslationRetouch.AUTO to stringResource(R.string.tr_inpaint_auto),
+        TranslationRetouch.OVERLAY to stringResource(R.string.tr_inpaint_overlay),
+        TranslationRetouch.FILL to stringResource(R.string.tr_inpaint_fill),
+        TranslationRetouch.TELEA to stringResource(R.string.tr_inpaint_telea),
+        TranslationRetouch.NAVIER_STOKES to stringResource(R.string.tr_inpaint_ns),
+        TranslationRetouch.MIGAN to stringResource(R.string.tr_vis_inpaint_migan_sub),
+        TranslationRetouch.LAMA to stringResource(R.string.tr_vis_inpaint_lama_sub),
     )
     val compositionSubtitles = mapOf(
-        TranslationComposition.PAGE_MODE.label to "Выбирается по режиму перевода страницы",
-        TranslationComposition.OVERLAY.label to "Интерактивные подписи поверх изображения",
-        TranslationComposition.BITMAP.label to "Впечённый перевод прямо в растровую картинку",
+        TranslationComposition.PAGE_MODE to stringResource(R.string.tr_vis_render_auto),
+        TranslationComposition.OVERLAY to stringResource(R.string.tr_vis_render_overlay),
+        TranslationComposition.BITMAP to stringResource(R.string.tr_vis_render_baked),
     )
-    SubheadTitle("Восстановление и отрисовка")
+    SubheadTitle(stringResource(R.string.tr_vis_restore_render))
     TranslationSettingsCard {
         MBrowserSelectField(
-            label = "Восстановление фона",
-            options = TranslationRetouch.entries.map { it.label },
-            selected = settings.retouch.label,
-            optionSubtitles = retouchSubtitles,
-            onSelect = { label ->
-                TranslationRetouch.entries.firstOrNull { it.label == label }?.let { chosen ->
-                    viewModel.translation.updateTranslationSettings(settings.copy(retouch = chosen))
-                }
+            label = stringResource(R.string.tr_op_inpaint_title),
+            options = TranslationRetouch.entries,
+            selected = settings.retouch,
+            optionLabel = { it.label },
+            optionSubtitle = { retouchSubtitles[it] },
+            onSelect = { chosen ->
+                viewModel.translation.updateTranslationSettings(settings.copy(retouch = chosen))
             },
         )
         MBrowserSelectField(
-            label = "Отрисовка на веб-странице",
-            options = TranslationComposition.entries.map { it.label },
-            selected = settings.composition.label,
-            optionSubtitles = compositionSubtitles,
-            onSelect = { label ->
-                TranslationComposition.entries.firstOrNull { it.label == label }?.let { chosen ->
-                    viewModel.translation.updateTranslationSettings(settings.copy(composition = chosen))
-                }
+            label = stringResource(R.string.tr_vis_render_webpage),
+            options = TranslationComposition.entries,
+            selected = settings.composition,
+            optionLabel = { it.label },
+            optionSubtitle = { compositionSubtitles[it] },
+            onSelect = { chosen ->
+                viewModel.translation.updateTranslationSettings(settings.copy(composition = chosen))
             },
         )
     }

@@ -3,6 +3,8 @@ package app.mbrowser.engine.sts
 import android.media.MediaDataSource
 import app.mbrowser.engine.ProxyHttpExecutor
 import app.mbrowser.engine.book.TtsSynthesisClient
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.isActive
@@ -40,7 +42,11 @@ internal class CloudSpeech(private val endpoints: StsCloud, private val options:
                 retryable && phrases.size > 1 && transcripts == null -> null
                 else -> {
                     check(response.statusCode in 200..299) {
-                        "Переводчик вернул HTTP ${response.statusCode}. Проверьте модель, ключ и поддержку формата"
+                        mlStr(
+                            R.string.ml_sts_http_err,
+                            "Translator returned HTTP %1\$d. Check model, key, and format support",
+                            response.statusCode,
+                        )
                     }
                     parseTranslation(response.bodyStream, phrases.size)
                 }
@@ -97,10 +103,13 @@ internal class CloudSpeech(private val endpoints: StsCloud, private val options:
             line.speech, endpoints.speech, featureTag = "sts", shouldCancel = { !context.isActive },
         ) { _, n ->
             bytes += n
-            check(bytes <= MAX_AUDIO) { "Превышен размер аудио" }
+            check(bytes <= MAX_AUDIO) { mlStr(R.string.ml_sts_audio_size, "Audio size limit exceeded") }
         }.getOrElse {
             context.ensureActive()
-            throw IllegalStateException("Сбой синтеза. Проверьте модель TTS и выбранный голос", it)
+            throw IllegalStateException(
+                mlStr(R.string.ml_sts_tts_fail, "Synthesis failed. Check TTS model and selected voice"),
+                it,
+            )
         }
         return MemoryAudio(result.audioBytes).use { data -> decodeVoice(data) }
     }
@@ -131,7 +140,9 @@ internal suspend fun parseTranslation(stream: InputStream, count: Int): List<Lin
                 currentCoroutineContext().ensureActive()
                 val n = reader.read(buf)
                 if (n < 0) break
-                check(length + n <= MAX_RESPONSE) { "Ответ переводчика слишком большой" }
+                check(length + n <= MAX_RESPONSE) {
+                    mlStr(R.string.ml_sts_resp_large, "Translator response is too large")
+                }
                 append(buf, 0, n)
             }
         }.trim()
@@ -147,7 +158,9 @@ private fun messageText(data: String): String = if (data.startsWith("{")) {
             for (value in events.filter { it.isNotBlank() }) {
                 if (value == "[DONE]") break
                 val event = JSONObject(value)
-                check(!event.has("error")) { "Перевод прерван провайдером" }
+                check(!event.has("error")) {
+                    mlStr(R.string.ml_sts_aborted, "Translation aborted by provider")
+                }
                 val delta = event.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
                 (delta?.opt("content") as? String)?.let { append(it) }
             }
@@ -166,12 +179,15 @@ private fun parseSegments(text: String, count: Int): List<Line?> {
     val segments = JSONObject(extractJsonObject(text)).getJSONArray("segments")
     val seen = mutableSetOf<Int>()
     val result = MutableList<Line?>(count) { null }
-    check(segments.length() == count) { "Переводчик пропустил реплики" }
+    check(segments.length() == count) { mlStr(R.string.ml_sts_missing_lines, "Translator skipped lines") }
     for (i in 0 until count) {
         val item = segments.getJSONObject(i)
-        val id = item.get("id") as? Int ?: error("Нет номера реплики")
-        check(id in result.indices && seen.add(id)) { "Неверная нумерация реплик" }
-        val speech = item.get("is_speech") as? Boolean ?: error("Нет признака речи")
+        val id = item.get("id") as? Int ?: error(mlStr(R.string.ml_sts_missing_id, "Missing line id"))
+        check(id in result.indices && seen.add(id)) {
+            mlStr(R.string.ml_sts_bad_id, "Invalid line numbering")
+        }
+        val speech = item.get("is_speech") as? Boolean
+            ?: error(mlStr(R.string.ml_sts_missing_speech, "Missing is_speech flag"))
         if (speech) result[id] = readLineItem(item)
     }
     return result
@@ -180,7 +196,9 @@ private fun parseSegments(text: String, count: Int): List<Line?> {
 private fun readLineItem(item: JSONObject): Line? {
     val text = (item.get("subtitle_text") as? String)?.replace(controlWhitespace, " ")?.trim().orEmpty()
     if (text.isEmpty()) return null
-    check(text.length <= MAX_LINE && text.none(Char::isISOControl)) { "Некорректный текст реплики" }
+    check(text.length <= MAX_LINE && text.none(Char::isISOControl)) {
+        mlStr(R.string.ml_sts_bad_line, "Invalid line text")
+    }
     val normalized = text.replace(whitespaceRun, " ")
     val annotated = (item.opt("tts_text") as? String)?.replace(controlWhitespace, " ")?.trim().orEmpty()
     val clean = annotated.replace(markup, "").replace(whitespaceRun, " ").trim()

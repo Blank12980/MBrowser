@@ -2,6 +2,7 @@ package app.mbrowser.engine
 
 import android.os.SystemClock
 import android.util.Log
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.PointImageContextState
 import app.mbrowser.data.PointLinkContextState
@@ -177,33 +178,34 @@ internal class GeckoSessionDelegates(
         }
     }
 
-    fun buildPermissionDelegate(): GeckoSession.PermissionDelegate = object : GeckoSession.PermissionDelegate {
-        override fun onAndroidPermissionsRequest(
-            session: GeckoSession,
-            permissions: Array<out String>?,
-            callback: GeckoSession.PermissionDelegate.Callback,
-        ) {
-            val handler = engine.onRequestAndroidPermissions
-            if (permissions == null || handler == null) {
-                callback.reject()
-            } else {
-                handler(permissions.map { it }.toTypedArray(), callback)
+    fun buildPermissionDelegate(incognito: Boolean = false): GeckoSession.PermissionDelegate =
+        object : GeckoSession.PermissionDelegate {
+            override fun onAndroidPermissionsRequest(
+                session: GeckoSession,
+                permissions: Array<out String>?,
+                callback: GeckoSession.PermissionDelegate.Callback,
+            ) {
+                val handler = engine.onRequestAndroidPermissions
+                if (permissions == null || handler == null) {
+                    callback.reject()
+                } else {
+                    handler(permissions.map { it }.toTypedArray(), callback)
+                }
             }
+
+            override fun onContentPermissionRequest(
+                session: GeckoSession,
+                perm: GeckoSession.PermissionDelegate.ContentPermission,
+            ): GeckoResult<Int> = resolveContentPermission(perm, incognito)
+
+            override fun onMediaPermissionRequest(
+                session: GeckoSession,
+                uri: String,
+                video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
+                callback: GeckoSession.PermissionDelegate.MediaCallback,
+            ) = resolveMediaPermission(uri, video, audio, callback, incognito)
         }
-
-        override fun onContentPermissionRequest(
-            session: GeckoSession,
-            perm: GeckoSession.PermissionDelegate.ContentPermission,
-        ): GeckoResult<Int> = resolveContentPermission(perm)
-
-        override fun onMediaPermissionRequest(
-            session: GeckoSession,
-            uri: String,
-            video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
-            audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
-            callback: GeckoSession.PermissionDelegate.MediaCallback,
-        ) = resolveMediaPermission(uri, video, audio, callback)
-    }
 
     private fun handlePageStart(tab: BrowserTabState, url: String) {
         val curSeq = state.sessionLoadSeq[tab.id] ?: 0L
@@ -267,7 +269,11 @@ internal class GeckoSessionDelegates(
             GeckoSession.ContentDelegate.ContextElement.TYPE_AUDIO,
             GeckoSession.ContentDelegate.ContextElement.TYPE_VIDEO -> if (src != null) {
                 postDelayedContextEvent(tab.id, src, CONTEXT_IMAGE_DELAY_MS, { extensionBridge.lastContentContextAudio }) {
-                    engine.onLongPressAudio?.invoke(src, element.title ?: "Аудио на странице", "")
+                    engine.onLongPressAudio?.invoke(
+                        src,
+                        element.title ?: appStr(R.string.context_audio_on_page, "Audio on page"),
+                        "",
+                    )
                 }
             }
             else -> if (linkUri != null) {
@@ -301,9 +307,14 @@ internal class GeckoSessionDelegates(
 
     private fun resolveContentPermission(
         perm: GeckoSession.PermissionDelegate.ContentPermission,
+        incognito: Boolean,
     ): GeckoResult<Int> {
         val host = parseHttpHost(perm.uri)
-        val policy = state.latestSitePermissions[host]
+        val originKey = parseHttpOriginKey(perm.uri).ifBlank { host }
+        val policy = lookupSitePermission(
+            perms = if (incognito) state.incognitoSitePermissions else state.latestSitePermissions,
+            url = perm.uri,
+        )
         val explicitDecision = when (perm.permission) {
             GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> policy?.geolocation
             GeckoSession.PermissionDelegate.PERMISSION_DESKTOP_NOTIFICATION -> policy?.notifications
@@ -320,11 +331,7 @@ internal class GeckoSessionDelegates(
         }
         val result = GeckoResult<Int>()
         val decided = AtomicBoolean(false)
-        val (title, detail) = when (perm.permission) {
-            GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION ->
-                "Доступ к геолокации" to "Сайт $host запрашивает ваше местоположение"
-            else -> "Уведомления сайта" to "Сайт $host запрашивает разрешение на отправку уведомлений"
-        }
+        val (title, detail) = contentPermissionText(perm.permission, originKey.ifBlank { perm.uri })
         state.mainHandler.post {
             handler(
                 MBrowserGeckoEngine.ContentPermissionRequest(
@@ -333,13 +340,16 @@ internal class GeckoSessionDelegates(
                     permissionType = perm.permission,
                     title = title,
                     detail = detail,
+                    originKey = originKey,
+                    isIncognito = incognito,
                     onDecision = { allowed ->
-                        if (!decided.compareAndSet(false, true)) return@ContentPermissionRequest
-                        state.runOnMain {
-                            result.complete(
-                                if (allowed) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
-                                else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY,
-                            )
+                        if (decided.compareAndSet(false, true)) {
+                            state.runOnMain {
+                                result.complete(
+                                    if (allowed) GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW
+                                    else GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY,
+                                )
+                            }
                         }
                     },
                 ),
@@ -353,9 +363,14 @@ internal class GeckoSessionDelegates(
         video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
         audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
         callback: GeckoSession.PermissionDelegate.MediaCallback,
+        incognito: Boolean,
     ) {
         val host = parseHttpHost(uri)
-        val policy = state.latestSitePermissions[host]
+        val originKey = parseHttpOriginKey(uri).ifBlank { host }
+        val policy = lookupSitePermission(
+            perms = if (incognito) state.incognitoSitePermissions else state.latestSitePermissions,
+            url = uri,
+        )
         val videoSource = video?.firstOrNull {
             it.source == GeckoSession.PermissionDelegate.MediaSource.SOURCE_CAMERA
         } ?: video?.firstOrNull()
@@ -368,17 +383,27 @@ internal class GeckoSessionDelegates(
             !needsVideo && !needsAudio -> callback.reject()
             alreadyAllowed -> callback.grant(videoSource, audioSource)
             handler == null -> callback.reject()
-            else -> emitMediaPermissionPrompt(uri, host, needsVideo, needsAudio, videoSource, audioSource, handler, callback)
+            else -> emitMediaPermissionPrompt(
+                MediaPromptParams(uri, host, originKey, incognito, needsVideo, needsAudio, videoSource, audioSource),
+                handler,
+                callback,
+            )
         }
     }
 
+    private data class MediaPromptParams(
+        val uri: String,
+        val host: String,
+        val originKey: String,
+        val incognito: Boolean,
+        val needsVideo: Boolean,
+        val needsAudio: Boolean,
+        val videoSource: GeckoSession.PermissionDelegate.MediaSource?,
+        val audioSource: GeckoSession.PermissionDelegate.MediaSource?,
+    )
+
     private fun emitMediaPermissionPrompt(
-        uri: String,
-        host: String,
-        needsVideo: Boolean,
-        needsAudio: Boolean,
-        videoSource: GeckoSession.PermissionDelegate.MediaSource?,
-        audioSource: GeckoSession.PermissionDelegate.MediaSource?,
+        params: MediaPromptParams,
         handler: (MBrowserGeckoEngine.MediaPermissionRequest) -> Unit,
         callback: GeckoSession.PermissionDelegate.MediaCallback,
     ) {
@@ -387,13 +412,16 @@ internal class GeckoSessionDelegates(
             handler(
                 MBrowserGeckoEngine.MediaPermissionRequest(
                     id = "media-${UUID.randomUUID()}",
-                    host = host.ifBlank { uri },
-                    requestsCamera = needsVideo,
-                    requestsMicrophone = needsAudio,
+                    host = params.originKey.ifBlank { params.host.ifBlank { params.uri } },
+                    requestsCamera = params.needsVideo,
+                    requestsMicrophone = params.needsAudio,
+                    originKey = params.originKey,
+                    isIncognito = params.incognito,
                     onDecision = { allowed ->
-                        if (!decided.compareAndSet(false, true)) return@MediaPermissionRequest
-                        state.runOnMain {
-                            if (allowed) callback.grant(videoSource, audioSource) else callback.reject()
+                        if (decided.compareAndSet(false, true)) {
+                            state.runOnMain {
+                                if (allowed) callback.grant(params.videoSource, params.audioSource) else callback.reject()
+                            }
                         }
                     },
                 ),
@@ -401,3 +429,19 @@ internal class GeckoSessionDelegates(
         }
     }
 }
+
+private fun contentPermissionText(permission: Int, displayTarget: String): Pair<String, String> =
+    when (permission) {
+        GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION ->
+            appStr(R.string.perm_geolocation_title, "Location access") to appStr(
+                R.string.perm_geolocation_detail,
+                "Site %1\$s is requesting your location",
+                displayTarget,
+            )
+        else ->
+            appStr(R.string.perm_notifications_title, "Site notifications") to appStr(
+                R.string.perm_notifications_detail,
+                "Site %1\$s is requesting permission to send notifications",
+                displayTarget,
+            )
+    }

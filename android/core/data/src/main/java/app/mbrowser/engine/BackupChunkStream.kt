@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.core.data.R
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
@@ -19,7 +20,9 @@ import javax.crypto.spec.SecretKeySpec
 private val ARCHIVE_MAGIC = byteArrayOf('M'.code.toByte(), 'B'.code.toByte(), 'B'.code.toByte(), 'K'.code.toByte())
 private val ENCRYPTED_STREAM_MAGIC = byteArrayOf('M'.code.toByte(), 'B'.code.toByte(), 'E'.code.toByte(), '2'.code.toByte())
 private const val ARCHIVE_VERSION: Byte = 1
-private const val STREAM_CRYPTO_VERSION: Byte = 1
+private const val STREAM_CRYPTO_VERSION_V1: Byte = 1
+private const val STREAM_CRYPTO_VERSION_V2: Byte = 2
+private const val STREAM_HEADER_BYTES = 37
 private const val ENTRY_FILE: Byte = 1
 private const val ENTRY_EOF: Byte = 0
 private const val IO_BUFFER_BYTES = 262_144
@@ -79,7 +82,13 @@ class BackupChunkWriter(
             }
         }
         check(copied == expectedSize) {
-            "Размер файла изменился при копировании: $cleanPath ($copied != $expectedSize)"
+            dataStr(
+                R.string.backup_err_size_changed,
+                "File size changed while copying: %1\$s (%2\$d != %3\$d)",
+                cleanPath,
+                copied,
+                expectedSize,
+            )
         }
     }
 
@@ -146,47 +155,82 @@ class BackupChunkReader(
     private val sourceTree: BackupTree,
     private val chunks: List<BackupChunkInfo>,
     private val passphrase: String? = null,
+    private val expectedEncrypted: Boolean = !passphrase.isNullOrEmpty(),
 ) {
     fun readAll(onEntry: (rootKind: Byte, relativePath: String, sizeBytes: Long, data: InputStream) -> Unit) {
-        require(chunks.isNotEmpty()) { "В резервной копии отсутствуют файлы данных." }
-        DataInputStream(openPayloadStream()).use { dataIn ->
+        require(chunks.isNotEmpty()) {
+            dataStr(R.string.backup_err_no_data, "No data files found in the backup.")
+        }
+        require(chunks.all { it.sha256.isNotBlank() }) {
+            dataStr(R.string.backup_err_missing_sha, "Backup manifest is missing chunk SHA-256 checksum.")
+        }
+        val opened = openPayloadStream()
+        DataInputStream(opened.payloadStream).use { dataIn ->
             val magic = ByteArray(ARCHIVE_MAGIC.size)
             dataIn.readFully(magic)
-            require(magic.contentEquals(ARCHIVE_MAGIC)) { "Неверный формат архива резервной копии." }
+            require(magic.contentEquals(ARCHIVE_MAGIC)) {
+                dataStr(R.string.backup_err_bad_magic, "Invalid backup archive format.")
+            }
             val version = dataIn.readByte()
-            require(version == ARCHIVE_VERSION) { "Неподдерживаемая версия архива: $version." }
+            require(version == ARCHIVE_VERSION) {
+                dataStr(R.string.backup_err_unsupported_version, "Unsupported backup archive version: %1\$d.", version.toInt())
+            }
 
             while (true) {
                 val recordType = dataIn.readByte()
                 if (recordType == ENTRY_EOF) break
-                require(recordType == ENTRY_FILE) { "Повреждённая запись в архиве: $recordType" }
+                require(recordType == ENTRY_FILE) {
+                    dataStr(R.string.backup_err_corrupt_record, "Corrupted backup archive record: %1\$d", recordType.toInt())
+                }
                 val rootKind = dataIn.readByte()
                 val pathLen = dataIn.readInt()
-                require(pathLen in 1..MAX_PATH_BYTES) { "Некорректная длина пути: $pathLen" }
+                require(pathLen in 1..MAX_PATH_BYTES) {
+                    dataStr(R.string.backup_err_path_len, "Invalid path length: %1\$d", pathLen)
+                }
                 val pathBytes = ByteArray(pathLen).also(dataIn::readFully)
                 val cleanPath = BackupPathRewriter.sanitizeRelativePath(pathBytes.decodeToString())
                 val sizeBytes = dataIn.readLong()
-                require(sizeBytes >= 0L) { "Отрицательный размер файла: $cleanPath" }
+                require(sizeBytes >= 0L) {
+                    dataStr(R.string.backup_err_neg_size, "Negative file size: %1\$s", cleanPath)
+                }
                 val entryStream = BoundedEntryStream(dataIn, sizeBytes)
                 onEntry(rootKind, cleanPath, sizeBytes, entryStream)
                 entryStream.drainRemaining()
             }
+            opened.encryptedStream?.drainAndVerifyFinal()
+            opened.chunkStream.drainRemainingAndVerify()
         }
     }
 
-    private fun openPayloadStream(): InputStream {
-        val raw = BufferedInputStream(ChunkedInputStream(), IO_BUFFER_BYTES)
+    private data class OpenedPayload(
+        val chunkStream: ChunkedInputStream,
+        val encryptedStream: EncryptedBackupInputStream?,
+        val payloadStream: InputStream,
+    )
+
+    private fun openPayloadStream(): OpenedPayload {
+        val chunkStream = ChunkedInputStream()
+        val raw = BufferedInputStream(chunkStream, IO_BUFFER_BYTES)
         raw.mark(ENCRYPTED_STREAM_MAGIC.size)
         val probe = ByteArray(ENCRYPTED_STREAM_MAGIC.size)
         val n = raw.read(probe)
         raw.reset()
-        return if (n == ENCRYPTED_STREAM_MAGIC.size && probe.contentEquals(ENCRYPTED_STREAM_MAGIC)) {
+        val hasEncryptedMagic = n == ENCRYPTED_STREAM_MAGIC.size && probe.contentEquals(ENCRYPTED_STREAM_MAGIC)
+        if (expectedEncrypted) {
+            require(hasEncryptedMagic) {
+                dataStr(R.string.backup_err_downgrade, "Encryption downgrade rejected: expected MBE2 stream.")
+            }
             val pass = passphrase?.takeIf { it.isNotEmpty() }
-                ?: throw IllegalArgumentException("Введите пароль для расшифровки резервной копии.")
-            BufferedInputStream(EncryptedBackupInputStream(raw, pass), IO_BUFFER_BYTES)
-        } else {
-            raw
+                ?: throw IllegalArgumentException(
+                    dataStr(R.string.backup_err_passphrase_required, "Enter the passphrase to decrypt the backup."),
+                )
+            val encStream = EncryptedBackupInputStream(raw, pass)
+            return OpenedPayload(chunkStream, encStream, BufferedInputStream(encStream, IO_BUFFER_BYTES))
         }
+        require(!hasEncryptedMagic) {
+            dataStr(R.string.backup_err_unexpected_encrypted, "Unexpected encrypted stream for an unencrypted manifest.")
+        }
+        return OpenedPayload(chunkStream, null, raw)
     }
 
     private inner class ChunkedInputStream : InputStream() {
@@ -225,12 +269,22 @@ class BackupChunkReader(
             currentDigest = null
         }
 
+        fun drainRemainingAndVerify() {
+            val skipBuf = ByteArray(SKIP_BUFFER_BYTES)
+            while (read(skipBuf, 0, skipBuf.size) >= 0) {
+                // Consume trailing bytes to EOF so every chunk SHA-256 is verified.
+            }
+            check(index == chunks.size && current == null) {
+                dataStr(R.string.backup_err_missing_chunks, "Not all backup chunks were read and verified.")
+            }
+        }
+
         private fun openNext(): InputStream? {
             if (index >= chunks.size) return null
             val info = chunks[index++]
             val resolved = sourceTree.findFileByExactOrPrefix(info.name) ?: info.name
             currentChunk = info
-            currentDigest = if (info.sha256.isNotBlank()) MessageDigest.getInstance("SHA-256") else null
+            currentDigest = MessageDigest.getInstance("SHA-256")
             return sourceTree.openInputStream(resolved).also { current = it }
         }
 
@@ -243,7 +297,7 @@ class BackupChunkReader(
             if (expected.isNotBlank() && digest != null) {
                 val actual = digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and BYTE_MASK) }
                 check(actual.equals(expected, ignoreCase = true)) {
-                    "Повреждён или изменён файл резервной копии: $name"
+                    dataStr(R.string.backup_err_corrupt_chunk, "Backup file is corrupted or modified: %1\$s", name)
                 }
             }
         }
@@ -258,7 +312,9 @@ class BackupChunkReader(
         override fun read(): Int {
             if (readSoFar >= totalSize) return -1
             val value = delegate.read()
-            if (value < 0) throw EOFException("Неожиданный конец архива резервной копии")
+            if (value < 0) {
+                throw EOFException(dataStr(R.string.backup_err_unexpected_eof, "Unexpected end of backup archive"))
+            }
             readSoFar++
             return value
         }
@@ -268,7 +324,9 @@ class BackupChunkReader(
             if (readSoFar < totalSize) {
                 val maxRead = minOf(len.toLong(), totalSize - readSoFar).toInt()
                 val count = delegate.read(b, off, maxRead)
-                if (count < 0) throw EOFException("Неожиданный конец архива резервной копии")
+                if (count < 0) {
+                    throw EOFException(dataStr(R.string.backup_err_unexpected_eof, "Unexpected end of backup archive"))
+                }
                 readSoFar += count
                 result = count
             }
@@ -298,8 +356,14 @@ private fun deriveFrameNonce(baseNonce: ByteArray, frameIndex: Long): ByteArray 
     return nonce
 }
 
-private fun frameAad(frameIndex: Long, isFinal: Boolean): ByteArray =
-    ByteBuffer.allocate(AAD_BYTES).putLong(frameIndex).put(if (isFinal) 1.toByte() else 0.toByte()).array()
+private fun frameAad(frameIndex: Long, isFinal: Boolean, header: ByteArray?): ByteArray {
+    val headerSize = header?.size ?: 0
+    return ByteBuffer.allocate(headerSize + AAD_BYTES).apply {
+        if (header != null) put(header)
+        putLong(frameIndex)
+        put(if (isFinal) 1.toByte() else 0.toByte())
+    }.array()
+}
 
 private class EncryptedBackupOutputStream(
     private val delegate: OutputStream,
@@ -307,6 +371,7 @@ private class EncryptedBackupOutputStream(
 ) : OutputStream() {
     private val key: SecretKeySpec
     private val baseNonce = ByteArray(BackupVaultCrypto.IV_BYTES)
+    private val headerBytes: ByteArray
     private val buffer = ByteArray(FRAME_PLAINTEXT_BYTES)
     private var pos = 0
     private var frameIndex = 0L
@@ -314,20 +379,25 @@ private class EncryptedBackupOutputStream(
 
     init {
         require(passphrase.length >= BackupVaultCrypto.PASSPHRASE_MIN_CHARS) {
-            "Пароль резервной копии должен содержать не менее ${BackupVaultCrypto.PASSPHRASE_MIN_CHARS} символов."
+            dataStr(
+                R.string.backup_err_passphrase_min,
+                "Backup passphrase must be at least %1\$d characters.",
+                BackupVaultCrypto.PASSPHRASE_MIN_CHARS,
+            )
         }
         val rng = SecureRandom()
         val salt = ByteArray(BackupVaultCrypto.SALT_BYTES).also(rng::nextBytes)
         rng.nextBytes(baseNonce)
         key = BackupVaultCrypto.deriveAesKey(passphrase, salt, BackupVaultCrypto.PBKDF2_ITERATIONS)
-        DataOutputStream(delegate).apply {
-            write(ENCRYPTED_STREAM_MAGIC)
-            writeByte(STREAM_CRYPTO_VERSION.toInt())
-            writeInt(BackupVaultCrypto.PBKDF2_ITERATIONS)
-            write(salt)
-            write(baseNonce)
-            flush()
-        }
+        headerBytes = ByteBuffer.allocate(STREAM_HEADER_BYTES).apply {
+            put(ENCRYPTED_STREAM_MAGIC)
+            put(STREAM_CRYPTO_VERSION_V2)
+            putInt(BackupVaultCrypto.PBKDF2_ITERATIONS)
+            put(salt)
+            put(baseNonce)
+        }.array()
+        delegate.write(headerBytes)
+        delegate.flush()
     }
 
     override fun write(b: Int) {
@@ -358,7 +428,7 @@ private class EncryptedBackupOutputStream(
         val cipher = Cipher.getInstance(BackupVaultCrypto.CIPHER_ALGORITHM)
         val nonce = deriveFrameNonce(baseNonce, frameIndex)
         cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(BackupVaultCrypto.TAG_BITS, nonce))
-        cipher.updateAAD(frameAad(frameIndex, isFinal))
+        cipher.updateAAD(frameAad(frameIndex, isFinal, headerBytes))
         val encrypted = cipher.doFinal(buffer, 0, pos)
         pos = 0
         frameIndex++
@@ -378,23 +448,48 @@ private class EncryptedBackupInputStream(
     private val dataIn = DataInputStream(delegate)
     private val key: SecretKeySpec
     private val baseNonce = ByteArray(BackupVaultCrypto.IV_BYTES)
+    private val streamVersion: Byte
+    private val headerBytes: ByteArray
     private var frameIndex = 0L
     private var plain = ByteArray(0)
     private var plainPos = 0
     private var finished = false
 
     init {
-        val magic = ByteArray(ENCRYPTED_STREAM_MAGIC.size).also(dataIn::readFully)
-        require(magic.contentEquals(ENCRYPTED_STREAM_MAGIC)) { "Неверный заголовок шифрования резервной копии." }
-        val version = dataIn.readByte()
-        require(version == STREAM_CRYPTO_VERSION) { "Неподдерживаемая версия шифрования архива: $version." }
-        val iterations = dataIn.readInt()
-        require(iterations in BackupVaultCrypto.MIN_ITERATIONS..BackupVaultCrypto.MAX_ITERATIONS) {
-            "Некорректные параметры KDF в резервной копии."
+        headerBytes = ByteArray(STREAM_HEADER_BYTES).also(dataIn::readFully)
+        val buf = ByteBuffer.wrap(headerBytes)
+        val magic = ByteArray(ENCRYPTED_STREAM_MAGIC.size).also(buf::get)
+        require(magic.contentEquals(ENCRYPTED_STREAM_MAGIC)) {
+            dataStr(R.string.backup_err_crypto_header, "Invalid backup encryption header.")
         }
-        val salt = ByteArray(BackupVaultCrypto.SALT_BYTES).also(dataIn::readFully)
-        dataIn.readFully(baseNonce)
+        streamVersion = buf.get()
+        require(streamVersion == STREAM_CRYPTO_VERSION_V1 || streamVersion == STREAM_CRYPTO_VERSION_V2) {
+            dataStr(
+                R.string.backup_err_crypto_stream_ver,
+                "Unsupported archive encryption version: %1\$d.",
+                streamVersion.toInt(),
+            )
+        }
+        val iterations = buf.getInt()
+        require(iterations in BackupVaultCrypto.MIN_ITERATIONS..BackupVaultCrypto.MAX_ITERATIONS) {
+            dataStr(R.string.backup_err_kdf, "Invalid KDF parameters in backup.")
+        }
+        val salt = ByteArray(BackupVaultCrypto.SALT_BYTES).also(buf::get)
+        buf.get(baseNonce)
         key = BackupVaultCrypto.deriveAesKey(passphrase, salt, iterations)
+    }
+
+    fun drainAndVerifyFinal() {
+        val skipBuf = ByteArray(SKIP_BUFFER_BYTES)
+        while (!finished && read(skipBuf, 0, skipBuf.size) >= 0) {
+            // Drain any remaining encrypted frames until the authenticated final frame.
+        }
+        check(finished) {
+            dataStr(
+                R.string.backup_err_stream_truncated,
+                "Encrypted backup stream ended without a closing frame.",
+            )
+        }
     }
 
     override fun read(): Int {
@@ -421,16 +516,23 @@ private class EncryptedBackupInputStream(
 
     private fun readNextFrame() {
         val ctLen = dataIn.readInt()
-        require(ctLen in 1..MAX_FRAME_CIPHERTEXT_BYTES) { "Некорректный размер блока архива: $ctLen" }
+        require(ctLen in 1..MAX_FRAME_CIPHERTEXT_BYTES) {
+            dataStr(R.string.backup_err_block_size, "Invalid archive block size: %1\$d", ctLen)
+        }
         val isFinal = dataIn.readByte() == 1.toByte()
         val ciphertext = ByteArray(ctLen).also(dataIn::readFully)
         val cipher = Cipher.getInstance(BackupVaultCrypto.CIPHER_ALGORITHM)
         val nonce = deriveFrameNonce(baseNonce, frameIndex)
         cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(BackupVaultCrypto.TAG_BITS, nonce))
-        cipher.updateAAD(frameAad(frameIndex, isFinal))
+        val aadHeader = if (streamVersion == STREAM_CRYPTO_VERSION_V2) headerBytes else null
+        cipher.updateAAD(frameAad(frameIndex, isFinal, aadHeader))
         plain = cipher.doFinal(ciphertext)
         plainPos = 0
         frameIndex++
         if (isFinal) finished = true
+    }
+
+    private companion object {
+        const val SKIP_BUFFER_BYTES = 8192
     }
 }

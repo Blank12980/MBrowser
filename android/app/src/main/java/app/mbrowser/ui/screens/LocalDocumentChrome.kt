@@ -33,11 +33,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.engine.DocumentFormat
 import app.mbrowser.engine.LocalDocument
 import app.mbrowser.engine.book.BookNarrationState
@@ -92,20 +94,20 @@ internal fun LocalDocumentTopChrome(
             MBrowserCompactTopBar(displayTitle, onBack = onBack, trailing = {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Book,
-                    contentDescription = "Навигация и заметки",
+                    contentDescription = stringResource(R.string.doc_nav_and_notes),
                     onClick = onOpenContents,
                 )
                 if (hasNarrationController) {
                     MBrowserIconButton(
                         icon = MBrowserIcons.Headphones,
-                        contentDescription = "Озвучить книгу",
+                        contentDescription = stringResource(R.string.doc_narrate_book),
                         onClick = onOpenNarration,
                         tint = if (narrationState.visible || narrationState.hasSavedPosition) c.accent else c.ink,
                     )
                 }
                 MBrowserIconButton(
                     icon = MBrowserIcons.Tune,
-                    contentDescription = "Настройки чтения",
+                    contentDescription = stringResource(R.string.doc_reading_settings),
                     onClick = onOpenReaderSettings,
                 )
             })
@@ -113,22 +115,22 @@ internal fun LocalDocumentTopChrome(
     } else {
         MBrowserCompactTopBar(displayTitle, onBack = onBack, trailing = {
             if (document != null && !editMode) {
-                MBrowserIconButton(MBrowserIcons.Filter, "Фильтр чтения", onClick = onOpenFilterSheet)
-                MBrowserIconButton(MBrowserIcons.Fullscreen, "На весь экран", onClick = onEnterFullscreen)
+                MBrowserIconButton(MBrowserIcons.Filter, stringResource(R.string.doc_reading_filter), onClick = onOpenFilterSheet)
+                MBrowserIconButton(MBrowserIcons.Fullscreen, stringResource(R.string.pdf_fullscreen_short), onClick = onEnterFullscreen)
             }
             if (document != null) {
-                MBrowserIconButton(MBrowserIcons.Search, "Найти в документе", onClick = onToggleSearch)
+                MBrowserIconButton(MBrowserIcons.Search, stringResource(R.string.doc_find_in_doc), onClick = onToggleSearch)
             }
             if ((document?.sections?.size ?: 0) > 1 || document?.format == DocumentFormat.MARKDOWN) {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Book,
-                    contentDescription = "Навигация и заметки",
+                    contentDescription = stringResource(R.string.doc_nav_and_notes),
                     onClick = onOpenContents,
                 )
             }
             if (document != null) {
-                MBrowserIconButton(MBrowserIcons.Share, "Поделиться файлом", onClick = onShare)
-                MBrowserIconButton(MBrowserIcons.More, "Меню файла", onClick = onOpenDocMenu)
+                MBrowserIconButton(MBrowserIcons.Share, stringResource(R.string.book_share_file), onClick = onShare)
+                MBrowserIconButton(MBrowserIcons.More, stringResource(R.string.pdf_file_menu), onClick = onOpenDocMenu)
             }
         })
     }
@@ -149,15 +151,17 @@ internal fun LocalDocumentTranslationBar(
         Modifier.fillMaxWidth().padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val label = when {
-            isTranslating -> "Остановить перевод"
-            showTranslation -> "Оригинал"
-            hasTranslatedFile -> "Перевод"
-            else -> "Перевести документ"
-        }
+        val label = stringResource(
+            when {
+                isTranslating -> R.string.tr_stop_translation
+                showTranslation -> R.string.dock_original
+                hasTranslatedFile -> R.string.tr_sheet_title
+                else -> R.string.doc_translate_document
+            },
+        )
         MBrowserTextButton(label, onClick = onPrimaryClick, enabled = !hasUnsaved)
         if (hasTranslatedDocument) {
-            MBrowserTextButton("Сохранить копию", onClick = onSaveTranslatedCopy)
+            MBrowserTextButton(stringResource(R.string.doc_save_copy), onClick = onSaveTranslatedCopy)
         }
     }
     if (showTranslation && translationUsesMlKit) {
@@ -190,7 +194,7 @@ internal fun LocalDocumentSearchBar(
     Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
         MBrowserTextField(
             value = search,
-            label = if (isBookDoc) "Поиск по всей книге" else "Поиск в документе",
+            label = stringResource(if (isBookDoc) R.string.doc_search_book else R.string.doc_search_in_doc_title),
             onValueChange = onSearchChange,
             modifier = Modifier.testTag(MBrowserTestTags.LOCAL_DOC_SEARCH_FIELD),
         )
@@ -202,15 +206,15 @@ internal fun LocalDocumentSearchBar(
             ) {
                 Text(
                     text = when {
-                        search.isBlank() -> "Введите слово или фразу"
-                        isBookDoc -> "Найдено фрагментов: ${bookMatches.size}"
-                        else -> "Совпадений: $matchCount"
+                        search.isBlank() -> stringResource(R.string.doc_enter_word_or_phrase)
+                        isBookDoc -> stringResource(R.string.doc_snippets_found, bookMatches.size)
+                        else -> stringResource(R.string.ed_matches_count, matchCount)
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
                 if (isBookDoc) {
-                    MBrowserTextButton("Закрыть", onClick = onCloseSearch)
+                    MBrowserTextButton(stringResource(R.string.common_close), onClick = onCloseSearch)
                 }
             }
         }
@@ -224,7 +228,8 @@ internal fun LocalDocumentSearchBar(
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
                 itemsIndexed(bookMatches) { _, (sIdx, pIdx, snippet) ->
-                    val secTitle = doc.sections.getOrNull(sIdx)?.title?.ifBlank { "Глава ${sIdx + 1}" } ?: "Глава ${sIdx + 1}"
+                    val fallbackSec = stringResource(R.string.nar_chapter_n, sIdx + 1)
+                    val secTitle = doc.sections.getOrNull(sIdx)?.title?.ifBlank { fallbackSec } ?: fallbackSec
                     RuleListRow(
                         title = secTitle,
                         detail = snippet,
@@ -289,7 +294,8 @@ internal fun LocalDocumentBottomBar(
 ) {
     val c = MBrowserColors
     if (isBookDoc) {
-        val activeSecTitle = doc.sections.getOrNull(index)?.title?.ifBlank { "Глава ${index + 1}" }.orEmpty()
+        val activeSecTitle = doc.sections.getOrNull(index)?.title
+            ?.ifBlank { stringResource(R.string.nar_chapter_n, index + 1) }.orEmpty()
         val fraction = bookProgressFraction.coerceIn(0f, 1f)
         val pct = (fraction * PERCENT_SCALE).roundToInt().coerceIn(0, MAX_PERCENT)
         AnimatedVisibility(
@@ -315,7 +321,7 @@ internal fun LocalDocumentBottomBar(
                     if (bookReadingMode == BookReadingMode.BY_CHAPTER && count > 1) {
                         MBrowserIconButton(
                             icon = MBrowserIcons.ChevronLeft,
-                            contentDescription = "Предыдущая глава",
+                            contentDescription = stringResource(R.string.doc_prev_chapter),
                             enabled = index > 0,
                             onClick = { onPageChange(index - 1) },
                         )
@@ -340,7 +346,7 @@ internal fun LocalDocumentBottomBar(
                     if (bookReadingMode == BookReadingMode.BY_CHAPTER && count > 1) {
                         MBrowserIconButton(
                             icon = MBrowserIcons.Next,
-                            contentDescription = "Следующая глава",
+                            contentDescription = stringResource(R.string.doc_next_chapter),
                             enabled = index + 1 < count,
                             onClick = { onPageChange(index + 1) },
                         )
@@ -352,19 +358,26 @@ internal fun LocalDocumentBottomBar(
         HorizontalDivider(color = c.divider)
         MBrowserActionsRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)) {
             if (count > 1) {
-                MBrowserTextButton("Назад", enabled = index > 0, onClick = { onPageChange(index - 1) })
+                MBrowserTextButton(stringResource(R.string.common_back), enabled = index > 0, onClick = { onPageChange(index - 1) })
                 Text("${index + 1} / $count", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
-                MBrowserTextButton("Далее", enabled = index + 1 < count, onClick = { onPageChange(index + 1) })
+                MBrowserTextButton(
+                    stringResource(R.string.comic_forward_btn),
+                    enabled = index + 1 < count,
+                    onClick = { onPageChange(index + 1) },
+                )
             }
             if (!editMode) {
                 MBrowserTextButton(
-                    if (colorFilter == ReaderColorFilter.ORIGINAL) "Фильтр" else colorFilter.label,
+                    if (colorFilter == ReaderColorFilter.ORIGINAL) stringResource(R.string.pdf_filter) else colorFilter.label,
                     onClick = onOpenFilterSheet,
                 )
-                MBrowserTextButton("Весь экран", onClick = onEnterFullscreen)
+                MBrowserTextButton(stringResource(R.string.pdf_fullscreen_short), onClick = onEnterFullscreen)
             }
             if (isEditableFormat && doc.format != DocumentFormat.SPREADSHEET) {
-                MBrowserTextButton(if (editMode) "Просмотр" else "Редактировать", onClick = onToggleEditMode)
+                MBrowserTextButton(
+                    stringResource(if (editMode) R.string.doc_view_mode else R.string.doc_edit_mode),
+                    onClick = onToggleEditMode,
+                )
             }
             val textReaderFormats = setOf(
                 DocumentFormat.MARKDOWN,
@@ -377,10 +390,10 @@ internal fun LocalDocumentBottomBar(
                 MBrowserTextButton("A+", enabled = readerFontSizeSp < 24, onClick = { onChangeReaderFontSize(readerFontSizeSp + 1) })
             }
             if (isEditableFormat && (hasUnsaved || editMode)) {
-                MBrowserPrimaryButton("Сохранить", onClick = onSave)
+                MBrowserPrimaryButton(stringResource(R.string.common_save), onClick = onSave)
             }
-            MBrowserSecondaryButton("Копия", onClick = onSaveCopy)
-            MBrowserTextButton("В PDF", onClick = onExportPdf)
+            MBrowserSecondaryButton(stringResource(R.string.doc_copy_short), onClick = onSaveCopy)
+            MBrowserTextButton(stringResource(R.string.doc_to_pdf_short), onClick = onExportPdf)
         }
     }
 }
@@ -421,7 +434,7 @@ internal fun BoxScope.LocalDocumentFullscreenPill(
             ) {
                 Icon(MBrowserIcons.Filter, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
                 Text(
-                    text = if (colorFilter == ReaderColorFilter.ORIGINAL) "Фильтр" else colorFilter.label,
+                    text = if (colorFilter == ReaderColorFilter.ORIGINAL) stringResource(R.string.pdf_filter) else colorFilter.label,
                     style = MaterialTheme.typography.labelMedium,
                     color = Color.White,
                 )
@@ -440,7 +453,7 @@ internal fun BoxScope.LocalDocumentFullscreenPill(
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Icon(MBrowserIcons.FullscreenExit, contentDescription = null, tint = Color.White, modifier = Modifier.size(16.dp))
-                Text("Выйти", style = MaterialTheme.typography.labelMedium, color = Color.White)
+                Text(stringResource(R.string.pdf_exit_fullscreen), style = MaterialTheme.typography.labelMedium, color = Color.White)
             }
         }
     }

@@ -21,11 +21,11 @@
 | **Native C++ LLM (`mbrowser_offline_llm`)** | C++17 (`libmbrowser_offline_llm.so`), `llama.cpp` из архива `llama-cpp-sys-2 0.1.155` с проверкой SHA-256 | [CMakeLists.txt](android/app/src/main/cpp/CMakeLists.txt) |
 | **On-device ML / OCR / Документы** | `onnxruntime-android 1.21.1` (с поддержкой XNNPACK), `litert 2.4.0`, `tesseract4android 4.9.0`, ML Kit (`translate 17.0.3`, `language-id 17.0.6`, `text-recognition* 16.0.1`), `pdfbox-android 2.0.27.0`, `zxing:core 3.5.3` (инпейнтинг текста выполнен в Rust `inpaint.rs`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [inpaint.rs](rust/mbrowser-core/src/inpaint.rs), [android/engine/ml/build.gradle.kts](android/engine/ml/build.gradle.kts), [android/engine/documents/build.gradle.kts](android/engine/documents/build.gradle.kts) |
 | **Фоновые задачи, сериализация, хранилище** | `work-runtime-ktx 2.9.1`, `kotlinx-serialization-json 1.7.3`, `kotlinx-coroutines-android 1.9.0`, `exifinterface 1.3.7`, `profileinstaller 1.4.1`, `security-crypto 1.1.0` (только миграция старого vault) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [SecureVault.kt](android/core/data/src/main/java/app/mbrowser/data/SecureVault.kt) |
-| **Линтеры, покрытие и тесты (Android)** | Detekt `2.0.0-alpha.7` (зафиксирован для Kotlin 2.4 / AGP 9; нулевой baseline, отдельный CI job), задача `verifyUiModularity` (`<= 600` строк на UI `.kt`), Kover `0.9.11` (`minBound(28)`), Android Lint, `junit 4.13.2`, Robolectric + Compose UI Test, `androidx.test:runner 1.6.2` | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [android/build.gradle.kts](android/build.gradle.kts), [detekt.yml](android/config/detekt.yml) |
+| **Линтеры, покрытие и SBOM (Android)** | Detekt `2.0.0-alpha.7` (зафиксирован для Kotlin 2.4 / AGP 9; нулевой baseline, отдельный CI job), задачи `verifyUiModularity` (`<= 600` строк на UI `.kt`) и `verifyLocalizationParity` (`values/` ↔ `values-ru/`), Kover `0.9.11` (`minBound(33)` корень + пороги по 7 модулям), CycloneDX BOM Plugin `3.6.1`, Android Lint, `junit 4.13.2`, Robolectric + Compose UI Test, `androidx.test:runner 1.6.2` | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [android/build.gradle.kts](android/build.gradle.kts), [detekt.yml](android/config/detekt.yml) |
 | **WebExtension-тесты и линт** | Node.js `22`, ESLint `9` (`eslint ^9.18.0`), `node:test` + `jsdom ^25.0.1`, V8-покрытие (`node:inspector`: `background.js >= 75%`, `content.js >= 65%`) | [webextension/package.json](webextension/package.json), [test-coverage.mjs](webextension/test-coverage.mjs) |
-| **Утилиты подготовки моделей** | Python 3 (`tools/translation/`: `export_marian.py`, `verify_marian.py`, `generate_catalog.py`) + `pytest` (`tools/translation/tests/`) | [tools/translation/export_marian.py](tools/translation/export_marian.py), [test_translation_tools.py](tools/translation/tests/test_translation_tools.py) |
+| **Утилиты моделей и SBOM** | Python 3 (`tools/translation/`: `export_marian.py`, `verify_marian.py`, `generate_catalog.py`; `tools/sbom/merge_sbom.py` для CycloneDX 1.5) + `pytest` (`tools/translation/tests`, `tools/sbom/tests`) | [tools/translation/export_marian.py](tools/translation/export_marian.py), [tools/sbom/merge_sbom.py](tools/sbom/merge_sbom.py) |
 
-Текущая версия приложения в коде: `versionCode = 13`, `versionName = "1.3.0"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
+Текущая версия приложения в коде: `versionCode = 15`, `versionName = "1.4.0"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
 
 ---
 
@@ -33,7 +33,9 @@
 
 ```text
 MBrowser/
-├── .github/workflows/build-apk.yml          # CI: repo-hygiene, Rust, Detekt, Lint, unit/emulator тесты, 16 KiB
+├── .github/workflows/
+│   ├── build-apk.yml                        # CI: repo-hygiene, Rust, Detekt, паритет локализации, Lint, unit/emulator тесты, Kover, 16 KiB
+│   └── supply-chain.yml                     # CI: cargo-audit, cargo-deny, npm audit, CycloneDX 1.5 SBOM и OSV-Scanner
 ├── android/
 │   ├── build.gradle.kts / settings.gradle.kts / gradle.properties
 │   ├── gradle/libs.versions.toml            # Единый каталог версий (AGP 9.5.3, Kotlin 2.4.21, Detekt 2.0.0-alpha.7, Kover 0.9.11)
@@ -72,11 +74,14 @@ MBrowser/
 │   └── src/                                 # lib.rs, jni_bridge.rs, proxy_and_adblock.rs, cache_and_archive.rs,
 │                                            # bookmarks_and_privacy.rs, ai_orchestrator.rs, agent_turn.rs,
 │                                            # translation_core.rs, translation_document.rs, comic_archive.rs, inpaint.rs, russian_g2p.rs
-├── tools/translation/                       # Скрипты экспорта/проверки MarianMT ONNX и каталога моделей
+├── tools/
+│   ├── sbom/                                # Генератор объединённого CycloneDX 1.5 SBOM (merge_sbom.py) и pytest
+│   └── translation/                         # Скрипты экспорта/проверки MarianMT ONNX и каталога моделей
 ├── docs/                                    # Логотип, баннер и скриншоты интерфейса
 ├── build-apk.ps1 / build-apk.sh             # Сборка Rust + Android APK
 ├── DESIGN.md                                # Дизайн-система MBrowser v1.3
 ├── ARCHITECTURE.md                          # Архитектура, границы, контракты, схемы хранения
+├── SECURITY.md                              # Модель безопасности, усиление агента и политика SBOM
 ├── DEPLOY.md                                # Релизы, подпись, 16 KiB-верификация, миграции и откат
 └── CHANGELOG.md                             # История изменений
 ```
@@ -142,15 +147,15 @@ cargo ndk --platform 26 -t arm64-v8a -t x86_64 -o ../../android/app/src/main/jni
 
 На Windows вместо `./gradlew` используйте `.\gradlew.bat`.
 
-* **Статический анализ и модульность UI (`verifyUiModularity` + Detekt по всем 7 модулям):**
+* **Статический анализ, локализация и модульность UI (`verifyUiModularity`, `verifyLocalizationParity` + Detekt по всем 7 модулям):**
   ```bash
   cd android
-  ./gradlew verifyUiModularity detekt -PmbrowserAbis=arm64-v8a --continue
+  ./gradlew verifyUiModularity verifyLocalizationParity detekt -PmbrowserAbis=arm64-v8a --continue
   ```
-* **Android Lint, JVM unit-тесты и проверка покрытия Kover (все модули):**
+* **Android Lint, JVM unit-тесты и проверка покрытия Kover (корень и все 7 модулей):**
   ```bash
   cd android
-  ./gradlew lintDebug test testDebugUnitTest :koverXmlReport :koverHtmlReport :koverLog :koverVerify -PmbrowserAbis=arm64-v8a,x86_64 --continue
+  ./gradlew lintDebug test testDebugUnitTest :koverXmlReport :koverHtmlReport :koverLog :koverVerify :core:rust:koverVerify :core:model:koverVerify :core:data:koverVerifyDebug :core:designsystem:koverVerifyDebug :engine:documents:koverVerifyDebug :engine:ml:koverVerifyDebug :app:koverVerifyDebug -PmbrowserAbis=arm64-v8a,x86_64 --continue
   ```
 * **Точечный запуск JVM unit-теста:**
   ```bash
@@ -167,10 +172,21 @@ cargo ndk --platform 26 -t arm64-v8a -t x86_64 -o ../../android/app/src/main/jni
 
 Тесты устройства используют изолированный тестовый профиль и локальные HTTP-ответы. Запускайте на тестовом эмуляторе. Для проверки реальных голосов и распознавания установите отдельные пакеты по инструкции в [README.ru.md](README.ru.md#перевод-речи-в-аудио-и-видео).
 
-### Тесты утилит перевода (`tools/translation`)
+### Тесты утилит перевода и SBOM (`tools/translation`, `tools/sbom`)
 
 ```bash
-python -m pytest tools/translation/tests -v
+python -m pytest tools/translation/tests tools/sbom/tests -v
+
+# Генерация CycloneDX BOM Gradle и сборка объединённого CycloneDX 1.5 SBOM:
+cd android && ./gradlew cyclonedxBom -PmbrowserAbis=arm64-v8a
+cd .. && python tools/sbom/merge_sbom.py \
+  --android android/build/reports/cyclonedx/bom.json \
+  --cargo-lock rust/mbrowser-core/Cargo.lock \
+  --models-json android/app/src/main/assets/translation-models.json \
+  --npm-package webextension/package.json \
+  --npm-package workers/sync-gateway/package.json \
+  --requirements tools/translation/requirements-dev.txt \
+  --out mbrowser-unified.cdx.json
 ```
 
 ### Линтинг и тесты WebExtension (`webextension/`) и Sync Worker (`workers/sync-gateway/`)
@@ -202,14 +218,14 @@ node --test test/worker.test.mjs
 * `-PmbrowserAbis=...` — список ABI через запятую (по умолчанию `arm64-v8a`).
 * `-PmbrowserCompressNativeLibs=true|false` — упаковка нативных библиотек со сжатием (`useLegacyPackaging`, по умолчанию `true`).
 * `-PmbrowserLlamaArchive=<path>` — путь к локальному архиву `llama-cpp-sys-2-0.1.155.crate` (для офлайн-сборки CMake без загрузки с `crates.io`; контрольная сумма SHA-256 всё равно проверяется).
-* **Отличия `build-apk.ps1` от CI:** `build-apk.ps1` не требует `cargo-ndk` (задаёт `CARGO_TARGET_*_LINKER` и `CC_*`/`AR_*` напрямую на NDK `27.2.12479018`), по умолчанию собирает только `arm64-v8a`, запускает Gradle с `--no-daemon` и отключает системный прокси Gradle (`-Dhttp.nonProxyHosts=*`), если не передан флаг `-UseGradleProxy`. В CI дополнительно выполняются `webextension-check` (ESLint + `node:test` + V8-покрытие), `python-tools-check` (`pytest`), изолированная джоба `detekt` с `verifyUiModularity`, `lintDebug`, unit- и Robolectric UI-тесты с порогом Kover (`minBound(28)`), smoke- и E2E-тесты (`SmallTest` + `LargeTest`) на эмуляторе API 36, проверка выравнивания 16 KiB и проверка гигиены Git-индекса (`repo-hygiene`).
+* **Отличия `build-apk.ps1` от CI:** `build-apk.ps1` не требует `cargo-ndk` (задаёт `CARGO_TARGET_*_LINKER` и `CC_*`/`AR_*` напрямую на NDK `27.2.12479018`), по умолчанию собирает только `arm64-v8a`, запускает Gradle с `--no-daemon` и отключает системный прокси Gradle (`-Dhttp.nonProxyHosts=*`), если не передан флаг `-UseGradleProxy`. В CI дополнительно выполняются `webextension-check` (ESLint + `node:test` + V8-покрытие), `python-tools-check` (`pytest` для `tools/translation/tests` и `tools/sbom/tests`), изолированная джоба `detekt` с `verifyUiModularity` и `verifyLocalizationParity`, `lintDebug`, unit- и Robolectric UI-тесты с порогами Kover (`minBound(33)` корень + пороги 7 модулей), smoke- и E2E-тесты (`SmallTest` + `LargeTest`) на эмуляторе API 36, проверка выравнивания 16 KiB, гигиена Git-индекса (`repo-hygiene`), а в [`.github/workflows/supply-chain.yml`](.github/workflows/supply-chain.yml) — `cargo-audit`, `cargo-deny`, `npm audit`, генерация CycloneDX 1.5 SBOM и сканирование `osv-scanner`.
 
 ---
 
 ## 4. Соглашения по коду и качеству
 
-* **Стиль Kotlin и модульность UI:** `kotlin.code.style=official`, `android.nonTransitiveRClass=true` ([android/gradle.properties](android/gradle.properties)), Compose-файлы в `ui/` ≤ 600 строк (контролируется задачей `verifyUiModularity`), стабильные тестовые теги вынесены в [`MBrowserTestTags`](android/core/designsystem/src/main/java/app/mbrowser/ui/theme/MBrowserTestTags.kt).
-* **Detekt и Kover:** конфиг [detekt.yml](android/config/detekt.yml) без baseline (0 нарушений во всех модулях; `@Composable`-функции освобождены от правила `FunctionNaming`). Версия `2.0.0-alpha.7` в [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml) зафиксирована для совместимости с Kotlin 2.4 / AGP 9 и вынесена в отдельную CI-джобу `detekt`. Не добавляйте `@Suppress` для Detekt и поддерживайте порог Kover (`minBound(28)`).
+* **Стиль Kotlin и модульность UI:** `kotlin.code.style=official`, `android.nonTransitiveRClass=true` ([android/gradle.properties](android/gradle.properties)), Compose-файлы в `ui/` ≤ 600 строк (контролируется задачей `verifyUiModularity`), двуязычные строки `values/` (EN по умолчанию) ↔ `values-ru/` (контролируется задачей `verifyLocalizationParity`), стабильные тестовые теги вынесены в [`MBrowserTestTags`](android/core/designsystem/src/main/java/app/mbrowser/ui/theme/MBrowserTestTags.kt).
+* **Detekt и Kover:** конфиг [detekt.yml](android/config/detekt.yml) без baseline (0 нарушений во всех модулях; `@Composable`-функции освобождены от правила `FunctionNaming`). Версия `2.0.0-alpha.7` в [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml) зафиксирована для совместимости с Kotlin 2.4 / AGP 9 и вынесена в отдельную CI-джобу `detekt`. Не добавляйте `@Suppress` для Detekt и поддерживайте пороги Kover (`minBound(33)` для корня, `8` для `:core:rust`, `42` для `:core:model`, `62` для `:core:data`, `72` для `:core:designsystem`, `61` для `:engine:documents`, `24` для `:engine:ml` и `16` для `:app`).
 * **Дизайн-система UI:** все экраны Compose обязаны использовать токены, отступы, контрастность WCAG и контракты компонентов из [DESIGN.md](DESIGN.md).
 * **Безопасность и хранение секретов:** пароли и API-ключи хранятся только в [`SecureVault`](android/core/data/src/main/java/app/mbrowser/data/SecureVault.kt) (Android Keystore AES-256-GCM) с атомарной записью (`AtomicFile` + `fd.sync()`); файлы настроек профилей и сессий также записываются атомарно.
 * **16 KiB Page Size:** все 64-битные нативные библиотеки обязаны собираться с выравниванием ELF-сегментов `-Wl,-z,max-page-size=16384` ([.cargo/config.toml](rust/mbrowser-core/.cargo/config.toml) и [CMakeLists.txt](android/app/src/main/cpp/CMakeLists.txt)).

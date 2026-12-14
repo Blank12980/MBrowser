@@ -1,10 +1,13 @@
 package app.mbrowser.ui.screens
 
-internal enum class ModelCatalogFilter(val label: String) {
-    ALL("Все"),
-    INSTALLED("Установленные"),
-    TRANSLATION("Перевод"),
-    OCR_VISION("OCR и графика"),
-    SPEECH("Речь"),
-    ML_KIT("Google ML Kit"),
+import androidx.annotation.StringRes
+import app.mbrowser.R
+
+internal enum class ModelCatalogFilter(@StringRes val labelRes: Int?) {
+    ALL(R.string.common_all),
+    INSTALLED(R.string.mod_filter_installed),
+    TRANSLATION(R.string.dock_translate),
+    OCR_VISION(R.string.mod_filter_ocr_gfx),
+    SPEECH(R.string.mod_filter_speech),
+    ML_KIT(null),
 }

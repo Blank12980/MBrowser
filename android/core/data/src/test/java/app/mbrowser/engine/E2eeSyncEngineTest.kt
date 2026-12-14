@@ -141,7 +141,7 @@ class E2eeSyncEngineTest {
                             exportedAtMs = 999L,
                             bookmarks = listOf(BookmarkEntry("bm-r", "Remote", "https://remote.org", createdAtMs = 999L)),
                         )
-                        val remoteCipher = E2eeSyncEngine.encryptPayload(remotePayload, "vault-pass")
+                        val remoteCipher = E2eeSyncEngine.encryptPayload(remotePayload, "vault-pass", "profile_main")
                         storedBytes.set(remoteCipher)
                         revision.set("rev-server-race")
                         ex.responseHeaders.add("x-sync-revision", "rev-server-race")
@@ -162,7 +162,7 @@ class E2eeSyncEngineTest {
         server.start()
         try {
             val baseUrl = "http://127.0.0.1:${server.address.port}"
-            assertTrue(E2eeSyncEngine.checkHealth(baseUrl).isSuccess)
+            assertTrue(E2eeSyncEngine.checkHealth(baseUrl, allowLoopbackHttp = true).isSuccess)
 
             val localPayload = CloudSyncPayload(
                 exportedAtMs = 500L,
@@ -174,6 +174,7 @@ class E2eeSyncEngineTest {
                     slotId = "profile_main",
                     bearerToken = "token-ok",
                     passphrase = "vault-pass",
+                    allowLoopbackHttp = true,
                 ),
                 localPayload = localPayload,
             )
@@ -182,12 +183,39 @@ class E2eeSyncEngineTest {
             assertTrue(outcome.revision.isNotBlank())
 
             val badSlotOutcome = E2eeSyncEngine.syncBidirectional(
-                request = CloudSyncRequest(baseUrl, "../bad", "token-ok", "vault-pass"),
+                request = CloudSyncRequest(baseUrl, "../bad", "token-ok", "vault-pass", allowLoopbackHttp = true),
                 localPayload = localPayload,
             )
             assertFalse(badSlotOutcome.success)
         } finally {
             server.stop(0)
         }
+    }
+
+    @Test
+    fun decryptRejectsSlotAadMismatchAndCorruptedAuthTag() {
+        val payload = CloudSyncPayload(
+            exportedAtMs = 1_700_000_000_001L,
+            deviceLabel = "AAD Test",
+            bookmarks = listOf(
+                BookmarkEntry(id = "bm-aad", title = "Docs", url = "https://example.org/docs", createdAtMs = 5L),
+            ),
+        )
+        val encrypted = E2eeSyncEngine.encryptPayload(payload, "vault-passphrase-12", slotId = "slot_alpha")
+        val sameSlot = E2eeSyncEngine.decryptPayload(encrypted, "vault-passphrase-12", slotId = "slot_alpha")
+        assertEquals(1, sameSlot.bookmarks.size)
+
+        val mismatched = runCatching {
+            E2eeSyncEngine.decryptPayload(encrypted, "vault-passphrase-12", slotId = "slot_beta")
+        }
+        assertTrue(mismatched.exceptionOrNull() is GeneralSecurityException)
+
+        val tampered = encrypted.copyOf().apply {
+            this[lastIndex] = (this[lastIndex].toInt() xor 0x01).toByte()
+        }
+        val badTag = runCatching {
+            E2eeSyncEngine.decryptPayload(tampered, "vault-passphrase-12", slotId = "slot_alpha")
+        }
+        assertTrue(badTag.exceptionOrNull() is GeneralSecurityException)
     }
 }

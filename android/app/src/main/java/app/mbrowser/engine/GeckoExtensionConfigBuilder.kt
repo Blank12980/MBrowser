@@ -70,6 +70,7 @@ internal class GeckoExtensionConfigBuilder(
                 put("fingerprint", buildFingerprintConfigJson(fingerprint, tabs))
                 put("cachedImageHosts", JSONArray(siteCachedImageHosts))
                 put("cachedImagesDefault", cachedImagesDefault)
+                put("uiLang", AppLocaleManager.effectiveLanguageCode())
                 put("siteZoomLevels", JSONObject().apply {
                     siteZoomLevels.forEach { (host, pct) ->
                         put(host.trim().lowercase(), pct.coerceIn(MIN_SITE_ZOOM_PCT, MAX_SITE_ZOOM_PCT))
@@ -252,8 +253,10 @@ internal class GeckoExtensionConfigBuilder(
     ): JSONObject {
         val activeDesktopMode = state.visibleTabId?.let { vid -> tabs.firstOrNull { it.id == vid } }?.desktopMode == true
         val blockClipboardRead = state.visibleTabId?.let { vid ->
-            parseHttpHost(state.lastKnownTabs[vid]?.url).takeIf { it.isNotBlank() }
-        }?.let { host -> state.latestSitePermissions[host]?.clipboard == false } ?: false
+            val knownTab = state.lastKnownTabs[vid] ?: tabs.firstOrNull { it.id == vid }
+            val permsMap = if (knownTab?.incognito == true) state.incognitoSitePermissions else state.latestSitePermissions
+            lookupSitePermission(permsMap, knownTab?.url)
+        }?.clipboard == false
         val fpJson = JSONObject(RustBridge.json.encodeToString(FingerprintConfig.serializer(), fingerprint)).apply {
             put("desktopMode", activeDesktopMode)
             put("blockClipboardRead", blockClipboardRead)

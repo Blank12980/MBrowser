@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.core.data.R
 import java.io.BufferedInputStream
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
@@ -65,8 +66,9 @@ object ProxyHttpExecutor {
         val parsedUrl = URL(url)
         val protocol = parsedUrl.protocol.lowercase(Locale.ROOT)
         check(protocol == "http" || protocol == "https") {
-            "Допустимы только протоколы HTTP и HTTPS: $protocol"
+            dataStr(R.string.proxy_err_scheme, "Only HTTP and HTTPS protocols are allowed: %1\$s", protocol)
         }
+        validateOutboundHeaders(headers)
 
         if (protocol == "https" && proxy.type() == Proxy.Type.HTTP) {
             return executeHttpsViaHttpConnect(
@@ -111,8 +113,9 @@ object ProxyHttpExecutor {
         val parsedUrl = URL(url)
         val protocol = parsedUrl.protocol.lowercase(Locale.ROOT)
         check(protocol == "http" || protocol == "https") {
-            "Допустимы только протоколы HTTP и HTTPS: $protocol"
+            dataStr(R.string.proxy_err_scheme, "Only HTTP and HTTPS protocols are allowed: %1\$s", protocol)
         }
+        validateOutboundHeaders(headers)
 
         if (protocol == "https" && proxy.type() == Proxy.Type.HTTP) {
             return executeHttpsViaHttpConnectStream(
@@ -220,10 +223,15 @@ object ProxyHttpExecutor {
         sslSocketFactory: SSLSocketFactory,
         hostnameVerifier: HostnameVerifier,
     ): TunnelSession {
-        val proxyAddr = proxy.address() as? InetSocketAddress ?: throw IOException("Некорректный адрес HTTP-прокси")
-        val targetHost = parsedUrl.host.takeIf { it.isNotBlank() } ?: throw IOException("Некорректный хост назначения")
+        val proxyAddr = proxy.address() as? InetSocketAddress
+            ?: throw IOException(dataStr(R.string.proxy_err_addr, "Invalid HTTP proxy address"))
+        val targetHost = parsedUrl.host.takeIf { it.isNotBlank() && isValidHeaderTokenHost(it) }
+            ?: throw IOException(dataStr(R.string.proxy_err_target_host, "Invalid target host"))
         val targetPort = if (parsedUrl.port > 0) parsedUrl.port else DEFAULT_HTTPS_PORT
         val authority = if (':' in targetHost && !targetHost.startsWith('[')) "[$targetHost]:$targetPort" else "$targetHost:$targetPort"
+        if (!isValidHeaderTokenHost(authority)) {
+            throw IOException(dataStr(R.string.proxy_err_target_auth, "Invalid target authority"))
+        }
 
         val rawSocket = Socket()
         var activeSocket: Socket = rawSocket
@@ -268,11 +276,14 @@ object ProxyHttpExecutor {
         rawOut.write(connectReq.toByteArray(Charsets.US_ASCII))
         rawOut.flush()
         val proxyIn = rawSocket.getInputStream()
-        val connectStatusLine = readAsciiLine(proxyIn) ?: throw IOException("Прокси закрыл соединение при CONNECT")
+        val connectStatusLine = readAsciiLine(proxyIn)
+            ?: throw IOException(dataStr(R.string.proxy_err_connect_closed, "Proxy closed connection during CONNECT"))
         val connectCode = parseHttpStatusCode(connectStatusLine)
         drainHeadersUntilEmpty(proxyIn)
         if (connectCode !in HTTP_OK_MIN..HTTP_OK_MAX) {
-            throw IOException("Прокси отклонил CONNECT ($connectStatusLine)")
+            throw IOException(
+                dataStr(R.string.proxy_err_connect_rejected, "Proxy rejected CONNECT (%1\$s)", connectStatusLine),
+            )
         }
     }
 
@@ -293,7 +304,9 @@ object ProxyHttpExecutor {
         }
         sslSocket.startHandshake()
         if (!hostnameVerifier.verify(targetHost, sslSocket.session)) {
-            throw SSLPeerUnverifiedException("Не удалось проверить сертификат для $targetHost")
+            throw SSLPeerUnverifiedException(
+                dataStr(R.string.proxy_err_cert, "Failed to verify certificate for %1\$s", targetHost),
+            )
         }
         return sslSocket
     }
@@ -308,6 +321,12 @@ object ProxyHttpExecutor {
         bodyBytes: ByteArray,
     ) {
         val pathAndQuery = parsedUrl.file.ifEmpty { "/" }
+        if (containsControlOrCrLf(pathAndQuery) || pathAndQuery.any { it.isWhitespace() }) {
+            throw IOException(dataStr(R.string.proxy_err_req_path, "Invalid HTTP request path"))
+        }
+        if (!isValidHeaderTokenHost(authority) || !isValidHeaderTokenHost(targetHost)) {
+            throw IOException(dataStr(R.string.proxy_err_req_host, "Invalid Host header"))
+        }
         val hostHeader = if (targetPort == DEFAULT_HTTPS_PORT) {
             if (':' in targetHost && !targetHost.startsWith('[')) "[$targetHost]" else targetHost
         } else {
@@ -337,18 +356,49 @@ object ProxyHttpExecutor {
 
     private fun containsCrLf(text: String): Boolean = '\r' in text || '\n' in text
 
+    private fun containsControlOrCrLf(text: String): Boolean =
+        text.any { ch -> ch == '\r' || ch == '\n' || ch.code < ASCII_SPACE_CODE || ch.code == ASCII_DEL_CODE }
+
+    private fun isValidHeaderTokenHost(value: String): Boolean =
+        value.isNotEmpty() && !containsControlOrCrLf(value) && value.none { it.isWhitespace() }
+
+    private fun parseChunkSizeHex(sizeLine: String): Int {
+        val hex = sizeLine.substringBefore(';').trim()
+        if (!CHUNK_HEX_REGEX.matches(hex)) {
+            throw IOException(
+                dataStr(R.string.proxy_err_chunk_size, "Invalid chunk size: %1\$s", sizeLine.take(STATUS_PREVIEW_LEN)),
+            )
+        }
+        val parsed = hex.toIntOrNull(HEX_RADIX)
+            ?: throw IOException(
+                dataStr(R.string.proxy_err_chunk_size, "Invalid chunk size: %1\$s", sizeLine.take(STATUS_PREVIEW_LEN)),
+            )
+        if (parsed < 0) throw IOException(dataStr(R.string.proxy_err_chunk_neg, "Negative chunk size"))
+        return parsed
+    }
+
     private fun validateHeaderPair(key: String, value: String) {
-        if (containsCrLf(key) || containsCrLf(value)) {
-            throw IOException("Некорректный HTTP-заголовок")
+        val cleanKey = key.trim()
+        val keyInvalid = cleanKey.isEmpty() || containsControlOrCrLf(cleanKey) ||
+            ':' in cleanKey || cleanKey.any { it.isWhitespace() }
+        val valInvalid = '\u0000' in value || containsCrLf(value)
+        if (keyInvalid || valInvalid) {
+            throw IOException(dataStr(R.string.proxy_err_header_bad, "Invalid HTTP header"))
         }
     }
 
+    private fun validateOutboundHeaders(headers: Map<String, String>) {
+        headers.forEach { (k, v) -> validateHeaderPair(k, v) }
+    }
+
     private fun readFinalStatusCode(input: InputStream): Int {
-        var statusLine = readAsciiLine(input) ?: throw IOException("Пустой ответ от сервера через прокси")
+        var statusLine = readAsciiLine(input)
+            ?: throw IOException(dataStr(R.string.proxy_err_empty_resp, "Empty response from server via proxy"))
         var statusCode = parseHttpStatusCode(statusLine)
         while (statusCode in HTTP_INFO_MIN..HTTP_INFO_MAX) {
             drainHeadersUntilEmpty(input)
-            statusLine = readAsciiLine(input) ?: throw IOException("Пустой ответ от сервера через прокси")
+            statusLine = readAsciiLine(input)
+                ?: throw IOException(dataStr(R.string.proxy_err_empty_resp, "Empty response from server via proxy"))
             statusCode = parseHttpStatusCode(statusLine)
         }
         return statusCode
@@ -359,7 +409,9 @@ object ProxyHttpExecutor {
         var count = 0
         while (!line.isNullOrEmpty()) {
             count++
-            if (count > MAX_RESPONSE_HEADERS) throw IOException("Слишком много HTTP-заголовков в ответе")
+            if (count > MAX_RESPONSE_HEADERS) {
+                throw IOException(dataStr(R.string.proxy_err_too_many_headers, "Too many HTTP headers in response"))
+            }
             line = readAsciiLine(input)
         }
     }
@@ -368,7 +420,9 @@ object ProxyHttpExecutor {
         val respHeaders = linkedMapOf<String, String>()
         var line = readAsciiLine(input)
         while (!line.isNullOrEmpty()) {
-            if (respHeaders.size >= MAX_RESPONSE_HEADERS) throw IOException("Слишком много HTTP-заголовков в ответе")
+            if (respHeaders.size >= MAX_RESPONSE_HEADERS) {
+                throw IOException(dataStr(R.string.proxy_err_too_many_headers, "Too many HTTP headers in response"))
+            }
             val colonIdx = line.indexOf(':')
             if (colonIdx > 0) {
                 val key = line.substring(0, colonIdx).trim().lowercase(Locale.ROOT)
@@ -432,7 +486,9 @@ object ProxyHttpExecutor {
         if (b == -1) return null
         while (b != -1 && b != '\n'.code) {
             if (b != '\r'.code) {
-                if (out.size() >= MAX_ASCII_LINE_CHARS) throw IOException("Строка HTTP-заголовка превышает лимит")
+                if (out.size() >= MAX_ASCII_LINE_CHARS) {
+                    throw IOException(dataStr(R.string.proxy_err_header_limit, "HTTP header line exceeds limit"))
+                }
                 out.write(b)
             }
             b = input.read()
@@ -443,21 +499,39 @@ object ProxyHttpExecutor {
     private fun parseHttpStatusCode(statusLine: String): Int {
         val parts = statusLine.trim().split(Regex("\\s+"), limit = STATUS_PARTS_LIMIT)
         if (parts.size < 2 || !parts[0].startsWith("HTTP/", ignoreCase = true)) {
-            throw IOException("Неожиданная строка статуса HTTP: ${statusLine.take(STATUS_PREVIEW_LEN)}")
+            throw IOException(
+                dataStr(
+                    R.string.proxy_err_status_line,
+                    "Unexpected HTTP status line: %1\$s",
+                    statusLine.take(STATUS_PREVIEW_LEN),
+                ),
+            )
         }
         return parts[1].toIntOrNull()
-            ?: throw IOException("Некорректный код HTTP-ответа: ${statusLine.take(STATUS_PREVIEW_LEN)}")
+            ?: throw IOException(
+                dataStr(
+                    R.string.proxy_err_status_code,
+                    "Invalid HTTP status code: %1\$s",
+                    statusLine.take(STATUS_PREVIEW_LEN),
+                ),
+            )
     }
 
     private fun readExactBytes(input: InputStream, totalBytes: Long): ByteArray {
         if (totalBytes <= 0L) return ByteArray(0)
-        if (totalBytes > MAX_HTTP_RESPONSE_BYTES) throw IOException("Ответ превышает допустимый размер")
+        if (totalBytes > MAX_HTTP_RESPONSE_BYTES) {
+            throw IOException(dataStr(R.string.proxy_err_resp_limit, "Response exceeds size limit"))
+        }
         val target = totalBytes.toInt()
         val buf = ByteArray(target)
         var offset = 0
         while (offset < target) {
             val read = input.read(buf, offset, target - offset)
-            if (read < 0) throw EOFException("Неожиданный конец потока ($offset из $target Б)")
+            if (read < 0) {
+                throw EOFException(
+                    dataStr(R.string.proxy_err_eof_count, "Unexpected end of stream (%1\$d of %2\$d B)", offset, target),
+                )
+            }
             offset += read
         }
         return buf
@@ -469,7 +543,9 @@ object ProxyHttpExecutor {
         while (true) {
             val read = input.read(buf)
             if (read < 0) break
-            if (read > maxBytes - out.size()) throw IOException("Ответ превышает допустимый размер")
+            if (read > maxBytes - out.size()) {
+                throw IOException(dataStr(R.string.proxy_err_resp_limit, "Response exceeds size limit"))
+            }
             out.write(buf, 0, read)
         }
         return out.toByteArray()
@@ -478,15 +554,15 @@ object ProxyHttpExecutor {
     private fun readChunkedBody(input: InputStream): ByteArray {
         val result = ByteArrayOutputStream()
         while (true) {
-            val sizeLine = readAsciiLine(input) ?: throw EOFException("Неожиданный конец chunked-ответа")
-            val hex = sizeLine.substringBefore(';').trim()
-            val chunkSize = hex.toIntOrNull(HEX_RADIX) ?: throw IOException("Некорректный размер chunked-блока: $sizeLine")
+            val sizeLine = readAsciiLine(input)
+                ?: throw EOFException(dataStr(R.string.proxy_err_eof_chunked, "Unexpected end of chunked response"))
+            val chunkSize = parseChunkSizeHex(sizeLine)
             if (chunkSize == 0) {
                 drainHeadersUntilEmpty(input)
                 break
             }
             if (chunkSize > MAX_HTTP_RESPONSE_BYTES - result.size()) {
-                throw IOException("Ответ превышает допустимый размер")
+                throw IOException(dataStr(R.string.proxy_err_resp_limit, "Response exceeds size limit"))
             }
             result.write(readExactBytes(input, chunkSize.toLong()))
             // Consume trailing CRLF after chunk payload
@@ -610,9 +686,9 @@ object ProxyHttpExecutor {
         private fun ensureChunk(): Boolean {
             if (eof) return false
             if (currentChunkRemaining > 0) return true
-            val sizeLine = readAsciiLine(source) ?: throw EOFException("Неожиданный конец chunked-ответа")
-            val hex = sizeLine.substringBefore(';').trim()
-            val chunkSize = hex.toIntOrNull(HEX_RADIX) ?: throw IOException("Некорректный размер chunked-блока: $sizeLine")
+            val sizeLine = readAsciiLine(source)
+                ?: throw EOFException(dataStr(R.string.proxy_err_eof_chunked, "Unexpected end of chunked response"))
+            val chunkSize = parseChunkSizeHex(sizeLine)
             if (chunkSize == 0) {
                 drainHeadersUntilEmpty(source)
                 eof = true
@@ -633,7 +709,9 @@ object ProxyHttpExecutor {
             if (!ensureChunk()) return -1
             val toRead = minOf(len, currentChunkRemaining)
             val n = source.read(b, off, toRead)
-            if (n < 0) throw EOFException("Неожиданный конец chunked-блока")
+            if (n < 0) {
+                throw EOFException(dataStr(R.string.proxy_err_eof_chunk, "Unexpected end of chunk block"))
+            }
             currentChunkRemaining -= n
             if (currentChunkRemaining == 0) {
                 readAsciiLine(source)
@@ -658,5 +736,8 @@ object ProxyHttpExecutor {
     private const val STREAM_COPY_BUF_SIZE = 8_192
     private const val HEX_RADIX = 16
     private const val BYTE_MASK = 0xFF
+    private const val ASCII_SPACE_CODE = 0x20
+    private const val ASCII_DEL_CODE = 0x7F
+    private val CHUNK_HEX_REGEX = Regex("^[0-9a-fA-F]{1,8}$")
     private val SKIP_REQUEST_HEADERS = setOf("host", "content-length", "connection", "proxy-authorization")
 }

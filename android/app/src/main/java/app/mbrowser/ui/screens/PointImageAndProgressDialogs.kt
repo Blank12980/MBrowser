@@ -33,15 +33,19 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import app.mbrowser.data.ImageExportFormat
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.PointImageContextState
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.ImageTranslationStage
 import app.mbrowser.engine.translation.ImageTranslationStatus
 import app.mbrowser.ui.theme.MBrowserActionsRow
@@ -69,24 +73,17 @@ fun PointImageDialog(
 ) {
     val c = MBrowserColors
     var downloadMode by remember { mutableStateOf(false) }
-    var format by remember { mutableStateOf("WebP") }
+    var format by remember { mutableStateOf(ImageExportFormat.WEBP) }
     var quality by remember { mutableIntStateOf(85) }
-    var resolutionLabel by remember { mutableStateOf("Оригинал") }
-    val resolutionOptions = listOf("Оригинал", "2048 px", "1600 px", "1280 px", "800 px", "512 px")
-    val resolvedMaxDim = when (resolutionLabel) {
-        "2048 px" -> 2048
-        "1600 px" -> 1600
-        "1280 px" -> 1280
-        "800 px" -> 800
-        "512 px" -> 512
-        else -> 0
-    }
+    var resolutionMaxDim by remember { mutableIntStateOf(0) }
+    val resolutionOptions = listOf(0, 2048, 1600, 1280, 800, 512)
+    val resolvedMaxDim = resolutionMaxDim
     var customLangInput by remember(contextState.contextId, contextState.targetLanguage) {
         mutableStateOf(contextState.targetLanguage)
     }
     val isPresetLanguage = TranslationLanguagePresets.any { it.first.equals(contextState.targetLanguage, true) }
-    val selectedLangLabel = TranslationLanguagePresets
-        .firstOrNull { it.first.equals(contextState.targetLanguage, true) }?.second ?: "Другой код"
+    val selectedLangCode = TranslationLanguagePresets
+        .firstOrNull { it.first.equals(contextState.targetLanguage, true) }?.first ?: "__custom__"
 
     val imageStatuses by viewModel.imageTranslationStatuses.collectAsStateWithLifecycle()
     val liveImageStatus: ImageTranslationStatus? = remember(
@@ -101,7 +98,7 @@ fun PointImageDialog(
     }
 
     MBrowserBottomSheet(
-        title = if (downloadMode) "Скачать изображение" else "Изображение",
+        title = stringResource(if (downloadMode) R.string.ai_download_image else R.string.common_image),
         onDismiss = { viewModel.pointActions.dismissPointImageContext() },
     ) {
         if (!downloadMode && (liveImageStatus != null || contextState.isTranslating)) {
@@ -110,7 +107,10 @@ fun PointImageDialog(
                 imageUrl = contextState.imageUrl,
                 stage = ImageTranslationStage.TRANSLATING,
                 progress = ImageTranslationStage.TRANSLATING.defaultProgress,
-                detail = "Переводим на ${translationLanguageLabel(contextState.targetLanguage)}…",
+                detail = stringResource(
+                    R.string.pt_translating_to,
+                    translationLanguageLabel(contextState.targetLanguage),
+                ),
             )
             ImageTranslationProgressCard(status = status)
         }
@@ -122,21 +122,31 @@ fun PointImageDialog(
         )
 
         if (downloadMode) {
+            val originalLabel = stringResource(R.string.dock_original)
             MBrowserSelectField(
-                label = "Формат",
-                options = listOf("WebP", "JPEG", "PNG", "Оригинал"),
+                label = stringResource(R.string.storage_format_label),
+                options = ImageExportFormat.entries,
                 selected = format,
+                optionLabel = { f ->
+                    when (f) {
+                        ImageExportFormat.WEBP -> "WebP"
+                        ImageExportFormat.JPEG -> "JPEG"
+                        ImageExportFormat.PNG -> "PNG"
+                        ImageExportFormat.ORIGINAL -> originalLabel
+                    }
+                },
                 onSelect = { format = it },
             )
             MBrowserSelectField(
-                label = "Разрешение",
+                label = stringResource(R.string.pt_resolution_label),
                 options = resolutionOptions,
-                selected = resolutionLabel,
-                onSelect = { resolutionLabel = it },
+                selected = resolutionMaxDim,
+                optionLabel = { px -> if (px == 0) originalLabel else "$px px" },
+                onSelect = { resolutionMaxDim = it },
             )
-            if (format != "PNG" && format != "Оригинал") {
+            if (format != ImageExportFormat.PNG && format != ImageExportFormat.ORIGINAL) {
                 Text(
-                    text = "Качество сжатия: $quality%",
+                    text = stringResource(R.string.pt_compression_quality_pct, quality),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
@@ -149,12 +159,12 @@ fun PointImageDialog(
             }
             MBrowserActionsRow {
                 MBrowserPrimaryButton(
-                    label = if (contextState.isDownloading) "Сохранение..." else "Сохранить в загрузки",
+                    label = stringResource(if (contextState.isDownloading) R.string.pt_saving_btn else R.string.ag_save_to_downloads),
                     icon = MBrowserIcons.Download,
                     enabled = !contextState.isDownloading,
-                    onClick = { viewModel.pointActions.downloadPointImage(format, quality, resolvedMaxDim) },
+                    onClick = { viewModel.pointActions.downloadPointImage(format.name, quality, resolvedMaxDim) },
                 )
-                MBrowserTextButton(label = "Назад", onClick = { downloadMode = false })
+                MBrowserTextButton(label = stringResource(R.string.common_back), onClick = { downloadMode = false })
             }
         } else {
             PointImageInspectionBody(
@@ -163,7 +173,7 @@ fun PointImageDialog(
                 customLangInput = customLangInput,
                 onCustomLangInputChange = { customLangInput = it },
                 isPresetLanguage = isPresetLanguage,
-                selectedLangLabel = selectedLangLabel,
+                selectedLangCode = selectedLangCode,
                 viewModel = viewModel,
                 onOpenDownloadMode = { downloadMode = true },
             )
@@ -178,7 +188,7 @@ private fun PointImageInspectionBody(
     customLangInput: String,
     onCustomLangInputChange: (String) -> Unit,
     isPresetLanguage: Boolean,
-    selectedLangLabel: String,
+    selectedLangCode: String,
     viewModel: MBrowserViewModel,
     onOpenDownloadMode: () -> Unit,
 ) {
@@ -192,22 +202,31 @@ private fun PointImageInspectionBody(
     bitmap?.let { image ->
         Image(
             bitmap = image.asImageBitmap(),
-            contentDescription = if (contextState.showingTranslated) "Перевод изображения" else "Оригинал изображения",
+            contentDescription = stringResource(
+                if (contextState.showingTranslated) R.string.pt_image_translation_title else R.string.pt_image_original_title,
+            ),
             contentScale = ContentScale.Fit,
             modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp).clip(RoundedCornerShape(12.dp)),
         )
         Text(
             text = if (contextState.showingTranslated) {
-                "Перевод → ${translationLanguageLabel(contextState.translatedLanguage ?: contextState.targetLanguage)}"
+                stringResource(
+                    R.string.pt_translation_arrow,
+                    translationLanguageLabel(contextState.translatedLanguage ?: contextState.targetLanguage),
+                )
             } else {
-                "Оригинал"
+                stringResource(R.string.dock_original)
             },
             style = MaterialTheme.typography.bodySmall,
             color = if (contextState.showingTranslated) c.accent else c.inkSecondary,
         )
     }
     if (contextState.showingTranslated && contextState.cachedDataUrl != null && !contextState.appliedToPage) {
-        Text("Перевод доступен в предпросмотре", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+        Text(
+            text = stringResource(R.string.pt_translation_in_preview),
+            style = MaterialTheme.typography.bodySmall,
+            color = c.inkSecondary,
+        )
     }
     if (contextState.alt.isNotBlank()) {
         Box(
@@ -220,15 +239,19 @@ private fun PointImageInspectionBody(
             Text(contextState.alt, style = MaterialTheme.typography.bodyMedium, color = c.ink)
         }
     }
+    val otherCodeLabel = stringResource(R.string.pt_other_code)
+    val presetCodes = TranslationLanguagePresets.map { it.first } + "__custom__"
     MBrowserSelectField(
-        label = "Язык перевода",
-        options = TranslationLanguagePresets.map { it.second } + "Другой код",
-        selected = selectedLangLabel,
-        onSelect = { label ->
-            val matched = TranslationLanguagePresets.firstOrNull { it.second == label }
-            if (matched != null) {
-                onCustomLangInputChange(matched.first)
-                viewModel.pointActions.setPointImageTargetLanguage(matched.first)
+        label = stringResource(R.string.pt_target_lang_label),
+        options = presetCodes,
+        selected = selectedLangCode,
+        optionLabel = { code ->
+            if (code == "__custom__") otherCodeLabel else translationLanguageLabel(code)
+        },
+        onSelect = { code ->
+            if (code != "__custom__") {
+                onCustomLangInputChange(code)
+                viewModel.pointActions.setPointImageTargetLanguage(code)
             } else if (isPresetLanguage) {
                 onCustomLangInputChange("fr")
                 viewModel.pointActions.setPointImageTargetLanguage("fr")
@@ -237,7 +260,7 @@ private fun PointImageInspectionBody(
     )
     if (!isPresetLanguage) {
         MBrowserTextField(
-            label = "Код языка (ISO)",
+            label = stringResource(R.string.pt_lang_code_iso),
             value = customLangInput,
             onValueChange = {
                 onCustomLangInputChange(it)
@@ -248,24 +271,35 @@ private fun PointImageInspectionBody(
     }
     if (contextState.isTranslating && liveImageStatus == null) {
         StatusBox(
-            title = "Перевод изображения...",
-            detail = "Переводим на ${translationLanguageLabel(contextState.targetLanguage)}.",
+            title = stringResource(R.string.pt_translating_image_title),
+            detail = stringResource(
+                R.string.pt_translating_image_sub,
+                translationLanguageLabel(contextState.targetLanguage),
+            ),
             tone = SemanticTone.NEUTRAL,
         )
     }
     if (contextState.isRefreshingImage) {
         StatusBox(
-            title = "Обновление изображения...",
-            detail = "Скачиваем свежую версию с сайта и обновляем кэш.",
+            title = stringResource(R.string.pt_refreshing_image_title),
+            detail = stringResource(R.string.pt_refreshing_image_sub),
             tone = SemanticTone.NEUTRAL,
         )
     }
     if (!contextState.errorMessage.isNullOrBlank()) {
-        StatusBox(title = "Не удалось перевести изображение", detail = contextState.errorMessage, tone = SemanticTone.ERROR)
+        StatusBox(
+            title = stringResource(R.string.pt_image_translate_failed),
+            detail = contextState.errorMessage,
+            tone = SemanticTone.ERROR,
+        )
     }
     if (contextState.compressedBytes > 0) {
         Text(
-            text = "Сжатие: ${contextState.originalBytes / 1024} КБ → ${contextState.compressedBytes / 1024} КБ",
+            text = stringResource(
+                R.string.pt_compression_bytes,
+                contextState.originalBytes / 1024,
+                contextState.compressedBytes / 1024,
+            ),
             style = MaterialTheme.typography.bodySmall,
             color = c.inkSecondary,
         )
@@ -280,15 +314,16 @@ private fun PointImageActionsList(
     onOpenDownloadMode: () -> Unit,
 ) {
     MBrowserRuleList {
+        val langArrow = stringResource(R.string.pt_lang_arrow, translationLanguageLabel(contextState.targetLanguage))
         if (contextState.showingTranslated) {
             RuleListRow(
-                title = "Показать оригинал",
+                title = stringResource(R.string.pt_show_original),
                 leadingIcon = MBrowserIcons.Image,
                 onClick = { viewModel.pointActions.showOriginalPointImage() },
             )
             RuleListRow(
-                title = "Повторить перевод",
-                detail = "Язык → ${translationLanguageLabel(contextState.targetLanguage)}",
+                title = stringResource(R.string.pt_retranslate),
+                detail = langArrow,
                 leadingIcon = MBrowserIcons.Refresh,
                 onClick = {
                     if (!contextState.isTranslating) {
@@ -298,8 +333,10 @@ private fun PointImageActionsList(
             )
         } else {
             RuleListRow(
-                title = if (contextState.hasCachedTranslation) "Показать перевод (из кэша)" else "Перевести изображение",
-                detail = "Язык → ${translationLanguageLabel(contextState.targetLanguage)}",
+                title = stringResource(
+                    if (contextState.hasCachedTranslation) R.string.pt_show_cached_translation else R.string.pt_translate_image,
+                ),
+                detail = langArrow,
                 leadingIcon = MBrowserIcons.Lang,
                 onClick = {
                     if (!contextState.isTranslating) {
@@ -309,8 +346,8 @@ private fun PointImageActionsList(
             )
             if (contextState.hasCachedTranslation) {
                 RuleListRow(
-                    title = "Повторить перевод",
-                    detail = "Язык → ${translationLanguageLabel(contextState.targetLanguage)}",
+                    title = stringResource(R.string.pt_retranslate),
+                    detail = langArrow,
                     leadingIcon = MBrowserIcons.Refresh,
                     onClick = {
                         if (!contextState.isTranslating) {
@@ -322,37 +359,43 @@ private fun PointImageActionsList(
         }
         if (contextState.useCachedImagesEnabled || contextState.isCachedLocally) {
             RuleListRow(
-                title = if (contextState.isRefreshingImage) "Обновление изображения..." else "Обновить изображение",
-                detail = "Скачать заново и обновить кэш",
+                title = stringResource(
+                    if (contextState.isRefreshingImage) R.string.pt_refreshing_image_title else R.string.pt_refresh_image,
+                ),
+                detail = stringResource(R.string.pt_refresh_image_sub),
                 leadingIcon = MBrowserIcons.Refresh,
                 onClick = { if (!contextState.isRefreshingImage) viewModel.pointActions.refreshPointImageFromNetwork() },
             )
         }
         RuleListRow(
-            title = "Редактировать и текст (OCR)",
-            detail = "Выделить текст с фото, обрезать или разметить",
+            title = stringResource(R.string.pt_edit_ocr),
+            detail = stringResource(R.string.pt_edit_ocr_sub),
             leadingIcon = MBrowserIcons.TextScan,
             onClick = { viewModel.pointActions.openPointImageInEditor() },
         )
         RuleListRow(
-            title = "Скачать изображение",
-            detail = "Выбрать формат, сжатие и разрешение",
+            title = stringResource(R.string.ai_download_image),
+            detail = stringResource(R.string.pt_download_image_sub),
             leadingIcon = MBrowserIcons.Download,
             onClick = onOpenDownloadMode,
         )
-        RuleListRow("Поделиться изображением", leadingIcon = MBrowserIcons.Share, onClick = { viewModel.pointActions.sharePointImage() })
         RuleListRow(
-            title = "Открыть изображение (blob)",
+            title = stringResource(R.string.pt_share_image),
+            leadingIcon = MBrowserIcons.Share,
+            onClick = { viewModel.pointActions.sharePointImage() },
+        )
+        RuleListRow(
+            title = stringResource(R.string.pt_open_blob),
             leadingIcon = MBrowserIcons.Image,
             onClick = { viewModel.pointActions.openPointImageAsBlob() },
         )
         RuleListRow(
-            title = "Открыть в новой вкладке",
+            title = stringResource(R.string.pt_open_new_tab),
             leadingIcon = MBrowserIcons.Plus,
             onClick = { viewModel.pointActions.openPointImageInNewTab(false) },
         )
         RuleListRow(
-            title = "Открыть в Инкогнито",
+            title = stringResource(R.string.pt_open_incognito),
             leadingIcon = MBrowserIcons.Private,
             privateHighlight = true,
             showBottomDivider = !contextState.linkUrl.isNullOrBlank(),
@@ -361,7 +404,7 @@ private fun PointImageActionsList(
         val linkUrl = contextState.linkUrl
         if (!linkUrl.isNullOrBlank()) {
             RuleListRow(
-                title = "Действия со ссылкой",
+                title = stringResource(R.string.pt_link_actions),
                 detail = linkUrl,
                 leadingIcon = MBrowserIcons.Globe,
                 showBottomDivider = false,
@@ -413,7 +456,14 @@ private fun ImageTranslationProgressCard(status: ImageTranslationStatus) {
         ImageTranslationStage.NO_TEXT -> SemanticTone.NEUTRAL
         else -> SemanticTone.WARNING
     }
-    val steps = listOf("Очередь", "Загрузка", "OCR", "Перевод", "Отрисовка", "Готово")
+    val steps = listOf(
+        stringResource(R.string.pt_stage_queue),
+        stringResource(R.string.pt_stage_loading),
+        "OCR",
+        stringResource(R.string.pt_stage_translating),
+        stringResource(R.string.pt_stage_rendering),
+        stringResource(R.string.common_done),
+    )
     val activeIdx = stage.stepIndex
 
     Column(
@@ -441,9 +491,9 @@ private fun ImageTranslationProgressCard(status: ImageTranslationStatus) {
             Spacer(Modifier.width(8.dp))
             StatusTag(
                 text = when (stage) {
-                    ImageTranslationStage.DONE -> "Готово · 100%"
-                    ImageTranslationStage.FAILED -> "Ошибка"
-                    ImageTranslationStage.NO_TEXT -> "Без текста"
+                    ImageTranslationStage.DONE -> stringResource(R.string.pt_done_100)
+                    ImageTranslationStage.FAILED -> stringResource(R.string.common_error)
+                    ImageTranslationStage.NO_TEXT -> stringResource(R.string.pt_no_text)
                     else -> "${status.progress.coerceIn(0, 100)}%"
                 },
                 tone = badgeTone,
@@ -458,7 +508,13 @@ private fun ImageTranslationProgressCard(status: ImageTranslationStatus) {
             if (status.detail.isNotBlank() && status.detail != stage.label) {
                 append(status.detail)
             } else if (status.queuePosition > 0 && status.queueTotal > 0) {
-                append("Изображение ${status.queuePosition} из ${status.queueTotal}")
+                append(
+                    stringResource(
+                        R.string.pt_image_queue_pos,
+                        status.queuePosition,
+                        status.queueTotal,
+                    ),
+                )
             }
         }
         if (detailText.isNotBlank()) {

@@ -2,6 +2,8 @@ package app.mbrowser.engine.sts
 
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.engine.translation.TranslationModelStore
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -55,7 +57,9 @@ class SpeechProcessor(
                         write(format.copy(samples = ShortArray(frames * format.channels)), tail)
                     }
                 }
-                check(count > 0) { "Речь не обнаружена. Проверьте язык и звуковую дорожку" }
+                check(count > 0) {
+                    mlStr(R.string.ml_speech_not_detected, "Speech not detected. Check language and audio track")
+                }
                 movie.finish()
             }
         }
@@ -82,7 +86,9 @@ class SpeechProcessor(
                 SpeechCue(until + it.offset / PER_MS, pcmBytes(it.pcm))
             }
             count += tailCues.size
-            check(count > 0) { "Речь не обнаружена. Проверьте язык и звуковую дорожку" }
+            check(count > 0) {
+                mlStr(R.string.ml_speech_not_detected, "Speech not detected. Check language and audio track")
+            }
             send(SpeechBuffer(until, tailCues, finished = true))
         }
     }
@@ -117,7 +123,9 @@ class SpeechProcessor(
                 onProgress(DubbingProgress(window.startMs + window.durationMs, total, merged.size))
             }
         }
-        check(merged.isNotEmpty()) { "Речь не обнаружена. Проверьте язык и звуковую дорожку" }
+        check(merged.isNotEmpty()) {
+            mlStr(R.string.ml_speech_not_detected, "Speech not detected. Check language and audio track")
+        }
         subtitlesSrt.writeText(TranscriptFormatter.toSrt(merged))
         markdownFile.writeText(TranscriptFormatter.toMarkdown(title, merged, detectedLanguage))
         TranscriptResult(merged, detectedLanguage)
@@ -146,7 +154,9 @@ class SpeechProcessor(
                 }
             }
         }
-        check(merged.isNotEmpty()) { "Речь не обнаружена. Проверьте язык и звуковую дорожку" }
+        check(merged.isNotEmpty()) {
+            mlStr(R.string.ml_speech_not_detected, "Speech not detected. Check language and audio track")
+        }
         TranscriptResult(merged, detectedLanguage)
     }
 

@@ -1,5 +1,6 @@
 package app.mbrowser.ui.screens
 
+import android.app.Application
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -12,6 +13,8 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.test.core.app.ApplicationProvider
+import app.mbrowser.R
 import app.mbrowser.data.AgentAttachment
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.ThemePreference
@@ -113,13 +116,14 @@ class AiAndTranslationUiTest {
             }
         }
 
-        composeRule.onNodeWithText("Скачать базовый набор (~42 МБ)").performScrollTo().performClick()
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_core_pack_btn)).performScrollTo().performClick()
         assertEquals(1, downloadBundleCount)
 
-        composeRule.onNodeWithText("Каталог офлайн-моделей").performScrollTo().performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.tr_offline_catalog_btn)).performScrollTo().performClick()
         assertEquals(1, openCatalogCount)
 
-        composeRule.onNodeWithText("MarianMT · Английский → Русский").performScrollTo().performClick()
+        composeRule.onNodeWithText(packs.first().displayTitle).performScrollTo().performClick()
         assertEquals("opus-mt-en-ru", selectedPackId)
     }
 
@@ -189,10 +193,11 @@ class AiAndTranslationUiTest {
             }
         }
 
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
         composeRule.onNodeWithText("Главный заголовок").performScrollTo().assertIsDisplayed()
         composeRule.onNodeWithText("spec.txt").performScrollTo().assertIsDisplayed()
         showDialog = true
-        composeRule.onNodeWithText("Подтвердить").performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_confirm)).performClick()
         assertTrue(confirmed)
     }
 }

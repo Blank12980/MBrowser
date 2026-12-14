@@ -17,9 +17,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.AiModelConfig
 import app.mbrowser.data.TtsVoice
 import app.mbrowser.engine.PdfSearchHit
@@ -72,7 +74,7 @@ internal fun PdfTopAppBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        MBrowserIconButton(MBrowserIcons.Back, "Закрыть", onClick = onClose)
+        MBrowserIconButton(MBrowserIcons.Back, stringResource(R.string.common_close), onClick = onClose)
         Column(modifier = Modifier.weight(1f).padding(horizontal = 4.dp)) {
             Text(
                 text = docTitle,
@@ -82,29 +84,36 @@ internal fun PdfTopAppBar(
                 overflow = TextOverflow.Ellipsis,
             )
             if (activeSession != null) {
-                val layerTag = if (hasNativeLayer) "Текст готов" else "Скан / OCR"
+                val layerTag = stringResource(if (hasNativeLayer) R.string.pdf_text_ready else R.string.pdf_scan_ocr)
                 Text(
-                    text = "Стр. ${currentPageIndex + 1} / ${activeSession.pageCount} · $layerTag",
+                    text = stringResource(
+                        R.string.pdf_page_counter_layer,
+                        currentPageIndex + 1,
+                        activeSession.pageCount,
+                        layerTag,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                     maxLines = 1,
                 )
             }
         }
-        MBrowserIconButton(MBrowserIcons.Search, "Поиск по PDF", onClick = onToggleSearch)
+        MBrowserIconButton(MBrowserIcons.Search, stringResource(R.string.pdf_search_action), onClick = onToggleSearch)
         if (onToggleBookmark != null) {
             MBrowserIconButton(
                 icon = MBrowserIcons.Bookmark,
-                contentDescription = if (isCurrentPageBookmarked) "Убрать закладку" else "Закладка страницы",
+                contentDescription = stringResource(
+                    if (isCurrentPageBookmarked) R.string.pdf_remove_bookmark else R.string.pdf_bookmark_page,
+                ),
                 tint = if (isCurrentPageBookmarked) c.accent else c.ink,
                 onClick = onToggleBookmark,
             )
         }
-        MBrowserIconButton(MBrowserIcons.Layout, "Оглавление и страницы", onClick = onOpenNav)
-        MBrowserIconButton(MBrowserIcons.Fullscreen, "Полноэкранное чтение", onClick = onEnterFullscreen)
-        MBrowserIconButton(MBrowserIcons.TextScan, "Распознать текст (OCR)", onClick = onRunOcr)
-        MBrowserIconButton(MBrowserIcons.Share, "Поделиться PDF", onClick = onShare)
-        MBrowserIconButton(MBrowserIcons.More, "Меню файла", onClick = onOpenMenu)
+        MBrowserIconButton(MBrowserIcons.Layout, stringResource(R.string.pdf_toc_and_pages), onClick = onOpenNav)
+        MBrowserIconButton(MBrowserIcons.Fullscreen, stringResource(R.string.pdf_fullscreen_reading), onClick = onEnterFullscreen)
+        MBrowserIconButton(MBrowserIcons.TextScan, stringResource(R.string.ocr_sheet_title), onClick = onRunOcr)
+        MBrowserIconButton(MBrowserIcons.Share, stringResource(R.string.pdf_share), onClick = onShare)
+        MBrowserIconButton(MBrowserIcons.More, stringResource(R.string.pdf_file_menu), onClick = onOpenMenu)
     }
 }
 
@@ -150,42 +159,63 @@ internal fun PdfSecondaryActionStrip(
         if (activeSession != null) {
             val currentResult = translatedPage?.first == currentPageIndex
             PdfToolChip(
-                label = when {
-                    pageTranslationActive -> "Остановить перевод"
-                    currentResult && showTranslatedPage -> "Оригинал"
-                    currentResult -> "Перевод"
-                    translationUsesGoogle -> "Перевести с помощью Google"
-                    else -> "Перевести страницу"
-                },
+                label = stringResource(
+                    when {
+                        pageTranslationActive -> R.string.tr_stop_translation
+                        currentResult && showTranslatedPage -> R.string.dock_original
+                        currentResult -> R.string.tr_sheet_title
+                        translationUsesGoogle -> R.string.tr_translate_with_google
+                        else -> R.string.tr_translate_page_btn
+                    },
+                ),
                 enabled = true,
                 onClick = onTranslateOrToggle,
             )
             if (currentResult && showTranslatedPage && translationUsesGoogle) GoogleTranslationAttribution()
-            PdfToolChip("Сохранить перевод PDF", !pageTranslationActive) { onExportPdf(false) }
-            PdfToolChip("Сохранить упрощённый PDF", !pageTranslationActive) { onExportPdf(true) }
+            PdfToolChip(stringResource(R.string.pdf_save_translated), !pageTranslationActive) { onExportPdf(false) }
+            PdfToolChip(stringResource(R.string.pdf_save_flattened), !pageTranslationActive) { onExportPdf(true) }
         }
-        PdfToolChip("OCR стр.", !ocrBusyOnCurrent) { onRunOcr(false) }
+        PdfToolChip(stringResource(R.string.pdf_ocr_page_short), !ocrBusyOnCurrent) { onRunOcr(false) }
         PdfToolChip("Markdown VLM", !ocrBusyOnCurrent) { onRunOcr(true) }
-        PdfToolChip(if (activeTool == PdfAnnotationTool.HIGHLIGHT) "Выделение ✓" else "Маркер", true) {
+        PdfToolChip(
+            stringResource(
+                if (activeTool == PdfAnnotationTool.HIGHLIGHT) R.string.pdf_highlight_checked else R.string.pdf_highlight_marker,
+            ),
+            true,
+        ) {
             onSelectTool(PdfAnnotationTool.HIGHLIGHT)
         }
-        PdfToolChip(if (activeTool == PdfAnnotationTool.PEN) "Перо ✓" else "Перо", true) { onSelectTool(PdfAnnotationTool.PEN) }
-        PdfToolChip(if (activeTool == PdfAnnotationTool.NOTE) "Заметка ✓" else "Заметка", true) { onSelectTool(PdfAnnotationTool.NOTE) }
+        PdfToolChip(
+            stringResource(if (activeTool == PdfAnnotationTool.PEN) R.string.pdf_pen_checked else R.string.pdf_pen),
+            true,
+        ) { onSelectTool(PdfAnnotationTool.PEN) }
+        PdfToolChip(
+            stringResource(if (activeTool == PdfAnnotationTool.NOTE) R.string.pdf_note_checked else R.string.pdf_note),
+            true,
+        ) { onSelectTool(PdfAnnotationTool.NOTE) }
         if (annotationsCount > 0) {
-            PdfToolChip("Отменить ($annotationsCount)", true, onClick = onUndoAnnotation)
-            PdfToolChip("Сохранить PDF", true, onClick = onSaveAnnotated)
+            PdfToolChip(stringResource(R.string.pdf_undo_count, annotationsCount), true, onClick = onUndoAnnotation)
+            PdfToolChip(stringResource(R.string.pdf_save_pdf), true, onClick = onSaveAnnotated)
         }
-        val filterLabel = if (colorFilter == ReaderColorFilter.ORIGINAL) "Фильтр" else "Фильтр: ${colorFilter.label}"
+        val filterLabel = if (colorFilter == ReaderColorFilter.ORIGINAL) {
+            stringResource(R.string.pdf_filter)
+        } else {
+            stringResource(R.string.pdf_filter_named, colorFilter.label)
+        }
         PdfToolChip(filterLabel, true, onClick = onOpenFilterSheet)
-        PdfToolChip("На весь экран", true, onClick = onEnterFullscreen)
+        PdfToolChip(stringResource(R.string.pdf_fullscreen_short), true, onClick = onEnterFullscreen)
         PdfToolChip("−", zoom > ZOOM_MIN_DISABLE_THRESHOLD) { onZoomChange(zoom - ZOOM_STEP) }
         PdfToolChip("${(zoom * PERCENT_MULTIPLIER).roundToInt()}%", true) { onZoomChange(1f) }
         PdfToolChip("+", zoom < ZOOM_MAX_DISABLE_THRESHOLD) { onZoomChange(zoom + ZOOM_STEP) }
-        PdfToolChip("Печать", activeSession != null, onClick = onPrint)
-        if (onNarrate != null) PdfToolChip("Озвучка", activeSession != null, onClick = onNarrate)
-        PdfToolChip("OCR движок", true, onClick = onOpenOcrSettings)
+        PdfToolChip(stringResource(R.string.pdf_print), activeSession != null, onClick = onPrint)
+        if (onNarrate != null) PdfToolChip(stringResource(R.string.pdf_narration), activeSession != null, onClick = onNarrate)
+        PdfToolChip(stringResource(R.string.pdf_ocr_engine), true, onClick = onOpenOcrSettings)
         if (hasAddToLibrary) {
-            PdfToolChip(if (isInLibrary) "В библиотеке ✓" else "В библиотеку", !isInLibrary, onClick = onAddToLibrary)
+            PdfToolChip(
+                stringResource(if (isInLibrary) R.string.pdf_in_library_checked else R.string.pdf_to_library),
+                !isInLibrary,
+                onClick = onAddToLibrary,
+            )
         }
     }
 }
@@ -211,7 +241,7 @@ internal fun PdfSearchBarRow(
             label = "",
             value = searchQuery,
             onValueChange = onQueryChange,
-            placeholder = "Поиск по всему PDF...",
+            placeholder = stringResource(R.string.pdf_search_hint),
             modifier = Modifier.weight(1f),
         )
         if (indexingAllPages) {
@@ -223,9 +253,9 @@ internal fun PdfSearchBarRow(
                 color = c.inkSecondary,
             )
         }
-        MBrowserIconButton(MBrowserIcons.Back, "Предыдущее", onClick = onPrevHit)
-        MBrowserIconButton(MBrowserIcons.Next, "Следующее", onClick = onNextHit)
-        MBrowserIconButton(MBrowserIcons.Close, "Закрыть поиск", onClick = onClose)
+        MBrowserIconButton(MBrowserIcons.Back, stringResource(R.string.common_previous), onClick = onPrevHit)
+        MBrowserIconButton(MBrowserIcons.Next, stringResource(R.string.common_next), onClick = onNextHit)
+        MBrowserIconButton(MBrowserIcons.Close, stringResource(R.string.pdf_close_search), onClick = onClose)
     }
 }
 
@@ -238,18 +268,18 @@ internal fun PdfPasswordGate(
 ) {
     Column(modifier = Modifier.widthIn(max = 360.dp).padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         StatusBox(
-            title = if (wrongPasswordAttempted) "Неверный пароль" else "Документ защищён паролем",
-            detail = "Введите пароль PDF для расшифровки и просмотра.",
+            title = stringResource(if (wrongPasswordAttempted) R.string.pdf_wrong_password else R.string.pdf_password_protected),
+            detail = stringResource(R.string.pdf_enter_password_sub),
             tone = if (wrongPasswordAttempted) SemanticTone.ERROR else SemanticTone.NEUTRAL,
         )
         MBrowserTextField(
-            label = "Пароль PDF",
+            label = stringResource(R.string.pdf_password_label),
             value = passwordInput,
             onValueChange = onPasswordInputChange,
-            placeholder = "Введите пароль",
+            placeholder = stringResource(R.string.pdf_enter_password_hint),
         )
         MBrowserPrimaryButton(
-            label = "Открыть документ",
+            label = stringResource(R.string.pdf_open_document),
             modifier = Modifier.fillMaxWidth(),
             enabled = passwordInput.isNotEmpty(),
             onClick = onSubmit,

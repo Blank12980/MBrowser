@@ -2,6 +2,8 @@ package app.mbrowser.engine.translation
 
 import app.mbrowser.engine.HttpProxyCredentials
 import app.mbrowser.engine.ProxyHttpExecutor
+import app.mbrowser.engine.ml.R
+import app.mbrowser.engine.mlStr
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.PromptImageRefDto
 import app.mbrowser.rust.RustBridge
@@ -466,7 +468,11 @@ private object AtlasVlmPayloads {
             modelName = endpoint.modelName,
             role = "llm",
             status = "success",
-            proxyUsed = if (endpoint.proxy == Proxy.NO_PROXY) "Прямое" else endpoint.proxy.toString(),
+            proxyUsed = if (endpoint.proxy == Proxy.NO_PROXY) {
+                mlStr(R.string.ml_proxy_direct, "Direct")
+            } else {
+                endpoint.proxy.toString()
+            },
             promptTextBlocks = listOf(userPrompt.take(MAX_PROMPT_PREVIEW_LEN)),
             promptImages = listOf(PromptImageRefDto(atlasId, atlasDataUrl, sizeKb)),
             responsePreview = outcome.fullText.take(MAX_RESPONSE_PREVIEW_LEN),
@@ -489,7 +495,7 @@ private object AtlasVlmPayloads {
         message: String?,
     ): VlmAttemptOutcome {
         val totalMs = ((System.nanoTime() - t0) / NS_PER_MS).coerceAtLeast(1L)
-        val errMsg = message ?: "Ошибка SoM VLM потока"
+        val errMsg = message ?: mlStr(R.string.ml_som_vlm_err, "SoM VLM stream error")
         val log = AiRequestTelemetryDto(
             id = "som-err-${UUID.randomUUID()}",
             timestampMs = startedAt,
@@ -498,7 +504,11 @@ private object AtlasVlmPayloads {
             modelName = endpoint.modelName,
             role = "llm",
             status = "error",
-            proxyUsed = if (endpoint.proxy == Proxy.NO_PROXY) "Прямое" else endpoint.proxy.toString(),
+            proxyUsed = if (endpoint.proxy == Proxy.NO_PROXY) {
+                mlStr(R.string.ml_proxy_direct, "Direct")
+            } else {
+                endpoint.proxy.toString()
+            },
             promptTextBlocks = listOf(userPrompt.take(MAX_ERR_PROMPT_LEN)),
             errorMessage = errMsg,
             totalDurationMs = totalMs,

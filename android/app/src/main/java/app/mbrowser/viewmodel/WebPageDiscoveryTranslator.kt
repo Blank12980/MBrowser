@@ -1,6 +1,7 @@
 package app.mbrowser.viewmodel
 
 import android.net.Uri
+import app.mbrowser.R
 import app.mbrowser.data.AiRoutingFeature
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ConcurrencyAndCacheSettings
@@ -8,6 +9,7 @@ import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.ResolvedAiModelRuntime
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.MBrowserGeckoEngine
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.DomBlockInput
 import app.mbrowser.engine.translation.ImageTranslationStage
 import app.mbrowser.engine.translation.ImageTranslationStatus
@@ -227,7 +229,7 @@ internal class WebPageDiscoveryTranslator(
                     cur.copy(
                         active = stillWorking,
                         stage = if (stillWorking) cur.stage else TranslationStage.READY,
-                        currentDetail = if (stillWorking) cur.currentDetail else "Перевод готов",
+                        currentDetail = if (stillWorking) cur.currentDetail else appStr(R.string.web_tr_ready, "Translation ready"),
                     )
                 }
             }
@@ -247,7 +249,12 @@ internal class WebPageDiscoveryTranslator(
                 imageUrl = item.optString("src"),
                 stage = ImageTranslationStage.QUEUED,
                 progress = ImageTranslationStage.QUEUED.defaultProgress,
-                detail = "В очереди (подгружено при прокрутке: ${idx + 1} из ${images.size})",
+                detail = appStr(
+                    R.string.web_tr_queued_scrolled,
+                    "Queued (loaded on scroll: %1\$d of %2\$d)",
+                    idx + 1,
+                    images.size,
+                ),
                 queuePosition = idx + 1,
                 queueTotal = images.size,
             )
@@ -261,7 +268,11 @@ internal class WebPageDiscoveryTranslator(
                 stage = TranslationStage.OCR,
                 startedAtMs = if (cur.startedAtMs > 0L && cur.active) cur.startedAtMs else elapsedRealtimeMs(),
                 totalImages = baseTotal + discoveredStatuses.size,
-                currentDetail = "Найдены новые изображения (${discoveredStatuses.size}) — переводим…",
+                currentDetail = appStr(
+                    R.string.web_tr_new_images_found,
+                    "New images found (%1\$d) — translating…",
+                    discoveredStatuses.size,
+                ),
             )
         }
     }
@@ -296,7 +307,9 @@ internal class WebPageDiscoveryTranslator(
                 val current = state.value
                 if (current.activeTabId != tab.id || current.activeTab.translationShowingOriginal) return@launch
                 translationResult(action).onFailure { failure ->
-                    if (state.value.activeTabId == tab.id) logger.notifyStatus(failure.message ?: "Не удалось продолжить перевод")
+                    if (state.value.activeTabId == tab.id) {
+                        logger.notifyStatus(failure.message ?: appStr(R.string.web_tr_resume_failed, "Could not resume translation"))
+                    }
                 }
             }.also {
                 discoveredTranslationJob = it

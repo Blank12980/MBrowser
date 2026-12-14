@@ -22,7 +22,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
@@ -68,7 +71,12 @@ internal fun TranslatorQuickTextAndFilesTab(
             viewModel.translation.translateSnippetQuick(query, targetLanguage = target)
         },
         onReadClipboard = { viewModel.geckoEngine.actions.readClipboardText() },
-        onCopyResult = { out -> viewModel.geckoEngine.actions.copyToClipboard("Перевод текста", out) },
+        onCopyResult = { out ->
+            viewModel.geckoEngine.actions.copyToClipboard(
+                appStr(R.string.tr_op_text_title, "Text translation"),
+                out,
+            )
+        },
         onAskAgent = { out ->
             viewModel.pointText.attachQuoteToAgent(out)
             onDismiss()
@@ -98,21 +106,22 @@ internal fun TranslatorQuickTextAndFilesContent(
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var translating by remember { mutableStateOf(false) }
 
-    val selectedLangLabel = TranslationLanguagePresets.firstOrNull { it.first.equals(lang, true) }?.second
-        ?: "Другой код ($lang)"
+    val isPresetLang = TranslationLanguagePresets.any { it.first.equals(lang, true) }
+    val selectedLangCode = TranslationLanguagePresets.firstOrNull { it.first.equals(lang, true) }?.first ?: "__custom__"
+    val otherCodeLabel = stringResource(R.string.pt_other_code)
     MBrowserSelectField(
-        label = "Перевести на",
-        options = TranslationLanguagePresets.map { it.second } + "Другой код",
-        selected = if (TranslationLanguagePresets.any { it.first.equals(lang, true) }) selectedLangLabel else "Другой код",
-        onSelect = { label ->
-            val matched = TranslationLanguagePresets.firstOrNull { it.second == label }
-            if (matched != null) onLangChange(matched.first)
-            else if (TranslationLanguagePresets.any { it.first.equals(lang, true) }) onLangChange("fr")
+        label = stringResource(R.string.tr_translate_to_label),
+        options = TranslationLanguagePresets.map { it.first } + "__custom__",
+        selected = selectedLangCode,
+        optionLabel = { code -> if (code == "__custom__") otherCodeLabel else translationLanguageLabel(code) },
+        onSelect = { code ->
+            if (code != "__custom__") onLangChange(code)
+            else if (isPresetLang) onLangChange("fr")
         },
     )
-    if (TranslationLanguagePresets.none { it.first.equals(lang, true) }) {
+    if (!isPresetLang) {
         MBrowserTextField(
-            label = "Код языка (ISO)",
+            label = stringResource(R.string.pt_lang_code_iso),
             value = lang,
             onValueChange = onLangChange,
             placeholder = "fr, es, zh",
@@ -120,19 +129,19 @@ internal fun TranslatorQuickTextAndFilesContent(
     }
 
     MBrowserTextField(
-        label = "Текст для перевода",
+        label = stringResource(R.string.tr_quick_text_input_label),
         value = inputText,
         onValueChange = {
             inputText = it
             errorMsg = null
         },
-        placeholder = "Введите или вставьте фрагмент",
+        placeholder = stringResource(R.string.tr_quick_text_hint),
         singleLine = false,
     )
 
     MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
         MBrowserPrimaryButton(
-            label = if (translating) "Переводим…" else "Перевести текст",
+            label = stringResource(if (translating) R.string.tr_quick_translating else R.string.tr_quick_translate_btn),
             enabled = inputText.isNotBlank() && !translating,
             onClick = {
                 val query = inputText.trim()
@@ -145,14 +154,14 @@ internal fun TranslatorQuickTextAndFilesContent(
                         translatedText = out
                         translatedLang = target
                     }.onFailure { err ->
-                        errorMsg = err.message ?: "Не удалось перевести текст"
+                        errorMsg = err.message ?: appStr(R.string.tr_quick_failed, "Could not translate text")
                     }
                     translating = false
                 }
             },
         )
         MBrowserTextButton(
-            label = "Вставить",
+            label = stringResource(R.string.addr_paste_short),
             onClick = {
                 val clip = onReadClipboard().trim()
                 if (clip.isNotEmpty()) {
@@ -163,7 +172,7 @@ internal fun TranslatorQuickTextAndFilesContent(
         )
         if (inputText.isNotEmpty() || translatedText != null) {
             MBrowserTextButton(
-                label = "Очистить",
+                label = stringResource(R.string.common_clear),
                 onClick = {
                     inputText = ""
                     translatedText = null
@@ -181,7 +190,7 @@ internal fun TranslatorQuickTextAndFilesContent(
         )
     }
     errorMsg?.let { err ->
-        StatusBox(title = "Ошибка перевода", detail = err, tone = SemanticTone.ERROR)
+        StatusBox(title = stringResource(R.string.pt_translation_error), detail = err, tone = SemanticTone.ERROR)
     }
     translatedText?.let { out ->
         QuickTextTranslationResultCard(
@@ -192,16 +201,16 @@ internal fun TranslatorQuickTextAndFilesContent(
         )
     }
 
-    SubheadTitle("Фото и документы")
+    SubheadTitle(stringResource(R.string.tr_photos_docs_section))
     MBrowserRuleList {
         RuleListRow(
-            title = "Перевести фото или комикс",
-            detail = "OCR и перевод на изображении",
+            title = stringResource(R.string.tr_translate_photo_comic),
+            detail = stringResource(R.string.tr_translate_photo_comic_sub),
             leadingIcon = MBrowserIcons.Image,
             onClick = onPickImage,
         )
         RuleListRow(
-            title = "Открыть документ или книгу",
+            title = stringResource(R.string.tr_open_doc_book),
             detail = "PDF, EPUB, FB2, CBZ, CBR, DOCX, TXT",
             leadingIcon = MBrowserIcons.File,
             showBottomDivider = false,
@@ -232,7 +241,7 @@ private fun QuickTextTranslationResultCard(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = "Перевод ($targetLangLabel)",
+                text = stringResource(R.string.pt_translation_lang_paren, targetLangLabel),
                 style = MaterialTheme.typography.bodySmall,
                 color = c.accent,
             )
@@ -243,8 +252,8 @@ private fun QuickTextTranslationResultCard(
             color = c.ink,
         )
         MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
-            MBrowserSecondaryButton(label = "Копировать", icon = MBrowserIcons.Copy, onClick = onCopy)
-            MBrowserTextButton(label = "В чат", onClick = onAskAgent)
+            MBrowserSecondaryButton(label = stringResource(R.string.common_copy), icon = MBrowserIcons.Copy, onClick = onCopy)
+            MBrowserTextButton(label = stringResource(R.string.pt_to_chat), onClick = onAskAgent)
         }
     }
 }

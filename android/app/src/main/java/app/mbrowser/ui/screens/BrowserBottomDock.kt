@@ -31,11 +31,13 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.R
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.engine.translation.TranslationProgressState
@@ -117,8 +119,8 @@ internal fun TranslationBarStrip(
                         val pct = if (prog.overallFraction != null) " · ${prog.percent}%" else ""
                         "${state.translationStage?.label ?: prog.stage.label}$pct"
                     }
-                    tab.translationShowingOriginal -> "Оригинал"
-                    else -> "Перевод на странице"
+                    tab.translationShowingOriginal -> stringResource(R.string.dock_original)
+                    else -> stringResource(R.string.dock_page_translated)
                 }
                 Text(
                     text = titleText,
@@ -127,25 +129,29 @@ internal fun TranslationBarStrip(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                 )
-                val detailLine = remember(busy, prog, langLabel, workers) {
-                    if (busy) {
-                        buildList {
-                            if (prog.totalTextBlocks > 0) add("Текст ${prog.completedTextBlocks}/${prog.totalTextBlocks}")
-                            if (prog.totalImages > 0) {
-                                val imgExtra = if (prog.activeImageWorkers > 0) " (${prog.activeImageWorkers} в работе)" else ""
-                                add("Фото ${prog.completedImages}/${prog.totalImages}$imgExtra")
+                val detailLine = if (busy) {
+                    buildList {
+                        if (prog.totalTextBlocks > 0) {
+                            add(stringResource(R.string.dock_text_progress, prog.completedTextBlocks, prog.totalTextBlocks))
+                        }
+                        if (prog.totalImages > 0) {
+                            val imgExtra = if (prog.activeImageWorkers > 0) {
+                                stringResource(R.string.dock_active_workers_suffix, prog.activeImageWorkers)
+                            } else {
+                                ""
                             }
-                            if (workers > 1) add("Потоков: $workers")
-                            add("→ $langLabel")
-                        }.joinToString(" · ")
-                    } else {
-                        val modeLabel = state.translationSettings.effectivePipelineMode().shortLabel
-                        buildList {
-                            add("$modeLabel · Язык → $langLabel")
-                            if (prog.completedTextBlocks > 0) add("Текст: ${prog.completedTextBlocks}")
-                            if (prog.completedImages > 0) add("Фото: ${prog.completedImages}")
-                        }.joinToString(" · ")
-                    }
+                            add(stringResource(R.string.dock_photos_progress, prog.completedImages, prog.totalImages, imgExtra))
+                        }
+                        if (workers > 1) add(stringResource(R.string.dock_threads_count, workers))
+                        add("→ $langLabel")
+                    }.joinToString(" · ")
+                } else {
+                    val modeLabel = state.translationSettings.effectivePipelineMode().shortLabel
+                    buildList {
+                        add(stringResource(R.string.dock_mode_lang_summary, modeLabel, langLabel))
+                        if (prog.completedTextBlocks > 0) add(stringResource(R.string.dock_text_count, prog.completedTextBlocks))
+                        if (prog.completedImages > 0) add(stringResource(R.string.dock_photos_count, prog.completedImages))
+                    }.joinToString(" · ")
                 }
                 Text(
                     text = detailLine,
@@ -159,18 +165,26 @@ internal fun TranslationBarStrip(
             if (busy) {
                 MBrowserIconButton(
                     icon = MBrowserIcons.Stop,
-                    contentDescription = "Остановить перевод",
+                    contentDescription = stringResource(R.string.dock_stop_translation),
                     onClick = onAbortTranslation,
                     tint = c.error,
                 )
             } else {
                 MBrowserTextButton(
-                    label = if (tab.translationShowingOriginal) "Перевод" else "Оригинал",
+                    label = stringResource(if (tab.translationShowingOriginal) R.string.dock_translate else R.string.dock_original),
                     onClick = onToggleOriginal,
                 )
             }
-            MBrowserIconButton(icon = MBrowserIcons.Settings, contentDescription = "Параметры перевода", onClick = onOpenTranslator)
-            MBrowserIconButton(icon = MBrowserIcons.Collapse, contentDescription = "Свернуть плашку перевода", onClick = onHide)
+            MBrowserIconButton(
+                icon = MBrowserIcons.Settings,
+                contentDescription = stringResource(R.string.dock_translation_settings),
+                onClick = onOpenTranslator,
+            )
+            MBrowserIconButton(
+                icon = MBrowserIcons.Collapse,
+                contentDescription = stringResource(R.string.dock_collapse_translation_bar),
+                onClick = onHide,
+            )
         }
         HorizontalDivider(thickness = 1.dp, color = c.divider)
     }
@@ -201,10 +215,11 @@ internal fun BottomBrowserDock(
     val tab = state.activeTab
     val newTab = state.showNewTabHome
 
-    val hostLabel = remember(tab.url, newTab, isOffline) {
+    val offlineCopyLabel = stringResource(R.string.dock_offline_copy_title, tab.title)
+    val hostLabel = remember(tab.url, newTab, isOffline, offlineCopyLabel) {
         when {
             newTab -> ""
-            isOffline -> "Офлайн-копия · ${tab.title}"
+            isOffline -> offlineCopyLabel
             else -> runCatching { Uri.parse(tab.url).host.orEmpty() }.getOrDefault("").ifBlank { tab.url }
         }
     }
@@ -315,7 +330,7 @@ private fun DockAddressShell(
                     insecureSite -> MBrowserIcons.Warning
                     else -> MBrowserIcons.Site
                 },
-                contentDescription = "О сайте",
+                contentDescription = stringResource(R.string.dock_site_info),
                 onClick = onOpenSiteInfo,
                 tint = when {
                     tab.incognito -> c.privateInk
@@ -335,7 +350,7 @@ private fun DockAddressShell(
             contentAlignment = Alignment.CenterStart,
         ) {
             Text(
-                text = if (hostLabel.isBlank()) "Поиск или адрес" else hostLabel,
+                text = if (hostLabel.isBlank()) stringResource(R.string.addr_search_or_url) else hostLabel,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 14.sp, fontWeight = FontWeight.SemiBold),
                 color = c.ink,
                 maxLines = 1,
@@ -346,7 +361,7 @@ private fun DockAddressShell(
         if (!newTab && !isOffline) {
             MBrowserIconButton(
                 icon = if (isLoading) MBrowserIcons.Stop else MBrowserIcons.Refresh,
-                contentDescription = if (isLoading) "Остановить" else "Обновить",
+                contentDescription = stringResource(if (isLoading) R.string.common_stop else R.string.common_refresh),
                 onClick = onReloadOrStop,
                 tint = c.ink,
                 modifier = Modifier.testTag(MBrowserTestTags.DOCK_RELOAD_OR_STOP_BUTTON),
@@ -375,7 +390,7 @@ private fun DockActionButtonsRow(
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             MBrowserIconButton(
                 icon = MBrowserIcons.Back,
-                contentDescription = "Назад",
+                contentDescription = stringResource(R.string.common_back),
                 enabled = canGoBack,
                 onClick = onBack,
                 modifier = Modifier.testTag(MBrowserTestTags.DOCK_BACK_BUTTON),
@@ -384,7 +399,7 @@ private fun DockActionButtonsRow(
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             MBrowserIconButton(
                 icon = MBrowserIcons.Forward,
-                contentDescription = "Вперёд",
+                contentDescription = stringResource(R.string.dock_forward),
                 enabled = canGoForward,
                 onClick = onForward,
                 modifier = Modifier.testTag(MBrowserTestTags.DOCK_FORWARD_BUTTON),
@@ -418,7 +433,7 @@ private fun DockActionButtonsRow(
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             MBrowserIconButton(
                 icon = MBrowserIcons.Agent,
-                contentDescription = "Ассистент",
+                contentDescription = stringResource(R.string.dock_assistant),
                 onClick = onOpenAgent,
                 tint = c.ink,
                 modifier = Modifier.testTag(MBrowserTestTags.DOCK_AGENT_BUTTON),
@@ -427,7 +442,7 @@ private fun DockActionButtonsRow(
         Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
             MBrowserIconButton(
                 icon = MBrowserIcons.More,
-                contentDescription = "Меню браузера",
+                contentDescription = stringResource(R.string.dock_browser_menu),
                 onClick = onOpenMenu,
                 tint = c.ink,
                 modifier = Modifier.testTag(MBrowserTestTags.DOCK_MENU_BUTTON),

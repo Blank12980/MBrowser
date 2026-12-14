@@ -1,5 +1,7 @@
 package app.mbrowser.engine.book
 
+import app.mbrowser.engine.docStr
+import app.mbrowser.engine.documents.R
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
@@ -51,26 +53,40 @@ object OfflineWordDictionary {
         ensureCustomLoaded(filesDir)
         for (candidate in candidateForms(clean)) {
             customEntries[candidate]?.let { def ->
-                return DictionaryLookupResult(clean, candidate, def, "Личный словарь")
+                return DictionaryLookupResult(
+                    clean,
+                    candidate,
+                    def,
+                    docStr(R.string.doc_dict_custom, "Personal dictionary"),
+                )
             }
         }
         for (candidate in candidateForms(clean)) {
             builtInEnRuLexicon[candidate]?.let { def ->
-                return DictionaryLookupResult(clean, candidate, def, "Встроенный словарь EN→RU")
+                return DictionaryLookupResult(
+                    clean,
+                    candidate,
+                    def,
+                    docStr(R.string.doc_dict_builtin, "Built-in EN→RU dictionary"),
+                )
             }
         }
         return null
     }
 
     fun importDictionaryBytes(filesDir: File, filename: String, bytes: ByteArray): Int {
-        check(bytes.size <= MAX_CUSTOM_DICT_BYTES) { "Файл словаря превышает 16 МБ" }
+        check(bytes.size <= MAX_CUSTOM_DICT_BYTES) {
+            docStr(R.string.doc_dict_err_size, "Dictionary file exceeds 16 MB")
+        }
         val text = decodeDictText(bytes)
         val parsed = if (filename.endsWith(".dsl", ignoreCase = true)) {
             parseDsl(text)
         } else {
             parseTsvOrTxt(text)
         }
-        check(parsed.isNotEmpty()) { "Не найдено словарных статей (.tsv, .txt или .dsl)" }
+        check(parsed.isNotEmpty()) {
+            docStr(R.string.doc_dict_err_empty, "No dictionary entries found (.tsv, .txt, or .dsl)")
+        }
         ensureCustomLoaded(filesDir)
         parsed.forEach { (k, v) -> customEntries[k] = v }
         val target = customDictionaryFile(filesDir)

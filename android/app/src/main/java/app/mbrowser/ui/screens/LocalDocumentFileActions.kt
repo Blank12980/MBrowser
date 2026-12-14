@@ -20,11 +20,13 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
+import app.mbrowser.R
 import app.mbrowser.engine.DocumentFormat
 import app.mbrowser.engine.DocumentSection
 import app.mbrowser.engine.LocalDocument
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.LocalDocumentWriters
+import app.mbrowser.engine.appStr
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserExtendedColors
 import app.mbrowser.ui.theme.MBrowserIcons
@@ -90,7 +92,7 @@ internal suspend fun overwriteLocalDocumentFile(
         val tmp = File(localFile.parentFile, "${localFile.name}.tmp")
         tmp.writeBytes(bytes)
         if (localFile.exists()) localFile.delete()
-        check(tmp.renameTo(localFile)) { "Ошибка перезаписи" }
+        check(tmp.renameTo(localFile)) { appStr(R.string.doc_overwrite_error, "Overwrite error") }
     }
 }
 
@@ -109,7 +111,7 @@ internal suspend fun sharePreparedDocument(
         }.getOrNull()
     }
     if (file == null || !file.isFile) {
-        onFailureMessage("Не удалось подготовить файл для отправки")
+        onFailureMessage(appStr(R.string.doc_share_prep_failed, "Failed to prepare file for sharing"))
         return
     }
     val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -228,10 +230,12 @@ internal fun LocalDocumentMenuSheet(
     onShare: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    MBrowserBottomSheet(title = "Меню файла", onDismiss = onDismiss) {
+    MBrowserBottomSheet(title = androidx.compose.ui.res.stringResource(R.string.pdf_file_menu), onDismiss = onDismiss) {
         MBrowserRuleList {
             RuleListRow(
-                title = if (inLibrary) "В библиотеке" else "Добавить в библиотеку",
+                title = androidx.compose.ui.res.stringResource(
+                    if (inLibrary) R.string.doc_in_library else R.string.doc_add_to_library,
+                ),
                 leadingIcon = MBrowserIcons.Book,
                 active = inLibrary,
                 onClick = {
@@ -240,7 +244,7 @@ internal fun LocalDocumentMenuSheet(
                 },
             )
             RuleListRow(
-                title = "Сохранить копию",
+                title = androidx.compose.ui.res.stringResource(R.string.doc_save_copy),
                 leadingIcon = MBrowserIcons.Download,
                 onClick = {
                     onDismiss()
@@ -248,7 +252,7 @@ internal fun LocalDocumentMenuSheet(
                 },
             )
             RuleListRow(
-                title = "Экспорт в PDF",
+                title = androidx.compose.ui.res.stringResource(R.string.doc_export_pdf),
                 leadingIcon = MBrowserIcons.File,
                 onClick = {
                     onDismiss()
@@ -256,7 +260,7 @@ internal fun LocalDocumentMenuSheet(
                 },
             )
             RuleListRow(
-                title = "Поделиться файлом",
+                title = androidx.compose.ui.res.stringResource(R.string.book_share_file),
                 leadingIcon = MBrowserIcons.Share,
                 showBottomDivider = false,
                 onClick = {

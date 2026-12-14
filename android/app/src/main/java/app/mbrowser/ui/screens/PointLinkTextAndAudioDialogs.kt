@@ -42,10 +42,13 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import app.mbrowser.R
 import app.mbrowser.data.AudioTranscriptState
 import app.mbrowser.data.CleanLinkPreviewState
 import app.mbrowser.data.PointLinkContextState
+import app.mbrowser.engine.appStr
 import app.mbrowser.engine.isLoopbackProxyHost
 import app.mbrowser.engine.proxySiteHost
 import app.mbrowser.viewmodel.MBrowserUiState
@@ -94,7 +97,7 @@ fun PointLinkDialog(
     }
 
     MBrowserBottomSheet(
-        title = if (showQr) "QR-код ссылки" else "Действия со ссылкой",
+        title = stringResource(if (showQr) R.string.pt_link_qr else R.string.pt_link_actions),
         onDismiss = { viewModel.pointActions.dismissPointLinkContext() },
     ) {
         val labelText = contextState.text.ifBlank { contextState.title }.trim()
@@ -120,7 +123,7 @@ fun PointLinkDialog(
                     ) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
-                            contentDescription = "QR-код ссылки",
+                            contentDescription = stringResource(R.string.pt_link_qr),
                             contentScale = ContentScale.Fit,
                             modifier = Modifier.fillMaxSize(),
                         )
@@ -132,35 +135,35 @@ fun PointLinkDialog(
             MBrowserActionsRow {
                 qrBitmap?.let { bmp ->
                     MBrowserPrimaryButton(
-                        label = "Поделиться QR",
+                        label = stringResource(R.string.pt_share_qr),
                         icon = MBrowserIcons.Share,
                         onClick = { viewModel.pointActions.shareQrBitmap(bmp, contextState.url) },
                     )
                     MBrowserSecondaryButton(
-                        label = "Сохранить",
+                        label = stringResource(R.string.common_save),
                         icon = MBrowserIcons.Download,
                         onClick = { viewModel.pointActions.saveQrBitmapToDownloads(bmp, contextState.url) },
                     )
                 }
-                MBrowserTextButton(label = "Назад", onClick = { showQr = false })
+                MBrowserTextButton(label = stringResource(R.string.common_back), onClick = { showQr = false })
             }
         } else {
             MBrowserRuleList {
                 RuleListRow(
-                    title = "Перейти по ссылке",
+                    title = stringResource(R.string.pt_follow_link),
                     leadingIcon = MBrowserIcons.Globe,
                     onClick = { viewModel.pointActions.openPointLinkInCurrentTab(contextState.url) },
                 )
                 if (host != null) {
                     RuleListRow(
-                        title = "Прокси для сайта",
+                        title = stringResource(R.string.pt_site_proxy),
                         detail = host,
                         leadingIcon = MBrowserIcons.Route,
                         onClick = { editingRoute = true },
                     )
                 }
                 RuleListRow(
-                    title = "Скопировать ссылку",
+                    title = stringResource(R.string.pt_copy_link),
                     leadingIcon = MBrowserIcons.Copy,
                     onClick = {
                         val urlToOpen = contextState.url
@@ -170,18 +173,22 @@ fun PointLinkDialog(
                     },
                 )
                 RuleListRow(
-                    title = "Поделиться ссылкой",
+                    title = stringResource(R.string.pt_share_link),
                     leadingIcon = MBrowserIcons.Share,
                     onClick = { viewModel.pointActions.sharePointLink(contextState.text.ifBlank { contextState.title }, contextState.url) },
                 )
-                RuleListRow("Сделать QR с этой ссылкой", leadingIcon = MBrowserIcons.QrCode, onClick = { showQr = true })
                 RuleListRow(
-                    title = "Открыть в новой вкладке",
+                    title = stringResource(R.string.pt_make_qr),
+                    leadingIcon = MBrowserIcons.QrCode,
+                    onClick = { showQr = true },
+                )
+                RuleListRow(
+                    title = stringResource(R.string.pt_open_new_tab),
                     leadingIcon = MBrowserIcons.Plus,
                     onClick = { viewModel.pointActions.openPointLinkInNewTab(contextState.url, false) },
                 )
                 RuleListRow(
-                    title = "Открыть в новой вкладке в режиме инкогнито",
+                    title = stringResource(R.string.pt_open_new_tab_incog),
                     leadingIcon = MBrowserIcons.Private,
                     privateHighlight = true,
                     showBottomDivider = false,
@@ -199,7 +206,7 @@ fun CleanLinkPreviewDialog(
 ) {
     val c = MBrowserColors
     MBrowserBottomSheet(
-        title = "Копирование ссылки",
+        title = stringResource(R.string.pt_copy_link_title),
         onDismiss = { viewModel.privacy.dismissCleanLinkPreview() },
     ) {
         if (preview.title.isNotBlank()) {
@@ -213,12 +220,12 @@ fun CleanLinkPreviewDialog(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Text("Очищенный адрес", style = MaterialTheme.typography.bodySmall, color = c.accent)
+            Text(stringResource(R.string.pt_cleaned_url), style = MaterialTheme.typography.bodySmall, color = c.accent)
             Text(preview.cleanUrl, style = MaterialTheme.typography.labelMedium, color = c.ink)
         }
         if (preview.removedParams.isNotEmpty()) {
             StatusBox(
-                title = "Удалено меток отслеживания: ${preview.removedParams.size}",
+                title = stringResource(R.string.pt_removed_trackers, preview.removedParams.size),
                 detail = preview.removedParams.joinToString(", "),
                 tone = SemanticTone.POSITIVE,
             )
@@ -230,26 +237,26 @@ fun CleanLinkPreviewDialog(
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(2.dp),
             ) {
-                Text("Исходный адрес", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+                Text(stringResource(R.string.pt_original_url), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
                 Text(preview.originalUrl, style = MaterialTheme.typography.labelSmall, color = c.inkSecondary, maxLines = 3)
             }
         } else {
-            Text("Метки отслеживания не обнаружены", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+            Text(stringResource(R.string.pt_no_trackers), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
         }
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Копировать очищенную",
+                label = stringResource(R.string.pt_copy_cleaned),
                 icon = MBrowserIcons.Copy,
                 onClick = { viewModel.privacy.copyCleanLink(preview.originalUrl, stripTracking = true) },
             )
             if (preview.removedParams.isNotEmpty()) {
                 MBrowserSecondaryButton(
-                    label = "Копировать оригинал",
+                    label = stringResource(R.string.pt_copy_original),
                     onClick = { viewModel.privacy.copyCleanLink(preview.originalUrl, stripTracking = false) },
                 )
             }
             MBrowserTextButton(
-                label = "Поделиться",
+                label = stringResource(R.string.common_share),
                 icon = MBrowserIcons.Share,
                 onClick = {
                     viewModel.geckoEngine.actions.shareLink(preview.title, preview.cleanUrl)
@@ -273,7 +280,7 @@ fun PointTextDialog(
         }
     }
     MBrowserBottomSheet(
-        title = "Перевод фрагмента",
+        title = stringResource(R.string.pt_snippet_title),
         onDismiss = { viewModel.pointText.dismissPointText() },
     ) {
         Row(
@@ -308,7 +315,7 @@ fun PointTextDialog(
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp),
         ) {
-            Text("Оригинал", style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
+            Text(stringResource(R.string.dock_original), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
             Text(textState.originalText, style = MaterialTheme.typography.bodyMedium, color = c.ink)
         }
 
@@ -316,7 +323,7 @@ fun PointTextDialog(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp), color = c.accent, trackColor = c.surfaceQuiet)
         }
         textState.errorMessage?.let { err ->
-            StatusBox(title = "Ошибка перевода", detail = err, tone = SemanticTone.ERROR)
+            StatusBox(title = stringResource(R.string.pt_translation_error), detail = err, tone = SemanticTone.ERROR)
         }
 
         Column(
@@ -333,14 +340,18 @@ fun PointTextDialog(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "Перевод (${translationLanguageLabel(textState.targetLanguage)})",
+                    text = stringResource(R.string.pt_translation_lang_paren, translationLanguageLabel(textState.targetLanguage)),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.accent,
                 )
-                if (textState.cached) Text("Из кэша", style = MaterialTheme.typography.labelSmall, color = c.positive)
+                if (textState.cached) {
+                    Text(stringResource(R.string.pt_from_cache_chip), style = MaterialTheme.typography.labelSmall, color = c.positive)
+                }
             }
             Text(
-                text = textState.translatedText ?: if (textState.loading) "Выполняем перевод..." else "Нет перевода",
+                text = textState.translatedText ?: stringResource(
+                    if (textState.loading) R.string.pt_translating_dots else R.string.pt_no_translation,
+                ),
                 style = MaterialTheme.typography.bodyMedium,
                 color = c.ink,
             )
@@ -348,22 +359,29 @@ fun PointTextDialog(
 
         MBrowserActionsRow {
             MBrowserPrimaryButton(
-                label = "Копировать",
+                label = stringResource(R.string.common_copy),
                 onClick = {
                     val toCopy = textState.translatedText ?: textState.originalText
-                    viewModel.geckoEngine.actions.copyToClipboard("Перевод фрагмента", toCopy)
+                    viewModel.geckoEngine.actions.copyToClipboard(
+                        appStr(R.string.pt_snippet_title, "Snippet translation"),
+                        toCopy,
+                    )
                     viewModel.pointText.dismissPointText()
                 },
             )
             if (textState.translatedText != null) {
                 MBrowserSecondaryButton(
-                    label = if (textState.appliedInPage) "Вернуть оригинал" else "На страницу",
+                    label = stringResource(if (textState.appliedInPage) R.string.pt_restore_original else R.string.pt_apply_to_page),
                     onClick = { viewModel.pointText.applyOrRestorePointTextInPage() },
                 )
             }
-            MBrowserTextButton("Перегенерировать", icon = MBrowserIcons.Refresh, onClick = { viewModel.pointText.translatePointText(true) })
             MBrowserTextButton(
-                label = "В чат",
+                label = stringResource(R.string.pt_regenerate),
+                icon = MBrowserIcons.Refresh,
+                onClick = { viewModel.pointText.translatePointText(true) },
+            )
+            MBrowserTextButton(
+                label = stringResource(R.string.pt_to_chat),
                 onClick = {
                     viewModel.pointText.attachQuoteToAgent(textState.translatedText ?: textState.originalText)
                     viewModel.pointText.dismissPointText()
@@ -393,7 +411,7 @@ fun AudioTranscriptDialog(
     }
 
     MBrowserBottomSheet(
-        title = "Расшифровка аудио",
+        title = stringResource(R.string.pt_audio_transcript_title),
         onDismiss = { viewModel.pointText.dismissAudioTranscript() },
     ) {
         Text(audioState.title, style = MaterialTheme.typography.titleMedium, color = c.ink)
@@ -402,17 +420,26 @@ fun AudioTranscriptDialog(
             LinearProgressIndicator(modifier = Modifier.fillMaxWidth().height(4.dp), color = c.accent, trackColor = c.surfaceQuiet)
         }
         if (audioState.transcript.isNotBlank()) {
-            StatusBox(title = "Расшифровка", detail = audioState.transcript, tone = SemanticTone.POSITIVE)
+            StatusBox(title = stringResource(R.string.pt_transcript_label), detail = audioState.transcript, tone = SemanticTone.POSITIVE)
         }
         MBrowserActionsRow {
-            MBrowserPrimaryButton("Перевести речь", enabled = !audioState.loading, onClick = { viewModel.dubbing.open(audioState) })
-            MBrowserSecondaryButton("Распознать речь", onClick = { viewModel.pointText.transcribeActiveAudio() })
+            MBrowserPrimaryButton(
+                label = stringResource(R.string.pt_translate_speech),
+                enabled = !audioState.loading,
+                onClick = { viewModel.dubbing.open(audioState) },
+            )
+            MBrowserSecondaryButton(
+                label = stringResource(R.string.pt_transcribe_speech),
+                onClick = { viewModel.pointText.transcribeActiveAudio() },
+            )
             if (audioState.transcript.isNotBlank()) {
-                val ttsBtnLabel = when {
-                    isPlayingTts -> "Остановить"
-                    audioState.ttsAudioBase64 != null -> "Воспроизвести TTS"
-                    else -> "Озвучить текст"
-                }
+                val ttsBtnLabel = stringResource(
+                    when {
+                        isPlayingTts -> R.string.common_stop
+                        audioState.ttsAudioBase64 != null -> R.string.pt_play_tts
+                        else -> R.string.pt_speak_text
+                    },
+                )
                 MBrowserSecondaryButton(
                     label = ttsBtnLabel,
                     onClick = {
@@ -446,7 +473,7 @@ fun AudioTranscriptDialog(
                     },
                 )
                 MBrowserTextButton(
-                    label = "В чат",
+                    label = stringResource(R.string.pt_to_chat),
                     onClick = {
                         viewModel.pointText.attachQuoteToAgent(audioState.transcript)
                         viewModel.pointText.dismissAudioTranscript()

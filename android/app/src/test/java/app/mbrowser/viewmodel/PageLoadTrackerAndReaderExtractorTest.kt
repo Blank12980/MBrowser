@@ -3,19 +3,37 @@ package app.mbrowser.viewmodel
 import app.mbrowser.data.BlockedTrackerEvent
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ProxyProfile
+import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.engine.HttpFileTransfer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runTest
+import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
+import org.junit.Before
 import org.junit.Test
+import java.util.Locale
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class PageLoadTrackerAndReaderExtractorTest {
+    private lateinit var prevLocale: Locale
+
+    @Before
+    fun setUpLocale() {
+        prevLocale = Locale.getDefault()
+        AppLocaleManager.resetForTests()
+        Locale.setDefault(Locale.US)
+    }
+
+    @After
+    fun tearDownLocale() {
+        Locale.setDefault(prevLocale)
+        AppLocaleManager.resetForTests()
+    }
 
     private class FakeProxyPort : ProxyResolutionPort {
         override fun resolveEffectiveProxyForUrl(
@@ -50,7 +68,7 @@ class PageLoadTrackerAndReaderExtractorTest {
 
         tracker.updateProgress("tab-1", 50)
         assertEquals(50, state.value.pageProgress)
-        assertEquals("Загрузка HTML и ресурсов", state.value.activePageLoads["tab-1"]?.stageLabel)
+        assertEquals("Loading HTML & resources", state.value.activePageLoads["tab-1"]?.stageLabel)
 
         tracker.recordAdsBlocked(
             listOf(BlockedTrackerEvent(id = "e1", domain = "tracker.example", url = "https://tracker.example/js", rule = "||tracker.example^", engine = "adguard", timestampMs = clock)),

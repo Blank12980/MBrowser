@@ -45,9 +45,12 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import app.mbrowser.R
+import app.mbrowser.engine.appStr
 import androidx.compose.ui.window.DialogProperties
 import app.mbrowser.rust.PromptImageRefDto
 import app.mbrowser.ui.theme.MBrowserColors
@@ -59,6 +62,7 @@ import app.mbrowser.ui.theme.MBrowserSecondaryButton
 import app.mbrowser.ui.theme.MBrowserTextButton
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import androidx.compose.ui.platform.LocalLocale
 import java.util.Locale
 
 private data class DecodedLogBitmap(
@@ -133,7 +137,7 @@ internal fun LogImagePreviewItem(
     onDownload: () -> Unit,
 ) {
     val c = MBrowserColors
-    val ruLocale = Locale.forLanguageTag("ru")
+    val ruLocale = LocalLocale.current.platformLocale
     val state by produceState<Result<DecodedLogBitmap>?>(null, imgRef.dataUrl) {
         value = null
         val decoded = decodeLogBitmap(imgRef.dataUrl, maxShortSide = 1024)
@@ -156,16 +160,17 @@ internal fun LogImagePreviewItem(
             horizontalArrangement = Arrangement.SpaceBetween,
         ) {
             val info = state?.getOrNull()
+            val kbFmt = stringResource(R.string.ag_size_kb)
             val meta = if (info != null) {
                 val fmt = info.mimeType.substringAfter('/').uppercase(Locale.US)
                 "${info.originalWidth}×${info.originalHeight} · $fmt · " +
-                    String.format(ruLocale, "%.1f КБ", imgRef.compressedKb)
+                    String.format(ruLocale, kbFmt, imgRef.compressedKb)
             } else {
-                String.format(ruLocale, "%.1f КБ", imgRef.compressedKb)
+                String.format(ruLocale, kbFmt, imgRef.compressedKb)
             }
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = imgRef.label.ifBlank { "Изображение" },
+                    text = imgRef.label.ifBlank { stringResource(R.string.common_image) },
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                     color = c.ink,
                 )
@@ -177,7 +182,7 @@ internal fun LogImagePreviewItem(
             }
             MBrowserIconButton(
                 icon = MBrowserIcons.Download,
-                contentDescription = "Скачать изображение",
+                contentDescription = stringResource(R.string.ai_download_image),
                 onClick = onDownload,
             )
         }
@@ -199,11 +204,9 @@ internal fun LogImagePreviewItem(
             }
             else -> {
                 Text(
-                    text = if (imgRef.dataUrl.isBlank()) {
-                        "Изображение удалено из журнала, чтобы освободить память"
-                    } else {
-                        "Предпросмотр недоступен (нажмите для открытия или скачивания)"
-                    },
+                    text = stringResource(
+                        if (imgRef.dataUrl.isBlank()) R.string.ai_img_pruned_hint else R.string.ai_img_preview_unavail,
+                    ),
                     style = MaterialTheme.typography.bodySmall,
                     color = c.inkSecondary,
                 )
@@ -250,9 +253,13 @@ internal fun AiLogImageFullscreenViewer(
                 val ok = runCatching {
                     checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(pair.first) }
                 }.isSuccess
-                saveStatus = if (ok) "Файл сохранён" else "Ошибка сохранения файла"
+                saveStatus = if (ok) {
+                    appStr(R.string.ai_file_saved, "File saved")
+                } else {
+                    appStr(R.string.ai_file_save_err, "Error saving file")
+                }
             } else {
-                saveStatus = "Не удалось декодировать изображение"
+                saveStatus = appStr(R.string.ai_decode_img_err, "Could not decode image")
             }
         }
     }
@@ -269,13 +276,13 @@ internal fun AiLogImageFullscreenViewer(
                 .navigationBarsPadding(),
         ) {
             MBrowserCompactTopBar(
-                title = imgRef.label.ifBlank { "Изображение" },
+                title = imgRef.label.ifBlank { stringResource(R.string.common_image) },
                 onBack = onDismiss,
                 trailing = {
                     if (images.size > 1) {
                         MBrowserIconButton(
                             icon = MBrowserIcons.Back,
-                            contentDescription = "Предыдущее изображение",
+                            contentDescription = stringResource(R.string.ai_prev_image),
                             enabled = currentIndex > 0,
                             onClick = { onSelectIndex(currentIndex - 1) },
                         )
@@ -287,7 +294,7 @@ internal fun AiLogImageFullscreenViewer(
                         )
                         MBrowserIconButton(
                             icon = MBrowserIcons.Next,
-                            contentDescription = "Следующее изображение",
+                            contentDescription = stringResource(R.string.ai_next_image),
                             enabled = currentIndex + 1 < images.size,
                             onClick = { onSelectIndex(currentIndex + 1) },
                         )
@@ -296,9 +303,10 @@ internal fun AiLogImageFullscreenViewer(
             )
             if (decodedInfo != null) {
                 val fmt = decodedInfo.mimeType.substringAfter('/').uppercase(Locale.US)
+                val locale = LocalLocale.current.platformLocale
                 Text(
                     text = "${decodedInfo.originalWidth}×${decodedInfo.originalHeight} · $fmt · " +
-                        String.format(Locale.forLanguageTag("ru"), "%.1f КБ", imgRef.compressedKb),
+                        String.format(locale, stringResource(R.string.ag_size_kb), imgRef.compressedKb),
                     style = MaterialTheme.typography.labelMedium,
                     color = c.inkSecondary,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
@@ -374,7 +382,7 @@ internal fun AiLogImageFullscreenViewer(
                     }
                     else -> {
                         Text(
-                            text = "Не удалось декодировать изображение.",
+                            text = stringResource(R.string.ai_decode_img_err),
                             style = MaterialTheme.typography.bodyMedium,
                             color = c.error,
                         )
@@ -419,24 +427,24 @@ internal fun AiLogImageFullscreenViewer(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 MBrowserPrimaryButton(
-                    label = "Скачать",
+                    label = stringResource(R.string.common_download),
                     icon = MBrowserIcons.Download,
                     onClick = { onDownload(imgRef) },
                 )
                 MBrowserSecondaryButton(
-                    label = "Редактор / OCR",
+                    label = stringResource(R.string.ag_editor_ocr_btn),
                     icon = MBrowserIcons.TextScan,
                     onClick = { onEditAndOcr(imgRef) },
                 )
                 MBrowserSecondaryButton(
-                    label = "Сохранить как…",
+                    label = stringResource(R.string.ai_save_as),
                     onClick = {
                         val clean = imgRef.label.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").take(32).ifBlank { "ai_image" }
                         saveAsLauncher.launch("$clean.$extGuess")
                     },
                 )
-                MBrowserTextButton(label = "Поделиться", onClick = { onShare(imgRef) })
-                MBrowserTextButton(label = "Закрыть", onClick = onDismiss)
+                MBrowserTextButton(label = stringResource(R.string.common_share), onClick = { onShare(imgRef) })
+                MBrowserTextButton(label = stringResource(R.string.common_close), onClick = onDismiss)
             }
         }
     }

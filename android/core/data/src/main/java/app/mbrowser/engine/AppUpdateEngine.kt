@@ -1,5 +1,6 @@
 package app.mbrowser.engine
 
+import app.mbrowser.core.data.R
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -71,7 +72,7 @@ object AppUpdateEngine {
         val leaf = raw.trim().substringAfterLast('/').substringAfterLast('\\')
         val clean = leaf.replace(SAFE_ASSET_NAME_REGEX, "_").takeLast(MAX_ASSET_NAME_LEN).trim('.')
         require(clean.isNotBlank() && clean != "." && clean != ".." && clean.endsWith(".apk", ignoreCase = true)) {
-            "Некорректное имя файла обновления: $raw"
+            dataStr(R.string.update_err_filename, "Invalid update filename: %1\$s", raw)
         }
         return clean
     }
@@ -176,8 +177,10 @@ object AppUpdateEngine {
             .mapCatching { text -> parseGitHubReleases(text, supportedAbis, includePrereleases) }
             .recoverCatching { err ->
                 when (err) {
-                    is SerializationException, is IllegalArgumentException ->
-                        throw IllegalStateException("Некорректный формат ответа GitHub Releases", err)
+                    is SerializationException, is IllegalArgumentException -> throw IllegalStateException(
+                        dataStr(R.string.update_err_github_json, "Invalid GitHub Releases response format"),
+                        err,
+                    )
                     else -> throw err
                 }
             }
