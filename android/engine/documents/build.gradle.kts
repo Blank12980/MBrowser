@@ -70,6 +70,11 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    constraints {
+        implementation(libs.bouncycastle.bcprov)
+        implementation(libs.bouncycastle.bcpkix)
+        implementation(libs.bouncycastle.bcutil)
+    }
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)

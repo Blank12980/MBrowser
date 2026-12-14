@@ -579,7 +579,7 @@ fn write_page_archive_into<W: Write + std::io::Seek>(
     let manifest = serde_json::json!({
         "url": input.url,
         "title": input.title,
-        "archivedAt": chrono::Utc::now().to_rfc3339(),
+        "archivedAt": crate::utc_time::now_rfc3339(),
         "assetCount": asset_entries.len(),
         "assets": asset_entries,
         "compression": "lossless-webp-png"
@@ -892,7 +892,7 @@ impl SitePartitionedCache {
             filename: Self::disk_filename_for(&composite),
             composite: composite.clone(),
             bytes,
-            created_at_ms: chrono::Utc::now().timestamp_millis(),
+            created_at_ms: crate::utc_time::now_millis(),
         };
         if let Some(dir) = &self.disk_dir {
             let path = dir.join(&entry.filename);
@@ -923,7 +923,7 @@ impl SitePartitionedCache {
         let composite = format!("{host}::{key}");
         let meta = self.entries.get(&composite)?;
         if max_age_ms
-            .is_some_and(|ttl| chrono::Utc::now().timestamp_millis() - meta.created_at_ms > ttl)
+            .is_some_and(|ttl| crate::utc_time::now_millis() - meta.created_at_ms > ttl)
         {
             self.remove_entry(&composite, true);
             return None;

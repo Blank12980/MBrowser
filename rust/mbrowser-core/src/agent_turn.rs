@@ -857,7 +857,7 @@ async fn execute_tool(
                     let out_kb = (data_url.len() as f64 * 0.75) / 1024.0;
                     result.logs.push(AiRequestTelemetry {
                         id: now_id("agent-img"),
-                        timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                        timestamp_ms: crate::utc_time::now_millis(),
                         feature: "agent_image".into(),
                         provider: effective_provider_label(model, &bench),
                         model_name: model.model_name.clone(),
@@ -893,7 +893,7 @@ async fn execute_tool(
                 Err(err) => {
                     result.logs.push(AiRequestTelemetry {
                         id: now_id("agent-img-err"),
-                        timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                        timestamp_ms: crate::utc_time::now_millis(),
                         feature: "agent_image".into(),
                         provider: effective_provider_label(model, &bench),
                         model_name: model.model_name.clone(),
@@ -1149,7 +1149,7 @@ async fn execute_turn(
         let decode_stage = elapsed.saturating_sub(ttft_stage);
         let mut log = AiRequestTelemetry {
             id: now_id("agent"),
-            timestamp_ms: chrono::Utc::now().timestamp_millis(),
+            timestamp_ms: crate::utc_time::now_millis(),
             feature: "agent".into(),
             provider: effective_provider_label(model, &bench),
             model_name: model.model_name.clone(),
@@ -1341,7 +1341,7 @@ pub fn run_agent_turn(
             } else {
                 result.logs.push(AiRequestTelemetry {
                     id: now_id("agent-error"),
-                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                    timestamp_ms: crate::utc_time::now_millis(),
                     feature: "agent".into(),
                     status: "error".into(),
                     model_name: req.primary_model.model_name,

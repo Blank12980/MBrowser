@@ -116,7 +116,7 @@ async fn send_batch(batch: Batch) -> Outcome {
     let error = result.as_ref().err().cloned();
     let log = AiRequestTelemetry {
         id: format!("translation-{}", batch.batch_id),
-        timestamp_ms: chrono::Utc::now().timestamp_millis(),
+        timestamp_ms: crate::utc_time::now_millis(),
         feature: "translate_text".into(),
         provider: effective_provider_label(model, &benchmarks),
         model_name: model.model_name.clone(),

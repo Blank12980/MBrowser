@@ -6,6 +6,7 @@ pub mod inpaint;
 pub mod jni_bridge;
 pub mod proxy_and_adblock;
 pub mod russian_g2p;
+pub(crate) mod utc_time;
 mod translation_core;
 mod translation_document;
 mod comic_archive;
@@ -654,7 +655,7 @@ mod tests {
 
     #[test]
     fn disk_cache_persists_across_restarts_and_parses_ai_responses() {
-        let dir = std::env::temp_dir().join(format!("mb_cache_test_{}", chrono::Utc::now().timestamp_nanos_opt().unwrap_or(1)));
+        let dir = std::env::temp_dir().join(format!("mb_cache_test_{}", crate::utc_time::now_nanos()));
         let _ = std::fs::remove_dir_all(&dir);
         {
             let mut cache = SitePartitionedCache::new(10 * 1024 * 1024, 2 * 1024 * 1024, Some(dir.clone()));

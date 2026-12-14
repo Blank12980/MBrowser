@@ -884,7 +884,7 @@ pub(crate) fn compute_cost_usd(
 }
 
 fn now_id(prefix: &str) -> String {
-    format!("{prefix}-{}", chrono::Utc::now().timestamp_micros())
+    format!("{prefix}-{}", crate::utc_time::now_micros())
 }
 
 pub(crate) fn proxy_label(proxy_uri: &Option<String>) -> String {
@@ -1650,7 +1650,7 @@ async fn run_decision_gate(
 
     let log = AiRequestTelemetry {
         id: now_id("dec"),
-        timestamp_ms: chrono::Utc::now().timestamp_millis(),
+        timestamp_ms: crate::utc_time::now_millis(),
         feature: "decision_gate".into(),
         provider: provider_label,
         model_name: dm_name,
@@ -1827,7 +1827,7 @@ async fn call_chat_completion(
 
     let telemetry = AiRequestTelemetry {
         id: now_id("ai"),
-        timestamp_ms: chrono::Utc::now().timestamp_millis(),
+        timestamp_ms: crate::utc_time::now_millis(),
         feature: feature.into(),
         provider: provider_label,
         model_name: model.model_name.clone(),
@@ -2061,7 +2061,7 @@ pub fn translate_text_blocks_parallel(
 
                 let err_log = AiRequestTelemetry {
                     id: now_id("err"),
-                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                    timestamp_ms: crate::utc_time::now_millis(),
                     feature: "translate_text".into(),
                     provider: effective_provider_label(&p_c, &lookup_model_benchmarks(&p_c.model_name, &p_c.role)),
                     model_name: p_c.model_name.clone(),
@@ -2308,7 +2308,7 @@ pub fn translate_images_overlay_parallel_with_options(
                         let ok = success_log.is_some();
                         let log = success_log.unwrap_or_else(|| AiRequestTelemetry {
                             id: now_id("err"),
-                            timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                            timestamp_ms: crate::utc_time::now_millis(),
                             feature: "translate_image".into(),
                             provider: effective_provider_label(&m_t, &lookup_model_benchmarks(&m_t.model_name, &m_t.role)),
                             model_name: m_t.model_name.clone(),
@@ -2700,7 +2700,7 @@ pub fn translate_images_redraw_parallel_with_options(
                     ).to_string();
                     let log = AiRequestTelemetry {
                         id: now_id("err"),
-                        timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                        timestamp_ms: crate::utc_time::now_millis(),
                         feature: "translate_image".into(),
                         provider: provider_label,
                         model_name: m_c.model_name.clone(),
@@ -2952,7 +2952,7 @@ pub fn translate_images_redraw_parallel_with_options(
 
                 let log = AiRequestTelemetry {
                     id: now_id("img"),
-                    timestamp_ms: chrono::Utc::now().timestamp_millis(),
+                    timestamp_ms: crate::utc_time::now_millis(),
                     feature: "translate_image".into(),
                     provider: provider_label,
                     model_name: m_c.model_name.clone(),
@@ -3130,7 +3130,7 @@ pub fn transcribe_audio_asr(
         let output_tokens = if transcript.is_empty() { 0 } else { ((transcript.len() / 4) as u32).max(1) };
         let log = AiRequestTelemetry {
             id: now_id("asr"),
-            timestamp_ms: chrono::Utc::now().timestamp_millis(),
+            timestamp_ms: crate::utc_time::now_millis(),
             feature: "asr".into(),
             provider: effective_provider_label(&used_model, &bench),
             model_name: used_model.model_name.clone(),
@@ -3200,7 +3200,7 @@ pub fn synthesize_speech_tts(text: String, tts_model: AiModelEntry) -> TtsRespon
         let bench = lookup_model_benchmarks(&tts_model.model_name, "tts");
         let log = AiRequestTelemetry {
             id: now_id("tts"),
-            timestamp_ms: chrono::Utc::now().timestamp_millis(),
+            timestamp_ms: crate::utc_time::now_millis(),
             feature: "tts".into(),
             provider: effective_provider_label(&tts_model, &bench),
             model_name: tts_model.model_name,

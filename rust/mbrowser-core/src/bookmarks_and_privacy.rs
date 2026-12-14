@@ -191,7 +191,7 @@ pub fn import_netscape_bookmarks(html: &str) -> Vec<NativeBookmark> {
                         folder: current_folder.clone(),
                         tags,
                         note: String::new(),
-                        created_at_ms: chrono::Utc::now().timestamp_millis(),
+                        created_at_ms: crate::utc_time::now_millis(),
                     });
                 }
             }

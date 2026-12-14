@@ -121,7 +121,10 @@ pub(crate) fn list(path: &Path, cbr: bool) -> Result<Vec<ComicPage>, ArchiveErro
         if !entry.is_file() || entry.size() > MAX_PAGE || entry.enclosed_name().is_none() {
             continue;
         }
-        let name = entry.name().to_owned();
+        let Ok(raw_name) = entry.name() else {
+            continue;
+        };
+        let name = raw_name.into_owned();
         if image_name(&name) {
             pages.push(ComicPage { index, name });
         }

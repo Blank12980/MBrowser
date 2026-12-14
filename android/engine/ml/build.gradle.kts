@@ -80,6 +80,14 @@ dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.serialization.json)
+    constraints {
+        implementation(libs.bouncycastle.bcprov)
+        implementation(libs.bouncycastle.bcpkix)
+        implementation(libs.bouncycastle.bcutil)
+        implementation(libs.commons.lang3)
+        implementation(libs.guava.android)
+        implementation(libs.okhttp)
+    }
 
     testImplementation(libs.junit)
     testImplementation(libs.robolectric)
