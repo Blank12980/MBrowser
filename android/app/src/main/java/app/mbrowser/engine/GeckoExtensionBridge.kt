@@ -12,6 +12,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.ContentBlocking
@@ -31,6 +32,35 @@ private const val PROXY_RETRY_TIMEOUT_MS = 1_200L
 private const val MAX_TAB_COMMAND_ATTEMPTS = 3
 private const val TAB_COMMAND_RETRY_DELAY_MS = 200L
 
+private data class PendingTabCommand(
+    val deferred: CompletableDeferred<JSONObject>,
+    @Volatile var port: WebExtension.Port? = null,
+)
+
+private class PendingNavGate(
+    val tabId: String,
+    val url: String,
+    val incognito: Boolean,
+    val privateEnabled: Boolean,
+    val result: GeckoResult<AllowOrDeny>,
+)
+
+private class PendingCosmeticResources(
+    val url: String,
+    val css: String,
+    val script: String,
+    val siteSelectors: List<String>,
+) {
+    fun toPayload(): JSONObject = JSONObject().apply {
+        put("type", "tabCommand")
+        put("command", "applyCosmeticResources")
+        put("documentUrl", url)
+        put("css", css)
+        put("script", script)
+        put("siteSelectors", JSONArray(siteSelectors))
+    }
+}
+
 /**
  * Manages the built-in `mbrowser_ext` WebExtension lifecycle, per-tab ports, and RPC commands.
  */
@@ -42,24 +72,13 @@ internal class GeckoExtensionBridge(
     private val cancelLoadWatchdog: (String) -> Unit,
     private val onReloadTab: (String, String) -> Unit,
 ) {
-    private data class PendingTabCommand(
-        val deferred: CompletableDeferred<JSONObject>,
-        @Volatile var port: WebExtension.Port? = null,
-    )
-
-    private class PendingNavGate(
-        val tabId: String,
-        val url: String,
-        val incognito: Boolean,
-        val privateEnabled: Boolean,
-        val result: GeckoResult<AllowOrDeny>,
-    )
 
     private val contentPorts = ConcurrentHashMap<String, WebExtension.Port>()
     private val portWaiters = ConcurrentHashMap<String, CompletableDeferred<WebExtension.Port>>()
     private val pendingTabCommands = ConcurrentHashMap<String, PendingTabCommand>()
     private val imageDocumentPorts = ConcurrentHashMap<Pair<String, String>, WebExtension.Port>()
     private val pendingNavGates = mutableListOf<PendingNavGate>()
+    private val pendingCosmeticResources = ConcurrentHashMap<String, PendingCosmeticResources>()
 
     private val configBuilder = GeckoExtensionConfigBuilder(state)
     private val messageHandler = GeckoExtensionMessageHandler(
@@ -150,12 +169,14 @@ internal class GeckoExtensionBridge(
     fun onPageStartCleanup(tabId: String) {
         contentPorts.remove(tabId)
         imageDocumentPorts.keys.removeAll { it.first == tabId }
+        pendingCosmeticResources.remove(tabId)
     }
 
     fun clearTabPorts(tabId: String) {
         portWaiters.remove(tabId)?.cancel()
         contentPorts.remove(tabId)
         imageDocumentPorts.keys.removeAll { it.first == tabId }
+        pendingCosmeticResources.remove(tabId)
         val iter = pendingNavGates.iterator()
         while (iter.hasNext()) {
             val gate = iter.next()
@@ -191,6 +212,21 @@ internal class GeckoExtensionBridge(
             .put("command", "trimMemory")
             .put("aggressive", aggressive)
         contentPorts.values.forEach { port -> runCatching { port.postMessage(trimMsg) } }
+    }
+
+    fun dispatchCosmeticResources(
+        tabId: String,
+        url: String,
+        css: String,
+        script: String,
+        siteSelectors: List<String>,
+    ) {
+        val entry = PendingCosmeticResources(url, css, script, siteSelectors)
+        pendingCosmeticResources[tabId] = entry
+        state.runOnMain {
+            val port = contentPorts[tabId] ?: return@runOnMain
+            runCatching { port.postMessage(entry.toPayload()) }
+        }
     }
 
     fun sendTabCommand(command: String, tabId: String, extras: JSONObject.() -> Unit = {}) {
@@ -347,6 +383,7 @@ internal class GeckoExtensionBridge(
         pendingTabCommands.clear()
         contentPorts.clear()
         imageDocumentPorts.clear()
+        pendingCosmeticResources.clear()
     }
 
     private fun onConfigAppliedRevision(revision: Int) {
@@ -446,6 +483,13 @@ internal class GeckoExtensionBridge(
                 if (port.sender.isTopLevel) {
                     contentPorts[tabId] = port
                     portWaiters.remove(tabId)?.complete(port)
+                    val pendingCosmetics = pendingCosmeticResources[tabId]
+                    val currentUrl = state.lastKnownTabs[tabId]?.url.orEmpty()
+                    if (pendingCosmetics != null &&
+                        (currentUrl.isBlank() || isSameBaseHttpUrl(pendingCosmetics.url, currentUrl))
+                    ) {
+                        runCatching { port.postMessage(pendingCosmetics.toPayload()) }
+                    }
                 }
                 if (port.sender.isTopLevel && state.lastKnownTabs[tabId]?.incognito == true) {
                     sendTabCommand("bindPrivateTab", tabId) { put("policyId", tabId) }

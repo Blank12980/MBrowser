@@ -80,6 +80,24 @@ internal class DubbingCoordinator(
         }
     }
 
+    fun prepareInline() {
+        val snapshot = state.value
+        owner = snapshot.activeProfileId
+        val cur = current.value
+        if (!cur.running && !cur.done) {
+            current.update { it.copy(error = "") }
+        }
+    }
+
+    fun dismissInline() {
+        if (current.value.saving) return
+        if (current.value.running) {
+            current.update { it.copy(visible = false) }
+        } else {
+            stop()
+        }
+    }
+
     fun open(selected: AudioTranscriptState? = null) {
         if (selected != null && selected.tabId.isNotBlank() && selected.tabId != state.value.activeTabId) return
         owner = state.value.activeProfileId
@@ -124,10 +142,12 @@ internal class DubbingCoordinator(
         streamServer.close()
     }
 
-    fun start(options: StsOptions, llmId: String) {
+    fun start(options: StsOptions, llmId: String, allowHiddenHost: Boolean = false) {
         val initial = current.value
-        if (!initial.visible || initial.running || initial.done) return
+        if (!initial.visible && !allowHiddenHost) return
+        if (initial.running || initial.done) return
         val snapshot = state.value
+        if (owner == null) owner = snapshot.activeProfileId
         val id = ++generation
         if (initial.file == null) tab = snapshot.activeTabId
         online = options.mode == StsMode.CLOUD || options.mode == StsMode.HYBRID

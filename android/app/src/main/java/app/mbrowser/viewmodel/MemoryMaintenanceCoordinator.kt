@@ -142,7 +142,7 @@ class MemoryMaintenanceCoordinator internal constructor(
         clearDiscoveryCache()
     }
 
-    fun handleMemoryPressure(aggressive: Boolean) {
+    fun handleMemoryPressure(aggressive: Boolean, clearLiveImageCache: Boolean = true) {
         val st = state.value
         val sleptCount = sleepBackgroundTabsForMemoryPressure(st, aggressive)
         if (aggressive) {
@@ -152,7 +152,10 @@ class MemoryMaintenanceCoordinator internal constructor(
         }
         ocrManager.paddle.releaseSessions()
         ocrManager.clearCache()
-        geckoEngine.storage.trimMemory(clearImageCache = true, aggressive = aggressive)
+        geckoEngine.storage.trimMemory(
+            clearImageCache = clearLiveImageCache,
+            aggressive = aggressive && clearLiveImageCache,
+        )
         clearDiscoveryCache()
         if (!st.isTranslating && st.imageTranslationStatuses.isNotEmpty()) {
             state.update { cur ->
@@ -212,7 +215,9 @@ class MemoryMaintenanceCoordinator internal constructor(
         if (maintenanceTickCount % MEMORY_CHECK_INTERVAL_TICKS == 0) {
             val snapshot = withContext(ioDispatcher) { DataMemoryMeter.measureMemory(appContext) }
             val (shouldTrim, aggressive) = evaluateMemoryPressure(snapshot)
-            if (shouldTrim) handleMemoryPressure(aggressive = aggressive)
+            if (shouldTrim) {
+                handleMemoryPressure(aggressive = aggressive, clearLiveImageCache = snapshot.systemLowMemory)
+            }
         }
     }
 

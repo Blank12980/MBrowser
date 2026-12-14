@@ -41,4 +41,24 @@ class GeckoEnginePoliciesAdBlockTest {
         assertNull(parseAdBlockRuleForExtension("example.org#@#.ad-slot"))
         assertNull(parseAdBlockRuleForExtension("||*wildcard*.example.com^"))
     }
+
+    @Test
+    fun cosmeticCssValidatorFiltersExtendedSelectorsAndChunksOutput() {
+        assertTrue(isValidStandardCssSelector(".ad-banner"))
+        assertTrue(isValidStandardCssSelector("ins[data-ad-client]"))
+        assertFalse(isValidStandardCssSelector(""))
+        assertFalse(isValidStandardCssSelector("div:has-text(Sponsored)"))
+        assertFalse(isValidStandardCssSelector("div:upward(2)"))
+        assertFalse(isValidStandardCssSelector("div:-abp-has(> .ad)"))
+        assertFalse(isValidStandardCssSelector("div:style(display:none)"))
+        assertFalse(isValidStandardCssSelector("div[broken"))
+        assertFalse(isValidStandardCssSelector(".bad { color: red }"))
+
+        val selectors = (1..130).map { ".ad-$it" }
+        val css = formatChunkedCosmeticCss(selectors)
+        val lines = css.lines()
+        assertEquals(3, lines.size)
+        assertTrue(lines.all { it.endsWith("{ display: none !important; }") })
+        assertEquals("", formatChunkedCosmeticCss(emptyList()))
+    }
 }

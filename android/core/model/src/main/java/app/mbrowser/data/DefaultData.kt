@@ -190,6 +190,9 @@ object DefaultData {
         "##[data-ad-slot]",
         "##[data-ad-unit]",
         "##[data-google-query-id]",
+        "##[id^=\"div-gpt-ad\"]",
+        "##[data-ad-status=\"unfilled\"]",
+        "##ins[data-ad-client]",
         "##[aria-label=\"Реклама\"]",
         "##[aria-label=\"Advertisement\"]",
     )

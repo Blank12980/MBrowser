@@ -9,6 +9,75 @@ import java.util.concurrent.ExecutorService
 private const val DEFAULT_SLOW_SCRIPT_WINDOW_MS = 30_000L
 private const val DEFAULT_MAX_SLOW_SCRIPT_CONTINUES = 2
 private const val MIN_ADBLOCK_DOMAIN_LEN = 3
+private const val DEFAULT_COSMETIC_CHUNK_SIZE = 64
+
+private val extendedSelectorMarkers = listOf(
+    ":-abp-",
+    ":has-text(",
+    ":contains(",
+    ":matches-css",
+    ":matches-attr(",
+    ":matches-prop(",
+    ":matches-path(",
+    ":matches-media(",
+    ":min-text-length(",
+    ":upward(",
+    ":xpath(",
+    ":nth-ancestor(",
+    ":watch-attr(",
+    ":others(",
+    ":style(",
+    ":remove(",
+    ":remove-attr(",
+    ":remove-class(",
+    "[-ext-",
+)
+
+private val forbiddenSelectorTokens = listOf("{", "}", ";", "@", "\n", "\r", "/*", "*/", "##", "#@#", "#?#", "#$#")
+
+internal fun isValidStandardCssSelector(selector: String): Boolean {
+    val trimmed = selector.trim()
+    val hasForbiddenToken = trimmed.isEmpty() ||
+        forbiddenSelectorTokens.any { it in trimmed }
+    if (hasForbiddenToken) return false
+    val lower = trimmed.lowercase()
+    if (extendedSelectorMarkers.any { it in lower }) return false
+    return hasBalancedSelectorDelimiters(trimmed)
+}
+
+private fun hasBalancedSelectorDelimiters(selector: String): Boolean {
+    var parenDepth = 0
+    var bracketDepth = 0
+    var quote: Char? = null
+    var escaped = false
+    for (ch in selector) {
+        if (escaped) {
+            escaped = false
+        } else if (quote != null) {
+            if (ch == '\\') escaped = true
+            else if (ch == quote) quote = null
+        } else {
+            when (ch) {
+                '\'', '"' -> quote = ch
+                '(' -> parenDepth += 1
+                ')' -> if (--parenDepth < 0) return false
+                '[' -> bracketDepth += 1
+                ']' -> if (--bracketDepth < 0) return false
+            }
+        }
+    }
+    return quote == null && !escaped && parenDepth == 0 && bracketDepth == 0
+}
+
+internal fun formatChunkedCosmeticCss(
+    selectors: List<String>,
+    chunkSize: Int = DEFAULT_COSMETIC_CHUNK_SIZE,
+): String {
+    if (selectors.isEmpty()) return ""
+    return selectors
+        .chunked(chunkSize.coerceAtLeast(1))
+        .joinToString("\n") { chunk -> "${chunk.joinToString(", ")} { display: none !important; }" }
+}
 
 internal data class ParsedAdBlockRule(
     val domain: String,
@@ -175,11 +244,11 @@ internal fun buildGeckoConfigYaml(): String = """
       browser.sessionhistory.max_entries: 25
       image.mem.discardable: true
       image.mem.animated.discardable: true
-      image.mem.surfacecache.max_size_kb: 65536
-      image.mem.surfacecache.min_expiration_ms: 30000
-      image.mem.shared.unmap.min_expiration_ms: 30000
-      browser.cache.memory.capacity: 24576
-      browser.cache.memory.max_entry_size: 4096
+      image.mem.surfacecache.max_size_kb: 262144
+      image.mem.surfacecache.min_expiration_ms: 60000
+      image.mem.shared.unmap.min_expiration_ms: 60000
+      browser.cache.memory.capacity: 98304
+      browser.cache.memory.max_entry_size: 16384
       media.memory_cache_max_size: 8192
       media.memory_caches_combined_limit_kb: 16384
       javascript.options.mem.high_water_mark: 32

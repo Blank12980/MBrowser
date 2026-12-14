@@ -61,6 +61,8 @@ pub struct CosmeticResourcesDto {
     pub css: String,
     pub injected_script: String,
     pub generichide: bool,
+    #[serde(default)]
+    pub site_selectors: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,6 +182,9 @@ pub fn default_adguard_rules() -> Vec<String> {
         "##.sponsored-post",
         "##[data-ad-slot]",
         "##[data-google-query-id]",
+        "##[id^=\"div-gpt-ad\"]",
+        "##[data-ad-status=\"unfilled\"]",
+        "##ins[data-ad-client]",
         "##[aria-label=\"Реклама\"]",
         "##[aria-label=\"Advertisement\"]",
     ]
@@ -281,10 +286,105 @@ pub fn clean_tracking_url(raw_url: &str) -> CleanUrlResult {
 }
 
 const MAX_SUBSCRIPTION_FILE_BYTES: u64 = 16 * 1024 * 1024;
-const ADBLOCK_CACHE_FP_FILE: &str = "adblock_v1.sha256";
+const ADBLOCK_CACHE_FP_FILE: &str = "adblock_v2.sha256";
 const ADBLOCK_CACHE_AG_FILE: &str = "adblock_ag_v1.dat";
 const ADBLOCK_CACHE_UB_FILE: &str = "adblock_ub_v1.dat";
-const ADBLOCK_CACHE_COSMETIC_FILE: &str = "adblock_cosmetic_v1.json";
+const ADBLOCK_CACHE_COSMETIC_FILE: &str = "adblock_cosmetic_v2.json";
+const COSMETIC_CSS_CHUNK_SIZE: usize = 64;
+const MAX_SITE_SELECTORS: usize = 256;
+
+const EXTENDED_SELECTOR_MARKERS: &[&str] = &[
+    ":-abp-",
+    ":has-text(",
+    ":contains(",
+    ":matches-css",
+    ":matches-attr(",
+    ":matches-prop(",
+    ":matches-path(",
+    ":matches-media(",
+    ":min-text-length(",
+    ":upward(",
+    ":xpath(",
+    ":nth-ancestor(",
+    ":watch-attr(",
+    ":others(",
+    ":style(",
+    ":remove(",
+    ":remove-attr(",
+    ":remove-class(",
+    "[-ext-",
+];
+
+pub fn is_valid_standard_css_selector(sel: &str) -> bool {
+    let trimmed = sel.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['{', '}', ';', '@', '\n', '\r'])
+        || trimmed.contains("/*")
+        || trimmed.contains("*/")
+        || trimmed.contains("##")
+        || trimmed.contains("#@#")
+        || trimmed.contains("#?#")
+        || trimmed.contains("#$#")
+    {
+        return false;
+    }
+
+    let lower = trimmed.to_ascii_lowercase();
+    if EXTENDED_SELECTOR_MARKERS.iter().any(|m| lower.contains(m)) {
+        return false;
+    }
+
+    let mut paren_depth: i32 = 0;
+    let mut bracket_depth: i32 = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+
+    for ch in trimmed.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if let Some(q) = quote {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == q {
+                quote = None;
+            }
+            continue;
+        }
+        match ch {
+            '\'' | '"' => quote = Some(ch),
+            '(' => paren_depth += 1,
+            ')' => {
+                paren_depth -= 1;
+                if paren_depth < 0 {
+                    return false;
+                }
+            }
+            '[' => bracket_depth += 1,
+            ']' => {
+                bracket_depth -= 1;
+                if bracket_depth < 0 {
+                    return false;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    quote.is_none() && !escaped && paren_depth == 0 && bracket_depth == 0
+}
+
+pub fn format_chunked_cosmetic_css(selectors: &[String]) -> String {
+    if selectors.is_empty() {
+        return String::new();
+    }
+    selectors
+        .chunks(COSMETIC_CSS_CHUNK_SIZE)
+        .map(|chunk| format!("{} {{ display: none !important; }}", chunk.join(", ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 struct CachedGenericCosmetics {
@@ -357,10 +457,10 @@ fn extract_generic_cosmetic_selectors_from_str(list_text: &str) -> Vec<String> {
                 && !trimmed.starts_with("##^")
             {
                 let sel = trimmed.trim_start_matches('#').trim();
-                if sel.is_empty() {
-                    None
-                } else {
+                if is_valid_standard_css_selector(sel) {
                     Some(sel.to_string())
+                } else {
+                    None
                 }
             } else {
                 None
@@ -636,6 +736,7 @@ impl DualAdBlockEngine {
 
     pub fn cosmetic_resources_for_url(&self, url: &str) -> CosmeticResourcesDto {
         let mut selectors: Vec<String> = Vec::new();
+        let mut site_selectors: Vec<String> = Vec::new();
         let mut scripts: Vec<String> = Vec::new();
         let mut any_generichide = false;
 
@@ -645,7 +746,12 @@ impl DualAdBlockEngine {
             if !res.generichide {
                 selectors.extend(self.adguard_generic_cosmetic.iter().cloned());
             }
-            selectors.extend(res.hide_selectors);
+            for sel in res.hide_selectors {
+                if is_valid_standard_css_selector(&sel) {
+                    site_selectors.push(sel.clone());
+                    selectors.push(sel);
+                }
+            }
             if !res.injected_script.trim().is_empty() {
                 scripts.push(res.injected_script);
             }
@@ -656,22 +762,28 @@ impl DualAdBlockEngine {
             if !res.generichide {
                 selectors.extend(self.ublock_generic_cosmetic.iter().cloned());
             }
-            selectors.extend(res.hide_selectors);
+            for sel in res.hide_selectors {
+                if is_valid_standard_css_selector(&sel) {
+                    site_selectors.push(sel.clone());
+                    selectors.push(sel);
+                }
+            }
             if !res.injected_script.trim().is_empty() {
                 scripts.push(res.injected_script);
             }
         }
+        selectors.retain(|s| is_valid_standard_css_selector(s));
         selectors.sort();
         selectors.dedup();
-        let css = if selectors.is_empty() {
-            String::new()
-        } else {
-            format!("{} {{ display: none !important; }}", selectors.join(", "))
-        };
+        site_selectors.sort();
+        site_selectors.dedup();
+        site_selectors.truncate(MAX_SITE_SELECTORS);
+        let css = format_chunked_cosmetic_css(&selectors);
         CosmeticResourcesDto {
             css,
             injected_script: scripts.join("\n"),
             generichide: any_generichide,
+            site_selectors,
         }
     }
 
@@ -1103,5 +1215,43 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn cosmetic_css_validator_filters_extended_and_malformed_selectors_and_chunks_rules() {
+        assert!(is_valid_standard_css_selector(".ad-banner"));
+        assert!(is_valid_standard_css_selector("div[data-ad-slot=\"top\"] > iframe"));
+        assert!(!is_valid_standard_css_selector(""));
+        assert!(!is_valid_standard_css_selector("div:has-text(Реклама)"));
+        assert!(!is_valid_standard_css_selector("div:upward(2)"));
+        assert!(!is_valid_standard_css_selector("div:-abp-has(> .ad)"));
+        assert!(!is_valid_standard_css_selector("div:style(display:none)"));
+        assert!(!is_valid_standard_css_selector("div:remove()"));
+        assert!(!is_valid_standard_css_selector("div[data-broken"));
+        assert!(!is_valid_standard_css_selector(".bad { color: red }"));
+
+        let selectors: Vec<String> = (0..130).map(|i| format!(".ad-slot-{i}")).collect();
+        let chunked = format_chunked_cosmetic_css(&selectors);
+        let rules: Vec<&str> = chunked.lines().collect();
+        assert_eq!(rules.len(), 3);
+        assert!(rules.iter().all(|r| r.ends_with("{ display: none !important; }")));
+
+        let ag = vec![
+            "##.valid-generic".to_string(),
+            "##div:has-text(Sponsored)".to_string(),
+            "example.org##.site-ad-box".to_string(),
+            "example.org##.bad-site:upward(1)".to_string(),
+            "example.org##.broken[attr".to_string(),
+        ];
+        let engine = DualAdBlockEngine::new(&ag, &[], true, false);
+        let res = engine.cosmetic_resources_for_url("https://example.org/manga/ch1");
+        assert!(res.css.contains(".valid-generic"));
+        assert!(res.css.contains(".site-ad-box"));
+        assert!(!res.css.contains("has-text"));
+        assert!(!res.css.contains("upward"));
+        assert!(!res.css.contains("broken"));
+        assert!(res.site_selectors.contains(&".site-ad-box".to_string()));
+        assert!(!res.site_selectors.iter().any(|s| s.contains("upward")));
+        assert!(default_adguard_rules().iter().any(|r| r.contains("div-gpt-ad")));
     }
 }

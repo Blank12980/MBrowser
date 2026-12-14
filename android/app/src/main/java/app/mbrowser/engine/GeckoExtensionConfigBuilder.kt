@@ -183,10 +183,10 @@ internal class GeckoExtensionConfigBuilder(
         }.mapNotNull { rule ->
             val t = rule.trim()
             if (t.startsWith("##") && !t.startsWith("##+js") && !t.startsWith("##^")) {
-                t.removePrefix("##").trim().takeIf { it.isNotEmpty() }
+                t.removePrefix("##").trim().takeIf(::isValidStandardCssSelector)
             } else null
         }.distinct()
-        return if (selectors.isNotEmpty()) "${selectors.joinToString(", ")} { display: none !important; }" else ""
+        return formatChunkedCosmeticCss(selectors)
     }
 
     private fun toRuleJsonArray(rules: List<ParsedAdBlockRule>): JSONArray = JSONArray().apply {

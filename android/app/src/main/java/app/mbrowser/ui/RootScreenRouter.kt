@@ -3,6 +3,7 @@ package app.mbrowser.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.saveable.SaveableStateHolder
 import app.mbrowser.ui.screens.AddressEditorScreen
+import app.mbrowser.ui.screens.AiHubScreen
 import app.mbrowser.ui.screens.AiRequestDetailScreen
 import app.mbrowser.ui.screens.AiStatsScreen
 import app.mbrowser.ui.screens.AppearanceSubScreen
@@ -80,6 +81,11 @@ internal fun RootScreenRouter(
             onBack = onBack,
         )
         MBrowserScreen.HOME_SETTINGS -> HomeSettingsSubScreen(
+            state = state,
+            viewModel = viewModel,
+            onBack = onBack,
+        )
+        MBrowserScreen.AI_HUB -> AiHubScreen(
             state = state,
             viewModel = viewModel,
             onBack = onBack,

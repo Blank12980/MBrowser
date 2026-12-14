@@ -164,11 +164,14 @@ internal class GeckoNavigationDelegate(
             state.uploadStagingExecutor.execute {
                 val res = RustBridge.cosmeticResourcesForUrl(url)
                 val siteCss = if (res.css.isNotBlank() && res.css != extensionBridge.lastGlobalCosmeticCss) res.css else ""
-                if (siteCss.isNotBlank() || res.injectedScript.isNotBlank()) {
-                    extensionBridge.sendTabCommand("applyCosmeticResources", tab.id) {
-                        put("css", siteCss)
-                        put("script", res.injectedScript)
-                    }
+                if (siteCss.isNotBlank() || res.injectedScript.isNotBlank() || res.siteSelectors.isNotEmpty()) {
+                    extensionBridge.dispatchCosmeticResources(
+                        tabId = tab.id,
+                        url = url,
+                        css = siteCss,
+                        script = res.injectedScript,
+                        siteSelectors = res.siteSelectors,
+                    )
                 }
             }
         }

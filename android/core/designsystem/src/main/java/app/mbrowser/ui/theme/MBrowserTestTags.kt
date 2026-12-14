@@ -54,6 +54,8 @@ object MBrowserTestTags {
     const val APPEARANCE_SUBSCREEN = "mb_appearance_subscreen"
 
     // AI Agent, Models & Stats
+    const val AI_HUB_SCREEN = "mb_ai_hub_screen"
+    const val TRANSLATION_SETTINGS_SCREEN = "mb_translation_settings_screen"
     const val AGENT_SCREEN = "mb_agent_screen"
     const val AGENT_INPUT_FIELD = "mb_agent_input_field"
     const val AGENT_SEND_BUTTON = "mb_agent_send_button"

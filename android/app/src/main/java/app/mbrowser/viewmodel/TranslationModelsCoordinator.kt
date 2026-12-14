@@ -572,23 +572,29 @@ class TranslationModelsCoordinator internal constructor(
         ).blocks
     }
 
-    suspend fun translateSnippetQuick(text: String): Result<String> = translateSnippetQuick(text, useCache = true)
+    suspend fun translateSnippetQuick(text: String, targetLanguage: String? = null): Result<String> =
+        translateSnippetQuick(text, useCache = true, targetLanguage = targetLanguage)
 
-    internal suspend fun translateSnippetQuick(text: String, useCache: Boolean): Result<String> = withContext(ioDispatcher) {
+    internal suspend fun translateSnippetQuick(
+        text: String,
+        useCache: Boolean,
+        targetLanguage: String? = null,
+    ): Result<String> = withContext(ioDispatcher) {
         val st = state.value
         val settings = st.translationSettings
         val engine = settings.engine(false)
+        val tab = st.activeTab
+        val effectiveTarget = targetLanguage?.trim()?.takeIf { it.isNotEmpty() } ?: tab.targetLanguage
         if (engine != TranslationEngineKind.LEGACY) {
             return@withContext translationResult {
-                val tab = st.activeTab
                 val clean = text.trim().takeIf(String::isNotEmpty) ?: error("Пустой фрагмент")
                 val cache = pageTranslationCache.pageKey(
-                    tab.profileId, "translation-selection", "selection", tab.targetLanguage, tab.id.takeIf { tab.incognito },
+                    tab.profileId, "translation-selection", "selection", effectiveTarget, tab.id.takeIf { tab.incognito },
                 )
                 val model = aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
                 translationEngine.translate(
                     listOf(TranslationBlock("selection", clean)),
-                    tab.targetLanguage,
+                    effectiveTarget,
                     engine,
                     settings,
                     cache,
@@ -605,12 +611,11 @@ class TranslationModelsCoordinator internal constructor(
             val (decision, _) = aiModels.resolveFeatureModels(AiRoutingFeature.DECISION_GATE)
             checkNotNull(llm) { "Добавьте LLM модель в разделе «Модели ИИ»" }
             val cfg = st.concurrencySettings
-            val tab = st.activeTab
             val toDto = AiModelsCoordinator::resolvedToDtoJson
             val payload = """
                 {
                   "blocks": [{"id": "ocr-0", "text": ${RustBridge.json.encodeToString(clean)}}],
-                  "targetLanguage": ${RustBridge.json.encodeToString(tab.targetLanguage)},
+                  "targetLanguage": ${RustBridge.json.encodeToString(effectiveTarget)},
                   "primaryModel": ${toDto(llm)},
                   "fallbackModel": ${if (cfg.enableFallbackModel && fallback != null) toDto(fallback) else "null"},
                   "decisionModel": ${decision?.let(toDto) ?: "null"},

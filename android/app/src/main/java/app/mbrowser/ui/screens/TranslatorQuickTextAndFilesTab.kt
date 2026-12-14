@@ -1,0 +1,250 @@
+package app.mbrowser.ui.screens
+
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.unit.dp
+import app.mbrowser.ui.theme.MBrowserActionsRow
+import app.mbrowser.ui.theme.MBrowserColors
+import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserPrimaryButton
+import app.mbrowser.ui.theme.MBrowserRuleList
+import app.mbrowser.ui.theme.MBrowserSecondaryButton
+import app.mbrowser.ui.theme.MBrowserSelectField
+import app.mbrowser.ui.theme.MBrowserTextButton
+import app.mbrowser.ui.theme.MBrowserTextField
+import app.mbrowser.ui.theme.RuleListRow
+import app.mbrowser.ui.theme.SemanticTone
+import app.mbrowser.ui.theme.StatusBox
+import app.mbrowser.ui.theme.SubheadTitle
+import app.mbrowser.viewmodel.MBrowserUiState
+import app.mbrowser.viewmodel.MBrowserViewModel
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun TranslatorQuickTextAndFilesTab(
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    lang: String,
+    onLangChange: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val imagePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            viewModel.docs.openDocumentFromUri(uri)
+            onDismiss()
+        }
+    }
+    val docPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            viewModel.docs.openDocumentFromUri(uri)
+            onDismiss()
+        }
+    }
+    TranslatorQuickTextAndFilesContent(
+        defaultTargetLanguage = state.activeTab.targetLanguage,
+        lang = lang,
+        onLangChange = onLangChange,
+        onTranslateSnippet = { query, target ->
+            viewModel.translation.translateSnippetQuick(query, targetLanguage = target)
+        },
+        onReadClipboard = { viewModel.geckoEngine.actions.readClipboardText() },
+        onCopyResult = { out -> viewModel.geckoEngine.actions.copyToClipboard("Перевод текста", out) },
+        onAskAgent = { out ->
+            viewModel.pointText.attachQuoteToAgent(out)
+            onDismiss()
+        },
+        onPickImage = { imagePicker.launch(arrayOf("image/*")) },
+        onPickDocument = { docPicker.launch(arrayOf("*/*")) },
+    )
+}
+
+@Composable
+internal fun TranslatorQuickTextAndFilesContent(
+    defaultTargetLanguage: String,
+    lang: String,
+    onLangChange: (String) -> Unit,
+    onTranslateSnippet: suspend (String, String) -> Result<String>,
+    onReadClipboard: () -> String,
+    onCopyResult: (String) -> Unit,
+    onAskAgent: (String) -> Unit,
+    onPickImage: () -> Unit,
+    onPickDocument: () -> Unit,
+) {
+    val c = MBrowserColors
+    val scope = rememberCoroutineScope()
+    var inputText by remember { mutableStateOf("") }
+    var translatedText by remember { mutableStateOf<String?>(null) }
+    var translatedLang by remember { mutableStateOf(lang) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    var translating by remember { mutableStateOf(false) }
+
+    val selectedLangLabel = TranslationLanguagePresets.firstOrNull { it.first.equals(lang, true) }?.second
+        ?: "Другой код ($lang)"
+    MBrowserSelectField(
+        label = "Перевести на",
+        options = TranslationLanguagePresets.map { it.second } + "Другой код",
+        selected = if (TranslationLanguagePresets.any { it.first.equals(lang, true) }) selectedLangLabel else "Другой код",
+        onSelect = { label ->
+            val matched = TranslationLanguagePresets.firstOrNull { it.second == label }
+            if (matched != null) onLangChange(matched.first)
+            else if (TranslationLanguagePresets.any { it.first.equals(lang, true) }) onLangChange("fr")
+        },
+    )
+    if (TranslationLanguagePresets.none { it.first.equals(lang, true) }) {
+        MBrowserTextField(
+            label = "Код языка (ISO)",
+            value = lang,
+            onValueChange = onLangChange,
+            placeholder = "fr, es, zh",
+        )
+    }
+
+    MBrowserTextField(
+        label = "Текст для перевода",
+        value = inputText,
+        onValueChange = {
+            inputText = it
+            errorMsg = null
+        },
+        placeholder = "Введите или вставьте фрагмент",
+        singleLine = false,
+    )
+
+    MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
+        MBrowserPrimaryButton(
+            label = if (translating) "Переводим…" else "Перевести текст",
+            enabled = inputText.isNotBlank() && !translating,
+            onClick = {
+                val query = inputText.trim()
+                val target = lang.trim().ifBlank { defaultTargetLanguage }
+                translating = true
+                errorMsg = null
+                scope.launch {
+                    val res = onTranslateSnippet(query, target)
+                    res.onSuccess { out ->
+                        translatedText = out
+                        translatedLang = target
+                    }.onFailure { err ->
+                        errorMsg = err.message ?: "Не удалось перевести текст"
+                    }
+                    translating = false
+                }
+            },
+        )
+        MBrowserTextButton(
+            label = "Вставить",
+            onClick = {
+                val clip = onReadClipboard().trim()
+                if (clip.isNotEmpty()) {
+                    inputText = clip
+                    errorMsg = null
+                }
+            },
+        )
+        if (inputText.isNotEmpty() || translatedText != null) {
+            MBrowserTextButton(
+                label = "Очистить",
+                onClick = {
+                    inputText = ""
+                    translatedText = null
+                    errorMsg = null
+                },
+            )
+        }
+    }
+
+    if (translating) {
+        LinearProgressIndicator(
+            modifier = Modifier.fillMaxWidth().height(4.dp),
+            color = c.accent,
+            trackColor = c.surfaceQuiet,
+        )
+    }
+    errorMsg?.let { err ->
+        StatusBox(title = "Ошибка перевода", detail = err, tone = SemanticTone.ERROR)
+    }
+    translatedText?.let { out ->
+        QuickTextTranslationResultCard(
+            translatedText = out,
+            targetLangLabel = translationLanguageLabel(translatedLang),
+            onCopy = { onCopyResult(out) },
+            onAskAgent = { onAskAgent(out) },
+        )
+    }
+
+    SubheadTitle("Фото и документы")
+    MBrowserRuleList {
+        RuleListRow(
+            title = "Перевести фото или комикс",
+            detail = "OCR и перевод на изображении",
+            leadingIcon = MBrowserIcons.Image,
+            onClick = onPickImage,
+        )
+        RuleListRow(
+            title = "Открыть документ или книгу",
+            detail = "PDF, EPUB, FB2, CBZ, CBR, DOCX, TXT",
+            leadingIcon = MBrowserIcons.File,
+            showBottomDivider = false,
+            onClick = onPickDocument,
+        )
+    }
+}
+
+@Composable
+private fun QuickTextTranslationResultCard(
+    translatedText: String,
+    targetLangLabel: String,
+    onCopy: () -> Unit,
+    onAskAgent: () -> Unit,
+) {
+    val c = MBrowserColors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .background(c.accentQuiet)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = "Перевод ($targetLangLabel)",
+                style = MaterialTheme.typography.bodySmall,
+                color = c.accent,
+            )
+        }
+        Text(
+            text = translatedText,
+            style = MaterialTheme.typography.bodyMedium,
+            color = c.ink,
+        )
+        MBrowserActionsRow(modifier = Modifier.padding(vertical = 0.dp)) {
+            MBrowserSecondaryButton(label = "Копировать", icon = MBrowserIcons.Copy, onClick = onCopy)
+            MBrowserTextButton(label = "В чат", onClick = onAskAgent)
+        }
+    }
+}

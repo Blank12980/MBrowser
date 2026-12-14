@@ -19,6 +19,7 @@ data class CosmeticResourcesDto(
     val css: String = "",
     val injectedScript: String = "",
     val generichide: Boolean = false,
+    val siteSelectors: List<String> = emptyList(),
 )
 
 @Serializable

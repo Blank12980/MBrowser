@@ -243,7 +243,7 @@ internal fun RootOverlaysHost(
     state.cleanLinkPreview?.let { preview ->
         CleanLinkPreviewDialog(preview = preview, viewModel = viewModel)
     }
-    DubbingSheet(state, viewModel)
+    DubbingSheet(state, viewModel, suppressed = showTranslatorSheet.value)
     state.audioTranscriptState?.let { audio ->
         AudioTranscriptDialog(audioState = audio, viewModel = viewModel)
     }

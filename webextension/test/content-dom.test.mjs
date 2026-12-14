@@ -176,3 +176,85 @@ test("content.js emits pageContentVisible via MutationObserver when visible DOM 
     content.cleanup();
   }
 });
+
+test("content.js collapses deep ad wrappers and cosmetic ad slots while preserving manga panels and lazy images", async () => {
+  const content = await loadContent({
+    url: "https://manga.example.org/read/ch-12",
+    cosmeticCss: ".adsbygoogle, .site-ad-slot { display: none !important; }",
+    html: `<!doctype html><html><body>
+      <main id="manga-reader">
+        <div id="chapter-heading"><p>Глава 12</p></div>
+        <div id="manga-page-wrap">
+          <img id="manga-page-1" data-src="https://cdn.manga.example.org/p1.webp" />
+        </div>
+        <div id="bg-panel" style="background-image: url('https://cdn.manga.example.org/p2.webp')"></div>
+        <div id="deep-l1"><div id="deep-l2"><div id="deep-l3"><div id="deep-l4"><div id="deep-l5">
+          <iframe id="blocked-ad-frame" src="https://ads.example.net/slot1"></iframe>
+        </div></div></div></div></div>
+        <div id="cosmetic-outer">
+          <div id="cosmetic-label-wrap">
+            <span>Реклама</span>
+            <ins class="adsbygoogle" id="cosmetic-ins" style="display: none;"></ins>
+          </div>
+        </div>
+        <div id="site-ad-outer">
+          <div class="site-ad-slot" id="site-ad-slot" style="display: none;"></div>
+        </div>
+      </main>
+    </body></html>`
+  });
+  try {
+    content.emitRuntimeMessage({
+      type: "collapseBlockedElements",
+      items: [{ url: "https://ads.example.net/slot1", type: "sub_frame" }]
+    });
+
+    await content.sendCommand("applyCosmeticResources", {
+      css: ".site-ad-slot { display: none !important; }",
+      siteSelectors: [".site-ad-slot"],
+      script: "window.__mangaTestScriptlet = (window.__mangaTestScriptlet || 0) + 1;"
+    });
+    // Re-delivering identical scriptlet does not execute it twice
+    await content.sendCommand("applyCosmeticResources", {
+      css: ".site-ad-slot { display: none !important; }",
+      siteSelectors: [".site-ad-slot"],
+      script: "window.__mangaTestScriptlet = (window.__mangaTestScriptlet || 0) + 1;"
+    });
+    assert.equal(content.window.__mangaTestScriptlet, 1);
+
+    // 5-level blocked ad wrapper collapses cleanly without touching <main>
+    for (const id of ["blocked-ad-frame", "deep-l5", "deep-l4", "deep-l3", "deep-l2", "deep-l1"]) {
+      assert.equal(content.document.getElementById(id).dataset.mbAdCollapsed, "1");
+      assert.equal(content.document.getElementById(id).style.display, "none");
+    }
+    assert.notEqual(content.document.getElementById("manga-reader").style.display, "none");
+
+    // Cosmetic ad slots + label-only wrapper collapse
+    assert.equal(content.document.getElementById("cosmetic-ins").dataset.mbAdCollapsed, "1");
+    assert.equal(content.document.getElementById("cosmetic-label-wrap").dataset.mbAdCollapsed, "1");
+    assert.equal(content.document.getElementById("cosmetic-outer").dataset.mbAdCollapsed, "1");
+    assert.equal(content.document.getElementById("site-ad-slot").dataset.mbAdCollapsed, "1");
+    assert.equal(content.document.getElementById("site-ad-outer").dataset.mbAdCollapsed, "1");
+
+    // Manga content, lazy data-src images, and background-image panels stay intact
+    assert.notEqual(content.document.getElementById("chapter-heading").style.display, "none");
+    assert.notEqual(content.document.getElementById("manga-page-wrap").style.display, "none");
+    assert.notEqual(content.document.getElementById("bg-panel").style.display, "none");
+
+    // Dynamically appended ad slot collapses via MutationObserver
+    const dynWrap = content.document.createElement("div");
+    dynWrap.id = "dyn-ad-wrap";
+    const dynAd = content.document.createElement("div");
+    dynAd.className = "ad-banner";
+    dynAd.style.display = "none";
+    dynWrap.appendChild(dynAd);
+    content.document.getElementById("manga-reader").appendChild(dynWrap);
+
+    await new Promise((resolve) => setTimeout(resolve, 320));
+    assert.equal(dynAd.dataset.mbAdCollapsed, "1");
+    assert.equal(dynWrap.dataset.mbAdCollapsed, "1");
+    assert.equal(dynWrap.style.display, "none");
+  } finally {
+    content.cleanup();
+  }
+});

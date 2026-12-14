@@ -4,16 +4,22 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.material3.Text
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.unit.dp
 import app.mbrowser.data.ActiveTextSelection
 import app.mbrowser.data.BrowserTabState
@@ -320,5 +326,112 @@ class BrowserShellUiTest {
             onDismiss = {},
         )
         composeRule.onNodeWithText("Запрос разрешения").assertIsDisplayed()
+    }
+
+    @Test
+    fun browserMenuUsesUnifiedTranslateTileOnHomeAndWebPagesWithoutSpeechRow() {
+        val webTab = BrowserTabState(
+            id = "t-manga",
+            profileId = "default",
+            url = "https://example.org/manga",
+            title = "Манга",
+        )
+        var isHome by mutableStateOf(false)
+        var translatorClicks = 0
+
+        composeRule.setContent {
+            MBrowserTheme(preference = ThemePreference.LIGHT) {
+                BrowserMenuSheetContent(
+                    state = MBrowserUiState(
+                        tabs = listOf(webTab),
+                        activeTabId = webTab.id,
+                        showNewTabHome = isHome,
+                    ),
+                    dubbingActive = false,
+                    siteZoomPct = 100,
+                    callbacks = BrowserMenuCallbacks(onOpenTranslator = { translatorClicks += 1 }),
+                )
+            }
+        }
+
+        composeRule.onNodeWithTag(MBrowserTestTags.MENU_TRANSLATE_TILE).assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Перевод речи").assertDoesNotExist()
+        assertEquals(1, translatorClicks)
+
+        isHome = true
+        composeRule.onNodeWithTag(MBrowserTestTags.MENU_TRANSLATE_TILE).assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("Перевод речи").assertDoesNotExist()
+        assertEquals(2, translatorClicks)
+    }
+
+    @Test
+    fun translatorSheetSwitchesThreeTabsAndRunsQuickTextAndFileActions() {
+        assertEquals(0, defaultTranslatorTabIndex(showNewTabHome = false, dubbingActive = false))
+        assertEquals(1, defaultTranslatorTabIndex(showNewTabHome = true, dubbingActive = false))
+        assertEquals(1, defaultTranslatorTabIndex(showNewTabHome = false, dubbingActive = true))
+
+        var copiedResult = ""
+        var agentQuote = ""
+        var imagePickerClicks = 0
+        var docPickerClicks = 0
+
+        composeRule.setContent {
+            var activeTab by remember { mutableIntStateOf(0) }
+            var lang by remember { mutableStateOf("ru") }
+            MBrowserTheme(preference = ThemePreference.LIGHT) {
+                TranslatorSheetContainer(
+                    title = "Перевод",
+                    showSettingsAction = true,
+                    activeTab = activeTab,
+                    onSelectTab = { activeTab = it },
+                    onOpenTranslationSettings = {},
+                    onDismiss = {},
+                ) {
+                    when (activeTab) {
+                        0 -> Text("Превью страницы")
+                        1 -> DubbingForm(
+                            state = MBrowserUiState(),
+                            file = false,
+                            onStart = { _, _ -> },
+                            onCatalog = {},
+                        )
+                        else -> TranslatorQuickTextAndFilesContent(
+                            defaultTargetLanguage = "ru",
+                            lang = lang,
+                            onLangChange = { lang = it },
+                            onTranslateSnippet = { _, _ -> Result.success("Привет, мир") },
+                            onReadClipboard = { "" },
+                            onCopyResult = { copiedResult = it },
+                            onAskAgent = { agentQuote = it },
+                            onPickImage = { imagePickerClicks += 1 },
+                            onPickDocument = { docPickerClicks += 1 },
+                        )
+                    }
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(MBrowserTestTags.TRANSLATOR_SHEET).assertIsDisplayed()
+        composeRule.onNodeWithText("Страница").assertIsDisplayed()
+        composeRule.onNodeWithText("Речь").assertIsDisplayed()
+        composeRule.onNodeWithText("Текст и файлы").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Речь").performClick()
+        composeRule.onNodeWithText("Офлайн").assertIsDisplayed()
+
+        composeRule.onNodeWithText("Текст и файлы").performClick()
+        composeRule.onNode(hasSetTextAction()).performTextInput("Hello world")
+        composeRule.onNodeWithText("Перевести текст").performScrollTo().performClick()
+        composeRule.onNodeWithText("Привет, мир").performScrollTo().assertIsDisplayed()
+
+        composeRule.onNodeWithText("Копировать").performScrollTo().performClick()
+        composeRule.onNodeWithText("В чат").performScrollTo().performClick()
+        assertEquals("Привет, мир", copiedResult)
+        assertEquals("Привет, мир", agentQuote)
+
+        composeRule.onNodeWithText("Перевести фото или комикс").performScrollTo().performClick()
+        composeRule.onNodeWithText("Открыть документ или книгу").performScrollTo().performClick()
+        assertEquals(1, imagePickerClicks)
+        assertEquals(1, docPickerClicks)
     }
 }

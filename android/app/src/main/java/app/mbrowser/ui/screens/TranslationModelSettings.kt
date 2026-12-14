@@ -21,6 +21,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.BuildConfig
@@ -30,6 +31,7 @@ import app.mbrowser.engine.translation.TranslationEngineKind
 import app.mbrowser.ui.theme.ActionTabRow
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserSectionScaffold
+import app.mbrowser.ui.theme.MBrowserTestTags
 import app.mbrowser.ui.theme.MBrowserTextButton
 import app.mbrowser.ui.theme.SectionIntroHeader
 import app.mbrowser.viewmodel.MBrowserUiState
@@ -180,14 +182,15 @@ internal fun TranslationSettingsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .testTag(MBrowserTestTags.TRANSLATION_SETTINGS_SCREEN)
                 .padding(horizontal = hPad),
             contentPadding = PaddingValues(top = 10.dp, bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 SectionIntroHeader(
-                    title = "Перевод страниц",
-                    lead = "Движки перевода, распознавание изображений и офлайн-модели.",
+                    title = "Перевод и распознавание",
+                    lead = "Страницы, книги, документы, комиксы, речь, OCR и офлайн-модели.",
                 )
             }
 

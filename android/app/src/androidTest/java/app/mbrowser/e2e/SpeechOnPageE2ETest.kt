@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -16,6 +17,7 @@ import androidx.test.filters.LargeTest
 import androidx.test.platform.app.InstrumentationRegistry
 import app.mbrowser.MainActivity
 import app.mbrowser.engine.SpeechFixture
+import app.mbrowser.ui.theme.MBrowserTestTags
 import app.mbrowser.viewmodel.MBrowserViewModel
 import app.mbrowser.viewmodel.WebDubbing
 import kotlinx.coroutines.runBlocking
@@ -33,11 +35,11 @@ class SpeechOnPageE2ETest {
     fun browserMenuOpensOfflineFormAndSpeechCatalog() {
         compose.waitForBrowserReady()
         compose.openBrowserMenu()
-        compose.onNodeWithText("Перевод речи").performClick()
+        compose.onNodeWithTag(MBrowserTestTags.MENU_TRANSLATE_TILE, useUnmergedTree = true).performClick()
         compose.waitForText("Выбрать файл")
         compose.onNodeWithText("Офлайн").assertExists()
         compose.onNodeWithText("Каталог моделей").performScrollTo().performClick()
-        compose.waitForText("Перевод страниц")
+        compose.waitForText("Перевод и распознавание")
         val catalog = compose.onNode(hasScrollToIndexAction())
         catalog.performScrollToNode(hasText("Речь"))
         compose.onNodeWithText("Речь").performScrollTo().performClick()

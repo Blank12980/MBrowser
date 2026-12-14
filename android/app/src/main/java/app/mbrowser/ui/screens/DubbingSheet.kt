@@ -38,10 +38,33 @@ import app.mbrowser.viewmodel.MBrowserViewModel
 private const val SUMMARY_MAX_CHARS = 4_000
 
 @Composable
-internal fun DubbingSheet(state: MBrowserUiState, viewModel: MBrowserViewModel) {
+internal fun DubbingSheet(
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    suppressed: Boolean = false,
+) {
     val coordinator = viewModel.dubbing
     val ui by coordinator.ui.collectAsStateWithLifecycle()
-    if (!ui.visible) return
+    if (!ui.visible || suppressed) return
+    MBrowserBottomSheet(title = "Перевод и транскрибация речи", onDismiss = coordinator::dismiss) {
+        DubbingPanelContent(
+            state = state,
+            viewModel = viewModel,
+            onDismissHost = coordinator::dismiss,
+            inlineMode = false,
+        )
+    }
+}
+
+@Composable
+internal fun DubbingPanelContent(
+    state: MBrowserUiState,
+    viewModel: MBrowserViewModel,
+    onDismissHost: () -> Unit,
+    inlineMode: Boolean = false,
+) {
+    val coordinator = viewModel.dubbing
+    val ui by coordinator.ui.collectAsStateWithLifecycle()
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
         if (it != null) coordinator.chooseFile(it)
     }
@@ -54,38 +77,44 @@ internal fun DubbingSheet(state: MBrowserUiState, viewModel: MBrowserViewModel) 
     val markdown = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/markdown")) {
         if (it != null) coordinator.save(it, ExportKind.MARKDOWN)
     }
-    MBrowserBottomSheet(title = "Перевод и транскрибация речи", onDismiss = coordinator::dismiss) {
-        val source = ui.file?.lastPathSegment?.substringAfterLast('/') ?: ui.selected?.title ?: "Плеер на открытой странице"
-        Text(source, style = MaterialTheme.typography.titleMedium, color = MBrowserColors.ink, maxLines = 2)
-        if (ui.error.isNotBlank()) StatusBox("Не удалось завершить операцию", ui.error, SemanticTone.ERROR)
-        when {
-            ui.running -> DubbingProgressContent(ui, coordinator)
-            ui.done -> DubbingDoneContent(
-                ui = ui,
-                onSaveMovie = { movie.launch("Перевод.mp4") },
-                onSaveSrt = { subtitles.launch("Расшифровка.srt") },
-                onSaveMd = { markdown.launch("Расшифровка.md") },
-                onSummarize = {
-                    val snippet = ui.transcriptText.take(SUMMARY_MAX_CHARS)
-                    coordinator.stop()
-                    viewModel.pointText.openAgentWithSnippet("Сделай краткую структурированную сводку этой расшифровки:\n\n$snippet")
-                },
-            )
-            else -> {
-                MBrowserActionsRow {
-                    MBrowserSecondaryButton("Выбрать файл", onClick = { picker.launch(arrayOf("audio/*", "video/*")) })
-                    if (ui.file != null) MBrowserTextButton("На странице", onClick = { coordinator.chooseFile(null) })
-                }
-                DubbingForm(
-                    state = state,
-                    file = ui.file != null,
-                    onStart = coordinator::start,
-                    initialOptions = ui.options,
-                    initialLlmId = ui.llmId,
-                ) {
-                    coordinator.dismiss()
-                    viewModel.downloads.openModelCatalogFromNotification()
-                }
+    val source = ui.file?.lastPathSegment?.substringAfterLast('/') ?: ui.selected?.title ?: "Плеер на открытой странице"
+    Text(source, style = MaterialTheme.typography.titleMedium, color = MBrowserColors.ink, maxLines = 2)
+    if (ui.error.isNotBlank()) StatusBox("Не удалось завершить операцию", ui.error, SemanticTone.ERROR)
+    when {
+        ui.running -> DubbingProgressContent(
+            ui = ui,
+            onHide = {
+                if (inlineMode) coordinator.dismissInline() else coordinator.dismiss()
+                onDismissHost()
+            },
+            onStop = coordinator::stop,
+        )
+        ui.done -> DubbingDoneContent(
+            ui = ui,
+            onSaveMovie = { movie.launch("Перевод.mp4") },
+            onSaveSrt = { subtitles.launch("Расшифровка.srt") },
+            onSaveMd = { markdown.launch("Расшифровка.md") },
+            onSummarize = {
+                val snippet = ui.transcriptText.take(SUMMARY_MAX_CHARS)
+                coordinator.stop()
+                if (inlineMode) onDismissHost()
+                viewModel.pointText.openAgentWithSnippet("Сделай краткую структурированную сводку этой расшифровки:\n\n$snippet")
+            },
+        )
+        else -> {
+            MBrowserActionsRow {
+                MBrowserSecondaryButton("Выбрать файл", onClick = { picker.launch(arrayOf("audio/*", "video/*")) })
+                if (ui.file != null) MBrowserTextButton("На странице", onClick = { coordinator.chooseFile(null) })
+            }
+            DubbingForm(
+                state = state,
+                file = ui.file != null,
+                onStart = { opts, llmId -> coordinator.start(opts, llmId, allowHiddenHost = inlineMode) },
+                initialOptions = ui.options,
+                initialLlmId = ui.llmId,
+            ) {
+                if (inlineMode) onDismissHost() else coordinator.dismiss()
+                viewModel.downloads.openModelCatalogFromNotification()
             }
         }
     }
@@ -121,7 +150,11 @@ private fun DubbingDoneContent(
 }
 
 @Composable
-private fun DubbingProgressContent(ui: DubbingState, coordinator: DubbingCoordinator) {
+private fun DubbingProgressContent(
+    ui: DubbingState,
+    onHide: () -> Unit,
+    onStop: () -> Unit,
+) {
     Text(ui.message, style = MaterialTheme.typography.bodyMedium, color = MBrowserColors.ink)
     if (ui.progress == null) LinearProgressIndicator(modifier = Modifier.fillMaxWidth(), color = MBrowserColors.accent)
     else LinearProgressIndicator(progress = { ui.progress }, modifier = Modifier.fillMaxWidth(), color = MBrowserColors.accent)
@@ -130,10 +163,10 @@ private fun DubbingProgressContent(ui: DubbingState, coordinator: DubbingCoordin
     }
     val detail = if (ui.file == null) "Для прослушивания нажмите «Воспроизвести» на странице."
     else "Во время обработки можно свернуть окно. Оставьте браузер открытым."
-    StatusBox("Меню → Перевод речи", detail)
+    StatusBox("Меню → Перевод → Речь", detail)
     MBrowserActionsRow {
-        MBrowserPrimaryButton("Свернуть", onClick = coordinator::dismiss)
-        MBrowserSecondaryButton("Остановить", onClick = coordinator::stop)
+        MBrowserPrimaryButton("Свернуть", onClick = onHide)
+        MBrowserSecondaryButton("Остановить", onClick = onStop)
     }
 }
 

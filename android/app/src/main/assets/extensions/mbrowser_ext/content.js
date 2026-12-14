@@ -25,6 +25,11 @@
   const checkedCacheUrls = new Set();
   const blockedElementUrls = new Map();
   let blockedCollapseRetryTimer = null;
+  let adblockCosmeticActive = false;
+  let activeSiteCosmeticSelectors = [];
+  let lastInjectedScriptlet = "";
+  let adCollapseObserver = null;
+  let adCollapseMutationTimer = null;
   const TRANSIENT_IMAGE_RETRY_DELAYS_MS = [1500, 3500, 7000];
   const TRANSIENT_IMAGE_URL_TTL_MS = 45_000;
   const transientFailedImageUrls = new Map();
@@ -176,6 +181,8 @@
       checkedCacheUrls.clear();
       imageWatchFailures.clear();
       blockedElementUrls.clear();
+      activeSiteCosmeticSelectors = [];
+      lastInjectedScriptlet = "";
       transientFailedImageUrls.clear();
     }
     for (const [id, entry] of cachedImages.entries()) {
@@ -321,6 +328,7 @@
     stopImageBadgesTicker();
     stopMemoryPruneTicker();
     stopContentVisibleWatch();
+    stopAdCollapseObserver();
     clearActiveImageRetryTimers();
     clearTimeout(blockedCollapseRetryTimer);
     blockedCollapseRetryTimer = null;
@@ -390,7 +398,12 @@
   }
   if (topFrame && /^https?:$/i.test(location.protocol) && !isOfflineSnapshotLocation()) {
     browser.runtime.sendMessage({ type: "getCosmeticCss" }).then((resp) => {
-      if (resp && resp.css) injectStyleRule("mbrowser-adblock-cosmetic", resp.css);
+      if (resp && resp.css) {
+        injectStyleRule("mbrowser-adblock-cosmetic", resp.css);
+        adblockCosmeticActive = true;
+        sweepCosmeticAdWrappers();
+        ensureAdCollapseObserver();
+      }
     }).catch(() => {});
     browser.runtime.sendMessage({ type: "getPageZoom" }).then((resp) => {
       if (resp && typeof resp.zoomPercent === "number" && resp.zoomPercent !== 100) {
@@ -409,7 +422,8 @@
 
   function injectPageScriptlet(jsCode) {
     const code = String(jsCode || "").trim();
-    if (!code) return;
+    if (!code || code === lastInjectedScriptlet) return;
+    lastInjectedScriptlet = code;
     try {
       if (window.wrappedJSObject && typeof window.wrappedJSObject.eval === "function") {
         window.wrappedJSObject.eval(code);
@@ -435,17 +449,56 @@
     }
   }
 
+  const UNIVERSAL_AD_SLOT_SELECTOR = [
+    "ins.adsbygoogle", ".adsbygoogle", "[id^='yandex_rtb']", "[id*='yandex_rtb']",
+    "[id^='adfox_']", "[id*='adfox_']", "[id^='google_ads_iframe']", "[name^='google_ads_iframe']",
+    "[id^='div-gpt-ad']", "[data-ad-slot]", "[data-ad-unit]", "[data-ad-client]",
+    "[data-ad-status='unfilled']", "[data-google-query-id]", ".ya-direct",
+    ".ad-banner", ".ad-slot", ".ad-container", ".ad-wrapper", ".advert-block",
+    ".advertisement", ".banner-ad", ".promo-banner", ".sponsored-content", ".sponsored-post",
+    ".mgbox", ".taboola-widget", ".outbrain-widget",
+    "[aria-label='Реклама']", "[aria-label='Advertisement']"
+  ].join(", ");
+
+  const AD_LABEL_ONLY_RE = /^(?:реклама|advertisement|sponsored|ad|ads|promo|рекламный\s+блок|партнёрский\s+материал)(?:\s*[·•:\-|]\s*[\d+a-zа-яё]{1,12})?$/i;
+
+  function visibleNonCollapsedText(el) {
+    let text = "";
+    try {
+      const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const val = (node.nodeValue || "").trim();
+        if (!val) continue;
+        const parent = node.parentElement;
+        if (!parent || parent.closest("script, style, noscript, [data-mb-ad-collapsed='1']")) continue;
+        try {
+          if (getComputedStyle(parent).display === "none") continue;
+        } catch (_) {}
+        text += (text ? " " : "") + val;
+        if (text.length > 40) return text;
+      }
+    } catch (_) {}
+    return text.replace(/\s+/g, " ").trim();
+  }
+
   function isEmptyAdWrapper(el) {
     if (!el || el.nodeType !== 1 || el === document.body || el === document.documentElement) return false;
     const tag = el.tagName;
-    if (!/^(DIV|ASIDE|SECTION|INS|SPAN|FIGURE|P|A)$/i.test(tag)) return false;
-    if (el.matches("main, article, [role='main']")) return false;
-    if ((el.innerText || "").trim().length > 0) return false;
+    if (!/^(DIV|ASIDE|SECTION|INS|SPAN|FIGURE|P|A|LI)$/i.test(tag)) return false;
+    if (el.matches("main, article, header, footer, nav, [role='main'], [role='navigation'], [role='banner']")) return false;
+    try {
+      const bg = getComputedStyle(el).backgroundImage || "";
+      if (/url\(/i.test(bg)) return false;
+    } catch (_) {}
+    const visibleTxt = visibleNonCollapsedText(el);
+    if (visibleTxt.length > 0 && !(visibleTxt.length <= 36 && AD_LABEL_ONLY_RE.test(visibleTxt))) {
+      return false;
+    }
     const media = el.querySelectorAll(
-      "img, canvas, video, audio, svg, iframe, object, embed, input, textarea, select, button"
+      "img, canvas, video, audio, svg, iframe, object, embed, input, textarea, select, button, [data-src], [data-original], [data-lazy-src]"
     );
     for (const child of media) {
-      if (child.dataset?.mbAdCollapsed === "1") continue;
+      if (child.dataset?.mbAdCollapsed === "1" || child.closest?.("[data-mb-ad-collapsed='1']")) continue;
       try {
         if (getComputedStyle(child).display === "none") continue;
       } catch (_) {}
@@ -454,17 +507,74 @@
     return true;
   }
 
-  function collapseBlockedElement(el) {
-    if (!el || el.dataset?.mbAdCollapsed === "1") return;
-    el.dataset.mbAdCollapsed = "1";
-    el.style.setProperty("display", "none", "important");
-    let parent = el.parentElement;
-    for (let depth = 0; depth < 3 && parent; depth++) {
+  function collapseEmptyAdAncestors(el) {
+    let parent = el?.parentElement;
+    for (let depth = 0; depth < 6 && parent; depth++) {
       if (!isEmptyAdWrapper(parent)) break;
       parent.dataset.mbAdCollapsed = "1";
       parent.style.setProperty("display", "none", "important");
       parent = parent.parentElement;
     }
+  }
+
+  function collapseBlockedElement(el) {
+    if (!el || el.dataset?.mbAdCollapsed === "1") return;
+    el.dataset.mbAdCollapsed = "1";
+    el.style.setProperty("display", "none", "important");
+    collapseEmptyAdAncestors(el);
+  }
+
+  function sweepCosmeticSelector(selector) {
+    let nodes;
+    try {
+      nodes = document.querySelectorAll(selector);
+    } catch (_) {
+      return;
+    }
+    for (const el of nodes) {
+      if (!el || el.dataset?.mbAdCollapsed === "1") continue;
+      try {
+        if (getComputedStyle(el).display === "none") {
+          el.dataset.mbAdCollapsed = "1";
+          collapseEmptyAdAncestors(el);
+        }
+      } catch (_) {}
+    }
+  }
+
+  function sweepCosmeticAdWrappers() {
+    if (!adblockCosmeticActive) return;
+    sweepCosmeticSelector(UNIVERSAL_AD_SLOT_SELECTOR);
+    for (const sel of activeSiteCosmeticSelectors) {
+      if (sel) sweepCosmeticSelector(sel);
+    }
+  }
+
+  function stopAdCollapseObserver() {
+    if (adCollapseMutationTimer) {
+      clearTimeout(adCollapseMutationTimer);
+      adCollapseMutationTimer = null;
+    }
+    if (adCollapseObserver) {
+      try { adCollapseObserver.disconnect(); } catch (_) {}
+      adCollapseObserver = null;
+    }
+  }
+
+  function ensureAdCollapseObserver() {
+    if (adCollapseObserver || !/^https?:$/i.test(location.protocol) || isOfflineSnapshotLocation()) return;
+    if (!adblockCosmeticActive && !blockedElementUrls.size) return;
+    const root = document.documentElement || document.body;
+    if (!root || typeof MutationObserver !== "function") return;
+    adCollapseObserver = new MutationObserver(() => {
+      if (adCollapseMutationTimer) return;
+      adCollapseMutationTimer = setTimeout(() => {
+        adCollapseMutationTimer = null;
+        sweepBlockedElements();
+        sweepCosmeticAdWrappers();
+      }, 250);
+    });
+    adCollapseObserver.observe(root, { childList: true, subtree: true });
   }
 
   function sweepBlockedElements() {
@@ -473,16 +583,24 @@
       if (frame.dataset?.mbAdCollapsed === "1") continue;
       const u1 = frame.src || "";
       const u2 = resolveElementUrl(frame.getAttribute("src"), frame.baseURI);
-      if (blockedElementUrls.get(u1) === "sub_frame" || blockedElementUrls.get(u2) === "sub_frame") {
+      const u3 = resolveElementUrl(frame.getAttribute("data-src"), frame.baseURI);
+      if (blockedElementUrls.get(u1) === "sub_frame" ||
+          blockedElementUrls.get(u2) === "sub_frame" ||
+          blockedElementUrls.get(u3) === "sub_frame") {
         collapseBlockedElement(frame);
       }
     }
     for (const img of document.querySelectorAll("img")) {
       if (img.dataset?.mbAdCollapsed === "1") continue;
-      const u1 = img.currentSrc || "";
-      const u2 = img.src || "";
-      const u3 = resolveElementUrl(img.getAttribute("src"), img.baseURI);
-      const match = [u1, u2, u3].some(u => {
+      const candidates = [
+        img.currentSrc || "",
+        img.src || "",
+        resolveElementUrl(img.getAttribute("src"), img.baseURI),
+        resolveElementUrl(img.getAttribute("data-src"), img.baseURI),
+        resolveElementUrl(img.getAttribute("data-original"), img.baseURI),
+        resolveElementUrl(img.getAttribute("data-lazy-src"), img.baseURI),
+      ];
+      const match = candidates.some(u => {
         const t = u ? blockedElementUrls.get(u) : "";
         return t === "image" || t === "imageset";
       });
@@ -602,6 +720,7 @@
           blockedElementUrls.set(item.url, item.type);
         }
         sweepBlockedElements();
+        ensureAdCollapseObserver();
         clearTimeout(blockedCollapseRetryTimer);
         blockedCollapseRetryTimer = setTimeout(() => {
           blockedCollapseRetryTimer = null;
@@ -3727,15 +3846,32 @@
         return await fetchMediaBase64(msg.url || "");
       case "applyCosmeticCss":
         injectStyleRule("mbrowser-adblock-site-cosmetic", msg.css || "");
+        if (msg.css) {
+          adblockCosmeticActive = true;
+          sweepCosmeticAdWrappers();
+          ensureAdCollapseObserver();
+        }
         return { ok: true };
-      case "applyCosmeticResources":
+      case "applyCosmeticResources": {
         if (typeof msg.css === "string") {
           injectStyleRule("mbrowser-adblock-site-cosmetic", msg.css);
+          if (msg.css) adblockCosmeticActive = true;
+        }
+        if (Array.isArray(msg.siteSelectors)) {
+          activeSiteCosmeticSelectors = msg.siteSelectors
+            .filter(s => typeof s === "string" && s.trim().length > 0)
+            .slice(0, 120);
+          if (activeSiteCosmeticSelectors.length > 0) adblockCosmeticActive = true;
         }
         if (typeof msg.script === "string" && msg.script.trim()) {
           injectPageScriptlet(msg.script);
         }
+        if (adblockCosmeticActive) {
+          sweepCosmeticAdWrappers();
+          ensureAdCollapseObserver();
+        }
         return { ok: true };
+      }
       case "setPageZoom":
         return { ok: applyPageZoom(msg.zoomPercent) };
       case "autofill":

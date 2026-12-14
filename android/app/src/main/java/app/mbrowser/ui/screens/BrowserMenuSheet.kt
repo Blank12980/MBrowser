@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.rust.RustBridge
@@ -68,6 +69,38 @@ fun translationLanguageLabel(code: String): String =
     TranslationLanguagePresets.firstOrNull { it.first.equals(code.trim(), true) }?.second
         ?: code.trim().uppercase()
 
+internal data class BrowserMenuCallbacks(
+    val onDismiss: () -> Unit = {},
+    val onOpenProxyCurrentSite: () -> Unit = {},
+    val onOpenTranslator: () -> Unit = {},
+    val onOpenSiteInfo: () -> Unit = {},
+    val onOpenReaderSettings: () -> Unit = {},
+    val onCreateTab: () -> Unit = {},
+    val onGoHome: () -> Unit = {},
+    val onQuickProxyTileClick: () -> Unit = {},
+    val onShareLink: () -> Unit = {},
+    val onOpenSettingsHub: () -> Unit = {},
+    val onOpenLibrary: () -> Unit = {},
+    val onOpenIncognitoTabs: () -> Unit = {},
+    val onOpenWebPdf: () -> Unit = {},
+    val onToggleReaderMode: () -> Unit = {},
+    val onSaveOffline: () -> Unit = {},
+    val onArchivePage: () -> Unit = {},
+    val onBookmarkPage: () -> Unit = {},
+    val onCopyCleanLink: () -> Unit = {},
+    val onToggleChromePin: () -> Unit = {},
+    val onHideChrome: () -> Unit = {},
+    val onCycleChromeRevealMode: () -> Unit = {},
+    val onToggleDesktopMode: () -> Unit = {},
+    val onToggleFreezeTab: () -> Unit = {},
+    val onOpenFindInPage: () -> Unit = {},
+    val onPrintPage: () -> Unit = {},
+    val onSaveAsPdf: () -> Unit = {},
+    val onOpenOcrSettings: () -> Unit = {},
+    val onAddShortcut: () -> Unit = {},
+    val onOpenInExternalBrowser: () -> Unit = {},
+)
+
 @Composable
 fun BrowserMenuModalSheet(
     state: MBrowserUiState,
@@ -79,23 +112,103 @@ fun BrowserMenuModalSheet(
     onOpenReaderSettings: () -> Unit,
 ) {
     val tab = state.activeTab
+    val dubbingUi by viewModel.dubbing.ui.collectAsStateWithLifecycle()
+    val siteZoomPct = viewModel.integrations.zoomForHost(android.net.Uri.parse(tab.url).host.orEmpty())
+    val callbacks = BrowserMenuCallbacks(
+        onDismiss = onDismiss,
+        onOpenProxyCurrentSite = onOpenProxyCurrentSite,
+        onOpenTranslator = onOpenTranslator,
+        onOpenSiteInfo = onOpenSiteInfo,
+        onOpenReaderSettings = onOpenReaderSettings,
+        onCreateTab = { viewModel.tabs.createTab(false); onDismiss() },
+        onGoHome = { viewModel.tabs.goHome(); onDismiss() },
+        onQuickProxyTileClick = {
+            if (state.showNewTabHome) {
+                if (!viewModel.privacy.toggleQuickProxyForActiveContext()) {
+                    viewModel.chrome.selectPrivacyTab(1)
+                    viewModel.chrome.navigateScreen(MBrowserScreen.PRIVACY)
+                }
+                onDismiss()
+            } else if (!viewModel.privacy.toggleQuickProxyForActiveContext()) {
+                onOpenProxyCurrentSite()
+            } else {
+                onDismiss()
+            }
+        },
+        onShareLink = {
+            viewModel.geckoEngine.actions.shareLink(tab.title, RustBridge.cleanUrl(tab.url).cleanUrl)
+            onDismiss()
+        },
+        onOpenSettingsHub = { viewModel.chrome.navigateScreen(MBrowserScreen.SETTINGS_HUB); onDismiss() },
+        onOpenLibrary = { viewModel.chrome.navigateScreen(MBrowserScreen.LIBRARY); onDismiss() },
+        onOpenIncognitoTabs = {
+            viewModel.chrome.selectTabsCollection(1)
+            viewModel.chrome.navigateScreen(MBrowserScreen.TABS)
+            onDismiss()
+        },
+        onOpenWebPdf = { viewModel.docs.openActiveWebPdfInViewer(); onDismiss() },
+        onToggleReaderMode = { viewModel.tabs.toggleReaderMode(); onDismiss() },
+        onSaveOffline = { viewModel.downloads.saveActivePageToReadingList(); onDismiss() },
+        onArchivePage = { viewModel.downloads.archiveActivePageInBackground(); onDismiss() },
+        onBookmarkPage = {
+            viewModel.library.addOrUpdateBookmark(tab.title, tab.url, "Общее", "", "", false)
+            onDismiss()
+        },
+        onCopyCleanLink = {
+            onDismiss()
+            if (state.adBlockConfig.stripTrackingParams) {
+                viewModel.privacy.openCleanLinkPreview(tab.url, tab.title)
+            } else {
+                viewModel.privacy.copyCleanLink(tab.url, stripTracking = false)
+            }
+        },
+        onToggleChromePin = viewModel.chrome::toggleBrowserChromePin,
+        onHideChrome = { viewModel.chrome.hideBrowserChrome(); onDismiss() },
+        onCycleChromeRevealMode = viewModel.chrome::cycleChromeRevealMode,
+        onToggleDesktopMode = { viewModel.tabs.toggleDesktopMode(); onDismiss() },
+        onToggleFreezeTab = { viewModel.tabs.toggleFreezeActiveTab(); onDismiss() },
+        onOpenFindInPage = { onDismiss(); viewModel.mediaFind.openFindInPage() },
+        onPrintPage = { onDismiss(); viewModel.integrations.printActivePage() },
+        onSaveAsPdf = { onDismiss(); viewModel.integrations.saveActivePageAsPdf() },
+        onOpenOcrSettings = { onDismiss(); viewModel.profiles.openOcrSettings() },
+        onAddShortcut = {
+            viewModel.geckoEngine.actions.addHomeScreenShortcut(tab.title, tab.url, tab.profileId, tab.incognito)
+            onDismiss()
+        },
+        onOpenInExternalBrowser = { viewModel.geckoEngine.actions.openInExternalBrowser(tab.url); onDismiss() },
+    )
+    BrowserMenuSheetContent(
+        state = state,
+        dubbingActive = dubbingUi.running || dubbingUi.done,
+        siteZoomPct = siteZoomPct,
+        callbacks = callbacks,
+    )
+}
+
+@Composable
+internal fun BrowserMenuSheetContent(
+    state: MBrowserUiState,
+    dubbingActive: Boolean,
+    siteZoomPct: Int,
+    callbacks: BrowserMenuCallbacks,
+) {
+    val tab = state.activeTab
     val isHome = state.showNewTabHome
     val route = state.activeProxyRoute()
     val proxyActive = route.required
     val activeSiteProxyName = route.label
+    val translateActive = (!isHome && (tab.translationMode != TranslationMode.OFF || state.isTranslating)) ||
+        dubbingActive
 
     MBrowserBottomSheet(
         title = "Меню браузера",
-        onDismiss = onDismiss,
+        onDismiss = callbacks.onDismiss,
     ) {
         BrowserMenuQuickTilesRow(
             isHome = isHome,
-            tab = tab,
             proxyActive = proxyActive,
-            viewModel = viewModel,
-            onDismiss = onDismiss,
-            onOpenTranslator = onOpenTranslator,
-            onOpenProxyCurrentSite = onOpenProxyCurrentSite,
+            translateActive = translateActive,
+            callbacks = callbacks,
         )
 
         if (!isHome) {
@@ -103,41 +216,29 @@ fun BrowserMenuModalSheet(
                 state = state,
                 tab = tab,
                 activeSiteProxyName = activeSiteProxyName,
-                viewModel = viewModel,
-                onDismiss = onDismiss,
-                onOpenProxyCurrentSite = onOpenProxyCurrentSite,
-                onOpenSiteInfo = onOpenSiteInfo,
-                onOpenReaderSettings = onOpenReaderSettings,
+                siteZoomPct = siteZoomPct,
+                callbacks = callbacks,
             )
         }
 
         SubheadTitle("Перейти к")
         MBrowserRuleList(modifier = Modifier.testTag(MBrowserTestTags.BROWSER_MENU_SHEET)) {
             RuleListRow(
-                title = "Перевод речи",
-                leadingIcon = MBrowserIcons.Lang,
-                onClick = { viewModel.dubbing.open(); onDismiss() },
-            )
-            RuleListRow(
                 title = "Библиотека",
                 leadingIcon = MBrowserIcons.Bookmark,
-                onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.LIBRARY); onDismiss() },
+                onClick = callbacks.onOpenLibrary,
             )
             RuleListRow(
                 title = "Настройки",
                 leadingIcon = MBrowserIcons.Settings,
-                onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.SETTINGS_HUB); onDismiss() },
+                onClick = callbacks.onOpenSettingsHub,
             )
             RuleListRow(
                 title = "Инкогнито",
                 leadingIcon = MBrowserIcons.Private,
                 privateHighlight = true,
                 showBottomDivider = false,
-                onClick = {
-                    viewModel.chrome.selectTabsCollection(1)
-                    viewModel.chrome.navigateScreen(MBrowserScreen.TABS)
-                    onDismiss()
-                },
+                onClick = callbacks.onOpenIncognitoTabs,
             )
         }
     }
@@ -146,12 +247,9 @@ fun BrowserMenuModalSheet(
 @Composable
 private fun BrowserMenuQuickTilesRow(
     isHome: Boolean,
-    tab: BrowserTabState,
     proxyActive: Boolean,
-    viewModel: MBrowserViewModel,
-    onDismiss: () -> Unit,
-    onOpenTranslator: () -> Unit,
-    onOpenProxyCurrentSite: () -> Unit,
+    translateActive: Boolean,
+    callbacks: BrowserMenuCallbacks,
 ) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
@@ -163,17 +261,15 @@ private fun BrowserMenuQuickTilesRow(
                 label = "Новая",
                 contentDescription = "Новая вкладка",
                 modifier = Modifier.weight(1f),
-                onClick = { viewModel.tabs.createTab(false); onDismiss() },
+                onClick = callbacks.onCreateTab,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Lang,
                 label = "Перевод",
-                contentDescription = "Перевод страницы",
+                contentDescription = "Перевод",
+                active = translateActive,
                 modifier = Modifier.weight(1f).testTag(MBrowserTestTags.MENU_TRANSLATE_TILE),
-                onClick = {
-                    viewModel.chrome.navigateScreen(MBrowserScreen.TRANSLATION_SETTINGS)
-                    onDismiss()
-                },
+                onClick = callbacks.onOpenTranslator,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Route,
@@ -181,23 +277,14 @@ private fun BrowserMenuQuickTilesRow(
                 contentDescription = if (proxyActive) "Отключить прокси" else "Включить прокси",
                 active = proxyActive,
                 modifier = Modifier.weight(1f),
-                onClick = {
-                    if (!viewModel.privacy.toggleQuickProxyForActiveContext()) {
-                        viewModel.chrome.selectPrivacyTab(1)
-                        viewModel.chrome.navigateScreen(MBrowserScreen.PRIVACY)
-                    }
-                    onDismiss()
-                },
+                onClick = callbacks.onQuickProxyTileClick,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Settings,
                 label = "Настройки",
                 contentDescription = "Настройки",
                 modifier = Modifier.weight(1f).testTag(MBrowserTestTags.MENU_SETTINGS_TILE),
-                onClick = {
-                    viewModel.chrome.navigateScreen(MBrowserScreen.SETTINGS_HUB)
-                    onDismiss()
-                },
+                onClick = callbacks.onOpenSettingsHub,
             )
         } else {
             MenuQuickTile(
@@ -205,15 +292,15 @@ private fun BrowserMenuQuickTilesRow(
                 label = "Домой",
                 contentDescription = "Домой",
                 modifier = Modifier.weight(1f),
-                onClick = { viewModel.tabs.goHome(); onDismiss() },
+                onClick = callbacks.onGoHome,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Lang,
                 label = "Перевод",
-                contentDescription = "Перевод страницы",
-                active = tab.translationMode != TranslationMode.OFF,
+                contentDescription = "Перевод",
+                active = translateActive,
                 modifier = Modifier.weight(1f).testTag(MBrowserTestTags.MENU_TRANSLATE_TILE),
-                onClick = onOpenTranslator,
+                onClick = callbacks.onOpenTranslator,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Route,
@@ -221,23 +308,14 @@ private fun BrowserMenuQuickTilesRow(
                 contentDescription = if (proxyActive) "Отключить прокси" else "Включить прокси",
                 active = proxyActive,
                 modifier = Modifier.weight(1f),
-                onClick = {
-                    if (!viewModel.privacy.toggleQuickProxyForActiveContext()) {
-                        onOpenProxyCurrentSite()
-                    } else {
-                        onDismiss()
-                    }
-                },
+                onClick = callbacks.onQuickProxyTileClick,
             )
             MenuQuickTile(
                 icon = MBrowserIcons.Share,
                 label = "Ссылка",
                 contentDescription = "Поделиться ссылкой",
                 modifier = Modifier.weight(1f),
-                onClick = {
-                    viewModel.geckoEngine.actions.shareLink(tab.title, RustBridge.cleanUrl(tab.url).cleanUrl)
-                    onDismiss()
-                },
+                onClick = callbacks.onShareLink,
             )
         }
     }
@@ -248,11 +326,8 @@ private fun BrowserMenuPageActionsSection(
     state: MBrowserUiState,
     tab: BrowserTabState,
     activeSiteProxyName: String,
-    viewModel: MBrowserViewModel,
-    onDismiss: () -> Unit,
-    onOpenProxyCurrentSite: () -> Unit,
-    onOpenSiteInfo: () -> Unit,
-    onOpenReaderSettings: () -> Unit,
+    siteZoomPct: Int,
+    callbacks: BrowserMenuCallbacks,
 ) {
     val c = MBrowserColors
     var showMorePageActions by remember { mutableStateOf(false) }
@@ -264,19 +339,19 @@ private fun BrowserMenuPageActionsSection(
                 title = "Открыть PDF в просмотрщике",
                 detail = "Выделение текста, OCR, аннотации",
                 leadingIcon = MBrowserIcons.TextScan,
-                onClick = { viewModel.docs.openActiveWebPdfInViewer(); onDismiss() },
+                onClick = callbacks.onOpenWebPdf,
             )
         }
         RuleListRow(
             title = if (tab.readerMode) "Выйти из режима чтения" else "Режим чтения",
             leadingIcon = MBrowserIcons.Book,
-            onClick = { viewModel.tabs.toggleReaderMode(); onDismiss() },
+            onClick = callbacks.onToggleReaderMode,
         )
         RuleListRow(
             title = "Сохранить офлайн",
             detail = "Копия для чтения",
             showChevron = false,
-            onClick = { viewModel.downloads.saveActivePageToReadingList(); onDismiss() },
+            onClick = callbacks.onSaveOffline,
             trailing = {
                 Icon(MBrowserIcons.Archive, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(21.dp))
             },
@@ -285,7 +360,7 @@ private fun BrowserMenuPageActionsSection(
             title = "Скачать архив сайта",
             detail = "ZIP в загрузках",
             showChevron = false,
-            onClick = { viewModel.downloads.archiveActivePageInBackground(); onDismiss() },
+            onClick = callbacks.onArchivePage,
             trailing = {
                 Icon(MBrowserIcons.Download, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(21.dp))
             },
@@ -294,7 +369,7 @@ private fun BrowserMenuPageActionsSection(
             title = "Маршрут сайта",
             detail = activeSiteProxyName,
             leadingIcon = MBrowserIcons.Route,
-            onClick = onOpenProxyCurrentSite,
+            onClick = callbacks.onOpenProxyCurrentSite,
         )
         MBrowserControlledDisclosure(
             title = "Другие действия со страницей",
@@ -305,105 +380,70 @@ private fun BrowserMenuPageActionsSection(
                 MBrowserTextButton(
                     label = "В закладки",
                     icon = MBrowserIcons.Bookmark,
-                    onClick = {
-                        viewModel.library.addOrUpdateBookmark(tab.title, tab.url, "Общее", "", "", false)
-                        onDismiss()
-                    },
+                    onClick = callbacks.onBookmarkPage,
                     modifier = Modifier.testTag(MBrowserTestTags.MENU_BOOKMARK_TILE),
                 )
                 MBrowserTextButton(
                     label = "Копировать ссылку",
                     icon = MBrowserIcons.Copy,
-                    onClick = {
-                        onDismiss()
-                        if (state.adBlockConfig.stripTrackingParams) {
-                            viewModel.privacy.openCleanLinkPreview(tab.url, tab.title)
-                        } else {
-                            viewModel.privacy.copyCleanLink(tab.url, stripTracking = false)
-                        }
-                    },
+                    onClick = callbacks.onCopyCleanLink,
                 )
                 if (!tab.readerMode && !tab.isOffline) {
                     MBrowserTextButton(
                         label = if (state.customization.chromePinned) "Открепить шапку" else "Закрепить шапку",
                         icon = if (state.customization.chromePinned) MBrowserIcons.Check else MBrowserIcons.Layout,
-                        onClick = viewModel.chrome::toggleBrowserChromePin,
+                        onClick = callbacks.onToggleChromePin,
                     )
                     if (!state.customization.chromePinned) {
                         MBrowserTextButton(
                             label = "Скрыть шапку",
                             icon = MBrowserIcons.Collapse,
-                            onClick = { viewModel.chrome.hideBrowserChrome(); onDismiss() },
+                            onClick = callbacks.onHideChrome,
                         )
                     }
                     MBrowserTextButton(
                         label = "Возврат: ${state.customization.chromeRevealMode.shortLabel}",
-                        onClick = viewModel.chrome::cycleChromeRevealMode,
+                        onClick = callbacks.onCycleChromeRevealMode,
                     )
                 }
                 MBrowserTextButton(
                     label = if (tab.desktopMode) "Мобильная версия" else "Версия для ПК",
                     icon = MBrowserIcons.Device,
-                    onClick = { viewModel.tabs.toggleDesktopMode(); onDismiss() },
+                    onClick = callbacks.onToggleDesktopMode,
                 )
                 MBrowserTextButton(
                     label = if (tab.frozen) "Разморозить" else "Заморозить",
-                    onClick = { viewModel.tabs.toggleFreezeActiveTab(); onDismiss() },
+                    onClick = callbacks.onToggleFreezeTab,
                 )
                 MBrowserTextButton(
                     label = "Найти на странице",
                     icon = MBrowserIcons.Search,
-                    onClick = {
-                        onDismiss()
-                        viewModel.mediaFind.openFindInPage()
-                    },
+                    onClick = callbacks.onOpenFindInPage,
                 )
-                val siteHost = android.net.Uri.parse(tab.url).host.orEmpty()
-                val siteZoomPct = viewModel.integrations.zoomForHost(siteHost)
                 MBrowserTextButton(
                     label = "Масштаб: $siteZoomPct%",
-                    onClick = onOpenSiteInfo,
+                    onClick = callbacks.onOpenSiteInfo,
                 )
                 MBrowserTextButton(
                     label = "Печать страницы",
                     icon = MBrowserIcons.File,
-                    onClick = {
-                        onDismiss()
-                        viewModel.integrations.printActivePage()
-                    },
+                    onClick = callbacks.onPrintPage,
                 )
                 MBrowserTextButton(
                     label = "Сохранить как PDF",
                     icon = MBrowserIcons.Archive,
-                    onClick = {
-                        onDismiss()
-                        viewModel.integrations.saveActivePageAsPdf()
-                    },
+                    onClick = callbacks.onSaveAsPdf,
                 )
-                MBrowserTextButton(label = "О сайте", onClick = onOpenSiteInfo)
+                MBrowserTextButton(label = "О сайте", onClick = callbacks.onOpenSiteInfo)
                 if (tab.readerMode) {
-                    MBrowserTextButton(label = "Настройки чтения", onClick = onOpenReaderSettings)
+                    MBrowserTextButton(label = "Настройки чтения", onClick = callbacks.onOpenReaderSettings)
                 }
                 MBrowserTextButton(
                     label = "OCR и модели текста",
-                    onClick = { onDismiss(); viewModel.profiles.openOcrSettings() },
+                    onClick = callbacks.onOpenOcrSettings,
                 )
-                MBrowserTextButton(
-                    label = "Добавить ярлык",
-                    onClick = {
-                        viewModel.geckoEngine.actions.addHomeScreenShortcut(
-                            title = tab.title,
-                            url = tab.url,
-                            profileId = tab.profileId,
-                            incognito = tab.incognito,
-                        )
-                        onDismiss()
-                    },
-                )
-                MBrowserTextButton(
-                    label = "Открыть в другом браузере",
-                    onClick = { viewModel.geckoEngine.actions.openInExternalBrowser(tab.url); onDismiss() },
-                )
+                MBrowserTextButton(label = "Добавить ярлык", onClick = callbacks.onAddShortcut)
+                MBrowserTextButton(label = "Открыть в другом браузере", onClick = callbacks.onOpenInExternalBrowser)
             }
         }
     }

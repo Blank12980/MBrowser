@@ -204,7 +204,7 @@ fun DataMemoryScreen(
                         onClick = { viewModel.chrome.navigateScreen(MBrowserScreen.STORAGE) },
                     )
                     RuleListRow(
-                        title = "Перевод страниц",
+                        title = "Перевод и распознавание",
                         detail = "Модели перевода и OCR: " +
                             sizeOrDash(report.storageMeasured, report.bytesOf(StorageCategoryId.MODELS)),
                         leadingIcon = MBrowserIcons.Lang,

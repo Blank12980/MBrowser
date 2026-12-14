@@ -9,12 +9,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.hasScrollToIndexAction
 import androidx.compose.ui.test.hasSetTextAction
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import app.mbrowser.data.CameraLocationMode
 import app.mbrowser.data.CameraPrivacyConfig
@@ -27,7 +31,11 @@ import app.mbrowser.data.StorageCategoryId
 import app.mbrowser.data.TabMemorySummary
 import app.mbrowser.data.ThemePreference
 import app.mbrowser.engine.book.BookLibrarySort
+import app.mbrowser.ui.theme.MBrowserTestTags
 import app.mbrowser.ui.theme.MBrowserTheme
+import app.mbrowser.viewmodel.AppUpdateUiState
+import app.mbrowser.viewmodel.MBrowserScreen
+import app.mbrowser.viewmodel.MBrowserUiState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -185,5 +193,54 @@ class LibraryAndSettingsUiTest {
         showSortSheet = true
         composeRule.onNodeWithText(BookLibrarySort.TITLE.label).performClick()
         assertEquals(BookLibrarySort.TITLE, chosenSort)
+    }
+
+    @Test
+    fun settingsHubConsolidatesAiEntriesIntoAiHubAndRoutesToAllThreeAiScreens() {
+        var showAiHub by mutableStateOf(false)
+        val navigated = mutableListOf<MBrowserScreen>()
+
+        composeRule.setContent {
+            MBrowserTheme(preference = ThemePreference.LIGHT) {
+                if (!showAiHub) {
+                    SettingsHubScreenContent(
+                        state = MBrowserUiState(),
+                        updateState = AppUpdateUiState(),
+                        onNavigate = { navigated += it },
+                        onBack = {},
+                    )
+                } else {
+                    AiHubScreenContent(
+                        state = MBrowserUiState(),
+                        onNavigate = { navigated += it },
+                        onBack = { showAiHub = false },
+                    )
+                }
+            }
+        }
+
+        composeRule.onNodeWithTag(MBrowserTestTags.SETTINGS_HUB_SCREEN).assertIsDisplayed()
+        composeRule.onNodeWithText("Перевод страниц").assertDoesNotExist()
+        composeRule.onNodeWithText("Модели ИИ").assertDoesNotExist()
+        composeRule.onNodeWithText("Статистика и журнал ИИ").assertDoesNotExist()
+
+        composeRule.onNode(hasScrollToIndexAction()).performScrollToNode(hasText("ИИ и перевод"))
+        composeRule.onNodeWithText("ИИ и перевод").assertIsDisplayed().performClick()
+        assertEquals(listOf(MBrowserScreen.AI_HUB), navigated)
+
+        showAiHub = true
+        composeRule.onNodeWithTag(MBrowserTestTags.AI_HUB_SCREEN).assertIsDisplayed()
+        composeRule.onNodeWithText("Перевод и распознавание").performClick()
+        composeRule.onNodeWithText("Модели ИИ").performClick()
+        composeRule.onNodeWithText("Статистика и журнал ИИ").performClick()
+        assertEquals(
+            listOf(
+                MBrowserScreen.AI_HUB,
+                MBrowserScreen.TRANSLATION_SETTINGS,
+                MBrowserScreen.MODELS,
+                MBrowserScreen.AI_STATS,
+            ),
+            navigated,
+        )
     }
 }
