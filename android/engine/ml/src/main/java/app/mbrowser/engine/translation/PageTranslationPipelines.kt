@@ -43,7 +43,7 @@ private const val PCT_GEAR2_WAIT = 82
 private const val PCT_DONE = 100
 private const val VISION_CONCURRENCY = 2
 private const val MAX_HYBRID_SLOTS = 16
-private const val MIN_HYBRID_SLOTS = 4
+private const val MIN_HYBRID_SLOTS = 1
 private const val MIN_CROP_DIM_PX = 8
 private const val HY_MT2_WINDOW_SIZE = 14
 private const val BUBBLE_CONTAINMENT_PAD = 0.02f
@@ -138,6 +138,10 @@ object PageTranslationPipelines {
             host.targetLanguage,
             host.tabId.takeIf { host.incognito },
         )
+        if (host.concurrency.maxParallelAiRequests <= 1) {
+            if (domBlocks.isNotEmpty()) PipelineDomTranslator.translateDomOffline(host, domBlocks, textScope)
+            return@coroutineScope if (images.isNotEmpty()) OfflineDualGearRunner.run(host, images) else PipelineExecutionResult()
+        }
         val textTask = async(Dispatchers.IO) {
             if (domBlocks.isNotEmpty()) PipelineDomTranslator.translateDomOffline(host, domBlocks, textScope)
         }
@@ -166,6 +170,13 @@ object PageTranslationPipelines {
                 host.targetLanguage,
                 host.tabId.takeIf { host.incognito },
             )
+            if (host.concurrency.maxParallelAiRequests <= 1) {
+                val domLogs = if (domBlocks.isNotEmpty()) {
+                    PipelineDomTranslator.translateDomHybrid(host, domBlocks, textScope, llmJson)
+                } else emptyList()
+                val imgRes = if (images.isNotEmpty()) HybridAtlasSomRunner.run(host, images, vlm) else PipelineExecutionResult()
+                return@coroutineScope imgRes.copy(logs = domLogs + imgRes.logs)
+            }
             val textTask = async(Dispatchers.IO) {
                 if (domBlocks.isNotEmpty()) {
                     PipelineDomTranslator.translateDomHybrid(host, domBlocks, textScope, llmJson)
@@ -199,7 +210,7 @@ private object PipelineDomTranslator {
             kind = draftKind,
             settings = draftSettings,
             scope = scope,
-            maxParallelRequests = VISION_CONCURRENCY,
+            maxParallelRequests = host.concurrency.maxParallelAiRequests.coerceIn(MIN_HYBRID_SLOTS, VISION_CONCURRENCY),
             onBatch = { batch -> emitFanoutDom(host, dedup.fanout, batch) },
             onProgress = host::onTextProgress,
         )
@@ -238,7 +249,7 @@ private object PipelineDomTranslator {
         val dedup = dedupDomBlocks(toBlocks(host, domBlocks))
         var resultLogs = emptyList<AiRequestTelemetryDto>()
         if (dedup.unique.isNotEmpty()) {
-            val maxWorkers = host.concurrency.maxParallelAiRequests.coerceIn(VISION_CONCURRENCY, MAX_HYBRID_SLOTS)
+            val maxWorkers = host.concurrency.maxParallelAiRequests.coerceIn(MIN_HYBRID_SLOTS, MAX_HYBRID_SLOTS)
             val reply = runCatching {
                 host.translationEngine.translate(
                     blocks = dedup.unique,
@@ -324,7 +335,7 @@ private class OfflineRunState(
     val recognizedCount = AtomicInteger(0)
     val failedIds: MutableList<String> = Collections.synchronizedList(mutableListOf())
     val workItems: MutableList<PreparedImageWork> = Collections.synchronizedList(mutableListOf())
-    val visionSem = Semaphore(VISION_CONCURRENCY)
+    val visionSem = Semaphore(host.concurrency.maxParallelAiRequests.coerceIn(MIN_HYBRID_SLOTS, VISION_CONCURRENCY))
     val translateLock = Mutex()
 }
 
@@ -606,7 +617,7 @@ private class HybridRunState(
     val finalizedIds: MutableSet<String> = ConcurrentHashMap.newKeySet()
     val cropTranslations = ConcurrentHashMap<String, String>()
     val logs: MutableList<AiRequestTelemetryDto> = Collections.synchronizedList(mutableListOf())
-    val visionSem = Semaphore(VISION_CONCURRENCY)
+    val visionSem = Semaphore(host.concurrency.maxParallelAiRequests.coerceIn(MIN_HYBRID_SLOTS, VISION_CONCURRENCY))
     val uncachedJobs: MutableList<ImageJobInput> = Collections.synchronizedList(mutableListOf())
     val prepList: MutableList<Deferred<PreparedCleanCanvas?>> = Collections.synchronizedList(mutableListOf())
     val preparedCanvases: MutableList<PreparedCleanCanvas> = Collections.synchronizedList(mutableListOf())

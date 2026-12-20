@@ -61,8 +61,10 @@ import app.mbrowser.viewmodel.LibrarySubTab
 import app.mbrowser.viewmodel.MBrowserScreen
 import app.mbrowser.viewmodel.MBrowserViewModel
 import app.mbrowser.viewmodel.StartupPhase
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
 import org.mozilla.geckoview.GeckoSession
 
 class MainActivity : ComponentActivity() {
@@ -120,7 +122,10 @@ class MainActivity : ComponentActivity() {
                 AppLocaleManager.localizedContext(this@MainActivity, appLanguage)
             }
             LaunchedEffect(appLanguage, localeRev) {
-                AppShortcutsManager.syncDynamicShortcuts(localizedContext)
+                withFrameNanos { }
+                withContext(Dispatchers.IO) {
+                    AppShortcutsManager.syncDynamicShortcuts(localizedContext)
+                }
             }
             val fullscreenState = viewModel.mediaFind.fullscreenState.collectAsState().value
             val isFullscreenWindow = fullscreenState.isFullscreen || fullscreenState.inPip

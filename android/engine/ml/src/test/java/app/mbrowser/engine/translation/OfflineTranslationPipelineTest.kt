@@ -246,4 +246,85 @@ class OfflineTranslationPipelineTest {
         assertTrue(ocrImg.stage.isInFlight)
         assertEquals(2, ocrImg.stage.stepIndex)
     }
+
+    @Test
+    fun replyTracksAllFromCacheStoreCacheBypassAndSingleSlotConcurrency() = runBlocking {
+        val disk = ConcurrentHashMap<String, ByteArray>()
+        val cache = PageTranslationCache(
+            readDisk = { host, key -> disk["$host::$key"] ?: ByteArray(0) },
+            writeDisk = { host, key, _, bytes -> disk["$host::$key"] = bytes },
+        )
+        val activeCalls = AtomicInteger(0)
+        val maxConcurrent = AtomicInteger(0)
+        val calls = AtomicInteger(0)
+        val engine = TranslationEngine(
+            cache = cache,
+            models = null,
+            llmBatchExecutor = { payloadJson ->
+                val cur = activeCalls.incrementAndGet()
+                maxConcurrent.accumulateAndGet(cur, ::maxOf)
+                val n = calls.incrementAndGet()
+                try {
+                    delay(20L)
+                    val obj = RustBridge.json.parseToJsonElement(payloadJson) as JsonObject
+                    val items = obj["items"] as JsonArray
+                    TextTranslationBatchResponseDto(
+                        blocks = items.map { el ->
+                            val item = el as JsonObject
+                            val id = (item["id"] as JsonPrimitive).content
+                            val text = (item["text"] as JsonPrimitive).content
+                            TranslatedBlockResultDto(id, "V$n:$text")
+                        },
+                    )
+                } finally {
+                    activeCalls.decrementAndGet()
+                }
+            },
+        )
+        val blocks = (0 until 15).map { i -> TranslationBlock("b-$i", "Sample block $i text", "en") }
+        val settings = TranslationSettings(nativeEngine = TranslationEngineKind.LLM, batchItems = 5)
+        val scope = cache.pageKey("p1", "example.com", "https://example.com/single", "ru")
+        val modelJson = """{"id":"llm-1","modelName":"gpt-4o-mini","baseUrl":"https://api.example/v1"}"""
+
+        val fresh = engine.translate(
+            blocks = blocks,
+            target = "ru",
+            kind = TranslationEngineKind.LLM,
+            settings = settings,
+            scope = scope,
+            modelJson = modelJson,
+            useCache = true,
+            storeCache = true,
+            maxParallelRequests = 1,
+        )
+        assertFalse(fresh.allFromCache)
+        assertEquals(1, maxConcurrent.get())
+
+        val cached = engine.translate(
+            blocks = blocks,
+            target = "ru",
+            kind = TranslationEngineKind.LLM,
+            settings = settings,
+            scope = scope,
+            modelJson = modelJson,
+            useCache = true,
+            maxParallelRequests = 1,
+        )
+        assertTrue(cached.allFromCache)
+
+        val bypassed = engine.translate(
+            blocks = blocks,
+            target = "ru",
+            kind = TranslationEngineKind.LLM,
+            settings = settings,
+            scope = scope,
+            modelJson = modelJson,
+            useCache = false,
+            storeCache = true,
+            maxParallelRequests = 1,
+        )
+        assertFalse(bypassed.allFromCache)
+        assertEquals(6, calls.get())
+        assertTrue(bypassed.blocks.all { block -> !block.translatedText.startsWith("V1:") && !block.translatedText.startsWith("V2:") })
+    }
 }

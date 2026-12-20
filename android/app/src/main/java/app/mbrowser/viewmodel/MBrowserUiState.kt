@@ -213,6 +213,7 @@ data class MBrowserUiState(
     val activeTabId: String = "",
     val tabGroups: List<TabGroup> = emptyList(),
     val pageProgress: Int = 100,
+    val tabPageProgress: Map<String, Int> = emptyMap(),
     val addressInput: String = "",
     val bookmarks: List<BookmarkEntry> = emptyList(),
     val libraryBooks: List<LibraryBookEntry> = emptyList(),
@@ -246,7 +247,7 @@ data class MBrowserUiState(
     val selectedAiLogId: String? = null,
     val logVisibility: AiLogVisibilityConfig = AiLogVisibilityConfig(),
     val readerPreferences: ReaderPreferences = ReaderPreferences(),
-    val readerArticle: ReaderArticleContent? = null,
+    val readerArticlesByTab: Map<String, ReaderArticleContent> = emptyMap(),
     val customization: CustomizationConfig = CustomizationConfig(),
     val ocrSettings: OcrSettings = OcrSettings(),
     val translationSettings: TranslationSettings = TranslationSettings(),
@@ -312,6 +313,9 @@ data class MBrowserUiState(
 
     val activePageLoad: PageLoadState?
         get() = activePageLoads[activeTabId]
+
+    val readerArticle: ReaderArticleContent?
+        get() = readerArticlesByTab[activeTabId]
 
     val activeSearchEngine: SearchEngineEntry
         get() = customization.searchEngines.firstOrNull { it.id == customization.activeSearchEngineId }

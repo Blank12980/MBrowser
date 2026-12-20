@@ -86,6 +86,7 @@
     <string name="addons_empty_controller_response">Пустой ответ WebExtensionController</string>
     <string name="addons_controller_error">Ошибка WebExtensionController</string>
     <string name="addons_controller_timeout">Таймаут операции WebExtensionController</string>
+    <string name="addons_install_already_in_progress">Уже выполняется установка другого расширения</string>
     <string name="proxy_not_ready">Прокси ещё не готов. Повторите загрузку.</string>
     <string name="proxy_route_uninitialized">Маршрут прокси ещё не инициализирован. Повторите загрузку.</string>
     <string name="proxy_blocked_message">Kill Switch заблокировал запрос. Проверьте профиль прокси и повторите загрузку.</string>
@@ -241,6 +242,8 @@
     <string name="security_passwords_access_detail">Подтвердите личность для просмотра сохранённых паролей</string>
     <string name="security_private_tabs_title">Приватные вкладки</string>
     <string name="security_private_tabs_detail">Подтвердите личность для доступа к вкладкам Инкогнито</string>
+    <string name="security_auth_temporarily_unavailable">Системная проверка временно недоступна. Блокировка сохранена.</string>
+    <string name="security_auth_enrollment_lost">На устройстве отключена блокировка экрана или биометрия. Включите блокировку экрана в настройках системы, чтобы снять защиту.</string>
     <string name="print_launch_failed">Не удалось запустить печать страницы</string>
     <string name="pdf_saved_named">Сохранено: %1$s</string>
     <string name="pdf_save_failed">Не удалось сохранить PDF</string>
@@ -345,6 +348,7 @@
     <string name="bm_saved_status">Закладка сохранена</string>
     <string name="bm_selected_deleted">Выбранные закладки удалены</string>
     <string name="bm_imported_count">Импортировано закладок: %1$d</string>
+    <string name="bm_import_empty">В файле не найдено закладок</string>
     <string name="bm_removed_from_home">Сайт убран с домашней страницы</string>
     <string name="archive_exported_named">Архив «%1$s» экспортирован</string>
     <string name="archive_export_failed">Не удалось экспортировать архив</string>
@@ -605,6 +609,8 @@
     <string name="point_snippet_translate_error">Ошибка перевода фрагмента</string>
     <string name="point_translation_applied">Перевод подставлен на страницу</string>
     <string name="point_original_restored">Восстановлен исходный текст</string>
+    <string name="point_apply_to_page_failed">Не удалось подставить перевод на страницу</string>
+    <string name="point_restore_original_failed">Не удалось восстановить исходный текст на странице</string>
     <string name="point_install_sensevoice">Установите модель SenseVoice для офлайн-транскрибации</string>
     <string name="point_add_asr_or_sensevoice">Добавьте ASR модель в разделе «Модели ИИ» или установите SenseVoice</string>
     <string name="point_audio_download_failed">Не удалось скачать аудио с учётом прокси/сессии (%1$s)</string>
@@ -991,6 +997,7 @@
     <string name="search_url_template_error">Укажите URL с https:// или http:// и подстановкой {query}.</string>
     <string name="home_settings_homepage">Домашняя страница</string>
     <string name="home_settings_homepage_url">Адрес домашней страницы</string>
+    <string name="home_settings_homepage_url_error">Введите корректный адрес домашней страницы</string>
     <string name="home_settings_save_url">Сохранить адрес</string>
     <string name="home_settings_open_on_home">Открывать сайт по кнопке «Домой»</string>
     <string name="home_settings_open_on_home_sub">Иначе открывается стартовая страница MBrowser</string>
@@ -1759,7 +1766,7 @@
     <string name="storage_ttl_hours">Срок кэша (часы)</string>
     <string name="storage_tab_sleep_min">Сон вкладок (мин)</string>
     <string name="storage_save_cache_limits">Сохранить лимиты кэша</string>
-    <string name="storage_limits_err">Укажите корректные числа (лимиты и срок кэша &gt; 0, сон вкладок &gt;= 0).</string>
+    <string name="storage_limits_err">Укажите корректные числа (лимиты и срок кэша &gt; 0, сон вкладок &gt; 0).</string>
     <string name="storage_site_gt_total_err">Лимит на сайт должен быть не больше общего лимита профиля.</string>
     <string name="storage_site_cache_empty">Посайтовый кэш пуст.</string>
     <string name="storage_site_cache_row">%1$s · элементов: %2$d</string>

@@ -2,6 +2,58 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadBackground } from "./helpers/loadBackground.mjs";
 
+test("identical in-flight checks share native work and apply blocking to each tab", async () => {
+  const bg = await loadBackground();
+  try {
+    bg.sendNativeConfig({ adblock: { adGuardEnabled: true, hasRustSubscriptions: true } });
+    const request = bg.browser.webRequest.onBeforeRequest.listeners[0];
+    const details = { type: "image", url: "https://cdn.example/x.png", documentUrl: "https://reader.example/" };
+    const a = request({ ...details, tabId: 1, frameId: 0 });
+    const b = request({ ...details, tabId: 2, frameId: 0 });
+    const checks = bg.postedNativeMessages.filter(m => m.type === "checkAdblock");
+    assert.equal(checks.length, 1);
+    bg.sendNativeMessage({ type: "checkAdblockResult", requestId: checks[0].requestId, blocked: true });
+    assert.deepEqual(await Promise.all([a, b]), [{ cancel: true }, { cancel: true }]);
+    bg.flushTimers();
+    assert.deepEqual(bg.sentTabMessages.map(m => m.tabId).sort(), [1, 2]);
+    const privateRequest = request({ ...details, tabId: 3, incognito: true });
+    const otherOrigin = request({ ...details, tabId: 4, documentUrl: "https://other.example/" });
+    assert.equal(bg.postedNativeMessages.filter(m => m.type === "checkAdblock").length, 3);
+    bg.disconnectPort();
+    assert.deepEqual(await Promise.all([privateRequest, otherOrigin]), [{}, {}]);
+    assert.equal(bg.evalInCtx("inFlightAdblockChecks.size"), 0);
+  } finally {
+    bg.cleanup();
+  }
+});
+
+test("timeouts and replies from a previous filter configuration never populate the decision cache", async () => {
+  const bg = await loadBackground();
+  try {
+    const config = { adblock: { adGuardEnabled: true, hasRustSubscriptions: true } };
+    bg.sendNativeConfig(config);
+    const request = bg.browser.webRequest.onBeforeRequest.listeners[0];
+    const details = { type: "script", url: "https://cdn.example/a.js", documentUrl: "https://reader.example/" };
+    const checks = () => bg.postedNativeMessages.filter(m => m.type === "checkAdblock");
+    const first = request(details);
+    bg.flushTimers();
+    assert.deepEqual(await first, {});
+    const second = request(details);
+    assert.equal(checks().length, 2);
+    bg.sendNativeConfig(config, 2);
+    bg.sendNativeMessage({ type: "checkAdblockResult", requestId: checks()[1].requestId, blocked: true });
+    await second;
+    const third = request(details);
+    assert.equal(checks().length, 3);
+    bg.sendNativeMessage({ type: "checkAdblockResult", requestId: checks()[2].requestId, blocked: false });
+    assert.deepEqual(await third, {});
+    assert.deepEqual(request(details), {});
+    assert.equal(checks().length, 3);
+  } finally {
+    bg.cleanup();
+  }
+});
+
 test("adblock filters block matching domains, respect pathPrefix and thirdParty, and schedule element collapse", async () => {
   const bg = await loadBackground();
   try {

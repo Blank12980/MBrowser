@@ -17,6 +17,22 @@ import java.io.File
 @RunWith(RobolectricTestRunner::class)
 class MBrowserRepositoryTest {
 
+    private class InMemoryVault : VaultStore {
+        private val entries = linkedMapOf<String, String>()
+        override fun get(key: String): String? = entries[key]
+        override fun put(key: String, value: String) {
+            entries[key] = value
+        }
+        override fun remove(key: String) {
+            entries.remove(key)
+        }
+        override fun exportAllEntries(): Map<String, String> = entries.toMap()
+        override fun replaceAllEntries(entries: Map<String, String>) {
+            this.entries.clear()
+            this.entries.putAll(entries)
+        }
+    }
+
     @Test
     fun tabSessionStatesSaveLoadPruneDeleteAndClearCleanly() {
         val app = ApplicationProvider.getApplicationContext<Application>()
@@ -158,6 +174,59 @@ class MBrowserRepositoryTest {
         // Clearing aiLogs garbage-collects unreferenced sidecar files on save
         repo.saveProfileState(profile.id, PersistedProfileState(aiLogs = emptyList()))
         assertTrue(mediaDir.listFiles().orEmpty().isEmpty())
+
+        repo.deleteProfileFiles(profile.id)
+    }
+
+    @Test
+    fun syncSecretsPreserveUntouchedFieldsAndRepositorySanitizesLegacySettingsAndReaderMode() {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val repo = MBrowserRepository(app, InMemoryVault())
+        val profile = BrowserProfile(id = "p-san-sync", name = "Sync", initials = "S")
+        repo.deleteProfileFiles(profile.id)
+        repo.clearCloudSyncSecrets(profile.id)
+
+        // BUG-004: saving only one secret preserves the other
+        repo.saveCloudSyncSecrets(profile.id, "bearer-one", "passphrase-twelve")
+        repo.saveCloudSyncSecrets(profile.id, "bearer-two", "")
+        assertEquals("bearer-two" to "passphrase-twelve", repo.loadCloudSyncSecrets(profile.id))
+        repo.saveCloudSyncSecrets(profile.id, "", "new-passphrase-12")
+        assertEquals("bearer-two" to "new-passphrase-12", repo.loadCloudSyncSecrets(profile.id))
+        repo.clearCloudSyncSecrets(profile.id)
+
+        // BUG-042 & BUG-078: readerMode reset on save/load and autoSleepTabsMinutes >= 1
+        repo.saveProfileState(
+            profile.id,
+            PersistedProfileState(
+                tabs = listOf(BrowserTabState(id = "t1", profileId = profile.id, url = "https://ex.org", readerMode = true)),
+                closedTabs = listOf(ClosedTabRecord(BrowserTabState(id = "t2", profileId = profile.id, url = "https://ex.org/2", readerMode = true))),
+                concurrencySettings = ConcurrencyAndCacheSettings(autoSleepTabsMinutes = 0, maxParallelAiRequests = 0),
+            ),
+        )
+        val loaded = repo.loadProfileState(profile)
+        assertFalse(loaded.tabs.single().readerMode)
+        assertFalse(loaded.closedTabs.single().tab.readerMode)
+        assertEquals(1, loaded.concurrencySettings.autoSleepTabsMinutes)
+        assertEquals(1, loaded.concurrencySettings.maxParallelAiRequests)
+
+        // BUG-080: withRecommendedLimits keeps independent toggles intact
+        val custom = ConcurrencyAndCacheSettings(
+            maxParallelAiRequests = 12,
+            autoSleepTabsMinutes = 30,
+            modelDownloadsUnmeteredOnly = true,
+            imageCompressionEnabled = false,
+            enableFallbackModel = false,
+            browserHttp3Experiment = true,
+            browserDohResolver = "https://dns.example/dns-query",
+        )
+        val reset = custom.withRecommendedLimits()
+        assertEquals(4, reset.maxParallelAiRequests)
+        assertEquals(5, reset.autoSleepTabsMinutes)
+        assertTrue(reset.modelDownloadsUnmeteredOnly)
+        assertFalse(reset.imageCompressionEnabled)
+        assertFalse(reset.enableFallbackModel)
+        assertTrue(reset.browserHttp3Experiment)
+        assertEquals("https://dns.example/dns-query", reset.browserDohResolver)
 
         repo.deleteProfileFiles(profile.id)
     }

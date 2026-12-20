@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import java.util.Locale
 import java.io.ByteArrayOutputStream
 import java.io.File
 
@@ -584,7 +585,7 @@ class TranslationModelsCoordinator internal constructor(
             settings = settings,
             scope = scope,
             modelJson = model?.let(AiModelsCoordinator::resolvedToDtoJson),
-            maxParallelRequests = st.concurrencySettings.maxParallelAiRequests.coerceIn(2, MAX_DOC_PARALLEL),
+            maxParallelRequests = st.concurrencySettings.maxParallelAiRequests.coerceIn(1, MAX_DOC_PARALLEL),
             onLogs = { saveTranslationLogs(tab, it) },
         ).blocks
     }
@@ -592,63 +593,98 @@ class TranslationModelsCoordinator internal constructor(
     suspend fun translateSnippetQuick(text: String, targetLanguage: String? = null): Result<String> =
         translateSnippetQuick(text, useCache = true, targetLanguage = targetLanguage)
 
-    internal suspend fun translateSnippetQuick(
+    suspend fun translateSnippetQuick(
         text: String,
         useCache: Boolean,
         targetLanguage: String? = null,
-    ): Result<String> = withContext(ioDispatcher) {
+    ): Result<String> = translateSnippetQuickDetailed(text, useCache, targetLanguage).map { it.text }
+
+    internal suspend fun translateSnippetQuickDetailed(
+        text: String,
+        useCache: Boolean,
+        targetLanguage: String? = null,
+        storeCache: Boolean = true,
+    ): Result<QuickSnippetTranslation> = withContext(ioDispatcher) {
         val st = state.value
         val settings = st.translationSettings
         val engine = settings.engine(false)
         val tab = st.activeTab
-        val effectiveTarget = targetLanguage?.trim()?.takeIf { it.isNotEmpty() } ?: tab.targetLanguage
+        val effectiveTarget = targetLanguage?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+            ?: tab.targetLanguage.ifBlank { "ru" }
         if (engine != TranslationEngineKind.LEGACY) {
-            return@withContext translationResult {
-                val clean = text.trim().takeIf(String::isNotEmpty)
-                    ?: error(appStr(R.string.tr_empty_fragment, "Empty fragment"))
-                val cache = pageTranslationCache.pageKey(
-                    tab.profileId, "translation-selection", "selection", effectiveTarget, tab.id.takeIf { tab.incognito },
-                )
-                val model = aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
-                translationEngine.translate(
-                    listOf(TranslationBlock("selection", clean)),
-                    effectiveTarget,
-                    engine,
-                    settings,
-                    cache,
-                    model?.let(AiModelsCoordinator::resolvedToDtoJson),
-                    useCache = useCache,
-                    onLogs = { saveTranslationLogs(tab, it) },
-                ).blocks.single().translatedText
+            return@withContext translateNonLegacyQuickSnippet(text, effectiveTarget, engine, settings, tab, useCache, storeCache)
+        }
+        return@withContext translateLegacyQuickSnippet(text, effectiveTarget, st, tab)
+    }
+
+    private suspend fun translateNonLegacyQuickSnippet(
+        text: String,
+        effectiveTarget: String,
+        engine: TranslationEngineKind,
+        settings: TranslationSettings,
+        tab: BrowserTabState,
+        useCache: Boolean,
+        storeCache: Boolean,
+    ): Result<QuickSnippetTranslation> = translationResult {
+        val clean = text.trim().takeIf(String::isNotEmpty)
+            ?: error(appStr(R.string.tr_empty_fragment, "Empty fragment"))
+        val cache = pageTranslationCache.pageKey(
+            tab.profileId,
+            "translation-selection",
+            "selection",
+            effectiveTarget,
+            tab.id.takeIf { tab.incognito },
+        )
+        val model = aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
+        val reply = translationEngine.translate(
+            listOf(TranslationBlock("selection", clean)),
+            effectiveTarget,
+            engine,
+            settings,
+            cache,
+            model?.let(AiModelsCoordinator::resolvedToDtoJson),
+            useCache = useCache,
+            storeCache = storeCache,
+            onLogs = { saveTranslationLogs(tab, it) },
+        )
+        QuickSnippetTranslation(
+            text = reply.blocks.single().translatedText,
+            fromCache = useCache && reply.allFromCache,
+        )
+    }
+
+    private suspend fun translateLegacyQuickSnippet(
+        text: String,
+        effectiveTarget: String,
+        st: MBrowserUiState,
+        tab: BrowserTabState,
+    ): Result<QuickSnippetTranslation> = translationResult {
+        val clean = text.trim()
+        check(clean.isNotEmpty()) { appStr(R.string.tr_empty_fragment, "Empty fragment") }
+        val (llm, fallback) = aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION)
+        val (decision, _) = aiModels.resolveFeatureModels(AiRoutingFeature.DECISION_GATE)
+        checkNotNull(llm) { appStr(R.string.point_add_llm_model, "Add an LLM model in AI Models") }
+        val cfg = st.concurrencySettings
+        val toDto = AiModelsCoordinator::resolvedToDtoJson
+        val payload = """
+            {
+              "blocks": [{"id": "ocr-0", "text": ${RustBridge.json.encodeToString(clean)}}],
+              "targetLanguage": ${RustBridge.json.encodeToString(effectiveTarget)},
+              "primaryModel": ${toDto(llm)},
+              "fallbackModel": ${if (cfg.enableFallbackModel && fallback != null) toDto(fallback) else "null"},
+              "decisionModel": ${decision?.let(toDto) ?: "null"},
+              "useDecisionGate": ${cfg.enableDecisionModelOptimization},
+              "minChars": ${cfg.textChunkMinChars},
+              "maxChars": ${cfg.textChunkMaxChars},
+              "maxParallel": 1,
+              "maxRetries": ${cfg.maxRetries}
             }
-        }
-        runCatching {
-            val clean = text.trim()
-            check(clean.isNotEmpty()) { appStr(R.string.tr_empty_fragment, "Empty fragment") }
-            val (llm, fallback) = aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION)
-            val (decision, _) = aiModels.resolveFeatureModels(AiRoutingFeature.DECISION_GATE)
-            checkNotNull(llm) { appStr(R.string.point_add_llm_model, "Add an LLM model in AI Models") }
-            val cfg = st.concurrencySettings
-            val toDto = AiModelsCoordinator::resolvedToDtoJson
-            val payload = """
-                {
-                  "blocks": [{"id": "ocr-0", "text": ${RustBridge.json.encodeToString(clean)}}],
-                  "targetLanguage": ${RustBridge.json.encodeToString(effectiveTarget)},
-                  "primaryModel": ${toDto(llm)},
-                  "fallbackModel": ${if (cfg.enableFallbackModel && fallback != null) toDto(fallback) else "null"},
-                  "decisionModel": ${decision?.let(toDto) ?: "null"},
-                  "useDecisionGate": ${cfg.enableDecisionModelOptimization},
-                  "minChars": ${cfg.textChunkMinChars},
-                  "maxChars": ${cfg.textChunkMaxChars},
-                  "maxParallel": 1,
-                  "maxRetries": ${cfg.maxRetries}
-                }
-            """.trimIndent()
-            val resp = RustBridge.translateChunks(payload)
-            if (resp.logs.isNotEmpty()) saveTranslationLogs(tab, resp.logs)
-            resp.blocks.firstOrNull()?.translatedText?.takeIf { it.isNotBlank() }
-                ?: error(appStr(R.string.point_snippet_translate_failed, "Could not translate fragment"))
-        }
+        """.trimIndent()
+        val resp = RustBridge.translateChunks(payload)
+        if (resp.logs.isNotEmpty()) saveTranslationLogs(tab, resp.logs)
+        val translated = resp.blocks.firstOrNull()?.translatedText?.takeIf { it.isNotBlank() }
+            ?: error(appStr(R.string.point_snippet_translate_failed, "Could not translate fragment"))
+        QuickSnippetTranslation(text = translated, fromCache = false)
     }
 
     private companion object {
@@ -659,3 +695,8 @@ class TranslationModelsCoordinator internal constructor(
         const val MAX_DOC_PARALLEL = 8
     }
 }
+
+internal data class QuickSnippetTranslation(
+    val text: String,
+    val fromCache: Boolean,
+)

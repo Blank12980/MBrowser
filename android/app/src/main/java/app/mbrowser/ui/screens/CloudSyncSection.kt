@@ -42,6 +42,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+private const val CLOUD_SYNC_MIN_KEY_LEN = 12
+
 private val SYNC_SECTION_GAP = 10.dp
 
 @Composable
@@ -162,9 +164,12 @@ internal fun CloudSyncSection(
                 icon = MBrowserIcons.Key,
                 enabled = !syncState.isBusy && (tokenDraft.isNotBlank() || passDraft.isNotBlank()),
                 onClick = {
+                    val cleanPass = passDraft
                     viewModel.cloudSync.saveSecrets(tokenDraft, passDraft)
-                    tokenDraft = ""
-                    passDraft = ""
+                    if (cleanPass.isEmpty() || cleanPass.length >= CLOUD_SYNC_MIN_KEY_LEN) {
+                        tokenDraft = ""
+                        passDraft = ""
+                    }
                 },
             )
             if (syncState.hasSavedToken || syncState.hasSavedPassphrase) {

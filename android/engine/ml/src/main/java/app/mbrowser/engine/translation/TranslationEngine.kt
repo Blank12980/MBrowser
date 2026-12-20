@@ -217,6 +217,7 @@ data class TranslationReply(
     val blocks: List<TranslatedBlockResultDto> = emptyList(),
     val logs: List<AiRequestTelemetryDto> = emptyList(),
     val cacheHits: Int = 0,
+    val allFromCache: Boolean = false,
 )
 
 private data class PreparedTranslationBatch(
@@ -280,7 +281,12 @@ private class TranslationBatchAccumulator(
         progressSnapshot?.let(onProgress)
     }
 
-    fun buildReply(): TranslationReply = TranslationReply(results, logs, hits)
+    fun buildReply(): TranslationReply = TranslationReply(
+        blocks = results,
+        logs = logs,
+        cacheHits = hits,
+        allFromCache = hits > 0 && hits == totalBatches,
+    )
 
     private fun collectCompletedBlocks(
         group: List<TranslationPiece>,
@@ -328,6 +334,7 @@ class TranslationEngine(
         scope: PageTranslationCache.PageKey,
         modelJson: String? = null,
         useCache: Boolean = true,
+        storeCache: Boolean = useCache,
         maxParallelRequests: Int = 4,
         onBatch: suspend (List<TranslatedBlockResultDto>) -> Unit = {},
         onLogs: (List<AiRequestTelemetryDto>) -> Unit = {},
@@ -362,7 +369,7 @@ class TranslationEngine(
                 settings = settings,
                 scope = scope,
                 modelElement = modelElement,
-                useCache = useCache,
+                storeCache = storeCache,
                 semaphore = semaphore,
                 accumulator = accumulator,
                 onLogs = onLogs,
@@ -481,7 +488,7 @@ class TranslationEngine(
         settings: TranslationSettings,
         scope: PageTranslationCache.PageKey,
         modelElement: JsonObject?,
-        useCache: Boolean,
+        storeCache: Boolean,
         semaphore: Semaphore,
         accumulator: TranslationBatchAccumulator,
         onLogs: (List<AiRequestTelemetryDto>) -> Unit,
@@ -500,7 +507,7 @@ class TranslationEngine(
                 check(fresh.size == item.source.size && fresh.none(String::isBlank)) {
                     mlStr(R.string.ml_eng_incomplete_batch, "Received incomplete translation batch")
                 }
-                if (useCache) cache.storeBatch(scope, item.cacheKey, fresh)
+                if (storeCache) cache.storeBatch(scope, item.cacheKey, fresh)
                 accumulator.commitGroup(item.group, fresh, fromCache = false)
             } finally {
                 accumulator.workerFinished()

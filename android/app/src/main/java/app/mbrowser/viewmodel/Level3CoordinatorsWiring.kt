@@ -23,8 +23,8 @@ internal fun createCloudSyncCoordinator(deps: Level3CoordinatorsWiring): CloudSy
     persistence = deps.persistencePort,
     proxyPort = deps.privacy,
     syncEngineConfig = { deps.engineBinder().syncEngineConfig() },
-    saveMergedPasswords = { profileId, merged ->
-        deps.repo.updatePasswords(profileId) { merged }
+    saveMergedPasswords = { profileId, transform ->
+        deps.repo.updatePasswords(profileId, transform)
     },
     scope = deps.scope,
     isPasswordsUnlocked = deps.isPasswordsUnlocked,

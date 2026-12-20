@@ -243,4 +243,33 @@ class PrivacyProxyCoordinatorTest {
         privacy.dismissCleanLinkPreview()
         assertNull(state.value.cleanLinkPreview)
     }
+
+    @Test
+    fun bug078And080SanitizeAutoSleepAndPreserveTogglesOnResetLimits() = runTest {
+        val state = UiStateHolder(MBrowserUiState())
+        val (privacy, _) = build(state, this)
+
+        privacy.updateConcurrency {
+            copy(
+                autoSleepTabsMinutes = 0,
+                maxParallelAiRequests = 12,
+                modelDownloadsUnmeteredOnly = true,
+                enableFallbackModel = false,
+                imageCompressionEnabled = false,
+                browserHttp3Experiment = true,
+                browserDohResolver = "https://dns.example/dns-query",
+            )
+        }
+        assertEquals(1, state.value.concurrencySettings.autoSleepTabsMinutes)
+
+        privacy.resetConcurrencyToRecommended()
+        val after = state.value.concurrencySettings
+        assertEquals(4, after.maxParallelAiRequests)
+        assertEquals(5, after.autoSleepTabsMinutes)
+        assertTrue(after.modelDownloadsUnmeteredOnly)
+        assertFalse(after.enableFallbackModel)
+        assertFalse(after.imageCompressionEnabled)
+        assertTrue(after.browserHttp3Experiment)
+        assertEquals("https://dns.example/dns-query", after.browserDohResolver)
+    }
 }

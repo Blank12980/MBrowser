@@ -7,7 +7,6 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.SystemClock
 import android.util.Base64
-import androidx.work.WorkInfo
 import androidx.work.WorkManager
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.DownloadTaskEntry
@@ -37,8 +36,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
@@ -75,7 +72,9 @@ class ArchiveDownloadsCoordinator internal constructor(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+    private val archiveWorkHooks: ArchiveWorkTestHooks = ArchiveWorkTestHooks(),
 ) {
+    private val archiveTracker = ActiveArchiveTracker()
     private val offlineOrigins = mutableMapOf<String, OfflineOrigin>()
     private val downloadCheckpointAt = mutableMapOf<String, Long>()
     private val _modelCatalogOpenRequests = MutableStateFlow(0)
@@ -118,36 +117,17 @@ class ArchiveDownloadsCoordinator internal constructor(
             kind = "archive",
             summary = archivingMsg,
         )
+        archiveTracker.markStarted(pending.id, progress.id)
         state.update { it.copy(downloads = listOf(pending) + it.downloads.filterNot { entry -> entry.id == pending.id }) }
         persistence.persistActiveProfile()
 
-        scope.launch(ioDispatcher) { runArchiveJob(tab, progress, pending) }
+        val job = scope.launch(ioDispatcher) { runArchiveJob(tab, progress, pending) }
+        archiveTracker.registerJob(pending.id, job)
     }
 
     private suspend fun runArchiveJob(tab: BrowserTabState, progress: ArchiveProgress, pending: DownloadTaskEntry) {
         try {
-            val snapshot = captureOfflinePage(tab, progress.id, extractImagesSeparately = true)
-            updateArchive(progress, appStr(R.string.archive_compressing_zip, "Compressing and writing ZIP"), ARCHIVE_ZIP_PROGRESS)
-            val imagesStr = snapshot.optJSONArray("images")?.toString() ?: "[]"
-            val workId = PageArchiveWorker.enqueue(
-                appContext,
-                ArchiveWorkInput(
-                    htmlSnapshot = snapshot.getString("htmlSnapshot"),
-                    stateJson = snapshot.optString("stateJson", "{}"),
-                    outputPath = pending.localPath,
-                    url = snapshot.optString("url", tab.url),
-                    title = snapshot.optString("title", tab.title),
-                    imagesJson = imagesStr,
-                ),
-            )
-            val info = awaitArchiveWork(workId, progress)
-            val size = File(pending.localPath).length()
-            check(info?.state == WorkInfo.State.SUCCEEDED && size > 0) {
-                info?.outputData?.getString("error") ?: appStr(R.string.archive_write_zip_failed, "Could not write ZIP archive")
-            }
-            publishCompletedArchive(tab, pending, size, snapshot.optInt("skippedResources"))
-            updateArchive(progress, appStr(R.string.common_done, "Done"), 1f)
-            delay(ARCHIVE_DONE_DELAY_MS)
+            if (!archiveTracker.isCancelled(pending.id)) executeArchiveStages(tab, progress, pending)
         } catch (e: CancellationException) {
             throw e
         } catch (e: IllegalStateException) {
@@ -157,56 +137,67 @@ class ArchiveDownloadsCoordinator internal constructor(
         } catch (e: java.io.IOException) {
             failArchive(tab, pending, e.message)
         } finally {
+            cleanupCancelledArchiveRun(archiveTracker, pending, repo, ioDispatcher, ::cancelArchiveWork)
             finishArchive(progress)
         }
     }
 
-    private suspend fun awaitArchiveWork(workId: UUID, progress: ArchiveProgress): WorkInfo? =
-        WorkManager.getInstance(appContext).getWorkInfoByIdFlow(workId)
-            .onEach { wi ->
-                if (wi?.progress?.getInt(PageArchiveWorker.KEY_PHASE, 0) == 1) {
-                    updateArchive(progress, appStr(R.string.archive_writing_zip, "Writing ZIP"), ARCHIVE_WRITE_PROGRESS)
-                }
-            }
-            .first { it?.state?.isFinished == true }
+    private suspend fun executeArchiveStages(tab: BrowserTabState, progress: ArchiveProgress, pending: DownloadTaskEntry) {
+        val snapshot = archiveWorkHooks.captureSnapshot?.invoke(tab, progress.id)
+            ?: captureOfflinePage(tab, progress.id, extractImagesSeparately = true)
+        if (archiveTracker.isCancelled(pending.id)) return
+        updateArchive(progress, appStr(R.string.archive_compressing_zip, "Compressing and writing ZIP"), ARCHIVE_ZIP_PROGRESS)
+        val input = buildArchiveWorkInput(snapshot, tab, pending.localPath)
+        val (workId, inputFile) = (archiveWorkHooks.enqueueWork ?: PageArchiveWorker::enqueueWork)(appContext, input)
+        archiveTracker.registerWork(pending.id, workId, inputFile)
+        if (archiveTracker.isCancelled(pending.id)) return
+        val outcome = awaitArchiveWork(workId, progress)
+        if (archiveTracker.isCancelled(pending.id)) return
+        val size = File(pending.localPath).length()
+        check(outcome?.succeeded == true && size > 0) {
+            outcome?.error ?: appStr(R.string.archive_write_zip_failed, "Could not write ZIP archive")
+        }
+        val missed = snapshot.optInt("skippedResources") + (outcome?.skippedAssets ?: 0)
+        publishCompletedArchive(tab, pending, size, missed)
+        updateArchive(progress, appStr(R.string.common_done, "Done"), 1f)
+        delay(ARCHIVE_DONE_DELAY_MS)
+    }
 
-    private suspend fun publishCompletedArchive(
-        tab: BrowserTabState,
-        pending: DownloadTaskEntry,
-        size: Long,
-        missed: Int,
-    ) {
+    private fun cancelArchiveWork(workId: UUID) {
+        archiveWorkHooks.cancelWork?.invoke(workId) ?: WorkManager.getInstance(appContext).cancelWorkById(workId)
+    }
+
+    private suspend fun awaitArchiveWork(workId: UUID, progress: ArchiveProgress): ArchiveWorkOutcome? =
+        archiveWorkHooks.awaitWork?.invoke(workId, progress) ?: awaitWorkManagerArchive(appContext, workId) {
+            updateArchive(progress, appStr(R.string.archive_writing_zip, "Writing ZIP"), ARCHIVE_WRITE_PROGRESS)
+        }
+
+    private fun isArchiveStillActive(tab: BrowserTabState, id: String): Boolean = synchronized(this) {
+        state.value.activeProfileId == tab.profileId && !archiveTracker.isCancelled(id) && state.value.downloads.any { it.id == id }
+    }
+
+    private suspend fun publishCompletedArchive(tab: BrowserTabState, pending: DownloadTaskEntry, size: Long, missed: Int) {
         withContext(mainDispatcher) {
-            if (state.value.activeProfileId != tab.profileId) return@withContext
+            if (!isArchiveStillActive(tab, pending.id)) {
+                withContext(ioDispatcher) { deleteDownloadFilesOnDisk(pending.id, pending.localPath) }
+                return@withContext
+            }
             upsertDownload(
-                pending.copy(
-                    downloadedBytes = size,
-                    totalBytes = size,
-                    completed = true,
-                    summary = if (missed == 0) {
-                        appStr(R.string.archive_offline_subtitle, "Offline page · HTML & resources")
-                    } else {
-                        appStr(R.string.archive_offline_subtitle_missed, "Offline page · skipped resources: %1\$d", missed)
-                    },
-                ),
+                pending.copy(downloadedBytes = size, totalBytes = size, completed = true, summary = formatArchiveSummary(missed)),
             )
-            state.setStatus(
-                if (missed == 0) {
-                    appStr(R.string.archive_saved, "Archive saved")
-                } else {
-                    appStr(R.string.archive_saved_missed, "Archive saved · skipped resources: %1\$d", missed)
-                },
-            )
+            state.setStatus(formatArchiveSavedBanner(missed))
         }
     }
 
     private suspend fun failArchive(tab: BrowserTabState, pending: DownloadTaskEntry, error: String?) {
         withContext(mainDispatcher) {
-            if (state.value.activeProfileId == tab.profileId) {
-                val message = error ?: appStr(R.string.archive_create_zip_failed, "Could not create ZIP archive")
-                upsertDownload(pending.copy(failedMessage = message))
-                state.setStatus(message)
+            if (!isArchiveStillActive(tab, pending.id)) {
+                withContext(ioDispatcher) { deleteDownloadFilesOnDisk(pending.id, pending.localPath) }
+                return@withContext
             }
+            val message = error ?: appStr(R.string.archive_create_zip_failed, "Could not create ZIP archive")
+            upsertDownload(pending.copy(failedMessage = message))
+            state.setStatus(message)
         }
     }
 
@@ -394,13 +385,7 @@ class ArchiveDownloadsCoordinator internal constructor(
         val origin = offlineOrigin()
         val profileId = state.value.activeProfileId
         scope.launch {
-            val file = withContext(ioDispatcher) {
-                runCatching {
-                    val source = File(item.offlineHtmlPath)
-                    if (source.name.startsWith("snapshot-") && source.isFile) source
-                    else OfflinePageFiles.prepare(source, offlineViewerFile(item.id), zipped = false)
-                }.getOrNull()
-            }
+            val file = withContext(ioDispatcher) { resolveOfflineReadingFile(item, offlineViewerFile(item.id)) }
             if (state.value.activeProfileId != profileId || offlineOrigin() != origin) return@launch
             if (file == null) {
                 state.update { st ->
@@ -434,6 +419,7 @@ class ArchiveDownloadsCoordinator internal constructor(
 
     private fun showOfflinePage(file: File, title: String, sourceUrl: String, origin: OfflineOrigin, readingId: String? = null) {
         val tabId = "offline-${UUID.randomUUID()}"
+        val now = System.currentTimeMillis()
         val tab = BrowserTabState(
             id = tabId,
             profileId = state.value.activeProfileId,
@@ -442,12 +428,15 @@ class ArchiveDownloadsCoordinator internal constructor(
             offlineEntryId = readingId,
             offlineFilePath = file.absolutePath,
             offlineSourceUrl = sourceUrl,
+            lastActiveAtMs = now,
         )
         geckoEngine.offline.prepareOfflineFile(tabId, file)
         offlineOrigins[tabId] = origin
         state.update { st ->
+            val outgoingId = st.activeTabId
+            val updated = st.tabs.map { if (it.id == outgoingId) it.copy(lastActiveAtMs = now) else it }
             st.copy(
-                tabs = listOf(tab) + st.tabs,
+                tabs = listOf(tab) + updated,
                 activeTabId = tabId,
                 addressInput = sourceUrl,
                 missingOfflineEntry = null,
@@ -551,6 +540,7 @@ class ArchiveDownloadsCoordinator internal constructor(
             sourceUrl = url,
             localPath = File(File(repo.downloadsDirectory(), id), name).absolutePath,
             totalBytes = expectedBytes.coerceAtLeast(0L),
+            resumable = responseBody == null,
             notificationPrivate = origin.incognito,
             requiredProxyId = route.profile?.id?.takeIf { st.proxyKillSwitch },
         )
@@ -579,7 +569,12 @@ class ArchiveDownloadsCoordinator internal constructor(
 
     private fun resumeFileDownload(item: DownloadTaskEntry, privateEnabled: Boolean = true) {
         if (downloadManager.isRunning(item.id)) return
-        val reset = item.copy(failedMessage = null, paused = false, speedBytesPerSec = 0L)
+        val reset = item.copy(
+            downloadedBytes = if (item.resumable) item.downloadedBytes else 0L,
+            failedMessage = null,
+            paused = false,
+            speedBytesPerSec = 0L,
+        )
         val st = state.value
         val policy = st.proxyRouting()
         val proxy = try {
@@ -612,19 +607,29 @@ class ArchiveDownloadsCoordinator internal constructor(
 
     @Synchronized
     fun removeDownload(id: String) {
-        val removedPath = state.value.downloads.firstOrNull { it.id == id }?.localPath
+        val removed = state.value.downloads.firstOrNull { it.id == id }
+        val isArchive = removed?.kind == "archive" || archiveTracker.isTracked(id)
         downloadNotifications.remove(id)
         downloadCheckpointAt.remove(id)
-        downloadManager.cancel(id)
-        state.update { st -> st.copy(downloads = st.downloads.filterNot { it.id == id }) }
+        val cancelledJob = downloadManager.cancelAndGetJob(id)
+        val handles = if (isArchive) archiveTracker.markCancelledAndTake(id) else null
+        handles?.job?.cancel()
+        handles?.workId?.let(::cancelArchiveWork)
+        state.update { st ->
+            val nextProgress = handles?.progressId?.let { pid -> st.archiveProgress - pid } ?: st.archiveProgress
+            st.copy(downloads = st.downloads.filterNot { it.id == id }, archiveProgress = nextProgress)
+        }
         persistence.persistActiveProfile()
-        if (!removedPath.isNullOrBlank()) {
-            scope.launch(ioDispatcher) { deleteDownloadFilesOnDisk(id, removedPath) }
+        scope.launch(ioDispatcher) {
+            cancelledJob?.join()
+            handles?.job?.join()
+            handles?.inputFile?.delete()
+            if (!removed?.localPath.isNullOrBlank()) deleteDownloadFilesOnDisk(id, removed!!.localPath)
         }
     }
 
     private fun deleteDownloadFilesOnDisk(id: String, localPath: String) {
-        deleteOwnedDownloadFiles(repo.downloadsDirectory(), id, localPath)
+        deleteOwnedDownloadFiles(localPath, id, repo.downloadsDirectory(), repo.archivesDirectory())
     }
 
     fun toggleDownloadPause(item: DownloadTaskEntry) {
@@ -713,18 +718,4 @@ private fun buildReadingListEntry(
         offlineText = plain,
         offlineSizeKb = (file.length() / READING_BYTES_PER_KB).toInt().coerceAtLeast(1),
     ) to snapshot.optInt("skippedResources")
-}
-
-private fun deleteOwnedDownloadFiles(downloadsDir: File, id: String, localPath: String) {
-    runCatching {
-        val downloadsRoot = downloadsDir.canonicalFile
-        val target = File(localPath).canonicalFile
-        if (!target.path.startsWith(downloadsRoot.path + File.separator)) return
-        if (target.isFile) target.delete()
-        File("${target.path}.mbrowser-part").takeIf { it.isFile }?.delete()
-        File("${target.path}.ranges").takeIf { it.isFile }?.delete()
-        val parent = target.parentFile
-        val isOwnedDownloadDir = parent != null && parent != downloadsRoot && parent.name == id
-        if (isOwnedDownloadDir && parent.listFiles()?.isEmpty() == true) parent.delete()
-    }
 }

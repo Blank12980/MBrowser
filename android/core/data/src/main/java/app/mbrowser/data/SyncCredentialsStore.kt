@@ -21,5 +21,5 @@ fun MBrowserRepository.clearCloudSyncSecrets(profileId: String) {
 }
 
 private fun MBrowserRepository.putSyncSecret(key: String, value: String) {
-    if (value.isNotEmpty()) vault.put(key, value) else vault.remove(key)
+    if (value.isNotEmpty()) vault.put(key, value)
 }

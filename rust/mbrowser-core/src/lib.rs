@@ -117,7 +117,7 @@ impl MBrowserKernel {
         self.adblock
             .read()
             .map(|g| g.check_request(url, source_url, request_type))
-            .unwrap_or(AdBlockDecision {
+            .unwrap_or_else(|_| AdBlockDecision {
                 blocked: false,
                 engine: "none".into(),
                 matched_rule: None,
@@ -184,14 +184,7 @@ impl MBrowserKernel {
 
     pub fn cache_stats_json(&self) -> String {
         if let Ok(mut guard) = self.cache.lock() {
-            let guard = guard.get();
-            serde_json::json!({
-                "totalBytes": guard.total_bytes(),
-                "entryCount": guard.entry_count(),
-                "sites": guard.list_site_usage(),
-                "kinds": guard.kinds_summary(),
-            })
-            .to_string()
+            guard.get().stats_json()
         } else {
             "{}".into()
         }

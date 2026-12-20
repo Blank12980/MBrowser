@@ -14,7 +14,7 @@
 | **JDK / Bytecode target** | JDK `21` (CI, Temurin) / `JVM_17` (`sourceCompatibility` и `targetCompatibility`) | [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml), [android/app/build.gradle.kts](android/app/build.gradle.kts) |
 | **Android SDK / NDK / CMake** | `compileSdk 37` (`minorApiLevel = 2`, `platforms;android-37.2`), `targetSdk 36`, `minSdk 26`, `build-tools 37.0.0`, NDK `27.2.12479018`, CMake `3.22.1` | [android/app/build.gradle.kts](android/app/build.gradle.kts), [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) |
 | **Jetpack Compose BOM** | `2026.11.01` (Material 3, Activity Compose `1.9.3`, Lifecycle `2.8.6`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [android/app/build.gradle.kts](android/app/build.gradle.kts) |
-| **Mozilla GeckoView** | `162.0.20261204170453` + встроенный WebExtension `mbrowser-core@mbrowser.app` (`1.4.0`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [manifest.json](android/app/src/main/assets/extensions/mbrowser_ext/manifest.json) |
+| **Mozilla GeckoView** | `162.0.20261204170453` + встроенный WebExtension `mbrowser-core@mbrowser.app` (`1.4.2`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [manifest.json](android/app/src/main/assets/extensions/mbrowser_ext/manifest.json) |
 | **Речевой перевод и TTS** | Android MediaCodec/MediaMuxer, Web Audio, ONNX Runtime, Apache Commons Compress `1.27.1` и нативный русский G2P в Rust (`russian_g2p.rs` / `RustSpeechBridge`) | [engine/sts](android/engine/ml/src/main/java/app/mbrowser/engine/sts/), [russian_g2p.rs](rust/mbrowser-core/src/russian_g2p.rs), [каталог](android/app/src/main/assets/translation-models.json) |
 | **Облачный E2EE Sync Gateway** | Опциональный шаблон Cloudflare Workers + KV (`TypeScript`, Node `24` `node:test`, `compatibility_date: 2026-12-13`, шифротекст `MBVK`) | [workers/sync-gateway](workers/sync-gateway/src/index.ts), [wrangler.jsonc](workers/sync-gateway/wrangler.jsonc) |
 | **Rust Core (`mbrowser-core`)** | Rust `edition = "2021"`, `libmbrowser_core.so` (`cdylib` + `rlib`), `cargo-ndk 4.1.2` (Linux/macOS/CI); ключевые крейты: `jni 0.21`, `tokio 1.42`, `reqwest 0.12`, `adblock 0.13`, `image 0.25`, `zip 9`, `sentencepiece-rs 0.2.2`, `rar-reader 0.1.0` | [Cargo.toml](rust/mbrowser-core/Cargo.toml), [Cargo.lock](rust/mbrowser-core/Cargo.lock) |
@@ -25,7 +25,7 @@
 | **WebExtension-тесты и линт** | Node.js `22`, ESLint `9` (`eslint ^9.18.0`), `node:test` + `jsdom ^25.0.1`, V8-покрытие (`node:inspector`: `background.js >= 75%`, `content.js >= 65%`) | [webextension/package.json](webextension/package.json), [test-coverage.mjs](webextension/test-coverage.mjs) |
 | **Утилиты моделей и SBOM** | Python 3 (`tools/translation/`: `export_marian.py`, `verify_marian.py`, `generate_catalog.py`; `tools/sbom/merge_sbom.py` для CycloneDX 1.5) + `pytest` (`tools/translation/tests`, `tools/sbom/tests`) | [tools/translation/export_marian.py](tools/translation/export_marian.py), [tools/sbom/merge_sbom.py](tools/sbom/merge_sbom.py) |
 
-Текущая версия приложения в коде: `versionCode = 16`, `versionName = "1.4.1"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
+Текущая версия приложения в коде: `versionCode = 17`, `versionName = "1.4.2"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
 
 ---
 

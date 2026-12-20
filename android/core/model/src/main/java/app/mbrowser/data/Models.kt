@@ -526,6 +526,7 @@ data class BrowserTabState(
     val customAgentCss: String? = null,
     val customAgentBanner: String? = null,
     val lastActiveAtMs: Long = System.currentTimeMillis(),
+    val isNewTabHome: Boolean = false,
 ) {
     val isOffline: Boolean
         get() = offlineEntryId != null || url.startsWith("offline://") || url.startsWith("archive://")
@@ -547,7 +548,11 @@ data class BookmarkEntry(
     val note: String = "",
     val pinnedOnNewTab: Boolean = false,
     val createdAtMs: Long = System.currentTimeMillis(),
-)
+    val updatedAtMs: Long = 0L,
+) {
+    val effectiveUpdatedAtMs: Long
+        get() = maxOf(updatedAtMs, createdAtMs)
+}
 
 @Serializable
 data class ReadingListEntry(
@@ -562,6 +567,7 @@ data class ReadingListEntry(
     val offlineSizeKb: Int = 0,
     val completed: Boolean = false,
     val savedAtMs: Long = System.currentTimeMillis(),
+    val progressUpdatedAtMs: Long = 0L,
 )
 
 @Serializable
@@ -765,7 +771,29 @@ data class ConcurrencyAndCacheSettings(
     val downloadOverWifiAndMobile: Boolean = false,
     val browserHttp3Experiment: Boolean = false,
     val browserDohResolver: String = "",
-)
+) {
+    fun withRecommendedLimits(): ConcurrencyAndCacheSettings {
+        val defaults = ConcurrencyAndCacheSettings()
+        return copy(
+            maxParallelAiRequests = defaults.maxParallelAiRequests,
+            textChunkMinChars = defaults.textChunkMinChars,
+            textChunkMaxChars = defaults.textChunkMaxChars,
+            maxRetries = defaults.maxRetries,
+            webpQuality = defaults.webpQuality,
+            maxImageDimensionPx = defaults.maxImageDimensionPx,
+            maxCacheBudgetMb = defaults.maxCacheBudgetMb,
+            perSiteQuotaMb = defaults.perSiteQuotaMb,
+            cacheTtlHours = defaults.cacheTtlHours,
+            autoSleepTabsMinutes = defaults.autoSleepTabsMinutes,
+            downloadConnections = defaults.downloadConnections,
+        )
+    }
+
+    fun sanitized(): ConcurrencyAndCacheSettings = copy(
+        autoSleepTabsMinutes = autoSleepTabsMinutes.coerceAtLeast(1),
+        maxParallelAiRequests = maxParallelAiRequests.coerceAtLeast(1),
+    )
+}
 
 @Serializable
 data class AiLogVisibilityConfig(
@@ -1171,6 +1199,7 @@ data class UndoBannerState(
     val message: String,
     val undoLabel: String? = null,
     val undoType: String? = null,
+    val targetId: String? = null,
 )
 
 @Serializable
@@ -1193,6 +1222,7 @@ data class LibraryBookEntry(
     val contentHash: String = "",
     val addedAtMs: Long = System.currentTimeMillis(),
     val lastOpenedAtMs: Long = 0L,
+    val metadataUpdatedAtMs: Long = 0L,
 )
 
 @Serializable

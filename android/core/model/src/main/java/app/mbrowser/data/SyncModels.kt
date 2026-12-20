@@ -32,6 +32,7 @@ data class SyncedBookProgress(
     val progressFraction: Float = 0f,
     val currentLocationLabel: String = "",
     val lastOpenedAtMs: Long = 0L,
+    val metadataUpdatedAtMs: Long = 0L,
 )
 
 @Serializable

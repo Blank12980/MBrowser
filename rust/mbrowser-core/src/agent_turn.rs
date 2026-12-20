@@ -52,6 +52,16 @@ fn should_confirm_fetch(prompt: &str, url_str: &str, parsed: &reqwest::Url, sec:
     !verbatim_in_prompt && !in_search_results || is_high_entropy_or_long_query(parsed)
 }
 
+fn should_confirm_fetch_for_route(
+    prompt: &str,
+    url_str: &str,
+    parsed: &reqwest::Url,
+    sec: &TurnSecurityState,
+    is_proxied: bool,
+) -> bool {
+    is_proxied || should_confirm_fetch(prompt, url_str, parsed, sec)
+}
+
 fn emit(sink: &mut Sink<'_>, event: Value) -> Result<Value, String> {
     sink(event).ok_or_else(|| STOPPED.into())
 }
@@ -476,15 +486,14 @@ async fn chat_round(
 }
 
 async fn read_public_page(url_str: &str, proxy_uri: Option<&str>) -> Result<(String, bool, String), String> {
-    let effective_proxy = proxy_uri
-        .map(str::trim)
-        .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("direct"));
+    let effective_proxy = normalize_validated_proxy_uri(proxy_uri)?;
     let (mut current_url, mut current_domain) = validate_public_https_url(url_str)?;
 
     let proxy_client = if let Some(proxy) = effective_proxy {
         Some(
             Client::builder()
-                .proxy(Proxy::all(proxy).map_err(|e| e.without_url().to_string())?)
+                .no_proxy()
+                .proxy(Proxy::all(&proxy).map_err(|e| e.without_url().to_string())?)
                 .timeout(Duration::from_secs(15))
                 .redirect(reqwest::redirect::Policy::none())
                 .build()
@@ -767,18 +776,25 @@ async fn execute_tool(
             sec.has_untrusted_content = true;
             let url_str = args["url"].as_str()
                 .ok_or_else(|| crate::i18n::tr("Page URL is missing", "Не указан адрес страницы"))?;
+            let normalized_proxy = normalize_validated_proxy_uri(active.proxy_uri.as_deref())?;
+            let is_proxied = normalized_proxy.is_some();
             let (parsed, _) = validate_public_https_url(url_str)?;
-            if should_confirm_fetch(&req.prompt, url_str, &parsed, sec) {
+            if should_confirm_fetch_for_route(&req.prompt, url_str, &parsed, sec, is_proxied) {
+                let prompt_prefix = if is_proxied && !sec.dual_zone_tainted() {
+                    crate::i18n::tr(
+                        "Assistant is requesting an external URL over the configured proxy",
+                        "Ассистент запрашивает внешний URL через настроенный прокси",
+                    )
+                } else {
+                    crate::i18n::tr(
+                        "Assistant is requesting an external URL while private context is present",
+                        "Ассистент запрашивает внешний URL при наличии приватного контекста",
+                    )
+                };
                 let conf = json!({
                     "kind": "confirmFetch",
                     "url": url_str,
-                    "text": format!(
-                        "{}: {url_str}",
-                        crate::i18n::tr(
-                            "Assistant is requesting an external URL while private context is present",
-                            "Ассистент запрашивает внешний URL при наличии приватного контекста",
-                        )
-                    )
+                    "text": format!("{prompt_prefix}: {url_str}")
                 });
                 if emit(sink, conf)?["allowed"] != true {
                     return Err(crate::i18n::tr(
@@ -788,7 +804,7 @@ async fn execute_tool(
                 }
             }
             let (text, html, final_url) =
-                live(read_public_page(url_str, active.proxy_uri.as_deref()), sink).await??;
+                live(read_public_page(url_str, normalized_proxy.as_deref()), sink).await??;
             let text = if html {
                 emit(sink, json!({"kind":"extractHtml","text":text}))?["text"]
                     .as_str()
@@ -1735,5 +1751,48 @@ mod tests {
             "Не указан адрес страницы"
         );
         crate::i18n::set_ui_language("en");
+    }
+
+    #[test]
+    fn proxied_read_public_page_requires_confirmation_and_rejects_kill_switch_or_unsafe_redirect() {
+        let sec = TurnSecurityState {
+            nonce: "n1".into(),
+            has_private_context: false,
+            has_untrusted_content: true,
+            search_result_urls: vec!["https://example.org/safe".into()],
+        };
+        let u = reqwest::Url::parse("https://example.org/safe").unwrap();
+        assert!(!should_confirm_fetch_for_route("open https://example.org/safe", u.as_str(), &u, &sec, false));
+        assert!(should_confirm_fetch_for_route("open https://example.org/safe", u.as_str(), &u, &sec, true));
+
+        let kill_err = TOKIO_RT.block_on(read_public_page("https://example.org/safe", Some("blocked://kill-switch")));
+        assert!(kill_err.is_err());
+
+        // Reflection domain is rejected before contacting the proxy.
+        let err_reflection = TOKIO_RT.block_on(read_public_page("https://127.0.0.1.nip.io/secret", Some("http://127.0.0.1:1")));
+        assert!(err_reflection.is_err());
+
+        // Mock HTTP proxy returning 502 on CONNECT verifies proxied requests fail closed on proxy error.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_uri = format!("http://{}", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            use std::io::{BufRead, BufReader, Write};
+            if let Ok((mut sock, _)) = listener.accept() {
+                let mut reader = BufReader::new(sock.try_clone().unwrap());
+                let mut first_line = String::new();
+                let _ = reader.read_line(&mut first_line);
+                assert!(first_line.starts_with("CONNECT example.org:443 "), "unexpected request: {first_line}");
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 || line.trim().is_empty() {
+                        break;
+                    }
+                }
+                let _ = sock.write_all(b"HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            }
+        });
+        let err_proxy = TOKIO_RT.block_on(read_public_page("https://example.org/safe", Some(&proxy_uri)));
+        assert!(err_proxy.is_err());
+        server.join().unwrap();
     }
 }

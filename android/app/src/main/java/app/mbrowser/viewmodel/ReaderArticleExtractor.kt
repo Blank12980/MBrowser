@@ -22,15 +22,58 @@ internal object ReaderArticleExtractor {
     private val whitespaceRegex = Regex("\\s+")
     private val blankLinesRegex = Regex("\\n+")
 
-    fun decodeHtmlEntities(raw: String): String =
-        raw.replace("&nbsp;", " ")
-            .replace("&amp;", "&")
-            .replace("&lt;", "<")
-            .replace("&gt;", ">")
-            .replace("&quot;", "\"")
-            .replace("&#39;", "'")
-            .replace("&mdash;", "—")
-            .replace("&ndash;", "–")
+    private const val SURROGATE_MIN = 0xD800
+    private const val SURROGATE_MAX = 0xDFFF
+    private const val DECIMAL_RADIX = 10
+    private const val HEX_RADIX = 16
+    private val entityRegex = Regex("&(?:#([0-9]+)|#[xX]([0-9a-fA-F]+)|([a-zA-Z][a-zA-Z0-9]*));")
+    private val namedEntities = mapOf(
+        "nbsp" to " ",
+        "amp" to "&",
+        "lt" to "<",
+        "gt" to ">",
+        "quot" to "\"",
+        "apos" to "'",
+        "mdash" to "—",
+        "ndash" to "–",
+        "hellip" to "…",
+        "copy" to "©",
+        "reg" to "®",
+        "trade" to "™",
+        "laquo" to "«",
+        "raquo" to "»",
+        "lsquo" to "‘",
+        "rsquo" to "’",
+        "ldquo" to "“",
+        "rdquo" to "”",
+        "bull" to "•",
+        "middot" to "·",
+        "times" to "×",
+        "divide" to "÷",
+        "plusmn" to "±",
+        "deg" to "°",
+        "euro" to "€",
+        "pound" to "£",
+        "yen" to "¥",
+        "sect" to "§",
+    )
+
+    fun decodeHtmlEntities(raw: String): String = entityRegex.replace(raw) { match ->
+        val dec = match.groupValues[1]
+        val hex = match.groupValues[2]
+        val name = match.groupValues[3]
+        when {
+            dec.isNotEmpty() -> decodeCodePoint(dec.toIntOrNull(DECIMAL_RADIX))
+            hex.isNotEmpty() -> decodeCodePoint(hex.toIntOrNull(HEX_RADIX))
+            else -> namedEntities[name] ?: match.value
+        }
+    }
+
+    private fun decodeCodePoint(codePoint: Int?): String = when {
+        codePoint == null || codePoint <= 0 || codePoint > Character.MAX_CODE_POINT -> "\uFFFD"
+        codePoint in SURROGATE_MIN..SURROGATE_MAX -> "\uFFFD"
+        else -> String(Character.toChars(codePoint))
+    }
 
     fun extractArticleBlocksFromHtml(html: String): Pair<String, List<String>> {
         val title = titleRegex.find(html)?.groupValues?.getOrNull(1)

@@ -209,6 +209,7 @@ class MBrowserRepository(
             aiFeatureRouting = cleanRouting,
             agentConversations = cleanConversations,
             aiLogs = hydrateAiLogsMedia(profile.id, loaded.aiLogs),
+            concurrencySettings = loaded.concurrencySettings.sanitized(),
             customization = loaded.customization.copy(searchEngines = mergedEngines),
         )
     }
@@ -290,7 +291,9 @@ class MBrowserRepository(
             val legacyState = tab.savedSessionState
             if (!legacyState.isNullOrBlank()) {
                 saveTabSessionState(profileId, tab.id, legacyState)
-                tab.copy(savedSessionState = null)
+                tab.copy(savedSessionState = null, readerMode = false)
+            } else if (tab.readerMode) {
+                tab.copy(readerMode = false)
             } else {
                 tab
             }
@@ -334,10 +337,14 @@ class MBrowserRepository(
         }
         val sanitized = state.copy(
             tabs = state.tabs.filterNot { it.incognito }.map {
-                if (it.savedSessionState != null) it.copy(savedSessionState = null) else it
+                if (it.savedSessionState != null || it.readerMode) it.copy(savedSessionState = null, readerMode = false) else it
             },
             closedTabs = state.closedTabs.filterNot { it.tab.incognito }.map {
-                if (it.tab.savedSessionState != null) it.copy(tab = it.tab.copy(savedSessionState = null)) else it
+                if (it.tab.savedSessionState != null || it.tab.readerMode) {
+                    it.copy(tab = it.tab.copy(savedSessionState = null, readerMode = false))
+                } else {
+                    it
+                }
             },
             downloads = state.downloads.filterNot { it.notificationPrivate },
             proxyProfiles = sanitizedProxies,

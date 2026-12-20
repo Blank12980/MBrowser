@@ -8,7 +8,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -39,7 +38,10 @@ internal fun LocalDocumentSpecializedDialog(
     onClose: () -> Unit,
 ): Boolean {
     if (source.extension in setOf("cbz", "cbr")) {
-        val comicInLib = remember(state.libraryBooks, source) { viewModel.docs.isSourceInLibrary(source) }
+        var addedInSession by remember(source) { mutableStateOf(false) }
+        val comicInLib = addedInSession || remember(state.libraryBooks, source) { viewModel.docs.isSourceInLibrary(source) }
+        var lastComicFrac by remember(source) { mutableFloatStateOf(0f) }
+        var lastComicLoc by remember(source) { mutableStateOf("") }
         Dialog(
             onDismissRequest = onClose,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -50,14 +52,28 @@ internal fun LocalDocumentSpecializedDialog(
                     onTranslate = viewModel.translation::translateComicPage,
                     onExit = onClose,
                     isInLibrary = comicInLib,
-                    onAddToLibrary = { viewModel.docs.addLocalDocumentToLibrary(source) },
+                    onAddToLibrary = {
+                        viewModel.docs.addLocalDocumentToLibrary(source) { _, _ ->
+                            addedInSession = true
+                            if (lastComicLoc.isNotBlank()) {
+                                viewModel.docs.syncLibraryBookProgress(
+                                    source = source,
+                                    progressFraction = lastComicFrac,
+                                    locationLabel = lastComicLoc,
+                                )
+                            }
+                        }
+                    },
                     onPageProgressChanged = { curPage, totalPages ->
                         if (totalPages > 0) {
                             val frac = if (totalPages == 1) 1f else ((curPage + 1).toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
+                            val loc = appStr(R.string.doc_page_of_total, "Page %1\$d / %2\$d", curPage + 1, totalPages)
+                            lastComicFrac = frac
+                            lastComicLoc = loc
                             viewModel.docs.syncLibraryBookProgress(
                                 source = source,
                                 progressFraction = frac,
-                                locationLabel = appStr(R.string.doc_page_of_total, "Page %1\$d / %2\$d", curPage + 1, totalPages),
+                                locationLabel = loc,
                             )
                         }
                     },
@@ -68,11 +84,10 @@ internal fun LocalDocumentSpecializedDialog(
     }
 
     if (source.extension == "pdf") {
-        val pdfInLib = remember(state.libraryBooks, source) { viewModel.docs.isSourceInLibrary(source) }
+        var addedInSession by remember(source) { mutableStateOf(false) }
+        val pdfInLib = addedInSession || remember(state.libraryBooks, source) { viewModel.docs.isSourceInLibrary(source) }
         var lastPdfFrac by remember(source) { mutableFloatStateOf(0f) }
         var lastPdfLoc by remember(source) { mutableStateOf("") }
-        var lastBmCount by remember(source) { mutableIntStateOf(0) }
-        var lastAnnCount by remember(source) { mutableIntStateOf(0) }
         Dialog(
             onDismissRequest = onClose,
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
@@ -119,14 +134,28 @@ internal fun LocalDocumentSpecializedDialog(
                     onNotify = viewModel.diagnostics::notifyStatus,
                     onClose = onClose,
                     isInLibrary = pdfInLib,
-                    onAddToLibrary = { viewModel.docs.addLocalDocumentToLibrary(source) },
+                    onAddToLibrary = {
+                        viewModel.docs.addLocalDocumentToLibrary(source) { _, _ ->
+                            addedInSession = true
+                            if (lastPdfLoc.isNotBlank()) {
+                                viewModel.docs.syncLibraryBookProgress(
+                                    source = source,
+                                    progressFraction = lastPdfFrac,
+                                    locationLabel = lastPdfLoc,
+                                )
+                            }
+                        }
+                    },
                     onPageProgressChanged = { curPage, totalPages ->
                         if (totalPages > 0) {
                             val frac = if (totalPages == 1) 1f else ((curPage + 1).toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
+                            val loc = appStr(R.string.doc_page_of_total, "Page %1\$d / %2\$d", curPage + 1, totalPages)
+                            lastPdfFrac = frac
+                            lastPdfLoc = loc
                             viewModel.docs.syncLibraryBookProgress(
                                 source = source,
                                 progressFraction = frac,
-                                locationLabel = appStr(R.string.doc_page_of_total, "Page %1\$d / %2\$d", curPage + 1, totalPages),
+                                locationLabel = loc,
                             )
                         }
                     },

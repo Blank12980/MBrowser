@@ -4,7 +4,7 @@ import app.mbrowser.R
 import app.mbrowser.engine.AddonPermissionPrompt
 import app.mbrowser.engine.AmoAddonEntry
 import app.mbrowser.engine.AmoCatalogClient
-import app.mbrowser.engine.GeckoAddonsController
+import app.mbrowser.engine.ExtensionsAddonsPort
 import app.mbrowser.engine.InstalledWebExtensionInfo
 import app.mbrowser.engine.appStr
 import kotlinx.coroutines.CoroutineDispatcher
@@ -35,7 +35,7 @@ data class ExtensionsUiState(
  */
 class ExtensionsCoordinator internal constructor(
     private val state: UiStateHolder,
-    private val addonsController: GeckoAddonsController,
+    private val addonsController: ExtensionsAddonsPort,
     private val proxyPort: ProxyResolutionPort,
     private val openUrlInTab: (String) -> Unit,
     private val scope: CoroutineScope,
@@ -51,6 +51,11 @@ class ExtensionsCoordinator internal constructor(
                 previous.onDecision(false, false)
             }
             _extensionsState.update { it.copy(pendingPermissionPrompt = prompt) }
+        }
+        addonsController.onCancelAddonPrompt = { promptId ->
+            _extensionsState.update { cur ->
+                if (cur.pendingPermissionPrompt?.id == promptId) cur.copy(pendingPermissionPrompt = null) else cur
+            }
         }
     }
 
@@ -136,12 +141,13 @@ class ExtensionsCoordinator internal constructor(
     }
 
     fun installFromAmo(entry: AmoAddonEntry, allowPrivate: Boolean = false) {
+        if (_extensionsState.value.installingSlug != null) return
         val label = entry.name.ifBlank { entry.slug }
         _extensionsState.update {
             it.copy(installingSlug = entry.slug.ifBlank { entry.guid }, errorMessage = null, statusMessage = null)
         }
         scope.launch(ioDispatcher) {
-            val xpiUrl = resolveAmoDownloadUrl(entry).getOrElse { err ->
+            val (xpiUrl, resolvedGuid) = resolveAmoDownloadUrl(entry).getOrElse { err ->
                 _extensionsState.update {
                     it.copy(
                         installingSlug = null,
@@ -159,11 +165,12 @@ class ExtensionsCoordinator internal constructor(
                 }
                 return@launch
             }
-            installAndReport(xpiUrl, label, allowPrivate, expectedExtensionId = entry.guid.takeIf { it.isNotBlank() })
+            installAndReport(xpiUrl, label, allowPrivate, expectedExtensionId = resolvedGuid)
         }
     }
 
     fun installCustomXpi(url: String, allowPrivate: Boolean = false) {
+        if (_extensionsState.value.installingSlug != null) return
         val cleanUrl = url.trim()
         if (!AmoCatalogClient.isAllowedCustomXpiUrl(cleanUrl)) {
             _extensionsState.update {
@@ -231,8 +238,9 @@ class ExtensionsCoordinator internal constructor(
         }
     }
 
-    private fun resolveAmoDownloadUrl(entry: AmoAddonEntry): Result<String> {
-        if (entry.downloadUrl.isNotBlank()) return Result.success(entry.downloadUrl)
+    private fun resolveAmoDownloadUrl(entry: AmoAddonEntry): Result<Pair<String, String?>> {
+        val presetGuid = entry.guid.trim().takeIf { it.isNotBlank() }
+        if (entry.downloadUrl.isNotBlank()) return Result.success(entry.downloadUrl to presetGuid)
         val slug = entry.slug.ifBlank {
             return Result.failure(IllegalArgumentException(appStr(R.string.ext_empty_amo_slug, "Empty AMO add-on slug")))
         }
@@ -249,10 +257,12 @@ class ExtensionsCoordinator internal constructor(
                 ?: throw IllegalStateException(
                     appStr(R.string.ext_amo_parse_failed, "Could not parse AMO response for %1\$s", slug),
                 )
-            detail.downloadUrl.takeIf { it.isNotBlank() }
+            val url = detail.downloadUrl.takeIf { it.isNotBlank() }
                 ?: throw IllegalStateException(
                     appStr(R.string.ext_amo_no_android_version, "No Android-compatible version found for %1\$s", slug),
                 )
+            val effectiveGuid = presetGuid ?: detail.guid.trim().takeIf { it.isNotBlank() }
+            url to effectiveGuid
         }
     }
 

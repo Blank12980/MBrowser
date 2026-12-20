@@ -89,6 +89,7 @@
     <string name="addons_empty_controller_response">Empty WebExtensionController response</string>
     <string name="addons_controller_error">WebExtensionController error</string>
     <string name="addons_controller_timeout">WebExtensionController operation timed out</string>
+    <string name="addons_install_already_in_progress">Another extension installation is already in progress</string>
     <string name="proxy_not_ready">Proxy is not ready yet. Please retry loading.</string>
     <string name="proxy_route_uninitialized">Proxy route is not initialized yet. Please retry loading.</string>
     <string name="proxy_blocked_message">Kill Switch blocked the request. Check the proxy profile and retry.</string>
@@ -244,6 +245,8 @@
     <string name="security_passwords_access_detail">Verify your identity to view saved passwords</string>
     <string name="security_private_tabs_title">Private tabs</string>
     <string name="security_private_tabs_detail">Verify your identity to access Incognito tabs</string>
+    <string name="security_auth_temporarily_unavailable">System authentication is temporarily unavailable. Lock remains enabled.</string>
+    <string name="security_auth_enrollment_lost">Device screen lock or biometrics are not set up. Re-enable screen lock in system settings to disable protection.</string>
     <string name="print_launch_failed">Could not start page printing</string>
     <string name="pdf_saved_named">Saved: %1$s</string>
     <string name="pdf_save_failed">Failed to save PDF</string>
@@ -348,6 +351,7 @@
     <string name="bm_saved_status">Bookmark saved</string>
     <string name="bm_selected_deleted">Selected bookmarks deleted</string>
     <string name="bm_imported_count">Bookmarks imported: %1$d</string>
+    <string name="bm_import_empty">No bookmarks found in file</string>
     <string name="bm_removed_from_home">Site removed from start page</string>
     <string name="archive_exported_named">Archive \"%1$s\" exported</string>
     <string name="archive_export_failed">Could not export archive</string>
@@ -608,6 +612,8 @@
     <string name="point_snippet_translate_error">Fragment translation error</string>
     <string name="point_translation_applied">Translation applied to page</string>
     <string name="point_original_restored">Original text restored</string>
+    <string name="point_apply_to_page_failed">Could not apply translation to page</string>
+    <string name="point_restore_original_failed">Could not restore original text on page</string>
     <string name="point_install_sensevoice">Install SenseVoice model for offline transcription</string>
     <string name="point_add_asr_or_sensevoice">Add an ASR model in AI Models or install SenseVoice</string>
     <string name="point_audio_download_failed">Could not download audio via proxy/session (%1$s)</string>
@@ -994,6 +1000,7 @@
     <string name="search_url_template_error">Enter a URL starting with https:// or http:// containing {query}.</string>
     <string name="home_settings_homepage">Homepage</string>
     <string name="home_settings_homepage_url">Homepage URL</string>
+    <string name="home_settings_homepage_url_error">Enter a valid homepage URL</string>
     <string name="home_settings_save_url">Save URL</string>
     <string name="home_settings_open_on_home">Open site on Home button</string>
     <string name="home_settings_open_on_home_sub">Otherwise MBrowser start page opens</string>
@@ -1762,7 +1769,7 @@
     <string name="storage_ttl_hours">Cache TTL (hours)</string>
     <string name="storage_tab_sleep_min">Tab sleep (min)</string>
     <string name="storage_save_cache_limits">Save cache limits</string>
-    <string name="storage_limits_err">Enter valid numbers (limits &amp; TTL &gt; 0, tab sleep &gt;= 0).</string>
+    <string name="storage_limits_err">Enter valid numbers (limits &amp; TTL &gt; 0, tab sleep &gt; 0).</string>
     <string name="storage_site_gt_total_err">Per-site limit must not exceed total profile limit.</string>
     <string name="storage_site_cache_empty">Per-site cache is empty.</string>
     <string name="storage_site_cache_row">%1$s · items: %2$d</string>

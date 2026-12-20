@@ -188,14 +188,12 @@ fun SearchSettingsSubScreen(
                     onClick = {
                         val trimmed = urlTpl.trim()
                         val hasHttp = trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)
-                        val hasPlaceholder = trimmed.contains("{query}") || trimmed.contains("%s")
-                        if (!hasHttp || !hasPlaceholder) {
+                        if (!hasHttp || !viewModel.profiles.addSearchEngine(name, trimmed)) {
                             error = appStr(
                                 R.string.search_url_template_error,
                                 "Enter a URL starting with https:// or http:// containing {query}.",
                             )
                         } else {
-                            viewModel.profiles.addSearchEngine(name, trimmed)
                             showAddSearch = false
                         }
                     },
@@ -215,6 +213,7 @@ fun HomeSettingsSubScreen(
     val cust = state.customization
     var customBgHex by remember(cust.homeBackgroundColorHex) { mutableStateOf(cust.homeBackgroundColorHex) }
     var homepageDraft by remember(cust.homepageUrl) { mutableStateOf(cust.homepageUrl) }
+    var homepageError by remember { mutableStateOf<String?>(null) }
     var showBgPicker by remember { mutableStateOf(false) }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
@@ -229,14 +228,22 @@ fun HomeSettingsSubScreen(
                 MBrowserTextField(
                     label = stringResource(R.string.home_settings_homepage_url),
                     value = homepageDraft,
-                    onValueChange = { homepageDraft = it },
+                    onValueChange = { homepageDraft = it; homepageError = null },
                     placeholder = "https://www.google.com",
+                    errorText = homepageError,
                 )
+                val homepageInvalidErr = stringResource(R.string.home_settings_homepage_url_error)
                 MBrowserActionsRow {
                     MBrowserPrimaryButton(
                         label = stringResource(R.string.home_settings_save_url),
                         enabled = homepageDraft.isNotBlank(),
-                        onClick = { viewModel.profiles.updateHomepageUrl(homepageDraft) },
+                        onClick = {
+                            if (viewModel.profiles.updateHomepageUrl(homepageDraft)) {
+                                homepageError = null
+                            } else {
+                                homepageError = homepageInvalidErr
+                            }
+                        },
                     )
                 }
                 MBrowserToggleRow(

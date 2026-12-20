@@ -2,6 +2,30 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadBackground } from "./helpers/loadBackground.mjs";
 
+test("document startup config uses the new document host and keeps private image caching disabled", async () => {
+  const bg = await loadBackground();
+  try {
+    bg.sendNativeConfig({
+      fingerprint: { antiFingerprintJs: "normal", incognitoAntiFingerprintJs: "private" },
+      adblock: { cosmeticCss: ".ad {display:none}" },
+      cachedImageHosts: ["new.example"], cachedImagesDefault: false, uiLang: "ru",
+      siteZoomLevels: { "new.example": 250, "previous.example": 80 }
+    });
+    const config = (incognito, url = "https://new.example/") => bg.sendRuntimeMessage(
+      { type: "getDocumentConfig", url }, { frameId: 0, tab: { incognito, url: "https://previous.example/" } }
+    );
+    assert.deepEqual(await config(false), {
+      js: "normal", css: ".ad {display:none}", enabled: true, uiLang: "ru", zoomPercent: 200
+    });
+    const privatePage = await config(true);
+    assert.equal(privatePage.js, "private");
+    assert.equal(privatePage.enabled, false);
+    assert.equal((await config(false, "http://127.0.0.1/")).enabled, false);
+  } finally {
+    bg.cleanup();
+  }
+});
+
 test("background.js hydrates from storage on cold start and relays runtime queries", async () => {
   const bg = await loadBackground({
     savedConfig: {

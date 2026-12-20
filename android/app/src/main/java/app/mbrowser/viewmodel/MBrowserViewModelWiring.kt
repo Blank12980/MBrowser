@@ -14,6 +14,7 @@ import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
 import app.mbrowser.data.ReadingListEntry
 import app.mbrowser.data.ResolvedAiModelRuntime
+import app.mbrowser.engine.AdBlockActiveBundle
 import app.mbrowser.engine.AdBlockSubscriptionStore
 import app.mbrowser.engine.DownloadManagerEngine
 import app.mbrowser.engine.MBrowserGeckoEngine
@@ -124,7 +125,7 @@ internal fun createLibraryTabHooks(
     downloads: () -> ArchiveDownloadsCoordinator,
 ): LibraryTabHooks = object : LibraryTabHooks {
     override fun closeTab(tabId: String, offerUndo: Boolean) = tabs().closeTab(tabId, offerUndo)
-    override fun restoreLastClosedTab() = tabs().restoreLastClosedTab()
+    override fun restoreLastClosedTab(targetId: String?) = tabs().restoreLastClosedTab(targetId)
     override fun prepareRestoredOffline(tab: BrowserTabState, readingList: List<ReadingListEntry>) =
         downloads().prepareRestoredOffline(tab, readingList)
     override fun upsertDownload(entry: DownloadTaskEntry) = downloads().upsertDownload(entry)
@@ -145,6 +146,7 @@ internal fun createNavigationHooks(
     pageTranslationCache: app.mbrowser.data.PageTranslationCache,
     engineBinder: () -> GeckoEngineBinder,
     onEvictTabPreview: (String) -> Unit = {},
+    onBeforeActiveTabChanged: (String) -> Unit = {},
 ): NavigationCoordinatorHooks = object : NavigationCoordinatorHooks {
     override fun isReady(): Boolean = isReady()
     override fun queueStartupUrl(url: String, profileId: String?, incognito: Boolean?) =
@@ -167,6 +169,8 @@ internal fun createNavigationHooks(
     override fun clearDiscoveryCacheIfNeeded() = pageTranslation.trimDiscoveryOutcomesIfNeeded()
     override fun removePopupParent(tabId: String) = engineBinder().removePopupParent(tabId)
     override fun evictTabPreview(tabId: String) = onEvictTabPreview(tabId)
+    override fun clearFirstPaint(tabId: String) = maintenance.clearFirstPaint(tabId)
+    override fun onBeforeActiveTabChanged(outgoingTabId: String) = onBeforeActiveTabChanged(outgoingTabId)
 }
 
 internal fun createPointMediaTranslationBridge(
@@ -294,8 +298,9 @@ internal fun createEngineBinderCallbacks(
         tabId: String,
         docId: String,
         docUrl: String,
+        reportId: String,
         blocks: List<JSONObject>,
-    ): Job? = pageTranslation.handleDiscoveredTranslationText(tabId, docId, docUrl, blocks)
+    ): Job? = pageTranslation.handleDiscoveredTranslationText(tabId, docId, docUrl, reportId, blocks)
 
     override fun acknowledgeTranslationDiscovery(
         tabId: String,
@@ -367,6 +372,7 @@ internal data class StartupProfileBundle(
     val offlineFile: File?,
     val sessionState: String?,
     val initialPasswords: List<PasswordVaultEntry>,
+    val adBlockBundle: AdBlockActiveBundle,
 )
 
 internal fun loadStartupProfileBundle(
@@ -409,7 +415,7 @@ internal fun loadStartupProfileBundle(
     }
     onPhase(StartupPhase.SESSION)
     val tab = profileState.tabs.firstOrNull { it.id == profileState.activeTabId } ?: profileState.tabs.first()
-    val sessionState = if (!tab.isOffline && !isDefaultNewTabTitle(tab.title)) {
+    val sessionState = if (!tab.isOffline && !app.mbrowser.data.NewTabTitleUtil.isNewTabHome(tab, profileState.customization.homepageUrl)) {
         repo.loadTabSessionState(activeProf.id, tab.id)
     } else {
         null
@@ -423,6 +429,7 @@ internal fun loadStartupProfileBundle(
         offlineFile = downloads.restoredOfflineFile(tab, profileState.readingList),
         sessionState = sessionState,
         initialPasswords = initialPasswords,
+        adBlockBundle = adBundle,
     )
 }
 
@@ -433,16 +440,21 @@ internal fun buildInitialUiState(
     activeTab: BrowserTabState,
     initialPasswords: List<PasswordVaultEntry>,
 ): MBrowserUiState {
-    val isNewTabHome = isDefaultNewTabTitle(activeTab.title) && activeTab.url == profileState.customization.homepageUrl
+    val cleanTabs = profileState.tabs.map { if (it.readerMode) it.copy(readerMode = false) else it }
+    val cleanClosed = profileState.closedTabs.map { rec ->
+        if (rec.tab.readerMode) rec.copy(tab = rec.tab.copy(readerMode = false)) else rec
+    }
+    val cleanActive = if (activeTab.readerMode) activeTab.copy(readerMode = false) else activeTab
+    val display = resolveTabDisplayState(cleanActive, profileState.customization.homepageUrl)
     return MBrowserUiState(
         profiles = profilesList,
         activeProfileId = activeProf.id,
-        tabs = profileState.tabs,
-        closedTabs = profileState.closedTabs,
-        activeTabId = activeTab.id,
+        tabs = cleanTabs,
+        closedTabs = cleanClosed,
+        activeTabId = cleanActive.id,
         tabGroups = profileState.tabGroups,
-        addressInput = if (isNewTabHome) "" else activeTab.url,
-        showNewTabHome = isNewTabHome,
+        addressInput = display.addressInput,
+        showNewTabHome = display.showNewTabHome,
         bookmarks = profileState.bookmarks,
         libraryBooks = profileState.libraryBooks,
         opdsCatalogs = profileState.opdsCatalogs,

@@ -58,6 +58,7 @@ export async function loadContent({
 
   // Ensure text nodes / paragraphs have non-zero client rects when needed in jsdom
   const portMessages = [];
+  const runtimeMessages = [];
   let portOnMessage = null;
   const runtimeMessageListeners = [];
   let requestSeq = 1;
@@ -86,6 +87,10 @@ export async function loadContent({
         };
       },
       async sendMessage(msg) {
+        runtimeMessages.push(msg.type);
+        if (msg?.type === "getDocumentConfig") {
+          return { js: fingerprintJs, css: cosmeticCss, zoomPercent: pageZoomPercent, enabled: false };
+        }
         if (msg?.type === "getFingerprintScript") return { js: fingerprintJs };
         if (msg?.type === "getCosmeticCss") return { css: cosmeticCss };
         if (msg?.type === "getPageZoom") return { zoomPercent: pageZoomPercent };
@@ -115,6 +120,7 @@ export async function loadContent({
     window: win,
     document: win.document,
     portMessages,
+    runtimeMessages,
     async sendCommand(command, payload = {}) {
       const requestId = `req-${requestSeq++}`;
       const resultPromise = new Promise((resolve) => {

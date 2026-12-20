@@ -250,3 +250,106 @@ test("content.js handles agent patches, undo, freeze, cosmetic css, autofill, se
     content.cleanup();
   }
 });
+
+test("selection translation preserves nested links/formatting on restore and supports re-apply without active selection", async () => {
+  const content = await loadContent({
+    html: `<!doctype html><html><body>
+      <p id="rich">Begin <strong>part one</strong> <a href="/book">read it</a> end</p>
+    </body></html>`
+  });
+  const { document, window } = content;
+  try {
+    const rich = document.getElementById("rich");
+    const range = document.createRange();
+    range.selectNodeContents(rich);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+
+    assert.equal((await content.sendCommand("replaceSelectedText", { id: "rich1", translatedText: "Перевод" })).ok, true);
+    assert.equal(rich.textContent, "Перевод");
+
+    assert.equal((await content.sendCommand("restoreSelectedText", { id: "rich1" })).ok, true);
+    assert.equal(rich.querySelector("strong")?.textContent, "part one");
+    assert.equal(rich.querySelector("a")?.getAttribute("href"), "/book");
+
+    assert.equal((await content.sendCommand("replaceSelectedText", { id: "rich1", translatedText: "Перевод 2" })).ok, true);
+    assert.equal(rich.textContent, "Перевод 2");
+  } finally {
+    content.cleanup();
+  }
+});
+
+test("captureSnapshot preserves URL-encoded SVGs separately, form states, and prefix-free pending tokens", async () => {
+  const svgXml = '<svg xmlns="http://www.w3.org/2000/svg" width="120" height="80"><rect width="100%" height="100%" fill="blue"/></svg>';
+  const encodedSvg = "data:image/svg+xml," + encodeURIComponent(svgXml);
+  const failedImgs = Array.from({ length: 12 }, (_, i) => `<img src="https://cdn.example.org/img${i}.jpg">`).join("");
+  const content = await loadContent({
+    html: `<!doctype html><html><body>
+      <img id="plain-svg" src="${encodedSvg}">
+      <input id="chk" type="checkbox">
+      <select id="sel"><option>Small</option><option>Big</option></select>
+      <textarea id="ta">old</textarea>
+      ${failedImgs}
+    </body></html>`
+  });
+  try {
+    content.window.XMLHttpRequest = class {
+      open() {}
+      setRequestHeader() {}
+      send() { this.onerror(); }
+    };
+    content.document.getElementById("chk").checked = true;
+    content.document.getElementById("sel").selectedIndex = 1;
+    content.document.getElementById("ta").value = "edited note";
+
+    const snap = await content.sendCommand("captureSnapshot", { includeAssets: true, extractImagesSeparately: true });
+    assert.equal(snap.skippedResources, 0);
+    assert.equal(snap.images.length, 1);
+    assert.equal(snap.pendingAssets.length, 12);
+    assert.ok(snap.pendingAssets.every((p) => p.token.endsWith("/")));
+
+    const parsed = new content.window.DOMParser().parseFromString(snap.htmlSnapshot, "text/html");
+    assert.ok(parsed.getElementById("plain-svg").getAttribute("src").startsWith("assets/img_0"));
+    assert.equal(parsed.getElementById("chk").checked, true);
+    assert.equal(parsed.getElementById("sel").value, "Big");
+    assert.equal(parsed.getElementById("ta").value, "edited note");
+  } finally {
+    content.cleanup();
+  }
+});
+
+test("offlineScroll flushes on pagehide and restoreScroll adapts proportionally without spurious 100% completion", async () => {
+  const content = await loadContent();
+  try {
+    const w = content.window;
+    Object.defineProperty(content.document.documentElement, "scrollHeight", { configurable: true, value: 1000 + w.innerHeight });
+    await content.sendCommand("trackOfflineScroll", { enabled: true });
+    w.scrollY = 750;
+    w.dispatchEvent(new w.Event("scroll"));
+    await new Promise((r) => setTimeout(r, 40));
+    w.dispatchEvent(new w.PageTransitionEvent("pagehide", { persisted: false }));
+    const savedOnHide = content.portMessages.filter((m) => m.type === "offlineScroll");
+    assert.equal(savedOnHide.length, 1);
+    assert.deepEqual(savedOnHide[0], { type: "offlineScroll", scrollPct: 75, scrollY: 750 });
+  } finally {
+    content.cleanup();
+  }
+
+  const shorter = await loadContent();
+  try {
+    const w = shorter.window;
+    Object.defineProperty(shorter.document.documentElement, "scrollHeight", { configurable: true, value: 1000 + w.innerHeight });
+    w.scrollTo = (_x, y) => {
+      w.scrollY = Math.max(0, Math.min(y, 1000));
+      w.dispatchEvent(new w.Event("scroll"));
+    };
+    await shorter.sendCommand("trackOfflineScroll", { enabled: true });
+    await shorter.sendCommand("restoreScroll", { scrollY: 1200, scrollPct: 60 });
+    await new Promise((r) => setTimeout(r, 650));
+    assert.equal(w.scrollY, 600);
+    assert.equal(shorter.portMessages.filter((m) => m.type === "offlineScroll").length, 0);
+  } finally {
+    shorter.cleanup();
+  }
+});

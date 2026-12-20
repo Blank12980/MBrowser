@@ -116,6 +116,7 @@ internal fun mimeTypeForFilename(filename: String): String {
     return MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: when (ext) {
         "zip", "cbz" -> "application/zip"
         "rar", "cbr" -> "application/vnd.rar"
+        "djvu", "djv" -> "image/vnd.djvu"
         "pdf" -> "application/pdf"
         "epub" -> "application/epub+zip"
         "fb2" -> "application/x-fictionbook+xml"
@@ -159,7 +160,10 @@ internal fun DownloadStatusIndicator(
     when {
         item.failedMessage != null -> {
             Box(
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .let { base -> if (onCancelOrResume != null) base.clickable(onClick = onCancelOrResume) else base },
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(

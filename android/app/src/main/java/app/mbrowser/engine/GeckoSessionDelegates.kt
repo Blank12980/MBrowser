@@ -20,6 +20,18 @@ private const val CONTEXT_LINK_DELAY_MS = 160L
 private const val COMPLETE_PROGRESS = 100
 private val CONTENT_DISP_FILENAME_REGEX = Regex("""filename\*?=(?:UTF-8''|"?)([^";\r\n]+)""", RegexOption.IGNORE_CASE)
 
+internal fun headerIgnoreCase(headers: Map<String, String>, name: String): String? =
+    headers[name] ?: headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
+
+internal fun resolveExternalContentLength(headers: Map<String, String>): Long {
+    val encoding = headerIgnoreCase(headers, "Content-Encoding")?.trim()
+    if (!encoding.isNullOrEmpty() && !encoding.equals("identity", ignoreCase = true)) {
+        return -1L
+    }
+    val rawLen = headerIgnoreCase(headers, "Content-Length")?.trim() ?: return -1L
+    return rawLen.toLongOrNull()?.takeIf { it >= 0L } ?: -1L
+}
+
 /**
  * Coordinates GeckoView Navigation, Progress, Content, and Permission delegates per session.
  */
@@ -138,7 +150,10 @@ internal class GeckoSessionDelegates(
                 state.fullscreenTabs.remove(tab.id)
             }
             sessionOps.updateBackgroundMediaPolicy(tab.id)
-            state.mainHandler.post { engine.onFullScreenChanged?.invoke(tab.id, fullScreen) }
+            state.mainHandler.post {
+                if (fullScreen && state.sessions[tab.id] !== session) return@post
+                engine.onFullScreenChanged?.invoke(tab.id, fullScreen)
+            }
         }
 
         override fun onContextMenu(
@@ -157,10 +172,9 @@ internal class GeckoSessionDelegates(
                 runCatching { response.body?.close() }
                 return
             }
-            val disp = response.headers["Content-Disposition"] ?: response.headers["content-disposition"]
+            val disp = headerIgnoreCase(response.headers, "Content-Disposition")
             val filename = disp?.let { CONTENT_DISP_FILENAME_REGEX.find(it)?.groupValues?.getOrNull(1)?.trim()?.trim('"') }
-            val len = (response.headers["Content-Length"] ?: response.headers["content-length"])
-                ?.trim()?.toLongOrNull() ?: -1L
+            val len = resolveExternalContentLength(response.headers)
             val handler = engine.onExternalDownload
             if (handler != null) {
                 handler.invoke(

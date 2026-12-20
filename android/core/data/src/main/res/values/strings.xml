@@ -126,6 +126,7 @@
     <string name="transfer_err_encoding">Server returned unexpected content encoding</string>
     <string name="transfer_err_incomplete">File download incomplete</string>
     <string name="transfer_err_excess_data">Server sent more data than expected</string>
+    <string name="transfer_err_interrupted">Download interrupted</string>
     <string name="transfer_err_redirects">Too many redirects</string>
     <string name="transfer_err_http_schemes">Only HTTP and HTTPS links are supported</string>
     <string name="transfer_err_empty_redirect">Server returned an empty redirect</string>

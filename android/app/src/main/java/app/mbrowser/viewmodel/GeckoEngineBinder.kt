@@ -11,6 +11,7 @@ import app.mbrowser.data.HistoryEntry
 import app.mbrowser.data.PageLoadLogEntry
 import app.mbrowser.data.PageLoadState
 import app.mbrowser.data.TranslationMode
+import app.mbrowser.engine.AdBlockActiveBundle
 import app.mbrowser.engine.AdBlockSubscriptionStore
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.WebPromptRequest
@@ -30,7 +31,13 @@ internal interface EngineBinderCallbacks {
     fun hasActiveTranslation(): Boolean
     fun abortTranslation()
     fun handleDiscoveredTranslationImages(tabId: String, docId: String, docUrl: String, reportId: String, images: List<JSONObject>): Job?
-    fun handleDiscoveredTranslationText(tabId: String, docId: String, docUrl: String, blocks: List<JSONObject>): Job?
+    fun handleDiscoveredTranslationText(
+        tabId: String,
+        docId: String,
+        docUrl: String,
+        reportId: String,
+        blocks: List<JSONObject>,
+    ): Job?
     fun acknowledgeTranslationDiscovery(tabId: String, docId: String, docUrl: String, reportId: String, job: Job?)
 }
 
@@ -76,15 +83,19 @@ internal class GeckoEngineBinder(
         popupParentTabs.remove(tabId)
     }
 
-    fun recordInitialAdBlockRules(config: AdBlockConfig) {
-        appliedAdBlockFingerprint = subscriptionStore?.activeRulesAndFiles(config)?.fingerprint
-            ?: fallbackAdBlockFingerprint(config)
+    fun syncInitialEngineConfig(bundle: AdBlockActiveBundle) {
+        // The startup loader already used this exact snapshot to initialize Rust on IO.
+        appliedAdBlockFingerprint = bundle.fingerprint
+        applyEngineConfig(state.value, bundle)
     }
 
     fun syncEngineConfig() {
         val st = state.value
+        applyEngineConfig(st, subscriptionStore?.activeRulesAndFiles(st.adBlockConfig))
+    }
+
+    private fun applyEngineConfig(st: MBrowserUiState, bundle: AdBlockActiveBundle?) {
         geckoEngine.updateSitePermissions(st.sitePermissions)
-        val bundle = subscriptionStore?.activeRulesAndFiles(st.adBlockConfig)
         geckoEngine.pushExtensionConfig(
             adBlock = st.adBlockConfig,
             proxyProfiles = st.proxyProfiles,
@@ -150,6 +161,7 @@ internal class GeckoEngineBinder(
                 callbacks.abortTranslation()
             }
             tabs.pageCache.resetPerNavigationCaches(tabId, clearUiStatuses = true)
+            tabs.readerTracker.invalidate(tabId)
             maintenance.clearFirstPaint(tabId)
             pageLoadTracker.beginOrUpdatePageLoad(
                 tabId,
@@ -293,7 +305,10 @@ internal class GeckoEngineBinder(
             if (changed) urlChanged = true
             if (old == null) st else applyNavigatedTabUpdate(st, tabId, old, url, title, changed)
         }
-        if (urlChanged) tabs.pageCache.resetPerNavigationCaches(tabId, clearUiStatuses = false)
+        if (urlChanged) {
+            tabs.readerTracker.invalidate(tabId)
+            tabs.pageCache.resetPerNavigationCaches(tabId, clearUiStatuses = false)
+        }
         persistence.persistActiveProfile()
     }
 
@@ -311,6 +326,8 @@ internal class GeckoEngineBinder(
         val next = old.copy(
             url = nextUrl,
             title = nextTitle,
+            readerMode = if (changed) false else old.readerMode,
+            isNewTabHome = if (changed || !title.isNullOrBlank()) false else old.isNewTabHome,
             translationMode = if (changed) TranslationMode.OFF else old.translationMode,
             translationShowingOriginal = if (changed) false else old.translationShowingOriginal,
             lastActiveAtMs = System.currentTimeMillis(),
@@ -339,6 +356,7 @@ internal class GeckoEngineBinder(
         val updateAddress = active && st.activeScreen != MBrowserScreen.ADDRESS_EDITOR && !st.showNewTabHome
         return st.copy(
             tabs = st.tabs.map { if (it.id == tabId) next else it },
+            readerArticlesByTab = if (changed) st.readerArticlesByTab - tabId else st.readerArticlesByTab,
             history = updateNavigatedHistory(st.history, incognito, next.url, title),
             activePageLoads = updateNavigatedPageLoad(st.activePageLoads, tabId, next.url, title, changed),
             chromeHidden = if (resetChrome) false else st.chromeHidden,
@@ -450,7 +468,7 @@ internal class GeckoEngineBinder(
             callbacks.acknowledgeTranslationDiscovery(tabId, docId, docUrl, reportId, job)
         }
         geckoEngine.onPageTextDiscovered = { tabId, docId, docUrl, reportId, blocks ->
-            val job = callbacks.handleDiscoveredTranslationText(tabId, docId, docUrl, blocks)
+            val job = callbacks.handleDiscoveredTranslationText(tabId, docId, docUrl, reportId, blocks)
             callbacks.acknowledgeTranslationDiscovery(tabId, docId, docUrl, reportId, job)
         }
     }
@@ -562,6 +580,7 @@ internal class GeckoEngineBinder(
         val childId = (if (incognito) "incog-" else "tab-") + UUID.randomUUID().toString().take(TAB_UUID_PREFIX_LEN)
         val safeUri = uri.ifBlank { "about:blank" }
         val childHost = runCatching { Uri.parse(safeUri).host.orEmpty() }.getOrDefault("")
+        val ts = System.currentTimeMillis()
         val child = BrowserTabState(
             id = childId,
             profileId = parent?.profileId ?: stNow.activeProfileId,
@@ -570,12 +589,15 @@ internal class GeckoEngineBinder(
             incognito = incognito,
             incognitoProxyEnabled = parent?.incognitoProxyEnabled ?: true,
             targetLanguage = parent?.targetLanguage ?: "ru",
+            lastActiveAtMs = ts,
         )
         popupParentTabs[childId] = parentTabId
         val popupSession = geckoEngine.createPopupSession(child, stNow.fingerprintConfig)
+        val outgoingId = stNow.activeTabId
         state.update { st ->
+            val updatedExisting = st.tabs.map { if (it.id == outgoingId) it.copy(lastActiveAtMs = ts) else it }
             st.copy(
-                tabs = listOf(child) + st.tabs,
+                tabs = listOf(child) + updatedExisting,
                 activeTabId = child.id,
                 addressInput = if (safeUri == "about:blank") "" else safeUri,
                 showNewTabHome = false,

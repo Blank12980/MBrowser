@@ -382,7 +382,7 @@ class PrivacyProxyCoordinator internal constructor(
 
     fun updateConcurrency(update: ConcurrencyAndCacheSettings.() -> ConcurrencyAndCacheSettings) {
         state.update { st ->
-            val next = st.concurrencySettings.update()
+            val next = st.concurrencySettings.update().sanitized()
             enginePort.updateCacheBudgets(
                 next.maxCacheBudgetMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
                 next.perSiteQuotaMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
@@ -407,7 +407,7 @@ class PrivacyProxyCoordinator internal constructor(
     }
 
     fun resetConcurrencyToRecommended() {
-        updateConcurrency { ConcurrencyAndCacheSettings() }
+        updateConcurrency { withRecommendedLimits() }
         state.setStatus(appStr(R.string.settings_reset_recommended, "Settings reset to recommended defaults"))
     }
 

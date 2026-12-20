@@ -1,14 +1,187 @@
 package app.mbrowser.viewmodel
 
+import app.mbrowser.data.BookmarkEntry
 import app.mbrowser.data.BrowserTabState
+import app.mbrowser.data.ClosedTabRecord
+import app.mbrowser.data.DownloadTaskEntry
+import app.mbrowser.data.NewTabTitleUtil
+import app.mbrowser.data.PageLoadState
+import app.mbrowser.data.PasswordVaultEntry
+import app.mbrowser.data.ReadingListEntry
 import app.mbrowser.data.TabGroup
+import app.mbrowser.data.UndoBannerState
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
+
+internal const val MAX_CLOSED_TABS = 25
+private const val FULL_PAGE_PROGRESS = 100
+private const val HOME_RECENT_TABS_LIMIT = 3
+
+internal data class TabDisplayState(
+    val showNewTabHome: Boolean,
+    val addressInput: String,
+)
+
+internal fun resolveTabDisplayState(tab: BrowserTabState, homepageUrl: String): TabDisplayState {
+    val isHome = NewTabTitleUtil.isNewTabHome(tab, homepageUrl)
+    return TabDisplayState(showNewTabHome = isHome, addressInput = if (isHome) "" else tab.url)
+}
+
+internal fun resolveTabPageProgress(
+    tabId: String,
+    activePageLoads: Map<String, PageLoadState>,
+    tabPageProgress: Map<String, Int>,
+): Int = tabPageProgress[tabId] ?: activePageLoads[tabId]?.progress ?: FULL_PAGE_PROGRESS
+
+internal fun applyCloseTabState(
+    current: MBrowserUiState,
+    target: BrowserTabState,
+    remaining: List<BrowserTabState>,
+    offerUndo: Boolean,
+    undoBanner: UndoBannerState?,
+): MBrowserUiState {
+    val closingActive = current.activeTabId == target.id
+    val nextActive = if (closingActive) {
+        remaining.first()
+    } else {
+        remaining.firstOrNull { it.id == current.activeTabId } ?: remaining.first()
+    }
+    val nextClosed = if (target.incognito || !offerUndo) {
+        current.closedTabs
+    } else {
+        (listOf(ClosedTabRecord(target)) + current.closedTabs).take(MAX_CLOSED_TABS)
+    }
+    val nextLoads = current.activePageLoads - target.id
+    val nextTabProgress = current.tabPageProgress - target.id
+    val clearPrivateChats = target.incognito && remaining.none { it.incognito }
+    val base = if (clearPrivateChats) {
+        current.copy(privateAgentConversations = emptyList(), privateAiLogs = emptyList())
+    } else {
+        current
+    }
+    val nextActiveState = if (closingActive) {
+        val display = resolveTabDisplayState(nextActive, current.customization.homepageUrl)
+        base.copy(
+            addressInput = display.addressInput,
+            showNewTabHome = display.showNewTabHome,
+            pageProgress = resolveTabPageProgress(nextActive.id, nextLoads, nextTabProgress),
+            agentPendingAttachments = emptyList(),
+            pendingQuote = null,
+            pendingAttachment = null,
+        )
+    } else {
+        base
+    }
+    return nextActiveState.copy(
+        tabs = remaining,
+        closedTabs = nextClosed,
+        activeTabId = nextActive.id,
+        activePageLoads = nextLoads,
+        tabPageProgress = nextTabProgress,
+        readerArticlesByTab = current.readerArticlesByTab - target.id,
+        sessionVersions = current.sessionVersions - target.id,
+        undoBanner = undoBanner,
+    )
+}
+
+internal fun recentOpenTabsForHome(
+    tabs: List<BrowserTabState>,
+    activeTabId: String,
+    limit: Int = HOME_RECENT_TABS_LIMIT,
+): List<BrowserTabState> = tabs
+    .filter { !it.incognito && it.url.startsWith("http", true) && it.id != activeTabId }
+    .sortedByDescending { it.lastActiveAtMs }
+    .take(limit)
+
+internal fun applyRestoredClosedTabState(
+    st: MBrowserUiState,
+    record: ClosedTabRecord,
+    nowMs: Long,
+    clearUndoAlways: Boolean = false,
+): MBrowserUiState {
+    val outgoingId = st.activeTabId
+    val restored = record.tab.copy(readerMode = false, sleeping = false, lastActiveAtMs = nowMs)
+    val display = resolveTabDisplayState(restored, st.customization.homepageUrl)
+    val updatedExisting = st.tabs.map { if (it.id == outgoingId && outgoingId != restored.id) it.copy(lastActiveAtMs = nowMs) else it }
+    val nextUndo = when {
+        clearUndoAlways -> null
+        st.undoBanner?.undoType == "undo-tab" && (st.undoBanner.targetId == null || st.undoBanner.targetId == restored.id) -> null
+        else -> st.undoBanner
+    }
+    return st.copy(
+        tabs = listOf(restored) + updatedExisting.filterNot { it.id == restored.id },
+        closedTabs = st.closedTabs.filterNot { it.tab.id == restored.id },
+        activeTabId = restored.id,
+        addressInput = display.addressInput,
+        showNewTabHome = display.showNewTabHome,
+        pageProgress = resolveTabPageProgress(restored.id, st.activePageLoads, st.tabPageProgress),
+        activeScreen = MBrowserScreen.BROWSER,
+        backStack = emptyList(),
+        undoBanner = nextUndo,
+    )
+}
+
+internal fun buildNavigatedTab(
+    activeTab: BrowserTabState,
+    url: String,
+    title: String,
+    nowMs: Long,
+    insecureWarning: String?,
+): BrowserTabState = activeTab.copy(
+    url = url,
+    title = title,
+    lastLoadError = null,
+    lastErrorIsProxy = false,
+    isConnectionSecure = !url.startsWith("http://", true),
+    insecureConnectionWarning = insecureWarning,
+    frozen = false,
+    readerMode = false,
+    offlineEntryId = null,
+    offlineFilePath = null,
+    offlineSourceUrl = null,
+    isNewTabHome = false,
+    translationMode = app.mbrowser.data.TranslationMode.OFF,
+    translationShowingOriginal = false,
+    lastActiveAtMs = nowMs,
+)
+
+internal class TabReaderTracker {
+    private val generations = ConcurrentHashMap<String, Long>()
+    private val jobs = ConcurrentHashMap<String, Job>()
+    private val nextGen = AtomicLong(0L)
+
+    fun invalidate(tabId: String) {
+        generations[tabId] = nextGen.incrementAndGet()
+        jobs.remove(tabId)?.cancel()
+    }
+
+    fun beginRequest(tabId: String): Long {
+        jobs.remove(tabId)?.cancel()
+        val gen = nextGen.incrementAndGet()
+        generations[tabId] = gen
+        return gen
+    }
+
+    fun isCurrent(tabId: String, generation: Long): Boolean = generations[tabId] == generation
+
+    fun trackJob(tabId: String, job: Job) {
+        jobs[tabId] = job
+    }
+
+    fun clearTab(tabId: String) {
+        generations.remove(tabId)
+        jobs.remove(tabId)?.cancel()
+    }
+}
 
 class TabGroupsController internal constructor(
     private val state: UiStateHolder,
@@ -61,7 +234,19 @@ internal class TabPageCacheTracker(
 
     fun onNavigationStarted(tabId: String) {
         cachedPageTabs.remove(tabId)
+        lastCachedPageUrls.remove(tabId)
         pendingPageSnapshots.remove(tabId)?.cancel()
+    }
+
+    fun clearCachedUrls(host: String? = null) {
+        if (host.isNullOrBlank()) {
+            lastCachedPageUrls.clear()
+            return
+        }
+        val cleanHost = host.trim().lowercase()
+        lastCachedPageUrls.entries.removeAll { (_, url) ->
+            runCatching { URI(url).host.orEmpty().lowercase() == cleanHost }.getOrDefault(false)
+        }
     }
 
     fun clearTab(tabId: String) {
@@ -71,6 +256,7 @@ internal class TabPageCacheTracker(
     }
 
     fun resetPerNavigationCaches(tabId: String, clearUiStatuses: Boolean) {
+        if (clearUiStatuses) lastCachedPageUrls.remove(tabId)
         pendingPageSnapshots.remove(tabId)?.cancel()
         hooks.cancelSiteImageJobs(tabId)
         if (clearUiStatuses && state.value.activeTabId == tabId && !state.value.isTranslating) {
@@ -92,8 +278,13 @@ internal class TabPageCacheTracker(
         pendingPageSnapshots[tab.id] = scope.launch {
             try {
                 delay(SNAPSHOT_DELAY_MS)
-                val st = state.value
-                if (st.activePageLoads.isNotEmpty()) return@launch
+                val st = if (state.value.activePageLoads.isNotEmpty()) {
+                    state.flow.first { cur ->
+                        cur.activePageLoads.isEmpty() || cur.tabs.none { it.id == tab.id && it.url == tab.url }
+                    }
+                } else {
+                    state.value
+                }
                 val host = runCatching { URI(tab.url).host.orEmpty() }.getOrDefault("")
                 if (host.isBlank() || st.tabs.none { it.id == tab.id && it.url == tab.url }) return@launch
                 val snap = enginePort.requestCaptureCacheSnapshot(tab.id)
@@ -105,6 +296,83 @@ internal class TabPageCacheTracker(
             } finally {
                 if (pendingPageSnapshots[tab.id] === coroutineContext[Job]) pendingPageSnapshots.remove(tab.id)
             }
+        }
+    }
+}
+
+internal data class DeletedBookmarkSnapshot(
+    val index: Int,
+    val entry: BookmarkEntry,
+)
+
+internal data class PendingPasswordUndo(
+    val profileId: String,
+    val entryId: String,
+    val previousEntry: PasswordVaultEntry?,
+)
+
+internal fun restoreDeletedBookmarksSnapshot(
+    live: List<BookmarkEntry>,
+    deleted: List<DeletedBookmarkSnapshot>,
+): List<BookmarkEntry> {
+    if (deleted.isEmpty()) return live
+    val existingIds = live.mapTo(HashSet()) { it.id }
+    val out = live.toMutableList()
+    for (item in deleted.sortedBy { it.index }) {
+        if (item.entry.id in existingIds) continue
+        val insertAt = item.index.coerceIn(0, out.size)
+        out.add(insertAt, item.entry)
+        existingIds += item.entry.id
+    }
+    return out
+}
+
+internal fun applyPasswordUndoEntries(
+    existing: List<PasswordVaultEntry>,
+    undo: PendingPasswordUndo,
+): List<PasswordVaultEntry> {
+    val prev = undo.previousEntry ?: return existing.filterNot { it.id == undo.entryId }
+    return if (existing.any { it.id == undo.entryId }) {
+        existing.map { if (it.id == undo.entryId) prev else it }
+    } else {
+        listOf(prev) + existing
+    }
+}
+
+internal fun deleteUnreferencedReadingArtifacts(
+    removed: ReadingListEntry,
+    remainingReading: List<ReadingListEntry>,
+    tabs: List<BrowserTabState>,
+    downloads: List<DownloadTaskEntry>,
+    archivesDir: File,
+) {
+    val root = runCatching { archivesDir.canonicalFile }.getOrNull() ?: return
+    val rootPrefix = root.path + File.separator
+    val referenced = buildSet {
+        remainingReading.mapNotNull { it.offlineHtmlPath.takeIf(String::isNotBlank) }.forEach { path ->
+            runCatching { File(path).canonicalPath }.getOrNull()?.let(::add)
+        }
+        tabs.mapNotNull { it.offlineFilePath?.takeIf(String::isNotBlank) }.forEach { path ->
+            runCatching { File(path).canonicalPath }.getOrNull()?.let(::add)
+        }
+        downloads.mapNotNull { it.localPath.takeIf(String::isNotBlank) }.forEach { path ->
+            runCatching { File(path).canonicalPath }.getOrNull()?.let(::add)
+        }
+    }
+    val safeId = removed.id.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+    val candidates = buildList {
+        if (removed.offlineHtmlPath.isNotBlank()) add(File(removed.offlineHtmlPath))
+        add(File(root, "view_$safeId.html"))
+    }
+    for (candidate in candidates) {
+        runCatching {
+            val canonical = candidate.canonicalFile
+            val name = canonical.name
+            val owned = canonical.path.startsWith(rootPrefix) &&
+                canonical.isFile &&
+                (name.startsWith("snapshot-") || name.startsWith("view_")) &&
+                name.endsWith(".html")
+            if (owned && canonical.path !in referenced) canonical.delete()
         }
     }
 }

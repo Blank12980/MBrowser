@@ -150,15 +150,16 @@ test("PUT -> GET -> 304 -> If-Match 412 -> DELETE roundtrip", async () => {
 test("enforces configured token, method allowlist, body size, and delete precondition", async () => {
   const kv = createMemoryKv();
   const env = {
-    MBROWSER_SYNC_KV: kv,
+    SYNC_VAULT: kv,
     SYNC_BEARER_TOKEN: "top-secret-sync-token",
+    MAX_PAYLOAD_BYTES: "1024",
   };
   const headers = { Authorization: "Bearer top-secret-sync-token" };
-  const url = "https://sync.example/v1/slots/slot_security";
+  const url = "https://sync.example/v1/sync/slot_security";
 
   const misconfigured = await worker.fetch(
     new Request(url, { method: "GET", headers }),
-    { MBROWSER_SYNC_KV: kv, SYNC_BEARER_TOKEN: "" },
+    { SYNC_VAULT: kv, SYNC_BEARER_TOKEN: "" },
   );
   assert.equal(misconfigured.status, 503);
 
@@ -167,6 +168,24 @@ test("enforces configured token, method allowlist, body size, and delete precond
     env,
   );
   assert.equal(badMethod.status, 405);
+  assert.equal(badMethod.headers.get("Allow"), "GET, PUT, DELETE");
+
+  const oversizedStream = new ReadableStream({
+    start(controller) {
+      controller.enqueue(makeMbvkBytes("x".repeat(1030)));
+      controller.close();
+    },
+  });
+  const tooLargePut = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers,
+      body: oversizedStream,
+      duplex: "half",
+    }),
+    env,
+  );
+  assert.equal(tooLargePut.status, 413);
 
   const tooShortPut = await worker.fetch(
     new Request(url, {

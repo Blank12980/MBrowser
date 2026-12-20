@@ -9,7 +9,9 @@ import app.mbrowser.data.LibraryBookEntry
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.LocalMediaSource
 import app.mbrowser.engine.appStr
+import app.mbrowser.engine.book.computeBytesContentHash
 import app.mbrowser.engine.book.computeFileContentHash
+import app.mbrowser.engine.book.matchesLibraryBookContent
 import app.mbrowser.engine.isSupportedImageFilename
 import app.mbrowser.engine.isSupportedImageMime
 import app.mbrowser.engine.supportsLocalDocument
@@ -20,7 +22,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
+
+internal data class LibraryImportOutcome(
+    val entry: LibraryBookEntry?,
+    val added: Boolean,
+    val message: String,
+)
 
 class LocalLibraryDocumentsCoordinator internal constructor(
     private val state: UiStateHolder,
@@ -33,33 +42,43 @@ class LocalLibraryDocumentsCoordinator internal constructor(
     private val onQueueStartupDocument: (Uri) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) {
+    private data class SourceBookBinding(
+        val bookId: String,
+        val fileSizeBytes: Long?,
+        val lastModifiedMs: Long?,
+    )
+
+    private val importedSourceBindings = ConcurrentHashMap<Pair<String, String>, SourceBookBinding>()
+
+    @Volatile
+    private var pendingTempViewerFile: File? = null
+
     fun isSourceInLibrary(source: LocalDocumentSource, bookStateId: String = ""): Boolean {
-        val books = state.value.libraryBooks
+        val st = state.value
+        val books = st.libraryBooks
         if (books.isEmpty()) return false
-        val path = source.path
-        if (path != null && books.any { it.localPath == path }) return true
-        if (bookStateId.isNotBlank() && books.any { it.bookStateId == bookStateId }) return true
-        if (path != null) {
-            val f = File(path)
-            if (f.isFile) {
-                val hash = runCatching { computeFileContentHash(f) }.getOrDefault("")
-                if (hash.isNotBlank() && books.any { it.contentHash == hash && File(it.localPath).isFile }) return true
-            }
-        }
-        val srcBytes = source.bytes
-        return books.any {
-            it.filename.equals(source.name, ignoreCase = true) &&
-                (srcBytes == null || it.fileSizeBytes == srcBytes.size.toLong()) &&
-                File(it.localPath).isFile
-        }
+        return resolveMatchingBookIds(st.activeProfileId, books, source, bookStateId).isNotEmpty()
     }
 
     fun addLocalDocumentToLibrary(
         source: LocalDocumentSource,
         onResult: ((added: Boolean, message: String) -> Unit)? = null,
     ) {
+        importBookWithOutcome(source) { outcome ->
+            onResult?.invoke(outcome.added, outcome.message)
+        }
+    }
+
+    internal fun importBookWithOutcome(
+        source: LocalDocumentSource,
+        onOutcome: ((LibraryImportOutcome) -> Unit)? = null,
+    ) {
         val profileId = state.value.activeProfileId
         val existing = state.value.libraryBooks
+        val srcKey = sourceBindingKey(source)
+        val srcFile = source.path?.let(::File)
+        val snapSize = srcFile?.takeIf { it.isFile }?.length()
+        val snapMtime = srcFile?.takeIf { it.isFile }?.lastModified()
         scope.launch {
             val res = withContext(ioDispatcher) { runCatching { gateway.importBookToLibrary(source, existing) } }
             res.onSuccess { imported ->
@@ -68,6 +87,13 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                 } else {
                     appStr(R.string.lib_book_added, "Added to library: %1\$s", imported.entry.title)
                 }
+                if (srcKey != null) {
+                    importedSourceBindings[profileId to srcKey] = SourceBookBinding(
+                        bookId = imported.entry.id,
+                        fileSizeBytes = snapSize,
+                        lastModifiedMs = snapMtime,
+                    )
+                }
                 state.update { st ->
                     if (st.activeProfileId != profileId) return@update st
                     val nextBooks = if (imported.alreadyExisted) st.libraryBooks
@@ -75,12 +101,13 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                     st.copy(libraryBooks = nextBooks, statusBanner = msg)
                 }
                 if (!imported.alreadyExisted) persistence.persistActiveProfile()
-                onResult?.invoke(!imported.alreadyExisted, msg)
+                val outcome = LibraryImportOutcome(imported.entry, !imported.alreadyExisted, msg)
+                onOutcome?.invoke(outcome)
             }.onFailure { err ->
                 val detail = err.message ?: appStr(R.string.lib_file_error_fallback, "file error")
                 val msg = appStr(R.string.lib_book_add_failed, "Could not add to library: %1\$s", detail)
                 state.setStatus(msg)
-                onResult?.invoke(false, msg)
+                onOutcome?.invoke(LibraryImportOutcome(null, false, msg))
             }
         }
     }
@@ -106,19 +133,26 @@ class LocalLibraryDocumentsCoordinator internal constructor(
         addLocalDocumentToLibrary(LocalDocumentSource(item.filename, path = file.absolutePath))
     }
 
-    fun openLibraryBook(entry: LibraryBookEntry) {
+    fun openLibraryBook(entry: LibraryBookEntry): Boolean {
         val file = File(entry.localPath)
         if (!file.isFile) {
             state.setStatus(appStr(R.string.lib_book_file_not_found, "Book file not found: %1\$s", entry.filename))
-            return
+            return false
         }
+        if (!supportsLocalDocument(entry.filename)) {
+            state.setStatus(appStr(R.string.doc_unsupported_viewer_format, "This format cannot be opened in the built-in viewer"))
+            return false
+        }
+        clearPendingTempViewerFile()
         val now = System.currentTimeMillis()
         state.update { st ->
             val updated = st.libraryBooks.map { b ->
                 if (b.id == entry.id) {
+                    val shelfChanged = BookShelves.matches(b.shelf, BookShelves.WANT_TO_READ)
                     b.copy(
                         lastOpenedAtMs = now,
-                        shelf = if (BookShelves.matches(b.shelf, BookShelves.WANT_TO_READ)) BookShelves.READING else b.shelf,
+                        shelf = if (shelfChanged) BookShelves.READING else b.shelf,
+                        metadataUpdatedAtMs = if (shelfChanged) maxOf(now, b.metadataUpdatedAtMs + 1L) else b.metadataUpdatedAtMs,
                     )
                 } else b
             }
@@ -128,6 +162,19 @@ class LocalLibraryDocumentsCoordinator internal constructor(
             )
         }
         persistence.persistActiveProfile()
+        return true
+    }
+
+    internal fun openTemporaryLocalDocument(file: File): Boolean {
+        if (!file.isFile || !supportsLocalDocument(file.name)) {
+            deleteOpdsTempFile(file)
+            state.setStatus(appStr(R.string.doc_unsupported_viewer_format, "This format cannot be opened in the built-in viewer"))
+            return false
+        }
+        clearPendingTempViewerFile()
+        pendingTempViewerFile = file
+        state.update { it.copy(localDocument = LocalDocumentSource(file.name, path = file.absolutePath)) }
+        return true
     }
 
     fun syncLibraryBookProgress(
@@ -142,10 +189,10 @@ class LocalLibraryDocumentsCoordinator internal constructor(
         val now = System.currentTimeMillis()
         var changed = false
         state.update { st ->
+            val targetIds = resolveMatchingBookIds(st.activeProfileId, st.libraryBooks, source, bookStateId)
+            if (targetIds.isEmpty()) return@update st
             val next = st.libraryBooks.map { b ->
-                val matches = (source.path != null && b.localPath == source.path) ||
-                    (bookStateId.isNotBlank() && b.bookStateId == bookStateId)
-                if (!matches) {
+                if (b.id !in targetIds) {
                     b
                 } else {
                     val updated = buildUpdatedBookProgress(b, clamped, locationLabel, notesCount, bookmarksCount, now)
@@ -156,6 +203,105 @@ class LocalLibraryDocumentsCoordinator internal constructor(
             if (changed) st.copy(libraryBooks = next) else st
         }
         if (changed) persistence.persistActiveProfile()
+    }
+
+    private fun resolveMatchingBookIds(
+        profileId: String,
+        books: List<LibraryBookEntry>,
+        source: LocalDocumentSource,
+        bookStateId: String,
+    ): Set<String> {
+        val exactPathIds = source.path?.let { path ->
+            books.filter { it.localPath == path }.mapTo(HashSet()) { it.id }.takeIf { it.isNotEmpty() }
+        }
+        val key = sourceBindingKey(source)
+        val matched = exactPathIds
+            ?: resolveBoundBookId(profileId, key, books, source.path)?.let(::setOf)
+            ?: findBooksByContentHash(profileId, key, books, source).takeIf { it.isNotEmpty() }
+            ?: resolveBookIdsByState(books, source.name, bookStateId)
+        return matched
+    }
+
+    private fun resolveBookIdsByState(
+        books: List<LibraryBookEntry>,
+        sourceName: String,
+        bookStateId: String,
+    ): Set<String> {
+        if (bookStateId.isBlank()) return emptySet()
+        val stateMatches = books.filter { it.bookStateId == bookStateId }
+        val narrowed = if (stateMatches.size > 1) {
+            stateMatches.filter { it.filename.equals(sourceName, ignoreCase = true) }
+        } else {
+            emptyList()
+        }
+        val chosen = if (narrowed.size == 1) narrowed else stateMatches
+        return chosen.mapTo(HashSet()) { it.id }
+    }
+
+    private fun resolveBoundBookId(
+        profileId: String,
+        key: String?,
+        books: List<LibraryBookEntry>,
+        path: String?,
+    ): String? {
+        if (key == null) return null
+        val binding = importedSourceBindings[profileId to key] ?: return null
+        val match = books.firstOrNull { it.id == binding.bookId && File(it.localPath).isFile }
+        if (match == null) {
+            importedSourceBindings.remove(profileId to key)
+            return null
+        }
+        val f = path?.let(::File)
+        val stillSameFile = f == null || (
+            f.isFile &&
+                (binding.fileSizeBytes == null || f.length() == binding.fileSizeBytes) &&
+                (binding.lastModifiedMs == null || f.lastModified() == binding.lastModifiedMs)
+            )
+        if (!stillSameFile) {
+            importedSourceBindings.remove(profileId to key)
+            return null
+        }
+        return match.id
+    }
+
+    private fun findBooksByContentHash(
+        profileId: String,
+        key: String?,
+        books: List<LibraryBookEntry>,
+        source: LocalDocumentSource,
+    ): Set<String> {
+        val srcFile = source.path?.let(::File)?.takeIf { it.isFile }
+        val srcBytes = source.bytes
+        val size = srcFile?.length() ?: srcBytes?.size?.toLong() ?: return emptySet()
+        val candidates = books.filter {
+            File(it.localPath).isFile && (it.fileSizeBytes <= 0L || it.fileSizeBytes == size)
+        }
+        if (candidates.isEmpty()) return emptySet()
+        val hash = when {
+            srcFile != null -> runCatching { computeFileContentHash(srcFile) }.getOrDefault("")
+            srcBytes != null -> computeBytesContentHash(srcBytes)
+            else -> ""
+        }
+        if (hash.isBlank()) return emptySet()
+        val matched = candidates.filter { matchesLibraryBookContent(hash, it) }
+        if (matched.isNotEmpty() && key != null) {
+            importedSourceBindings[profileId to key] = SourceBookBinding(
+                bookId = matched.first().id,
+                fileSizeBytes = srcFile?.length(),
+                lastModifiedMs = srcFile?.lastModified(),
+            )
+        }
+        return matched.mapTo(HashSet()) { it.id }
+    }
+
+    private fun sourceBindingKey(source: LocalDocumentSource): String? {
+        val bytes = source.bytes
+        return when {
+            !source.path.isNullOrBlank() -> "path:${source.path}"
+            source.uri != null -> "uri:${source.uri}"
+            bytes != null -> "bytes:${source.name}:${computeBytesContentHash(bytes)}"
+            else -> null
+        }
     }
 
     private fun buildUpdatedBookProgress(
@@ -179,6 +325,7 @@ class LocalLibraryDocumentsCoordinator internal constructor(
             book.bookmarksCount != nextBm ||
             book.shelf != nextShelf
         return if (dirty) {
+            val nextMetaStamp = if (book.shelf != nextShelf) maxOf(nowMs, book.metadataUpdatedAtMs + 1L) else book.metadataUpdatedAtMs
             book.copy(
                 progressFraction = clamped,
                 currentLocationLabel = locationLabel,
@@ -186,6 +333,7 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                 bookmarksCount = nextBm,
                 shelf = nextShelf,
                 lastOpenedAtMs = nowMs,
+                metadataUpdatedAtMs = nextMetaStamp,
             )
         } else {
             book
@@ -199,6 +347,7 @@ class LocalLibraryDocumentsCoordinator internal constructor(
         shelf: String,
         favorite: Boolean? = null,
     ) {
+        val now = System.currentTimeMillis()
         state.update { st ->
             st.copy(
                 libraryBooks = st.libraryBooks.map { b ->
@@ -208,6 +357,7 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                             author = author.trim(),
                             shelf = shelf.trim().ifBlank { appStr(R.string.lib_shelf_reading_fallback, "Reading") },
                             favorite = favorite ?: b.favorite,
+                            metadataUpdatedAtMs = maxOf(now, b.metadataUpdatedAtMs + 1L),
                         )
                     } else b
                 },
@@ -218,17 +368,34 @@ class LocalLibraryDocumentsCoordinator internal constructor(
     }
 
     fun toggleLibraryBookFavorite(bookId: String) {
+        val now = System.currentTimeMillis()
         state.update { st ->
-            st.copy(libraryBooks = st.libraryBooks.map { b -> if (b.id == bookId) b.copy(favorite = !b.favorite) else b })
+            st.copy(
+                libraryBooks = st.libraryBooks.map { b ->
+                    if (b.id == bookId) {
+                        b.copy(favorite = !b.favorite, metadataUpdatedAtMs = maxOf(now, b.metadataUpdatedAtMs + 1L))
+                    } else b
+                },
+            )
         }
         persistence.persistActiveProfile()
     }
 
     fun markLibraryBookProgress(bookId: String, progressFraction: Float, shelf: String) {
+        val now = System.currentTimeMillis()
+        val clamped = progressFraction.coerceIn(0f, 1f)
         state.update { st ->
             st.copy(
                 libraryBooks = st.libraryBooks.map { b ->
-                    if (b.id == bookId) b.copy(progressFraction = progressFraction.coerceIn(0f, 1f), shelf = shelf) else b
+                    if (b.id == bookId) {
+                        val shelfChanged = b.shelf != shelf
+                        b.copy(
+                            progressFraction = clamped,
+                            shelf = shelf,
+                            lastOpenedAtMs = now,
+                            metadataUpdatedAtMs = if (shelfChanged) maxOf(now, b.metadataUpdatedAtMs + 1L) else b.metadataUpdatedAtMs,
+                        )
+                    } else b
                 },
             )
         }
@@ -236,11 +403,14 @@ class LocalLibraryDocumentsCoordinator internal constructor(
     }
 
     fun deleteLibraryBook(bookId: String) {
-        val target = state.value.libraryBooks.firstOrNull { it.id == bookId } ?: return
+        val st = state.value
+        val target = st.libraryBooks.firstOrNull { it.id == bookId } ?: return
+        val profileId = st.activeProfileId
+        importedSourceBindings.entries.removeIf { (k, v) -> k.first == profileId && v.bookId == bookId }
         scope.launch(ioDispatcher) { gateway.deleteBookFiles(target) }
-        state.update { st ->
-            st.copy(
-                libraryBooks = st.libraryBooks.filterNot { it.id == bookId },
+        state.update { cur ->
+            cur.copy(
+                libraryBooks = cur.libraryBooks.filterNot { it.id == bookId },
                 statusBanner = appStr(R.string.lib_book_removed, "Removed from library: %1\$s", target.title),
             )
         }
@@ -310,7 +480,26 @@ class LocalLibraryDocumentsCoordinator internal constructor(
         }
     }
 
-    fun closeLocalDocument() = state.update { it.copy(localDocument = null) }
+    fun closeLocalDocument() {
+        clearPendingTempViewerFile()
+        state.update { it.copy(localDocument = null) }
+    }
+
+    private fun clearPendingTempViewerFile() {
+        val prev = pendingTempViewerFile ?: return
+        pendingTempViewerFile = null
+        scope.launch(ioDispatcher) { deleteOpdsTempFile(prev) }
+    }
+
+    private fun deleteOpdsTempFile(file: File) {
+        runCatching {
+            val opdsRoot = File(gateway.cacheDir, "opds_dl").canonicalFile
+            val target = file.canonicalFile
+            if (target.path.startsWith(opdsRoot.path + File.separator) && target.isFile) {
+                target.delete()
+            }
+        }
+    }
 
     suspend fun saveEditedPhotoBytesToGalleryAndDownloads(
         filename: String,

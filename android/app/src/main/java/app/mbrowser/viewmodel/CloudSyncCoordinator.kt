@@ -48,7 +48,7 @@ class CloudSyncCoordinator internal constructor(
     private val persistence: ProfilePersistencePort,
     private val proxyPort: ProxyResolutionPort,
     private val syncEngineConfig: () -> Unit,
-    private val saveMergedPasswords: (String, List<PasswordVaultEntry>) -> Unit,
+    private val saveMergedPasswords: (String, (List<PasswordVaultEntry>) -> List<PasswordVaultEntry>) -> List<PasswordVaultEntry>,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val isPasswordsUnlocked: () -> Boolean = { true },
@@ -76,6 +76,7 @@ class CloudSyncCoordinator internal constructor(
 
     fun saveSecrets(bearerToken: String, passphrase: String) {
         val cleanToken = bearerToken.trim()
+        if (cleanToken.isEmpty() && passphrase.isEmpty()) return
         if (passphrase.isNotEmpty() && passphrase.length < PASSPHRASE_MIN_CHARS) {
             _syncState.update {
                 it.copy(
@@ -91,10 +92,11 @@ class CloudSyncCoordinator internal constructor(
         val profileId = state.value.activeProfileId
         scope.launch(ioDispatcher) {
             persistence.saveCloudSyncSecrets(profileId, cleanToken, passphrase)
+            val (effectiveToken, effectivePass) = persistence.loadCloudSyncSecrets(profileId)
             _syncState.update {
                 it.copy(
-                    hasSavedToken = cleanToken.isNotBlank(),
-                    hasSavedPassphrase = passphrase.length >= PASSPHRASE_MIN_CHARS,
+                    hasSavedToken = effectiveToken.isNotBlank(),
+                    hasSavedPassphrase = effectivePass.length >= PASSPHRASE_MIN_CHARS,
                     errorMessage = null,
                     lastStatus = appStr(
                         R.string.sync_secrets_saved,
@@ -151,7 +153,7 @@ class CloudSyncCoordinator internal constructor(
     }
 
     fun syncNow() {
-        launchSyncOperation { st, req, localPayload ->
+        launchSyncOperation { st, basePw, req, localPayload ->
             val outcome = E2eeSyncEngine.syncBidirectional(req, localPayload) { url ->
                 resolveJavaProxy(url, st)
             }
@@ -159,14 +161,14 @@ class CloudSyncCoordinator internal constructor(
             if (!outcome.success || merged == null) {
                 SyncOperationResult(errorMessage = outcome.message)
             } else {
-                applyMergedPayload(st.activeProfileId, st.cloudSyncConfig, merged, outcome.revision)
+                applyMergedPayload(st.activeProfileId, st, basePw, merged, outcome.revision)
                 SyncOperationResult(statusMessage = outcome.message)
             }
         }
     }
 
     fun pushOnly() {
-        launchSyncOperation { st, req, localPayload ->
+        launchSyncOperation { st, _, req, localPayload ->
             val res = E2eeSyncEngine.push(req, localPayload) { url -> resolveJavaProxy(url, st) }
             when (res.status) {
                 CloudSyncPushResult.PushStatus.UPLOADED -> {
@@ -187,7 +189,7 @@ class CloudSyncCoordinator internal constructor(
     }
 
     fun pullAndMerge() {
-        launchSyncOperation { st, req, localPayload ->
+        launchSyncOperation { st, basePw, req, localPayload ->
             val res = E2eeSyncEngine.pull(req.copy(expectedRevision = "")) { url -> resolveJavaProxy(url, st) }
             when (res.status) {
                 CloudSyncPullResult.PullStatus.FOUND -> {
@@ -195,7 +197,7 @@ class CloudSyncCoordinator internal constructor(
                         errorMessage = appStr(R.string.sync_empty_snapshot, "Empty snapshot"),
                     )
                     val merged = E2eeSyncEngine.mergePayloads(localPayload, remote)
-                    applyMergedPayload(st.activeProfileId, st.cloudSyncConfig, merged, res.revision)
+                    applyMergedPayload(st.activeProfileId, st, basePw, merged, res.revision)
                     SyncOperationResult(
                         statusMessage = appStr(R.string.sync_pulled_merged, "Downloaded and merged with cloud slot"),
                     )
@@ -215,7 +217,7 @@ class CloudSyncCoordinator internal constructor(
     )
 
     private fun launchSyncOperation(
-        block: (MBrowserUiState, CloudSyncRequest, CloudSyncPayload) -> SyncOperationResult,
+        block: (MBrowserUiState, List<PasswordVaultEntry>, CloudSyncRequest, CloudSyncPayload) -> SyncOperationResult,
     ) {
         if (_syncState.value.isBusy) return
         val snapshot = state.value
@@ -255,8 +257,9 @@ class CloudSyncCoordinator internal constructor(
                 expectedRevision = cfg.lastRevision,
                 allowLoopbackHttp = BuildConfig.DEBUG,
             )
-            val localPayload = buildLocalPayload(snapshot)
-            val result = block(snapshot, request, localPayload)
+            val baselinePasswords = if (cfg.includePasswords) persistence.loadPasswords(snapshot.activeProfileId) else emptyList()
+            val localPayload = buildLocalPayload(snapshot, baselinePasswords)
+            val result = block(snapshot, baselinePasswords, request, localPayload)
             _syncState.update {
                 it.copy(
                     isBusy = false,
@@ -267,54 +270,50 @@ class CloudSyncCoordinator internal constructor(
         }
     }
 
-    private fun buildLocalPayload(st: MBrowserUiState): CloudSyncPayload {
+    private fun buildLocalPayload(
+        st: MBrowserUiState,
+        loadedPasswords: List<PasswordVaultEntry>,
+    ): CloudSyncPayload {
         val cfg = st.cloudSyncConfig
         return CloudSyncPayload(
             exportedAtMs = System.currentTimeMillis(),
             deviceLabel = Build.MODEL.orEmpty(),
             bookmarks = if (cfg.includeBookmarks) st.bookmarks else emptyList(),
-            readingList = if (cfg.includeReadingList) st.readingList else emptyList(),
+            readingList = if (cfg.includeReadingList) {
+                st.readingList.map { it.copy(offlineHtmlPath = "", offlineSizeKb = 0) }
+            } else emptyList(),
             opdsCatalogs = if (cfg.includeOpdsCatalogs) st.opdsCatalogs else emptyList(),
             tabGroups = if (cfg.includeBookmarks) st.tabGroups else emptyList(),
             siteProxyRules = if (cfg.includeProxyAndZoomRules) st.siteProxyRules else emptyList(),
             siteZoomLevels = if (cfg.includeProxyAndZoomRules) st.siteZoomLevels else emptyMap(),
             adBlockCustomRules = if (cfg.includeAdBlockCustomRules) st.adBlockConfig.customRules else emptyList(),
             libraryBookProgress = if (cfg.includeLibraryMetadata) st.libraryBooks.map(::toSyncedBook) else emptyList(),
-            passwords = if (cfg.includePasswords) persistence.loadPasswords(st.activeProfileId) else emptyList(),
+            passwords = loadedPasswords,
         )
     }
 
     private fun applyMergedPayload(
         profileId: String,
-        cfg: CloudSyncConfig,
+        baseline: MBrowserUiState,
+        baselinePasswords: List<PasswordVaultEntry>,
         merged: CloudSyncPayload,
         revision: String,
     ) {
+        val cfg = baseline.cloudSyncConfig
         val nowMs = System.currentTimeMillis()
-        if (cfg.includePasswords && merged.passwords.isNotEmpty()) {
-            saveMergedPasswords(profileId, merged.passwords)
-        }
+        val reconciledPasswords = if (cfg.includePasswords) {
+            saveMergedPasswords(profileId) { livePasswords ->
+                reconcilePasswordEntries(livePasswords, baselinePasswords, merged.passwords)
+            }
+        } else null
         state.update { st ->
-            st.copy(
-                bookmarks = if (cfg.includeBookmarks) merged.bookmarks else st.bookmarks,
-                tabGroups = if (cfg.includeBookmarks && merged.tabGroups.isNotEmpty()) merged.tabGroups else st.tabGroups,
-                readingList = if (cfg.includeReadingList) merged.readingList else st.readingList,
-                opdsCatalogs = if (cfg.includeOpdsCatalogs) merged.opdsCatalogs else st.opdsCatalogs,
-                siteProxyRules = if (cfg.includeProxyAndZoomRules) merged.siteProxyRules else st.siteProxyRules,
-                siteZoomLevels = if (cfg.includeProxyAndZoomRules) merged.siteZoomLevels else st.siteZoomLevels,
-                adBlockConfig = if (cfg.includeAdBlockCustomRules) {
-                    st.adBlockConfig.copy(customRules = merged.adBlockCustomRules)
-                } else st.adBlockConfig,
-                libraryBooks = if (cfg.includeLibraryMetadata) {
-                    applySyncedBookProgress(st.libraryBooks, merged.libraryBookProgress)
-                } else st.libraryBooks,
-                passwords = if (cfg.includePasswords) merged.passwords else st.passwords,
-                cloudSyncConfig = st.cloudSyncConfig.copy(lastRevision = revision, lastSyncedAtMs = nowMs),
-                statusBanner = appStr(R.string.sync_e2ee_completed, "E2EE sync complete"),
-            )
+            if (st.activeProfileId != profileId) return@update st
+            reconcileStateWithSyncedPayload(st, baseline, merged, cfg, reconciledPasswords, revision, nowMs)
         }
-        syncEngineConfig()
-        persistence.persistActiveProfile(immediate = true)
+        if (state.value.activeProfileId == profileId) {
+            syncEngineConfig()
+            persistence.persistActiveProfile(immediate = true)
+        }
     }
 
     private fun updateSyncStamp(revision: String) {
@@ -354,28 +353,182 @@ class CloudSyncCoordinator internal constructor(
         progressFraction = book.progressFraction,
         currentLocationLabel = book.currentLocationLabel,
         lastOpenedAtMs = book.lastOpenedAtMs,
+        metadataUpdatedAtMs = book.metadataUpdatedAtMs,
     )
+}
 
-    private fun applySyncedBookProgress(
-        local: List<LibraryBookEntry>,
-        synced: List<SyncedBookProgress>,
-    ): List<LibraryBookEntry> {
-        if (synced.isEmpty()) return local
-        val byStateId = synced.filter { it.bookStateId.isNotBlank() }.associateBy { it.bookStateId }
-        val byTitle = synced.associateBy { "${it.title.lowercase()}|${it.author.lowercase()}" }
-        return local.map { item ->
-            val match = byStateId[item.bookStateId] ?: byTitle["${item.title.lowercase()}|${item.author.lowercase()}"]
-            if (match != null && match.lastOpenedAtMs >= item.lastOpenedAtMs) {
-                item.copy(
-                    shelf = match.shelf,
-                    favorite = match.favorite,
-                    progressFraction = maxOf(item.progressFraction, match.progressFraction),
-                    currentLocationLabel = match.currentLocationLabel.ifBlank { item.currentLocationLabel },
-                    lastOpenedAtMs = match.lastOpenedAtMs,
-                )
-            } else {
-                item
-            }
-        }
+internal fun reconcileStateWithSyncedPayload(
+    live: MBrowserUiState,
+    baseline: MBrowserUiState,
+    merged: CloudSyncPayload,
+    cfg: CloudSyncConfig,
+    reconciledPasswords: List<PasswordVaultEntry>?,
+    revision: String,
+    nowMs: Long,
+): MBrowserUiState = live.copy(
+    bookmarks = if (cfg.includeBookmarks) {
+        reconcileTimestampedItems(
+            live.bookmarks,
+            baseline.bookmarks,
+            merged.bookmarks,
+            { it.id },
+            { E2eeSyncEngine.canonicalizeSyncUrl(it.url).ifBlank { it.id } },
+        ) { l, r -> E2eeSyncEngine.mergePayloads(CloudSyncPayload(bookmarks = l), CloudSyncPayload(bookmarks = r)).bookmarks }
+    } else live.bookmarks,
+    tabGroups = if (cfg.includeBookmarks && merged.tabGroups.isNotEmpty()) {
+        reconcileByKey(live.tabGroups, baseline.tabGroups, merged.tabGroups) { it.id }
+    } else live.tabGroups,
+    readingList = if (cfg.includeReadingList) {
+        reconcileTimestampedItems(
+            live.readingList,
+            baseline.readingList,
+            merged.readingList,
+            { it.id },
+            { E2eeSyncEngine.canonicalizeSyncUrl(it.url).ifBlank { it.id } },
+        ) { l, r -> E2eeSyncEngine.mergePayloads(CloudSyncPayload(readingList = l), CloudSyncPayload(readingList = r)).readingList }
+    } else live.readingList,
+    opdsCatalogs = if (cfg.includeOpdsCatalogs) {
+        reconcileTimestampedItems(
+            live.opdsCatalogs,
+            baseline.opdsCatalogs,
+            merged.opdsCatalogs,
+            { it.id },
+            { E2eeSyncEngine.canonicalizeSyncUrl(it.url).ifBlank { it.id } },
+        ) { l, r -> E2eeSyncEngine.mergePayloads(CloudSyncPayload(opdsCatalogs = l), CloudSyncPayload(opdsCatalogs = r)).opdsCatalogs }
+    } else live.opdsCatalogs,
+    siteProxyRules = if (cfg.includeProxyAndZoomRules) {
+        reconcileByKey(live.siteProxyRules, baseline.siteProxyRules, merged.siteProxyRules) { it.domainPattern.lowercase() }
+    } else live.siteProxyRules,
+    siteZoomLevels = if (cfg.includeProxyAndZoomRules) {
+        reconcileMap(live.siteZoomLevels, baseline.siteZoomLevels, merged.siteZoomLevels)
+    } else live.siteZoomLevels,
+    adBlockConfig = if (cfg.includeAdBlockCustomRules) {
+        val nextRules = reconcileByKey(
+            live.adBlockConfig.customRules,
+            baseline.adBlockConfig.customRules,
+            merged.adBlockCustomRules,
+        ) { it }
+        live.adBlockConfig.copy(customRules = nextRules)
+    } else live.adBlockConfig,
+    libraryBooks = if (cfg.includeLibraryMetadata) {
+        applySyncedBookProgress(live.libraryBooks, merged.libraryBookProgress)
+    } else live.libraryBooks,
+    passwords = reconciledPasswords ?: live.passwords,
+    cloudSyncConfig = live.cloudSyncConfig.copy(lastRevision = revision, lastSyncedAtMs = nowMs),
+    statusBanner = appStr(R.string.sync_e2ee_completed, "E2EE sync complete"),
+)
+
+internal fun reconcilePasswordEntries(
+    live: List<PasswordVaultEntry>,
+    baseline: List<PasswordVaultEntry>,
+    merged: List<PasswordVaultEntry>,
+): List<PasswordVaultEntry> = reconcileTimestampedItems(
+    live = live,
+    baseline = baseline,
+    merged = merged,
+    idOf = { it.id },
+    keyOf = { "${it.domain.lowercase()}|${it.username.lowercase()}" },
+    mergePair = { l, r -> E2eeSyncEngine.mergePayloads(CloudSyncPayload(passwords = l), CloudSyncPayload(passwords = r)).passwords },
+)
+
+private fun <T> reconcileTimestampedItems(
+    live: List<T>,
+    baseline: List<T>,
+    merged: List<T>,
+    idOf: (T) -> String,
+    keyOf: (T) -> String,
+    mergePair: (List<T>, List<T>) -> List<T>,
+): List<T> {
+    val liveIds = live.mapTo(HashSet(), idOf)
+    val liveKeys = live.mapTo(HashSet(), keyOf)
+    val deletedIds = baseline.map(idOf).filterTo(HashSet()) { it !in liveIds }
+    val deletedKeys = baseline.map(keyOf).filterTo(HashSet()) { it !in liveKeys }
+    val filteredMerged = merged.filter { item -> idOf(item) !in deletedIds && keyOf(item) !in deletedKeys }
+    return mergePair(live, filteredMerged)
+}
+
+private fun <T> reconcileByKey(
+    live: List<T>,
+    baseline: List<T>,
+    merged: List<T>,
+    keyOf: (T) -> String,
+): List<T> {
+    val liveKeys = live.mapTo(HashSet(), keyOf)
+    val baseKeys = baseline.mapTo(HashSet(), keyOf)
+    val remoteAdditions = merged.filter { item ->
+        val k = keyOf(item)
+        k !in baseKeys && k !in liveKeys
+    }
+    return live + remoteAdditions
+}
+
+private fun reconcileMap(
+    live: Map<String, Int>,
+    baseline: Map<String, Int>,
+    merged: Map<String, Int>,
+): Map<String, Int> {
+    val out = linkedMapOf<String, Int>()
+    out.putAll(live)
+    for ((k, v) in merged) {
+        if (k !in baseline && k !in live) out[k] = v
+    }
+    return out
+}
+
+internal fun applySyncedBookProgress(
+    local: List<LibraryBookEntry>,
+    synced: List<SyncedBookProgress>,
+): List<LibraryBookEntry> {
+    if (synced.isEmpty()) return local
+    val byStateId = synced.filter { it.bookStateId.isNotBlank() }.associateBy { it.bookStateId }
+    val byTitle = synced.associateBy { "${it.title.lowercase()}|${it.author.lowercase()}" }
+    return local.map { item ->
+        val match = byStateId[item.bookStateId] ?: byTitle["${item.title.lowercase()}|${item.author.lowercase()}"]
+            ?: return@map item
+        mergeSingleBookProgress(item, match)
     }
 }
+
+private fun mergeSingleBookProgress(
+    item: LibraryBookEntry,
+    match: SyncedBookProgress,
+): LibraryBookEntry {
+    val progressWins = match.lastOpenedAtMs > item.lastOpenedAtMs || (
+        match.lastOpenedAtMs == item.lastOpenedAtMs &&
+            compareBookProgressFields(match, item) > 0
+        )
+    val hasMetaStamp = match.metadataUpdatedAtMs > 0L || item.metadataUpdatedAtMs > 0L
+    val metaWins = if (hasMetaStamp) {
+        match.metadataUpdatedAtMs > item.metadataUpdatedAtMs || (
+            match.metadataUpdatedAtMs == item.metadataUpdatedAtMs &&
+                compareBookMetaFields(match, item) > 0
+            )
+    } else {
+        progressWins
+    }
+    return item.copy(
+        progressFraction = if (progressWins) match.progressFraction else item.progressFraction,
+        currentLocationLabel = if (progressWins) match.currentLocationLabel else item.currentLocationLabel,
+        lastOpenedAtMs = if (progressWins) match.lastOpenedAtMs else item.lastOpenedAtMs,
+        shelf = if (metaWins) match.shelf else item.shelf,
+        favorite = if (metaWins) match.favorite else item.favorite,
+        metadataUpdatedAtMs = if (metaWins) match.metadataUpdatedAtMs else item.metadataUpdatedAtMs,
+    )
+}
+
+private fun compareBookProgressFields(remote: SyncedBookProgress, local: LibraryBookEntry): Int {
+    val fracCmp = remote.progressFraction.compareTo(local.progressFraction)
+    if (fracCmp != 0) return fracCmp
+    val locCmp = remote.currentLocationLabel.compareTo(local.currentLocationLabel)
+    if (locCmp != 0) return locCmp
+    return remote.id.compareTo(local.id)
+}
+
+private fun compareBookMetaFields(remote: SyncedBookProgress, local: LibraryBookEntry): Int {
+    val favCmp = remote.favorite.compareTo(local.favorite)
+    if (favCmp != 0) return favCmp
+    val shelfCmp = remote.shelf.compareTo(local.shelf)
+    if (shelfCmp != 0) return shelfCmp
+    return remote.id.compareTo(local.id)
+}
+

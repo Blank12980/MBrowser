@@ -38,8 +38,10 @@ internal class ProfilePersistenceAdapter(
         if (suppressPersistenceForPendingRestart) return
         val st = stateHolder.value
         val snapshot = PersistedProfileState(
-            tabs = st.tabs.filterNot { it.incognito },
-            closedTabs = st.closedTabs.filterNot { it.tab.incognito },
+            tabs = st.tabs.filterNot { it.incognito }.map { if (it.readerMode) it.copy(readerMode = false) else it },
+            closedTabs = st.closedTabs.filterNot { it.tab.incognito }.map { rec ->
+                if (rec.tab.readerMode) rec.copy(tab = rec.tab.copy(readerMode = false)) else rec
+            },
             activeTabId = st.activeTabId.takeUnless { st.activeTab.incognito }
                 ?: st.tabs.firstOrNull { !it.incognito }?.id.orEmpty(),
             tabGroups = st.tabGroups,

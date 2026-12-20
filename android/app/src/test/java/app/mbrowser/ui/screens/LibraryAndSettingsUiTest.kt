@@ -251,4 +251,57 @@ class LibraryAndSettingsUiTest {
             navigated,
         )
     }
+
+    @Test
+    fun downloadPrimaryActionButtonsDistinguishRetryResumeAndStop() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        var item by mutableStateOf(
+            DownloadTaskEntry(
+                id = "dl-nonresumable-fail",
+                filename = "report.pdf",
+                sourceUrl = "https://example.com/report.pdf",
+                localPath = "/tmp/report.pdf",
+                downloadedBytes = 4L,
+                totalBytes = 8L,
+                resumable = false,
+                paused = true,
+                completed = false,
+                failedMessage = "Interrupted",
+            ),
+        )
+        var retryCalls = 0
+        var togglePauseCalls = 0
+        composeRule.setContent {
+            MBrowserTheme(preference = ThemePreference.LIGHT) {
+                DownloadPrimaryActionButtons(
+                    item = item,
+                    onRetry = { retryCalls++ },
+                    onTogglePause = { togglePauseCalls++ },
+                )
+            }
+        }
+
+        val retryText = ctx.getString(R.string.common_retry)
+        val resumeText = ctx.getString(R.string.common_resume)
+        val stopText = ctx.getString(R.string.dl_stop_desc)
+
+        // Failed non-resumable -> Retry
+        composeRule.onNodeWithText(retryText).assertIsDisplayed().performClick()
+        assertEquals(1, retryCalls)
+
+        // Failed resumable with progress -> Resume
+        item = item.copy(resumable = true, downloadedBytes = 4L)
+        composeRule.onNodeWithText(resumeText).assertIsDisplayed().performClick()
+        assertEquals(2, retryCalls)
+
+        // Interrupted non-resumable without failure string -> Retry
+        item = item.copy(failedMessage = null, resumable = false, paused = true)
+        composeRule.onNodeWithText(retryText).assertIsDisplayed().performClick()
+        assertEquals(3, retryCalls)
+
+        // Active non-resumable -> Stop
+        item = item.copy(paused = false, resumable = false)
+        composeRule.onNodeWithText(stopText).assertIsDisplayed().performClick()
+        assertEquals(1, togglePauseCalls)
+    }
 }

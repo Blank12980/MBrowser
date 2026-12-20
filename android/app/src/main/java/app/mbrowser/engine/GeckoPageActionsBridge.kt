@@ -67,7 +67,7 @@ class GeckoPageActionsBridge internal constructor(
     ) = sharedState.runOnMain {
         val session = sharedState.sessions[tabId]
         if (session == null || !session.isOpen || query.isEmpty()) {
-            session?.finder?.clear()
+            session?.takeIf { it.isOpen }?.finder?.clear()
             onResult(null)
             return@runOnMain
         }

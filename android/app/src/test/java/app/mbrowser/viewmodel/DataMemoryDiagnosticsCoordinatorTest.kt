@@ -8,6 +8,7 @@ import app.mbrowser.data.MemorySnapshot
 import app.mbrowser.data.PageTranslationCache
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
+import app.mbrowser.data.StressScenario
 import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.rust.CacheStatsDto
 import app.mbrowser.rust.SiteStorageUsageDto
@@ -92,7 +93,8 @@ class DataMemoryDiagnosticsCoordinatorTest {
         override fun pruneStaleSessionStates(profileId: String, validIds: Set<String>): Long = prunedCount
         override fun clearTemporaryFiles(nowMs: Long): Long = tempCleaned
         override fun isGeckoRuntimeInitialized(): Boolean = true
-        override fun runStressOp(mode: String, iteration: Int) = Unit
+        var stressOp: (String, Int) -> Unit = { _, _ -> }
+        override fun runStressOp(mode: StressScenario, iteration: Int) = stressOp(mode.wireKey, iteration)
         override fun cleanUrlCheck(url: String): String = url.substringBefore("?")
     }
 
@@ -176,6 +178,57 @@ class DataMemoryDiagnosticsCoordinatorTest {
     }
 
     @Test
+    fun stoppingBeforeDispatchReleasesTheTestAndAllowsRestart() = runTest {
+        val state = UiStateHolder(MBrowserUiState())
+        val (coord, env, _) = build(state, this)
+        val modes = mutableListOf<String>()
+        env.stressOp = { mode, _ -> modes.add(mode) }
+        coord.startStressTest("mixed", "high", 240)
+        coord.stopStressTest()
+        advanceUntilIdle()
+        assertFalse(state.value.stressRunning)
+        assertTrue(requireNotNull(state.value.stressResult).stoppedEarly)
+        assertTrue(modes.isEmpty())
+        coord.startStressTest("mixed", "high", 4)
+        advanceUntilIdle()
+        assertEquals(800, state.value.stressResult?.completedOps)
+        assertEquals(listOf("adblock", "clean_url", "benchmark", "cache_index"), modes.chunked(200).map { it.distinct().single() })
+    }
+
+    @Test
+    fun cancellationInsideARoundCountsOnlyCompletedOperations() = runTest {
+        val state = UiStateHolder(MBrowserUiState())
+        val (coord, env, _) = build(state, this)
+        env.stressOp = { _, index -> if (index == 6) coord.stopStressTest() }
+        coord.startStressTest("mixed", "high", 2)
+        advanceUntilIdle()
+        val result = requireNotNull(state.value.stressResult)
+        assertTrue(result.stoppedEarly)
+        assertEquals(7, result.completedOps)
+        assertEquals(0, result.errors)
+        assertEquals(0.0, result.p95Ms, 0.0)
+        assertFalse(state.value.stressRunning)
+    }
+
+    @Test
+    fun failedOperationsDoNotInflateCompletedCountOrSkipRemainingWork() = runTest {
+        val state = UiStateHolder(MBrowserUiState())
+        val (coord, env, _) = build(state, this)
+        var attempted = 0
+        env.stressOp = { _, index ->
+            attempted++
+            if (index == 2) error("test failure")
+        }
+        coord.startStressTest("mixed", "normal", 2)
+        advanceUntilIdle()
+        assertEquals(100, attempted)
+        val result = requireNotNull(state.value.stressResult)
+        assertEquals(98, result.completedOps)
+        assertEquals(2, result.errors)
+        assertFalse(result.stoppedEarly)
+    }
+
+    @Test
     fun diagnosticsAndStressTestsCompleteAndBuildSnapshots() = runTest {
         val state = UiStateHolder(MBrowserUiState())
         val (coord, _, _) = build(state, this)
@@ -190,5 +243,27 @@ class DataMemoryDiagnosticsCoordinatorTest {
         assertFalse(state.value.stressRunning)
         assertNotNull(state.value.stressResult)
         assertTrue(coord.buildStressReportJson().orEmpty().contains("URL-чистка"))
+    }
+
+    @Test
+    fun bug056ClearCacheInvokesCacheTrackerInvalidationCallback() = runTest {
+        val cleared = mutableListOf<String?>()
+        val state = UiStateHolder(MBrowserUiState())
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val coord = DataMemoryDiagnosticsCoordinator(
+            state = state,
+            persistence = FakePersistence(),
+            pageTranslationCache = PageTranslationCache(),
+            env = FakeEnv(),
+            scope = this,
+            ioDispatcher = dispatcher,
+            computeDispatcher = dispatcher,
+            onCacheCleared = { cleared += it },
+        )
+        coord.clearSiteCacheAndData("news.example", clearSiteData = false, clearCache = true)
+        advanceUntilIdle()
+        coord.clearAllCache()
+        advanceUntilIdle()
+        assertEquals(listOf("news.example", null), cleared)
     }
 }

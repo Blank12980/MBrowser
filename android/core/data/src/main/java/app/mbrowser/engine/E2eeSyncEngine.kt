@@ -23,6 +23,7 @@ private const val HTTP_NOT_FOUND = 404
 private const val HTTP_PRECONDITION_FAILED = 412
 private const val HTTP_PAYLOAD_TOO_LARGE = 413
 private const val HASH_MULTIPLIER = 31
+private val SCHEME_PREFIX_REGEX = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*://)(.*)$")
 private val SLOT_ID_REGEX = Regex("^[a-zA-Z0-9_-]{3,64}$")
 
 data class CloudSyncRequest(
@@ -270,29 +271,177 @@ object E2eeSyncEngine {
         passwords = mergePasswords(local.passwords, remote.passwords),
     )
 
+    fun canonicalizeSyncUrl(rawUrl: String): String {
+        val trimmed = rawUrl.trim()
+        if (trimmed.isEmpty()) return ""
+        val schemeMatch = SCHEME_PREFIX_REGEX.matchEntire(trimmed) ?: return trimmed
+        val scheme = schemeMatch.groupValues[1].lowercase(Locale.ROOT)
+        val remainder = schemeMatch.groupValues[2]
+        val slashIdx = remainder.indexOfFirst { it == '/' || it == '?' || it == '#' }
+        val authority = if (slashIdx >= 0) remainder.substring(0, slashIdx) else remainder
+        val suffix = if (slashIdx >= 0) remainder.substring(slashIdx) else ""
+        val atIdx = authority.lastIndexOf('@')
+        val userInfo = if (atIdx >= 0) authority.substring(0, atIdx + 1) else ""
+        val hostPort = if (atIdx >= 0) authority.substring(atIdx + 1) else authority
+        val normalizedHostPort = normalizeHostPort(hostPort)
+        return "$scheme$userInfo$normalizedHostPort$suffix"
+    }
+
+    private fun normalizeHostPort(hostPort: String): String {
+        if (hostPort.startsWith('[')) {
+            val closeBracket = hostPort.indexOf(']')
+            if (closeBracket > 0) {
+                val host = hostPort.substring(0, closeBracket + 1).lowercase(Locale.ROOT)
+                return host + hostPort.substring(closeBracket + 1)
+            }
+        }
+        val colonIdx = hostPort.lastIndexOf(':')
+        return if (colonIdx > 0) {
+            hostPort.substring(0, colonIdx).lowercase(Locale.ROOT) + hostPort.substring(colonIdx)
+        } else {
+            hostPort.lowercase(Locale.ROOT)
+        }
+    }
+
     private fun mergeBookmarks(
         local: List<BookmarkEntry>,
         remote: List<BookmarkEntry>,
-    ): List<BookmarkEntry> = (local + remote)
-        .groupBy { it.url.trim().lowercase(Locale.ROOT).ifBlank { it.id } }
-        .values
-        .map { dupes -> dupes.maxBy { it.createdAtMs } }
+    ): List<BookmarkEntry> {
+        val byId = LinkedHashMap<String, BookmarkEntry>()
+        val withoutId = mutableListOf<BookmarkEntry>()
+        for (item in local + remote) {
+            if (item.id.isBlank()) {
+                withoutId += item
+            } else {
+                val prev = byId[item.id]
+                byId[item.id] = if (prev == null) item else pickBookmarkWinner(prev, item)
+            }
+        }
+        val byUrl = LinkedHashMap<String, BookmarkEntry>()
+        for (item in byId.values + withoutId) {
+            val key = canonicalizeSyncUrl(item.url).ifBlank { item.id }
+            val prev = byUrl[key]
+            byUrl[key] = if (prev == null) item else pickBookmarkWinner(prev, item)
+        }
+        return byUrl.values.toList()
+    }
+
+    private fun pickBookmarkWinner(a: BookmarkEntry, b: BookmarkEntry): BookmarkEntry =
+        if (bookmarkComparator.compare(a, b) >= 0) a else b
+
+    private val bookmarkComparator = compareBy<BookmarkEntry>(
+        { it.effectiveUpdatedAtMs },
+        { it.updatedAtMs },
+        { it.createdAtMs },
+        { it.url },
+        { it.title },
+        { it.folder },
+        { it.pinnedOnNewTab },
+        { it.note },
+        { it.tags.joinToString(",") },
+        { it.id },
+    )
 
     private fun mergeReadingList(
         local: List<ReadingListEntry>,
         remote: List<ReadingListEntry>,
-    ): List<ReadingListEntry> = (local + remote)
-        .groupBy { it.url.trim().lowercase(Locale.ROOT).ifBlank { it.id } }
-        .values
-        .map { dupes -> dupes.maxBy { it.savedAtMs } }
+    ): List<ReadingListEntry> {
+        val localMap = LinkedHashMap<String, ReadingListEntry>()
+        for (item in local) {
+            val key = canonicalizeSyncUrl(item.url).ifBlank { item.id }
+            val prev = localMap[key]
+            localMap[key] = if (prev == null) item else mergeSingleReadingPair(prev, item, preserveLocal = true)
+        }
+        val remoteMap = LinkedHashMap<String, ReadingListEntry>()
+        for (item in remote) {
+            val key = canonicalizeSyncUrl(item.url).ifBlank { item.id }
+            val prev = remoteMap[key]
+            remoteMap[key] = if (prev == null) item else mergeSingleReadingPair(prev, item, preserveLocal = false)
+        }
+        val out = ArrayList<ReadingListEntry>(localMap.size + remoteMap.size)
+        val seenKeys = HashSet<String>()
+        for ((key, localItem) in localMap) {
+            seenKeys += key
+            val remoteItem = remoteMap[key]
+            out += if (remoteItem == null) localItem else mergeSingleReadingPair(localItem, remoteItem, preserveLocal = true)
+        }
+        for ((key, remoteItem) in remoteMap) {
+            if (key !in seenKeys) {
+                out += remoteItem.copy(offlineHtmlPath = "", offlineSizeKb = 0)
+            }
+        }
+        return out
+    }
+
+    private fun mergeSingleReadingPair(
+        a: ReadingListEntry,
+        b: ReadingListEntry,
+        preserveLocal: Boolean,
+    ): ReadingListEntry {
+        val metaWinner = if (readingMetaComparator.compare(a, b) >= 0) a else b
+        val progressWinner = if (readingProgressComparator.compare(a, b) >= 0) a else b
+        val text = metaWinner.offlineText.ifBlank { if (preserveLocal) a.offlineText else b.offlineText }
+        return if (preserveLocal) {
+            a.copy(
+                url = metaWinner.url.ifBlank { a.url },
+                title = metaWinner.title,
+                excerpt = metaWinner.excerpt,
+                offlineText = text,
+                savedAtMs = metaWinner.savedAtMs,
+                savedScrollPct = progressWinner.savedScrollPct,
+                savedScrollY = progressWinner.savedScrollY,
+                completed = progressWinner.completed,
+                progressUpdatedAtMs = progressWinner.progressUpdatedAtMs,
+            )
+        } else {
+            metaWinner.copy(
+                offlineHtmlPath = "",
+                offlineSizeKb = 0,
+                offlineText = text,
+                savedScrollPct = progressWinner.savedScrollPct,
+                savedScrollY = progressWinner.savedScrollY,
+                completed = progressWinner.completed,
+                progressUpdatedAtMs = progressWinner.progressUpdatedAtMs,
+            )
+        }
+    }
+
+    private val readingMetaComparator = compareBy<ReadingListEntry>(
+        { it.savedAtMs },
+        { it.title },
+        { it.excerpt },
+        { it.id },
+    )
+
+    private val readingProgressComparator = compareBy<ReadingListEntry>(
+        { it.progressUpdatedAtMs },
+        { it.savedAtMs },
+        { it.completed },
+        { it.savedScrollPct },
+        { it.savedScrollY },
+        { it.title },
+        { it.id },
+    )
 
     private fun mergeOpdsCatalogs(
         local: List<OpdsCatalogEntry>,
         remote: List<OpdsCatalogEntry>,
     ): List<OpdsCatalogEntry> = (local + remote)
-        .groupBy { it.url.trim().lowercase(Locale.ROOT).ifBlank { it.id } }
+        .groupBy { canonicalizeSyncUrl(it.url).ifBlank { it.id } }
         .values
-        .map { dupes -> dupes.maxBy { it.addedAtMs } }
+        .map { dupes ->
+            dupes.reduce { acc, next ->
+                if (opdsComparator.compare(acc, next) >= 0) acc else next
+            }
+        }
+
+    private val opdsComparator = compareBy<OpdsCatalogEntry>(
+        { it.addedAtMs },
+        { it.title },
+        { it.subtitle },
+        { it.hasCredentials },
+        { it.id },
+    )
 
     private fun mergeBookProgress(
         local: List<SyncedBookProgress>,
@@ -300,7 +449,42 @@ object E2eeSyncEngine {
     ): List<SyncedBookProgress> = (local + remote)
         .groupBy { bookMergeKey(it) }
         .values
-        .map { dupes -> dupes.maxBy { it.lastOpenedAtMs } }
+        .map { dupes -> dupes.reduce(::mergeSyncedBookPair) }
+
+    private fun mergeSyncedBookPair(a: SyncedBookProgress, b: SyncedBookProgress): SyncedBookProgress {
+        val progWinner = if (bookProgressComparator.compare(a, b) >= 0) a else b
+        val metaWinner = if (compareBookMetadata(a, b) >= 0) a else b
+        return progWinner.copy(
+            shelf = metaWinner.shelf,
+            favorite = metaWinner.favorite,
+            metadataUpdatedAtMs = metaWinner.metadataUpdatedAtMs,
+        )
+    }
+
+    private fun compareBookMetadata(a: SyncedBookProgress, b: SyncedBookProgress): Int {
+        val cmp = a.metadataUpdatedAtMs.compareTo(b.metadataUpdatedAtMs)
+        if (cmp != 0) return cmp
+        if (a.metadataUpdatedAtMs == 0L && b.metadataUpdatedAtMs == 0L) {
+            val openedCmp = a.lastOpenedAtMs.compareTo(b.lastOpenedAtMs)
+            if (openedCmp != 0) return openedCmp
+        }
+        return bookMetaTieComparator.compare(a, b)
+    }
+
+    private val bookProgressComparator = compareBy<SyncedBookProgress>(
+        { it.lastOpenedAtMs },
+        { it.progressFraction },
+        { it.currentLocationLabel },
+        { it.id },
+    )
+
+    private val bookMetaTieComparator = compareBy<SyncedBookProgress>(
+        { it.favorite },
+        { it.shelf },
+        { it.title },
+        { it.author },
+        { it.id },
+    )
 
     private fun bookMergeKey(book: SyncedBookProgress): String {
         val stateId = book.bookStateId.trim()
@@ -316,7 +500,20 @@ object E2eeSyncEngine {
     ): List<PasswordVaultEntry> = (local + remote)
         .groupBy { "${it.domain.trim().lowercase(Locale.ROOT)}|${it.username}" }
         .values
-        .map { dupes -> dupes.maxBy { it.updatedAtMs } }
+        .map { dupes ->
+            dupes.reduce { acc, next ->
+                if (passwordComparator.compare(acc, next) >= 0) acc else next
+            }
+        }
+
+    private val passwordComparator = compareBy<PasswordVaultEntry>(
+        { it.updatedAtMs },
+        { it.password },
+        { it.note },
+        { it.domain },
+        { it.username },
+        { it.id },
+    )
 
     private fun interpretPullResponse(
         response: SyncHttpResponse,

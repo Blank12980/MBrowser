@@ -32,6 +32,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -127,15 +128,23 @@ fun AddressEditorScreen(
         val clip = viewModel.geckoEngine.actions.readClipboardText().trim()
         if (clip.isNotEmpty()) {
             val isUrl = clip.startsWith("http://", true) || clip.startsWith("https://", true)
-            if (autoNavigate && isUrl) viewModel.tabs.navigateToInput(clip, effectiveEngine)
-            else viewModel.tabs.setAddressInput(clip)
+            if (autoNavigate && isUrl) {
+                viewModel.integrations.clearSearchSuggestions()
+                viewModel.tabs.navigateToInput(clip, effectiveEngine)
+            } else {
+                viewModel.tabs.setAddressInput(clip)
+                viewModel.integrations.onAddressQueryChanged(clip, effectiveEngine)
+            }
         }
     }
     val downloads by viewModel.downloadsFlow.collectAsStateWithLifecycle()
     val suggestions by viewModel.integrations.searchSuggestions.collectAsStateWithLifecycle()
     val onAddressChanged: (String) -> Unit = { next ->
         viewModel.tabs.setAddressInput(next)
-        viewModel.integrations.onAddressQueryChanged(next)
+        viewModel.integrations.onAddressQueryChanged(next, effectiveEngine)
+    }
+    DisposableEffect(Unit) {
+        onDispose { viewModel.integrations.clearSearchSuggestions() }
     }
     val submitQuery: () -> Unit = {
         viewModel.integrations.clearSearchSuggestions()
@@ -206,7 +215,13 @@ fun AddressEditorScreen(
                     modifier = Modifier
                         .heightIn(min = 36.dp)
                         .clip(MBrowserTokens.ControlShape)
-                        .clickable { selectedEngineId = engine.id },
+                        .clickable {
+                            if (selectedEngineId != engine.id) {
+                                selectedEngineId = engine.id
+                                viewModel.integrations.clearSearchSuggestions()
+                                viewModel.integrations.onAddressQueryChanged(state.addressInput, engine)
+                            }
+                        },
                 ) {
                     Text(
                         text = engine.name,

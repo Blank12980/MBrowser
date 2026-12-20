@@ -13,6 +13,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
@@ -197,10 +198,13 @@ class BrowserShellUiTest {
         var pasteClicks = 0
         var exitReaderClicks = 0
         val readerState = MBrowserUiState(
-            readerArticle = app.mbrowser.data.ReaderArticleContent(
-                title = "Заголовок статьи",
-                url = "https://news.example.org/story",
-                blocks = listOf("Первый абзац текста.", "Второй абзац текста."),
+            activeTabId = "t1",
+            readerArticlesByTab = mapOf(
+                "t1" to app.mbrowser.data.ReaderArticleContent(
+                    title = "Заголовок статьи",
+                    url = "https://news.example.org/story",
+                    blocks = listOf("Первый абзац текста.", "Второй абзац текста."),
+                ),
             ),
         )
 
@@ -441,5 +445,32 @@ class BrowserShellUiTest {
         composeRule.onNodeWithText(ctx.getString(R.string.tr_open_doc_book)).performScrollTo().performClick()
         assertEquals(1, imagePickerClicks)
         assertEquals(1, docPickerClicks)
+    }
+
+    @Test
+    fun findInPageBarDistinguishesMatchesZeroMatchesAndErrorState() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        var findState by mutableStateOf(
+            app.mbrowser.viewmodel.FindInPageState(visible = true, query = "needle", current = 1, total = 5, found = true),
+        )
+        composeRule.setContent {
+            MBrowserTheme {
+                BrowserFindInPageBar(
+                    findState = findState,
+                    onQueryChange = {},
+                    onNext = {},
+                    onPrev = {},
+                    onToggleCase = {},
+                    onClose = {},
+                )
+            }
+        }
+        composeRule.onNodeWithTag(MBrowserTestTags.FIND_IN_PAGE_COUNT).assertTextEquals("1/5")
+
+        findState = findState.copy(current = 0, total = 0, found = false, failed = false)
+        composeRule.onNodeWithTag(MBrowserTestTags.FIND_IN_PAGE_COUNT).assertTextEquals("0/0")
+
+        findState = findState.copy(current = 0, total = 0, found = false, failed = true)
+        composeRule.onNodeWithTag(MBrowserTestTags.FIND_IN_PAGE_COUNT).assertTextEquals(ctx.getString(R.string.common_error))
     }
 }

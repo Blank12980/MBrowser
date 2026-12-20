@@ -338,7 +338,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCheckAdblock(
         let t = get_str(&mut env, request_type);
         let decision = get_kernel(handle)
             .map(|k| k.check_adblock(&u, &s, &t))
-            .unwrap_or(crate::proxy_and_adblock::AdBlockDecision {
+            .unwrap_or_else(|| crate::proxy_and_adblock::AdBlockDecision {
                 blocked: false,
                 engine: "none".into(),
                 matched_rule: None,

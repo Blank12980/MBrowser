@@ -156,7 +156,7 @@ internal class WebPageLegacyTranslator(
         collectedFresh: MutableList<TranslatedBlockResultDto>,
         collectedTextLogs: MutableList<AiRequestTelemetryDto>,
     ): Pair<Pair<String?, Boolean>, PageImageTranslation> = coroutineScope {
-        val textTask = async(ioDispatcher) {
+        val runText: suspend () -> Pair<String?, Boolean> = {
             when {
                 missing.isEmpty() -> null to false
                 ctx.llm == null -> appStr(
@@ -166,7 +166,7 @@ internal class WebPageLegacyTranslator(
                 else -> runLegacyWaves(ctx, cachedCount, missing, originalById, collectedFresh, collectedTextLogs)
             }
         }
-        val imageTask = async(ioDispatcher) {
+        val runImages: suspend () -> PageImageTranslation = {
             if (ctx.totalImagesCount > 0 && ctx.images != null) {
                 val imgModel = if (ctx.mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) ctx.overlayLlm else ctx.imgGen
                 val imgFallback = if (ctx.mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) ctx.fallbackOverlayLlm else ctx.fallbackImg
@@ -178,7 +178,13 @@ internal class WebPageLegacyTranslator(
                 PageImageTranslation()
             }
         }
-        textTask.await() to imageTask.await()
+        if (ctx.parallelLimit <= 1) {
+            runText() to runImages()
+        } else {
+            val textTask = async(ioDispatcher) { runText() }
+            val imageTask = async(ioDispatcher) { runImages() }
+            textTask.await() to imageTask.await()
+        }
     }
 
     private fun buildLegacyBanner(
@@ -250,7 +256,7 @@ internal class WebPageLegacyTranslator(
             waves
         }
         if (remainingWaves.isNotEmpty()) {
-            val waveSem = Semaphore(ctx.parallelLimit)
+            val waveSem = Semaphore(ctx.parallelLimit.coerceAtLeast(1))
             coroutineScope {
                 remainingWaves.map { wave ->
                     async(ioDispatcher) {
@@ -337,7 +343,7 @@ internal class WebPageLegacyTranslator(
           "useDecisionGate": $useGate,
           "minChars": ${cfg.textChunkMinChars},
           "maxChars": ${cfg.textChunkMaxChars},
-          "maxParallel": $parallelLimit,
+          "maxParallel": ${parallelLimit.coerceAtLeast(1)},
           "maxRetries": ${cfg.maxRetries}
         }
     """.trimIndent()

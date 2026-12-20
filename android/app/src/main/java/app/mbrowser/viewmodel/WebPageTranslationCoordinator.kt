@@ -143,7 +143,10 @@ class WebPageTranslationCoordinator internal constructor(
             )
             if (state.value.activeTabId != tab.id || state.value.activeTab.url != tab.url) return@launch
             if (result?.optBoolean("ok") == true) {
-                if (state.value.translationSettings.engine(false) != TranslationEngineKind.LEGACY) {
+                val settings = state.value.translationSettings
+                val watchText = settings.effectivePipelineMode() != TranslationPipelineMode.CUSTOM ||
+                    settings.engine(false) != TranslationEngineKind.LEGACY
+                if (watchText) {
                     geckoEngine.sendTabCommand("watchTextTranslation", tab.id) { put("enabled", !showOriginal) }
                 }
                 val hasImages = tab.translationMode == TranslationMode.MODE_B_TEXT_AND_BLOCKS ||
@@ -190,7 +193,7 @@ class WebPageTranslationCoordinator internal constructor(
         val parallelLimit = if (pipelineMode == TranslationPipelineMode.HYBRID) {
             cfg.maxParallelAiRequests.coerceIn(HYBRID_PARALLEL_MIN, HYBRID_PARALLEL_MAX)
         } else {
-            cfg.maxParallelAiRequests.coerceIn(2, LEGACY_PARALLEL_MAX)
+            cfg.maxParallelAiRequests.coerceIn(1, LEGACY_PARALLEL_MAX)
         }
 
         abortTranslation()
@@ -396,7 +399,9 @@ class WebPageTranslationCoordinator internal constructor(
     }
 
     private fun handleEmptyExtraction(tab: BrowserTabState, mode: TranslationMode, textEngine: TranslationEngineKind, images: JSONArray?) {
-        val watchText = textEngine != TranslationEngineKind.LEGACY
+        val settings = state.value.translationSettings
+        val watchText = settings.effectivePipelineMode() != TranslationPipelineMode.CUSTOM ||
+            textEngine != TranslationEngineKind.LEGACY
         val watchImages = mode != TranslationMode.MODE_A_TEXT_CHUNKS
         if (watchText || watchImages) {
             finishPageTranslation(
@@ -493,7 +498,7 @@ class WebPageTranslationCoordinator internal constructor(
         val textEngine = settings.engine(false)
         val sourceMap = pageBlocks.associate { it.id to it.text }
         val (result, imageResult) = coroutineScope {
-            val textTask = async(ioDispatcher) {
+            val runText: suspend () -> TranslationReply = {
                 if (pageBlocks.isEmpty()) TranslationReply()
                 else WebPageTranslationHelpers.translateCustomDomBlocks(
                     translationEngine, geckoEngine, tab, documentId, documentUrl, language, documentLanguage,
@@ -501,7 +506,7 @@ class WebPageTranslationCoordinator internal constructor(
                     ::applyWebTranslation, saveTranslationLogs, { t, tr -> updateTranslationProgress(t, false, tr) },
                 )
             }
-            val imageTask = async(ioDispatcher) {
+            val runImages: suspend () -> PageImageTranslation = {
                 if (totalImagesCount > 0 && images != null) {
                     val imgModel = if (mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) overlayLlm else imgGen
                     val imgFallback = if (mode == TranslationMode.MODE_B_TEXT_AND_BLOCKS) fallbackOverlayLlm else fallbackImg
@@ -513,7 +518,13 @@ class WebPageTranslationCoordinator internal constructor(
                     PageImageTranslation()
                 }
             }
-            textTask.await() to imageTask.await()
+            if (parallelLimit <= 1) {
+                runText() to runImages()
+            } else {
+                val textTask = async(ioDispatcher) { runText() }
+                val imageTask = async(ioDispatcher) { runImages() }
+                textTask.await() to imageTask.await()
+            }
         }
         currentCoroutineContext().ensureActive()
         if (mode != TranslationMode.MODE_A_TEXT_CHUNKS) enablePageImageWatch(tab.id, images, imageResult.failedImageIds.toSet())
@@ -560,8 +571,9 @@ class WebPageTranslationCoordinator internal constructor(
         tabId: String,
         documentId: String,
         documentUrl: String,
+        reportId: String,
         items: List<JSONObject>,
-    ): Job? = discoveryTranslator.handleDiscoveredTranslationText(tabId, documentId, documentUrl, items)
+    ): Job? = discoveryTranslator.handleDiscoveredTranslationText(tabId, documentId, documentUrl, reportId, items)
 
     internal fun handleDiscoveredTranslationImages(
         tabId: String,
@@ -616,7 +628,7 @@ class WebPageTranslationCoordinator internal constructor(
     }
 
     private companion object {
-        const val HYBRID_PARALLEL_MIN = 4
+        const val HYBRID_PARALLEL_MIN = 1
         const val HYBRID_PARALLEL_MAX = 16
         const val LEGACY_PARALLEL_MAX = 10
         const val OFFLINE_EXTRACT_TIMEOUT_MS = 15_000L

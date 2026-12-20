@@ -8,12 +8,25 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import org.mozilla.geckoview.GeckoSession
+import java.util.concurrent.atomic.AtomicLong
 
 private const val PIP_MIN_RATIO = 0.42f
 private const val PIP_MAX_RATIO = 2.39f
 private const val PIP_DEFAULT_WIDTH = 16
 private const val PIP_DEFAULT_HEIGHT = 9
 private const val RATIO_SCALE = 1000
+
+internal data class FindMatchResult(
+    val current: Int,
+    val total: Int,
+    val found: Boolean,
+)
+
+private data class TabFullscreenEntry(
+    val videoWidth: Long = 0L,
+    val videoHeight: Long = 0L,
+    val isVideo: Boolean = false,
+)
 
 data class FindInPageState(
     val visible: Boolean = false,
@@ -22,6 +35,8 @@ data class FindInPageState(
     val current: Int = 0,
     val total: Int = 0,
     val found: Boolean = false,
+    val failed: Boolean = false,
+    val searching: Boolean = false,
 )
 
 data class FullscreenMediaState(
@@ -34,7 +49,7 @@ data class FullscreenMediaState(
 )
 
 internal interface FindEnginePort {
-    fun findInPage(tabId: String, query: String, flags: Int, onResult: (GeckoSession.FinderResult?) -> Unit)
+    fun findInPage(tabId: String, query: String, flags: Int, onResult: (FindMatchResult?) -> Unit)
     fun clearFindInPage(tabId: String)
     fun exitFullScreen(tabId: String)
     fun setPipMode(inPip: Boolean)
@@ -60,7 +75,17 @@ class BrowserMediaFindCoordinator internal constructor(
     private val _fullscreenState = MutableStateFlow(FullscreenMediaState())
     val fullscreenState: StateFlow<FullscreenMediaState> = _fullscreenState.asStateFlow()
 
+    private val findRequestSeq = AtomicLong(0L)
+    private var activeFindTabId: String? = null
+    private val fullscreenByTab = mutableMapOf<String, TabFullscreenEntry>()
+    private var inPipMode: Boolean = false
+
     fun openFindInPage() {
+        val tabId = state.value.activeTabId
+        if (activeFindTabId != null && activeFindTabId != tabId) {
+            closeFindInPage(activeFindTabId)
+        }
+        activeFindTabId = tabId
         _findState.update { it.copy(visible = true) }
         val existingQuery = _findState.value.query
         if (existingQuery.isNotEmpty()) {
@@ -69,18 +94,17 @@ class BrowserMediaFindCoordinator internal constructor(
     }
 
     fun updateFindQuery(query: String) {
-        _findState.update {
-            it.copy(
-                query = query,
-                current = if (query.isEmpty()) 0 else it.current,
-                total = if (query.isEmpty()) 0 else it.total,
-                found = if (query.isEmpty()) false else it.found,
-            )
-        }
         val tabId = state.value.activeTabId
         if (query.isEmpty()) {
+            findRequestSeq.incrementAndGet()
+            _findState.update {
+                it.copy(query = "", current = 0, total = 0, found = false, failed = false, searching = false)
+            }
             enginePort.clearFindInPage(tabId)
         } else {
+            _findState.update {
+                it.copy(query = query, current = 0, total = 0, found = false, failed = false, searching = true)
+            }
             executeFind(query, backwards = false)
         }
     }
@@ -96,15 +120,37 @@ class BrowserMediaFindCoordinator internal constructor(
     }
 
     fun toggleFindMatchCase() {
-        _findState.update { it.copy(matchCase = !it.matchCase) }
+        val nextCase = !_findState.value.matchCase
         val query = _findState.value.query
+        _findState.update {
+            it.copy(
+                matchCase = nextCase,
+                current = 0,
+                total = 0,
+                found = false,
+                failed = false,
+                searching = query.isNotEmpty(),
+            )
+        }
         if (query.isNotEmpty()) executeFind(query, backwards = false)
     }
 
-    fun closeFindInPage() {
-        val tabId = state.value.activeTabId
-        enginePort.clearFindInPage(tabId)
+    fun closeFindInPage(targetTabId: String? = null) {
+        findRequestSeq.incrementAndGet()
+        val tabToClear = targetTabId ?: activeFindTabId ?: state.value.activeTabId
+        activeFindTabId = null
         _findState.value = FindInPageState()
+        if (tabToClear.isNotBlank()) enginePort.clearFindInPage(tabToClear)
+    }
+
+    fun onActiveTabChanged(tabId: String) {
+        publishFullscreenState(tabId)
+    }
+
+    fun clearTabState(tabId: String) {
+        fullscreenByTab.remove(tabId)
+        if (activeFindTabId == tabId) closeFindInPage(tabId)
+        publishFullscreenState(state.value.activeTabId)
     }
 
     fun onFullscreenChanged(
@@ -113,54 +159,54 @@ class BrowserMediaFindCoordinator internal constructor(
         videoWidth: Long = 0L,
         videoHeight: Long = 0L,
     ) {
-        val activeMedia = mediaState.value
-        val hasVideoDims = videoWidth > 0L && videoHeight > 0L
-        val isVideo = hasVideoDims || (activeMedia.tabId == tabId && (activeMedia.isVideo || activeMedia.playing))
-        val w = if (videoWidth > 0L) videoWidth else activeMedia.videoWidth
-        val h = if (videoHeight > 0L) videoHeight else activeMedia.videoHeight
-        _fullscreenState.value = if (!fullScreen) {
-            FullscreenMediaState()
+        if (!fullScreen) {
+            fullscreenByTab.remove(tabId)
         } else {
-            FullscreenMediaState(
-                isFullscreen = true,
-                inPip = _fullscreenState.value.inPip,
-                tabId = tabId,
-                videoWidth = w,
-                videoHeight = h,
-                canEnterPip = isVideo,
-            )
+            val existing = fullscreenByTab[tabId]
+            val mediaForTab = mediaState.value.takeIf { it.tabId == tabId }
+            val w = videoWidth.takeIf { it > 0L }
+                ?: existing?.videoWidth?.takeIf { it > 0L }
+                ?: mediaForTab?.videoWidth ?: 0L
+            val h = videoHeight.takeIf { it > 0L }
+                ?: existing?.videoHeight?.takeIf { it > 0L }
+                ?: mediaForTab?.videoHeight ?: 0L
+            val isVideo = (videoWidth > 0L && videoHeight > 0L) ||
+                (w > 0L && h > 0L) ||
+                (existing?.isVideo == true) ||
+                (mediaForTab?.isVideo == true)
+            fullscreenByTab[tabId] = TabFullscreenEntry(videoWidth = w, videoHeight = h, isVideo = isVideo)
         }
+        publishFullscreenState(state.value.activeTabId)
     }
 
     fun exitFullScreen() {
-        val tabId = _fullscreenState.value.tabId.ifBlank { state.value.activeTabId }
+        val tabId = state.value.activeTabId.ifBlank { _fullscreenState.value.tabId }
+        fullscreenByTab.remove(tabId)
         enginePort.exitFullScreen(tabId)
-        _fullscreenState.value = FullscreenMediaState()
+        publishFullscreenState(state.value.activeTabId)
     }
 
     fun setPictureInPictureMode(inPip: Boolean) {
+        inPipMode = inPip
         enginePort.setPipMode(inPip)
-        _fullscreenState.update { cur ->
-            val mediaActive = mediaState.value.active
-            val stillFullscreen = inPip || cur.isFullscreen || mediaActive
-            cur.copy(inPip = inPip, isFullscreen = if (inPip) true else cur.isFullscreen && stillFullscreen)
-        }
+        publishFullscreenState(state.value.activeTabId)
     }
 
     fun canEnterPipNow(): Boolean {
-        val fs = _fullscreenState.value
-        val media = mediaState.value
         val activeTabId = state.value.activeTabId
+        val entry = fullscreenByTab[activeTabId]
+        val media = mediaState.value
         val activeVideoMedia = media.active && media.playing && media.isVideo && media.tabId == activeTabId
-        val fullscreenVideo = fs.isFullscreen && fs.canEnterPip
+        val fullscreenVideo = entry?.isVideo == true
         return state.value.activeScreen == MBrowserScreen.BROWSER && (fullscreenVideo || activeVideoMedia)
     }
 
     fun pipAspectRatio(): Rational {
-        val fs = _fullscreenState.value
-        val media = mediaState.value
-        val rawW = fs.videoWidth.takeIf { it > 0L } ?: media.videoWidth
-        val rawH = fs.videoHeight.takeIf { it > 0L } ?: media.videoHeight
+        val activeTabId = state.value.activeTabId
+        val entry = fullscreenByTab[activeTabId]
+        val mediaForTab = mediaState.value.takeIf { it.tabId == activeTabId }
+        val rawW = entry?.videoWidth?.takeIf { it > 0L } ?: mediaForTab?.videoWidth ?: 0L
+        val rawH = entry?.videoHeight?.takeIf { it > 0L } ?: mediaForTab?.videoHeight ?: 0L
         return clampPipAspectRatio(rawW, rawH)
     }
 
@@ -174,16 +220,41 @@ class BrowserMediaFindCoordinator internal constructor(
 
     fun previousMediaTrack() = onPrevTrack()
 
+    private fun publishFullscreenState(activeTabId: String) {
+        val entry = fullscreenByTab[activeTabId]
+        _fullscreenState.value = if (entry == null) {
+            FullscreenMediaState(inPip = inPipMode, tabId = if (inPipMode) activeTabId else "")
+        } else {
+            FullscreenMediaState(
+                isFullscreen = true,
+                inPip = inPipMode,
+                tabId = activeTabId,
+                videoWidth = entry.videoWidth,
+                videoHeight = entry.videoHeight,
+                canEnterPip = entry.isVideo,
+            )
+        }
+    }
+
     private fun executeFind(query: String, backwards: Boolean) {
+        val reqSeq = findRequestSeq.incrementAndGet()
+        val matchCase = _findState.value.matchCase
         var flags = 0
         if (backwards) flags = flags or GeckoSession.FINDER_FIND_BACKWARDS
-        if (_findState.value.matchCase) flags = flags or GeckoSession.FINDER_FIND_MATCH_CASE
+        if (matchCase) flags = flags or GeckoSession.FINDER_FIND_MATCH_CASE
         val tabId = state.value.activeTabId
+        activeFindTabId = tabId
         enginePort.findInPage(tabId, query, flags) { res ->
-            if (res == null) return@findInPage
+            if (reqSeq != findRequestSeq.get() || state.value.activeTabId != tabId) return@findInPage
             _findState.update { cur ->
-                if (!cur.visible) cur
-                else cur.copy(current = res.current, total = res.total, found = res.found)
+                val sameQuery = cur.visible && cur.query == query && cur.matchCase == matchCase
+                if (!sameQuery) {
+                    cur
+                } else if (res == null) {
+                    cur.copy(current = 0, total = 0, found = false, failed = true, searching = false)
+                } else {
+                    cur.copy(current = res.current, total = res.total, found = res.found, failed = false, searching = false)
+                }
             }
         }
     }
@@ -203,8 +274,10 @@ class BrowserMediaFindCoordinator internal constructor(
                     tabId: String,
                     query: String,
                     flags: Int,
-                    onResult: (GeckoSession.FinderResult?) -> Unit,
-                ) = geckoEngine.pageActions.findInPage(tabId, query, flags, onResult)
+                    onResult: (FindMatchResult?) -> Unit,
+                ) = geckoEngine.pageActions.findInPage(tabId, query, flags) { res ->
+                    onResult(res?.let { FindMatchResult(it.current, it.total, it.found) })
+                }
 
                 override fun clearFindInPage(tabId: String) = geckoEngine.pageActions.clearFindInPage(tabId)
 

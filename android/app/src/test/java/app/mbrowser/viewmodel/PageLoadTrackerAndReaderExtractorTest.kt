@@ -137,4 +137,34 @@ class PageLoadTrackerAndReaderExtractorTest {
         assertFalse(SiteImageCacheCodec.isHostEnabled("", hosts, defaultEnabled = true))
         assertTrue(SiteImageCacheCodec.cacheKey("https://cdn.example/a.png#frag") == SiteImageCacheCodec.cacheKey("https://cdn.example/a.png"))
     }
+
+    @Test
+    fun bug043DecodesEntitiesInSinglePassIncludingNumericAndAstralCodePoints() {
+        assertEquals("&lt;tag&gt;", ReaderArticleExtractor.decodeHtmlEntities("&amp;lt;tag&amp;gt;"))
+        assertEquals("© 🌿", ReaderArticleExtractor.decodeHtmlEntities("&#169; &#x1F33F;"))
+        assertEquals("\uFFFD\uFFFD\uFFFD", ReaderArticleExtractor.decodeHtmlEntities("&#0;&#xD800;&#x110000;"))
+        assertEquals("<tag>", ReaderArticleExtractor.decodeHtmlEntities("&lt;tag&gt;"))
+    }
+
+    @Test
+    fun bug053And054PageProgressRemainsMonotonicAndSyncedPerTab() = runTest {
+        val tabA = BrowserTabState(id = "A", profileId = "p1", url = "https://a.test")
+        val tabB = BrowserTabState(id = "B", profileId = "p1", url = "https://b.test")
+        val state = UiStateHolder(MBrowserUiState(tabs = listOf(tabA, tabB), activeTabId = "A"))
+        val tracker = PageLoadTracker(state = state, proxyPort = FakeProxyPort(), scope = this, clockMs = { 1_000L })
+
+        tracker.beginOrUpdatePageLoad("A", "https://a.test", "Load")
+        tracker.updateProgress("A", 80)
+        tracker.updateProgress("A", 30)
+        assertEquals(80, state.value.activePageLoads["A"]?.progress)
+        assertEquals(80, state.value.pageProgress)
+        assertEquals(80, state.value.tabPageProgress["A"])
+
+        // Switching to B and finishing A clears A's progress cleanly
+        state.update { it.copy(activeTabId = "B", pageProgress = 100) }
+        tracker.finishPageLoad("A")
+        assertEquals(100, state.value.pageProgress)
+        assertNull(state.value.tabPageProgress["A"])
+        assertNull(state.value.activePageLoads["A"])
+    }
 }

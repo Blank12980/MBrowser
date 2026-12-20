@@ -14,6 +14,7 @@ private val liveFieldDefaults = MBrowserUiState()
 
 internal fun MBrowserUiState.withoutLiveFields(): MBrowserUiState = copy(
     pageProgress = liveFieldDefaults.pageProgress,
+    tabPageProgress = liveFieldDefaults.tabPageProgress,
     activePageLoads = liveFieldDefaults.activePageLoads,
     downloads = liveFieldDefaults.downloads,
     adBlockConfig = adBlockConfig.copy(totalBlockedCount = 0L),

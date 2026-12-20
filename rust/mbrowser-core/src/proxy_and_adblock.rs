@@ -257,30 +257,28 @@ pub fn clean_tracking_url(raw_url: &str) -> CleanUrlResult {
         };
     };
 
-    let mut kept: Vec<(String, String)> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-
-    for (k, v) in parsed.query_pairs() {
-        let lower = k.to_ascii_lowercase();
-        if TRACKING_PARAMS.contains(&lower.as_str()) || lower.starts_with("utm_") {
-            removed.push(format!("{k}={v}"));
-        } else {
-            kept.push((k.into_owned(), v.into_owned()));
+    let mut removed = Vec::new();
+    if let Some(query) = parsed.query() {
+        // Preserve the original spelling of retained pairs, including bare flags and signatures.
+        let mut kept = Vec::new();
+        for pair in query.split('&') {
+            if let Some((key, value)) = url::form_urlencoded::parse(pair.as_bytes()).next() {
+                let lower = key.to_ascii_lowercase();
+                if lower.starts_with("utm_") || TRACKING_PARAMS.contains(&lower.as_str()) {
+                    removed.push(format!("{key}={value}"));
+                    continue;
+                }
+            }
+            kept.push(pair);
         }
-    }
-
-    if kept.is_empty() {
-        parsed.set_query(None);
-    } else {
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        for (k, v) in kept {
-            serializer.append_pair(&k, &v);
+        if !removed.is_empty() {
+            let kept = kept.join("&");
+            parsed.set_query((!kept.is_empty()).then_some(kept.as_str()));
         }
-        parsed.set_query(Some(&serializer.finish()));
     }
 
     CleanUrlResult {
-        clean_url: parsed.to_string(),
+        clean_url: parsed.into(),
         removed_params: removed,
     }
 }
@@ -949,6 +947,17 @@ pub fn test_proxy_connectivity(proxy_uri: &str) -> ProxyTestResult {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn clean_tracking_preserves_query_bytes_flags_and_fragment() {
+        let url = "https://shop.example/p?flag&sig=a%20b%2fc~!&it=1&it=2#view?utm_test=no";
+        assert_eq!(clean_tracking_url(url).clean_url, url);
+        let dirty = url.replace("flag&", "flag&%75Tm_source=hello%20world&");
+        let result = clean_tracking_url(&dirty);
+        assert_eq!(result.clean_url, url);
+        assert_eq!(result.removed_params, ["uTm_source=hello world"]);
+        assert_eq!(clean_tracking_url("https://a.example/?gclid=x#here").clean_url, "https://a.example/#here");
+    }
 
     #[test]
     fn clean_tracking_url_strips_utm_and_click_ids_but_keeps_functional_params() {

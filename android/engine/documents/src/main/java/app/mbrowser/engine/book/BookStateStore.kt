@@ -1,6 +1,9 @@
 package app.mbrowser.engine.book
 
 import androidx.annotation.StringRes
+import app.mbrowser.engine.DocumentSection
+import app.mbrowser.engine.LocalDocument
+import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.docStr
 import app.mbrowser.engine.documents.R
 import kotlinx.serialization.Serializable
@@ -72,22 +75,78 @@ data class BookReadingState(
 )
 
 private const val BOOK_ID_HASH_BYTES = 8
+private const val FINGERPRINT_SECTION_LIMIT = 8
+private const val FINGERPRINT_EDGE_CHARS = 64
+private const val FINGERPRINT_PARA_SAMPLE = 4
+
+private fun sectionSampleText(sec: DocumentSection): String {
+    val direct = sec.text.trim()
+    if (direct.isNotEmpty()) return direct
+    val head = sec.paragraphs.take(FINGERPRINT_PARA_SAMPLE).joinToString("|") { it.text.trim() }
+    val tail = if (sec.paragraphs.size > FINGERPRINT_PARA_SAMPLE) {
+        sec.paragraphs.takeLast(FINGERPRINT_PARA_SAMPLE).joinToString("|") { it.text.trim() }
+    } else ""
+    return if (tail.isEmpty()) head else "$head|$tail"
+}
+
+fun computeBookContentFingerprint(doc: LocalDocument): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    digest.update("sec:${doc.sections.size};".toByteArray(Charsets.UTF_8))
+    for (sec in doc.sections.take(FINGERPRINT_SECTION_LIMIT)) {
+        val sample = sectionSampleText(sec)
+        val head = sample.take(FINGERPRINT_EDGE_CHARS)
+        val tail = if (sample.length > FINGERPRINT_EDGE_CHARS) sample.takeLast(FINGERPRINT_EDGE_CHARS) else ""
+        digest.update("${sec.title.trim()}|${sec.charCount}|$head|$tail\n".toByteArray(Charsets.UTF_8))
+    }
+    return digest.digest().take(BOOK_ID_HASH_BYTES).joinToString("") { "%02x".format(it) }
+}
 
 fun computeBookId(
     docName: String,
     sourcePathOrUri: String? = null,
     bookTitle: String? = null,
     totalChars: Int = 0,
+    bookAuthors: List<String> = emptyList(),
+    contentFingerprint: String? = null,
 ): String {
     val cleanTitle = bookTitle?.trim().orEmpty()
-    val seed = when {
-        cleanTitle.isNotEmpty() && totalChars > 0 -> "title:$cleanTitle|chars:$totalChars"
-        totalChars > 0 -> "name:${docName.trim()}|chars:$totalChars"
-        !sourcePathOrUri.isNullOrBlank() -> "src:${sourcePathOrUri.trim()}|name:${docName.trim()}"
-        else -> "name:${docName.trim()}"
+    val cleanAuthors = bookAuthors.map { it.trim() }.filter { it.isNotEmpty() }.joinToString(",")
+    val cleanFingerprint = contentFingerprint?.trim().orEmpty()
+    val seed = buildString {
+        when {
+            cleanTitle.isNotEmpty() && totalChars > 0 -> append("title:$cleanTitle|chars:$totalChars")
+            totalChars > 0 -> append("name:${docName.trim()}|chars:$totalChars")
+            !sourcePathOrUri.isNullOrBlank() -> append("src:${sourcePathOrUri.trim()}|name:${docName.trim()}")
+            else -> append("name:${docName.trim()}")
+        }
+        if (cleanAuthors.isNotEmpty()) append("|authors:$cleanAuthors")
+        if (cleanFingerprint.isNotEmpty()) append("|fp:$cleanFingerprint")
     }
     val digest = MessageDigest.getInstance("SHA-256").digest(seed.toByteArray(Charsets.UTF_8))
     return digest.take(BOOK_ID_HASH_BYTES).joinToString("") { "%02x".format(it) }
+}
+
+fun resolveBookStateId(
+    doc: LocalDocument,
+    source: LocalDocumentSource,
+    store: BookStateStore,
+    totalChars: Int,
+): String {
+    val meta = doc.bookMeta
+    val srcKey = source.path ?: source.uri?.toString()
+    val primaryId = computeBookId(
+        docName = source.name,
+        sourcePathOrUri = srcKey,
+        bookTitle = meta?.title,
+        totalChars = totalChars,
+        bookAuthors = meta?.authors.orEmpty(),
+        contentFingerprint = computeBookContentFingerprint(doc),
+    )
+    val legacyIds = listOf(
+        computeBookId(source.name, srcKey, meta?.title, totalChars),
+        computeBookId(source.name, srcKey, null, 0),
+    )
+    return store.resolveExistingBookId(primaryId, legacyIds)
 }
 
 /**

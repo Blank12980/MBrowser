@@ -52,9 +52,11 @@ internal class WebPageDiscoveryTranslator(
     private val elapsedRealtimeMs: () -> Long,
     private val applyWebTranslation: suspend (String, String, String, Map<String, String>, List<TranslatedBlockResultDto>) -> Unit,
     private val updateTranslationProgress: (BrowserTabState, Boolean, (TranslationProgressState) -> TranslationProgressState) -> Unit,
+    private val sendTabCommand: (String, String, JSONObject.() -> Unit) -> Unit = geckoEngine::sendTabCommand,
 ) {
     private data class DiscoveryAckOutcome(
         val failedImageIds: List<String> = emptyList(),
+        val failedBlockIds: List<String> = emptyList(),
         val skipped: Boolean = false,
     )
 
@@ -88,6 +90,7 @@ internal class WebPageDiscoveryTranslator(
         tabId: String,
         documentId: String,
         documentUrl: String,
+        reportId: String,
         items: List<JSONObject>,
     ): Job? {
         val st = state.value
@@ -95,9 +98,16 @@ internal class WebPageDiscoveryTranslator(
         val settings = st.translationSettings
         val pipelineMode = settings.effectivePipelineMode()
         val rawKind = settings.engine(false)
+        val allBlockIds = items.mapNotNull { it.optString("id").takeIf(String::isNotBlank) }
         val shouldSkip = tab.id != tabId || tab.translationShowingOriginal || tab.translationMode == TranslationMode.OFF
         val legacyCustom = pipelineMode == TranslationPipelineMode.CUSTOM && rawKind == TranslationEngineKind.LEGACY
-        if (shouldSkip || legacyCustom) return null
+        if (shouldSkip || legacyCustom) {
+            recordSkippedTextDiscovery(reportId, allBlockIds)
+            if (tab.id != tabId && reportId.isNotBlank()) {
+                sendTabCommand("watchTextTranslation", tabId) { put("enabled", false) }
+            }
+            return null
+        }
         val domInputs = items.mapNotNull { obj ->
             val id = obj.optString("id")
             val text = obj.optString("text")
@@ -108,7 +118,11 @@ internal class WebPageDiscoveryTranslator(
         val sourceMap = domInputs.associate { it.id to it.text }
         return when {
             domInputs.isEmpty() -> null
-            pipelineMode != TranslationPipelineMode.CUSTOM -> queueDiscoveredTranslation(tab) {
+            pipelineMode != TranslationPipelineMode.CUSTOM -> queueDiscoveredTranslation(
+                tab = tab,
+                onSkipped = { recordSkippedTextDiscovery(reportId, allBlockIds) },
+                onFailure = { recordFailedTextDiscovery(reportId, allBlockIds) },
+            ) {
                 val host = ocrTranslator.buildPagePipelineHost(
                     tab, documentId, documentUrl, pageUrl, tab.targetLanguage,
                     settings.sourceLanguage.ifBlank { "und" },
@@ -120,7 +134,10 @@ internal class WebPageDiscoveryTranslator(
                     PageTranslationPipelines.runOfflineDualGearPage(host, domInputs, emptyList())
                 }
             }
-            else -> queueDiscoveredCustomText(tab, documentId, documentUrl, pageUrl, domInputs, sourceMap, rawKind, settings, llmRt)
+            else -> queueDiscoveredCustomText(
+                tab, documentId, documentUrl, pageUrl, domInputs, sourceMap, rawKind, settings, llmRt,
+                reportId = reportId, allBlockIds = allBlockIds,
+            )
         }
     }
 
@@ -134,6 +151,8 @@ internal class WebPageDiscoveryTranslator(
         kind: TranslationEngineKind,
         settings: TranslationSettings,
         llmRt: ResolvedAiModelRuntime?,
+        reportId: String = "",
+        allBlockIds: List<String> = emptyList(),
     ): Job {
         val blocks = domInputs.map {
             TranslationBlock(
@@ -150,8 +169,12 @@ internal class WebPageDiscoveryTranslator(
             tab.targetLanguage,
             tab.id.takeIf { tab.incognito },
         )
-        return queueDiscoveredTranslation(tab) {
-            val parallelLimit = state.value.concurrencySettings.maxParallelAiRequests.coerceIn(2, MAX_DISCOVERED_PARALLEL)
+        return queueDiscoveredTranslation(
+            tab = tab,
+            onSkipped = { recordSkippedTextDiscovery(reportId, allBlockIds) },
+            onFailure = { recordFailedTextDiscovery(reportId, allBlockIds) },
+        ) {
+            val parallelLimit = state.value.concurrencySettings.maxParallelAiRequests.coerceIn(1, MAX_DISCOVERED_PARALLEL)
             translationEngine.translate(
                 blocks = blocks,
                 target = tab.targetLanguage,
@@ -194,6 +217,18 @@ internal class WebPageDiscoveryTranslator(
         }
     }
 
+    private fun recordSkippedTextDiscovery(reportId: String, allBlockIds: List<String>) {
+        if (reportId.isNotBlank() && allBlockIds.isNotEmpty()) {
+            discoveryAckOutcomes[reportId] = DiscoveryAckOutcome(failedBlockIds = allBlockIds, skipped = true)
+        }
+    }
+
+    private fun recordFailedTextDiscovery(reportId: String, allBlockIds: List<String>) {
+        if (reportId.isNotBlank() && allBlockIds.isNotEmpty()) {
+            discoveryAckOutcomes[reportId] = DiscoveryAckOutcome(failedBlockIds = allBlockIds, skipped = false)
+        }
+    }
+
     private fun launchDiscoveredImageTranslation(
         tab: BrowserTabState,
         documentId: String,
@@ -207,7 +242,15 @@ internal class WebPageDiscoveryTranslator(
         val (imgGen, fallbackImg) = aiModels.resolveFeatureModels(AiRoutingFeature.IMAGE_GENERATION)
         val (decision, _) = aiModels.resolveFeatureModels(AiRoutingFeature.DECISION_GATE)
         val arr = JSONArray(images)
-        return queueDiscoveredTranslation(tab) {
+        return queueDiscoveredTranslation(
+            tab = tab,
+            onSkipped = { recordSkippedDiscovery(reportId, allIds) },
+            onFailure = {
+                if (reportId.isNotBlank() && allIds.isNotEmpty()) {
+                    discoveryAckOutcomes[reportId] = DiscoveryAckOutcome(allIds, skipped = false)
+                }
+            },
+        ) {
             val nowState = state.value
             if (nowState.activeTabId != tab.id || nowState.activeTab.translationShowingOriginal) {
                 recordSkippedDiscovery(reportId, allIds)
@@ -287,26 +330,37 @@ internal class WebPageDiscoveryTranslator(
         if (reportId.isBlank()) return
         fun sendAck() {
             val outcome = discoveryAckOutcomes.remove(reportId)
-            val failedIds = outcome?.failedImageIds.orEmpty()
-            geckoEngine.sendTabCommand("ackTranslationDiscovery", tabId) {
+            val failedImageIds = outcome?.failedImageIds.orEmpty()
+            val failedBlockIds = outcome?.failedBlockIds.orEmpty()
+            sendTabCommand("ackTranslationDiscovery", tabId) {
                 put("documentId", documentId)
                 put("documentUrl", documentUrl)
                 put("reportId", reportId)
                 if (outcome?.skipped == true) put("skipped", true)
-                if (failedIds.isNotEmpty()) put("failedImageIds", JSONArray(failedIds))
+                if (failedImageIds.isNotEmpty()) put("failedImageIds", JSONArray(failedImageIds))
+                if (failedBlockIds.isNotEmpty()) put("failedBlockIds", JSONArray(failedBlockIds))
             }
         }
         if (job == null) sendAck() else job.invokeOnCompletion { if (it !is CancellationException) sendAck() }
     }
 
-    private fun queueDiscoveredTranslation(tab: BrowserTabState, action: suspend () -> Unit): Job {
+    private fun queueDiscoveredTranslation(
+        tab: BrowserTabState,
+        onSkipped: () -> Unit = {},
+        onFailure: () -> Unit = {},
+        action: suspend () -> Unit,
+    ): Job {
         val job = synchronized(discoveredTranslationTasks) {
             val prior = discoveredTranslationJob
             scope.launch(ioDispatcher, start = CoroutineStart.LAZY) {
                 prior?.join()
                 val current = state.value
-                if (current.activeTabId != tab.id || current.activeTab.translationShowingOriginal) return@launch
+                if (current.activeTabId != tab.id || current.activeTab.translationShowingOriginal) {
+                    onSkipped()
+                    return@launch
+                }
                 translationResult(action).onFailure { failure ->
+                    onFailure()
                     if (state.value.activeTabId == tab.id) {
                         logger.notifyStatus(failure.message ?: appStr(R.string.web_tr_resume_failed, "Could not resume translation"))
                     }

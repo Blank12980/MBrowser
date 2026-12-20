@@ -4,8 +4,10 @@ import app.mbrowser.data.BookmarkEntry
 import app.mbrowser.data.CloudSyncPayload
 import app.mbrowser.data.OpdsCatalogEntry
 import app.mbrowser.data.PasswordVaultEntry
+import app.mbrowser.data.ReadingListEntry
 import app.mbrowser.data.SyncedBookProgress
 import com.sun.net.httpserver.HttpServer
+import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -217,5 +219,139 @@ class E2eeSyncEngineTest {
             E2eeSyncEngine.decryptPayload(tampered, "vault-passphrase-12", slotId = "slot_alpha")
         }
         assertTrue(badTag.exceptionOrNull() is GeneralSecurityException)
+    }
+
+    @Test
+    fun mergePreservesUrlPathCaseLocalReadingPathsProgressAndBookmarkEditsDeterministically() {
+        // BUG-001: host case folds while path case stays distinct across bookmarks, reading list, OPDS
+        val aUpper = BookmarkEntry("b-u", "Upper", "https://BOOKS.EXAMPLE/A", createdAtMs = 100L)
+        val aLower = BookmarkEntry("b-l", "Lower", "https://books.example/a", createdAtMs = 200L)
+        val hostDup = BookmarkEntry("b-h", "DupHost", "https://BOOKS.EXAMPLE/a", createdAtMs = 150L)
+        val mergedCase = E2eeSyncEngine.mergePayloads(
+            CloudSyncPayload(
+                bookmarks = listOf(aUpper),
+                readingList = listOf(ReadingListEntry("r-u", "https://BOOKS.EXAMPLE/A", "RA", savedAtMs = 100L)),
+                opdsCatalogs = listOf(OpdsCatalogEntry("o-u", "OA", "https://BOOKS.EXAMPLE/A", addedAtMs = 100L)),
+            ),
+            CloudSyncPayload(
+                bookmarks = listOf(aLower, hostDup),
+                readingList = listOf(ReadingListEntry("r-l", "https://books.example/a", "Ra", savedAtMs = 200L)),
+                opdsCatalogs = listOf(OpdsCatalogEntry("o-l", "Oa", "https://books.example/a", addedAtMs = 200L)),
+            ),
+        )
+        assertEquals(2, mergedCase.bookmarks.size)
+        assertEquals(2, mergedCase.readingList.size)
+        assertEquals(2, mergedCase.opdsCatalogs.size)
+
+        // BUG-002 & BUG-003: local offlineHtmlPath preserved; remote-only path cleared; equal savedAtMs converges
+        val rlLocal = ReadingListEntry(
+            id = "rl-a",
+            url = "https://news.example/story",
+            title = "Old",
+            offlineHtmlPath = "/data/archives/local.html",
+            offlineSizeKb = 42,
+            savedScrollPct = 10,
+            completed = false,
+            savedAtMs = 100L,
+            progressUpdatedAtMs = 100L,
+        )
+        val rlRemoteNewer = ReadingListEntry(
+            id = "rl-b",
+            url = "https://news.example/story",
+            title = "New",
+            offlineHtmlPath = "/other/remote.html",
+            offlineSizeKb = 99,
+            savedScrollPct = 80,
+            completed = true,
+            savedAtMs = 200L,
+            progressUpdatedAtMs = 300L,
+        )
+        val rlRemoteOnly = ReadingListEntry(
+            id = "rl-c",
+            url = "https://news.example/other",
+            title = "RemoteOnly",
+            offlineHtmlPath = "/other/only.html",
+            offlineSizeKb = 55,
+            savedAtMs = 250L,
+        )
+        val mergedRl = E2eeSyncEngine.mergePayloads(
+            CloudSyncPayload(readingList = listOf(rlLocal)),
+            CloudSyncPayload(readingList = listOf(rlRemoteNewer, rlRemoteOnly)),
+        ).readingList
+        val localItem = mergedRl.single { it.url == "https://news.example/story" }
+        assertEquals("rl-a", localItem.id)
+        assertEquals("/data/archives/local.html", localItem.offlineHtmlPath)
+        assertEquals(42, localItem.offlineSizeKb)
+        assertEquals("New", localItem.title)
+        assertEquals(80, localItem.savedScrollPct)
+        assertTrue(localItem.completed)
+        val remoteOnlyItem = mergedRl.single { it.url == "https://news.example/other" }
+        assertEquals("", remoteOnlyItem.offlineHtmlPath)
+        assertEquals(0, remoteOnlyItem.offlineSizeKb)
+
+        // Intentional reset of completed=false propagates regardless of merge order
+        val resetLocal = rlRemoteNewer.copy(savedScrollPct = 0, completed = false, progressUpdatedAtMs = 400L)
+        val m1 = E2eeSyncEngine.mergePayloads(
+            CloudSyncPayload(readingList = listOf(resetLocal)),
+            CloudSyncPayload(readingList = listOf(rlRemoteNewer)),
+        ).readingList.single()
+        val m2 = E2eeSyncEngine.mergePayloads(
+            CloudSyncPayload(readingList = listOf(rlRemoteNewer)),
+            CloudSyncPayload(readingList = listOf(resetLocal)),
+        ).readingList.single()
+        assertFalse(m1.completed)
+        assertFalse(m2.completed)
+        assertEquals(0, m1.savedScrollPct)
+        assertEquals(0, m2.savedScrollPct)
+        assertEquals(200L, m1.savedAtMs)
+
+        // BUG-005 & BUG-029: book progress is atomic and metadata merges independently
+        val bOldRead = SyncedBookProgress(
+            id = "bk-1",
+            bookStateId = "state-1",
+            title = "Book",
+            shelf = "Читаю",
+            favorite = false,
+            progressFraction = 0.8f,
+            currentLocationLabel = "Chapter 8",
+            lastOpenedAtMs = 100L,
+            metadataUpdatedAtMs = 100L,
+        )
+        val bBackRead = bOldRead.copy(
+            progressFraction = 0.2f,
+            currentLocationLabel = "Chapter 2",
+            lastOpenedAtMs = 200L,
+        )
+        val bFavEdit = bOldRead.copy(
+            shelf = "Избранное",
+            favorite = true,
+            metadataUpdatedAtMs = 250L,
+        )
+        val mergedBooksAB = E2eeSyncEngine.mergePayloads(
+            CloudSyncPayload(libraryBookProgress = listOf(bFavEdit)),
+            CloudSyncPayload(libraryBookProgress = listOf(bBackRead)),
+        ).libraryBookProgress.single()
+        assertEquals(0.2f, mergedBooksAB.progressFraction)
+        assertEquals("Chapter 2", mergedBooksAB.currentLocationLabel)
+        assertEquals(200L, mergedBooksAB.lastOpenedAtMs)
+        assertEquals("Избранное", mergedBooksAB.shelf)
+        assertTrue(mergedBooksAB.favorite)
+
+        // BUG-031 & BUG-033: editing URL with same ID collapses, folder/pin update wins by updatedAtMs
+        val bmBefore = BookmarkEntry("a1", "Site", "https://ex.org/old", folder = "Library", pinnedOnNewTab = true, createdAtMs = 10L, updatedAtMs = 10L)
+        val bmAfter = bmBefore.copy(url = "https://ex.org/edited", folder = "Next", pinnedOnNewTab = false, updatedAtMs = 50L)
+        val bmMerged = E2eeSyncEngine.mergePayloads(
+            CloudSyncPayload(bookmarks = listOf(bmBefore)),
+            CloudSyncPayload(bookmarks = listOf(bmAfter)),
+        ).bookmarks
+        assertEquals(1, bmMerged.size)
+        assertEquals("https://ex.org/edited", bmMerged.single().url)
+        assertEquals("Next", bmMerged.single().folder)
+        assertFalse(bmMerged.single().pinnedOnNewTab)
+
+        // Legacy JSON without new fields decodes with 0L defaults
+        val legacyJson = """{"formatVersion":1,"exportedAtMs":1,"bookmarks":[{"id":"x","title":"X","url":"https://x.test","createdAtMs":5}]}"""
+        val decoded = Json { ignoreUnknownKeys = true }.decodeFromString<CloudSyncPayload>(legacyJson)
+        assertEquals(0L, decoded.bookmarks.single().updatedAtMs)
     }
 }
