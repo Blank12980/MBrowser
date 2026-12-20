@@ -3,6 +3,7 @@ package app.mbrowser.viewmodel
 import app.mbrowser.data.BlockedTrackerEvent
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ProxyProfile
+import app.mbrowser.data.ReaderArticleContent
 import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.engine.HttpFileTransfer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -166,5 +167,27 @@ class PageLoadTrackerAndReaderExtractorTest {
         assertEquals(100, state.value.pageProgress)
         assertNull(state.value.tabPageProgress["A"])
         assertNull(state.value.activePageLoads["A"])
+    }
+
+    @Test
+    fun beginOrUpdatePageLoadPreservesReaderModeForSameBaseUrlAndClearsOnDifferentUrl() = runTest {
+        val article = ReaderArticleContent(title = "Article", url = "https://a.test/post", blocks = listOf("Body"))
+        val tab = BrowserTabState(id = "A", profileId = "p1", url = "https://a.test/post", readerMode = true)
+        val state = UiStateHolder(
+            MBrowserUiState(
+                tabs = listOf(tab),
+                activeTabId = "A",
+                readerArticlesByTab = mapOf("A" to article),
+            ),
+        )
+        val tracker = PageLoadTracker(state = state, proxyPort = FakeProxyPort(), scope = this, clockMs = { 1_000L })
+
+        tracker.beginOrUpdatePageLoad("A", "https://a.test/post#section-1", "Load")
+        assertTrue(state.value.tabs.first { it.id == "A" }.readerMode)
+        assertEquals(article, state.value.readerArticlesByTab["A"])
+
+        tracker.beginOrUpdatePageLoad("A", "https://a.test/other", "Load")
+        assertFalse(state.value.tabs.first { it.id == "A" }.readerMode)
+        assertNull(state.value.readerArticlesByTab["A"])
     }
 }

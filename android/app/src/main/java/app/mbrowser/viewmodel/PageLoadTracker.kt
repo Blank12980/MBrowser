@@ -99,6 +99,7 @@ internal class PageLoadTracker(
                 now = now,
             )
             val wasDefaultHome = tab.isNewTabHome || app.mbrowser.data.NewTabTitleUtil.isDefaultNewTabTitle(tab.title, tab.incognito)
+            val samePage = tab.url.substringBefore('#') == url.substringBefore('#')
             val nextTab = tab.copy(
                 url = url,
                 title = if ((tab.url != url || wasDefaultHome) && host.isNotBlank()) host else tab.title,
@@ -112,7 +113,7 @@ internal class PageLoadTracker(
                 },
                 sleeping = false,
                 frozen = false,
-                readerMode = false,
+                readerMode = if (samePage) tab.readerMode else false,
                 isNewTabHome = false,
                 offlineEntryId = null,
                 offlineFilePath = null,
@@ -132,6 +133,7 @@ internal class PageLoadTracker(
     ): MBrowserUiState {
         val isActive = st.activeTabId == tabId
         val previousUrl = st.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+        val samePage = previousUrl.substringBefore('#') == url.substringBefore('#')
         val keepChromeHidden = ChromeVisibilityPolicy.shouldKeepChromeHiddenOnNavigation(
             st.customization,
             st.chromeHidden,
@@ -143,7 +145,7 @@ internal class PageLoadTracker(
             tabs = st.tabs.map { if (it.id == tabId) nextTab else it },
             activePageLoads = st.activePageLoads + (tabId to nextLoad),
             tabPageProgress = st.tabPageProgress + (tabId to nextLoad.progress),
-            readerArticlesByTab = st.readerArticlesByTab - tabId,
+            readerArticlesByTab = if (samePage) st.readerArticlesByTab else st.readerArticlesByTab - tabId,
             showNewTabHome = if (isActive) false else st.showNewTabHome,
             missingOfflineEntry = if (isActive) null else st.missingOfflineEntry,
             chromeHidden = if (isActive && !keepChromeHidden) false else st.chromeHidden,

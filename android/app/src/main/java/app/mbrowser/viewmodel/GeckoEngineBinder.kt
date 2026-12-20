@@ -161,7 +161,10 @@ internal class GeckoEngineBinder(
                 callbacks.abortTranslation()
             }
             tabs.pageCache.resetPerNavigationCaches(tabId, clearUiStatuses = true)
-            tabs.readerTracker.invalidate(tabId)
+            val currentUrl = state.value.tabs.firstOrNull { it.id == tabId }?.url
+            if (currentUrl?.substringBefore('#') != url.substringBefore('#')) {
+                tabs.readerTracker.invalidate(tabId)
+            }
             maintenance.clearFirstPaint(tabId)
             pageLoadTracker.beginOrUpdatePageLoad(
                 tabId,
