@@ -5,13 +5,14 @@ import com.sun.net.httpserver.HttpServer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.resetMain
-import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import org.junit.After
@@ -46,8 +47,16 @@ class DownloadManagerEngineTest {
         Dispatchers.resetMain()
     }
 
+    private fun cancelAndJoinScope(scope: CoroutineScope) {
+        runBlocking {
+            withTimeout(TEARDOWN_TIMEOUT_MS) {
+                scope.coroutineContext[Job]?.cancelAndJoin()
+            }
+        }
+    }
+
     @Test
-    fun directStreamRejectsTruncatedAndExcessPayloadAndCommitsExactOrUnknownLength() = runTest {
+    fun directStreamRejectsTruncatedAndExcessPayloadAndCommitsExactOrUnknownLength() {
         val dir = Files.createTempDirectory("dl-eof-test").toFile()
         val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         try {
@@ -102,20 +111,22 @@ class DownloadManagerEngineTest {
             assertEquals(4L, unkOut.length())
             assertEquals(4L, unkUpdates.last().totalBytes)
         } finally {
+            cancelAndJoinScope(ioScope)
+            DownloadRuntimeRegistry.activeEngine = null
             DownloadRuntimeRegistry.remove("d-trunc")
             DownloadRuntimeRegistry.remove("d-unk")
-            ioScope.cancel()
             dir.deleteRecursively()
         }
     }
 
     @Test
-    fun directStreamUpdatesRegistryAndPreservesProgressOnFailureAndHandlesPauseAll() = runTest {
+    fun directStreamUpdatesRegistryAndPreservesProgressOnFailureAndHandlesPauseAll() {
         val dir = Files.createTempDirectory("dl-reg-test").toFile()
         val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val errLatch = CountDownLatch(1)
+        val blockSecondRead = CountDownLatch(1)
         try {
             // BUG-070: mid-stream IOException preserves 4/8 bytes and resumable=false
-            val errLatch = CountDownLatch(1)
             val errUpdates = CopyOnWriteArrayList<DownloadTaskEntry>()
             val errEngine = DownloadManagerEngine(ioScope, dir, { entry ->
                 errUpdates += entry
@@ -152,7 +163,6 @@ class DownloadManagerEngineTest {
 
             // BUG-071: service registry receives live progress and pauseAllActive stops cleanly
             val midRead = CountDownLatch(1)
-            val blockSecondRead = CountDownLatch(1)
             val pauseLatch = CountDownLatch(1)
             val regUpdates = CopyOnWriteArrayList<DownloadTaskEntry>()
             val regEngine = DownloadManagerEngine(ioScope, dir, { entry ->
@@ -197,9 +207,11 @@ class DownloadManagerEngineTest {
             assertTrue(stopped.paused)
             assertNotNull(stopped.failedMessage)
         } finally {
+            blockSecondRead.countDown()
+            cancelAndJoinScope(ioScope)
+            DownloadRuntimeRegistry.activeEngine = null
             DownloadRuntimeRegistry.remove("d-err")
             DownloadRuntimeRegistry.remove("d-reg")
-            ioScope.cancel()
             dir.deleteRecursively()
         }
     }
@@ -231,7 +243,7 @@ class DownloadManagerEngineTest {
                 expectedBytes = 4L,
             )
             engine.cancel("d-pre")
-            dispatcher.scheduler.runCurrent()
+            dispatcher.scheduler.advanceUntilIdle()
             assertEquals(1, closedCount.get())
             scope.cancel()
             Dispatchers.setMain(Dispatchers.Unconfined)
@@ -287,13 +299,18 @@ class DownloadManagerEngineTest {
                 assertNotNull(uiEvents.last().failedMessage)
             } finally {
                 allowFinish.countDown()
-                DownloadRuntimeRegistry.remove("d-http200")
-                ioScope.cancel()
                 server.stop(0)
+                cancelAndJoinScope(ioScope)
+                DownloadRuntimeRegistry.activeEngine = null
+                DownloadRuntimeRegistry.remove("d-http200")
             }
         } finally {
             DownloadRuntimeRegistry.remove("d-pre")
             dir.deleteRecursively()
         }
+    }
+
+    private companion object {
+        const val TEARDOWN_TIMEOUT_MS = 5_000L
     }
 }
