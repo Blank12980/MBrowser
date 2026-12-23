@@ -11,7 +11,7 @@
     "check": "npm run lint && npm test"
   },
   "devDependencies": {
-    "eslint": "^9.18.0",
+    "eslint": "^10.17.0",
     "globals": "^15.14.0",
     "jsdom": "^31.3.0"
   }
