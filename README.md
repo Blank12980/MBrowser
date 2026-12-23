@@ -148,7 +148,7 @@ Open **Menu → Speech translation**. Use the active player or long-press the sp
   - **PDF** (`pdfbox-android`) with text extraction, OCR, persistent bookmarks (`PdfStateStore`), and standard `PDAnnotationTextMarkup` highlights;
   - **E-Books**: streaming `EPUB` 2/3 parser (`EpubZipReader` bypassing the 32 MiB cap), `FB2`, `FB2.ZIP` / `FBZ`, `MOBI`, `PRC`, `AZW`, `AZW3`, a proxy-aware **OPDS 1.2/2.0** catalog client, and an offline tap-word dictionary;
   - **Comics**: Comic Reader 2.0 (`CBZ` & `CBR` via Rust `rar-reader`) with LTR / Manga RTL / Webtoon modes, pinch-zoom, translated-page disk cache, and translated `CBZ` export;
-  - **Office & Text**: `DOCX`, `XLSX`, `PPTX`, `ODT`, `ODS`, `ODP`, `RTF`, `Markdown`, `JSON`, `HTML`, `CSV/TSV`, and syntax-highlighted code.
+  - **Office & Text**: `DOCX`, `XLSX`, `PPTX`, `ODT`, `ODS`, `ODP`, `RTF`, `Markdown`, `JSON`, sandboxed `HTML`/`XHTML`/`MHTML` viewer (Preview, Reader, Source, 5 themes, Inspector), `CSV/TSV`, and syntax-highlighted code (including HTML/XML/SVG).
 - **Book TTS Narration**: background playback service, multi-minute lookahead buffering, offline Piper narration using Rust Russian G2P (`russian_g2p.rs`), sleep timer, and optional LLM emotional markup.
 
 ### Storage, Memory Control & 16 KiB Page Size

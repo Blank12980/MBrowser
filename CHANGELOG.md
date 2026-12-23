@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+## [1.4.3] - 2026-12-23
+
+### Добавлено
+
+- **Изолированный просмотрщик локальных HTML/XHTML/MHTML** ([`LocalHtmlDocument`](android/engine/documents/src/main/java/app/mbrowser/engine/LocalHtmlDocument.kt), [`LocalHtmlViewer`](android/app/src/main/java/app/mbrowser/ui/screens/LocalHtmlViewer.kt), [`LocalHtmlWebViewSandbox`](android/app/src/main/java/app/mbrowser/ui/screens/LocalHtmlWebViewSandbox.kt), [`LocalHtmlViewerSheets`](android/app/src/main/java/app/mbrowser/ui/screens/LocalHtmlViewerSheets.kt)):
+  - Поддержка `html`, `htm`, `xhtml`, `mhtml`, `mht` (включая извлечение основного `text/html` из MHTML с `quoted-printable` / `base64` и фильтры `ACTION_VIEW` для `application/xhtml+xml` и `multipart/related`).
+  - Три режима просмотра (**Просмотр**, **Чтение**, **Код** с номерами строк, переносом, форматированием и копированием), 5 тем оформления (`Original`, `Light`, `Sepia`, `Dark`, `AMOLED`), переключение **Мобильный / ПК-вид**, масштаб 50%–250% и поиск по странице.
+  - **Инспектор** документа (вкладки **Оглавление**, **Инфо и песочница**, **Ссылки**), безопасные переходы по якорям (`JSONObject.quote` при включённом встроенном JS и `about:blank#<anchor>` при выключенном) и баннер подтверждения перед открытием внешних ссылок.
+  - Подсветка синтаксиса HTML/XML/SVG вынесена в [`CodeSyntaxHighlight.kt`](android/app/src/main/java/app/mbrowser/ui/screens/CodeSyntaxHighlight.kt); живой предпросмотр в `CodeAndTextEditor` переведён на ту же изолированную песочницу `WebView` (`default-src 'none'`, JS выключен по умолчанию, `blockNetworkLoads`/`blockNetworkImage`, запрет `http`/`https`/`file`/`content` подзапросов).
+
+### Исправлено
+
+- **Комплексные исправления по итогам аудита BugHunt (PR #39):**
+  - **C++ JNI (`offline_llm.cpp`):** исправлено преждевременное прерывание инференса/открытия сессии при `callback == nullptr`, заменены вызовы `NewStringUTF` на безопасную сборку `String(byte[], "UTF-8")` (`newUtf8String`) для 4-байтового UTF-8 (эмодзи/доп. плоскости), добавлена санитизация `NaN`/`Inf` параметров сэмплера и освобождение локальной ссылки `jclass` в `fail()`.
+  - **Rust Core (`rust/mbrowser-core/`):** `test_proxy_connectivity` отклоняет некорректные URI (`reachable: false`), `parse_proxy_uri` декодирует percent-encoded учётные данные прокси, `domain_matches_pattern` отбрасывает завершающую точку FQDN (`.`), `read_public_page` нормализует регистр `Content-Type`, `nativeChunkText` ограничивает отрицательные `jint` через `.max(0)`, удалена неиспользуемая зависимость `thiserror` и устранены все 19 предупреждений Clippy.
+  - **WebExtension (`background.js`):** удаление `Referer` при понижении `https:` → не-`https:` в политике `strict-origin`, включение `hasAnyIncognitoTabs` в условие регистрации `onBeforeSendHeaders` для удаления `Cookie` в инкогнито и строгая проверка типа `tabId`/`policyId` в `bindPrivateTab`.
+  - **Sync Gateway (`workers/sync-gateway/src/index.ts`):** регистронезависимая проверка схемы `Bearer` (RFC 7235) и возврат `412 Precondition Failed` при пустом заголовке `If-Match`.
+  - **Android Kotlin:** поддержка 0-байтных шифротекстов в `BackupVaultCrypto.decryptBytes`, нормализация query-only путей (`?foo=bar` → `/?foo=bar`) и закрытие `SSLSocket` при ошибке верификации в `ProxyHttpExecutor`, константное сравнение префикса токена в `OfflinePageHttpServer`, строгий возврат `431 Request Header Fields Too Large` при превышении длины строки запроса/заголовка в `OfflinePageHttpServer` и `LocalDubbingStreamServer` (`AsciiLine`), а также fallback на исходный текст в `PackagedDocumentTranslation` при пропуске блока переводчиком.
+- **Режим чтения:** сохраняется активное или ожидающее состояние режима чтения при повторном `onPageStarted` для той же страницы (`15025e2`).
+
+### Безопасность
+
+- В `webextension/` обновлена dev-зависимость `jsdom` (`25.0.1` → `31.3.0`, PR #35) для устранения уязвимости высокой критичности в транзитивной зависимости `parse5` (`GHSA-wp8c-jm64-5g84`).
+
 ## [1.4.2] - 2026-12-20
 
 ### Изменено
