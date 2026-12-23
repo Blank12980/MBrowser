@@ -10,6 +10,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
@@ -183,8 +184,12 @@ class OfflinePageHttpServer {
         }
         val rawTarget = parts[1].substringBefore('#').substringBefore('?')
         val expectedPrefix = "$PATH_PREFIX$sessionToken/"
+        val prefixMatches = rawTarget.length >= expectedPrefix.length && MessageDigest.isEqual(
+            rawTarget.substring(0, expectedPrefix.length).toByteArray(Charsets.UTF_8),
+            expectedPrefix.toByteArray(Charsets.UTF_8),
+        )
         val key = rawTarget
-            .takeIf { it.startsWith(expectedPrefix) && it.endsWith(".html") }
+            .takeIf { prefixMatches && it.endsWith(".html") }
             ?.removePrefix(expectedPrefix)
             ?.removeSuffix(".html")
             ?.takeUnless { it.isEmpty() || '/' in it || '\\' in it || ".." in it }
@@ -261,8 +266,10 @@ class OfflinePageHttpServer {
         val buf = StringBuilder(128)
         var b = input.read()
         if (b == -1) return null
+        var seen = 0
         while (b != -1) {
             if (b == '\n'.code) break
+            if (++seen > MAX_HEADER_LINE_CHARS + 2) return null
             if (b != '\r'.code && buf.length < MAX_HEADER_LINE_CHARS) {
                 buf.append(b.toChar())
             }

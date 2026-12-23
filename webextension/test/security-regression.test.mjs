@@ -107,3 +107,69 @@ test("content applyAgentPatch strips unsafe CSS and rejects spoofed documentId",
     content.cleanup();
   }
 });
+
+test("background strict-origin strips Referer on HTTPS to HTTP downgrade", async () => {
+  const bg = await loadBackground();
+  try {
+    bg.sendNativeConfig({
+      fingerprint: {
+        referrerPolicy: "strict-origin",
+        sendClientHints: true,
+        sendDnt: true,
+        sendGpc: true,
+      },
+    });
+    const listener = bg.browser.webRequest.onBeforeSendHeaders.listeners[0];
+    assert.ok(listener);
+    const res = listener({
+      url: "http://insecure.example/page",
+      requestHeaders: [
+        { name: "Referer", value: "https://secret.example/private/path" },
+        { name: "Accept", value: "text/html" },
+      ],
+    });
+    assert.ok(res && Array.isArray(res.requestHeaders));
+    assert.equal(res.requestHeaders.some((h) => h.name.toLowerCase() === "referer"), false);
+  } finally {
+    bg.cleanup();
+  }
+});
+
+test("background strips Cookie on incognito tab even when incognito proxy is disabled", async () => {
+  const bg = await loadBackground();
+  try {
+    bg.sendNativeConfig({
+      proxy: { hasIncognitoTabs: false, hasAnyIncognitoTabs: true },
+      fingerprint: {
+        referrerPolicy: "unsafe-url",
+        sendClientHints: true,
+        sendDnt: true,
+        sendGpc: true,
+      },
+    });
+    const listener = bg.browser.webRequest.onBeforeSendHeaders.listeners[0];
+    assert.ok(listener);
+    const res = listener({
+      url: "https://example.org/app",
+      incognito: true,
+      requestHeaders: [
+        { name: "Cookie", value: "sid=abc123" },
+        { name: "Accept", value: "text/html" },
+      ],
+    });
+    assert.ok(res && Array.isArray(res.requestHeaders));
+    assert.equal(res.requestHeaders.some((h) => h.name.toLowerCase() === "cookie"), false);
+  } finally {
+    bg.cleanup();
+  }
+});
+
+test("background bindPrivateTab returns ok:false when policyId or tabId is missing", async () => {
+  const bg = await loadBackground();
+  try {
+    const resp = await bg.sendRuntimeMessage({ type: "bindPrivateTab" }, {});
+    assert.deepEqual(resp, { ok: false });
+  } finally {
+    bg.cleanup();
+  }
+});

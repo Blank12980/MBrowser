@@ -440,10 +440,8 @@ pub fn import_netscape_bookmarks(html: &str) -> Vec<NativeBookmark> {
                             dd_buf.clear();
                         }
                     }
-                    (false, "BR") => {
-                        if capturing_dd {
-                            dd_buf.push('\n');
-                        }
+                    (false, "BR") if capturing_dd => {
+                        dd_buf.push('\n');
                     }
                     _ => {}
                 }

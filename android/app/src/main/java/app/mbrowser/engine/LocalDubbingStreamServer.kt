@@ -387,10 +387,12 @@ class LocalDubbingStreamServer : Closeable {
         var b = input.read()
         if (b == -1) return null
         var done = false
+        var seen = 0
         while (!done && b != -1) {
             if (b == '\n'.code) {
                 done = true
             } else {
+                if (++seen > MAX_HEADER_LINE_CHARS + 2) return null
                 if (b != '\r'.code && buf.length < MAX_HEADER_LINE_CHARS) buf.append(b.toChar())
                 b = input.read()
             }

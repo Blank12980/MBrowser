@@ -123,7 +123,7 @@ private suspend fun writeTranslatedArchiveEntry(
             val results = translate(blocks).associateBy { it.id }
             for ((index, node) in nodes.withIndex()) {
                 val original = node.nodeValue
-                val rendered = results.getValue("part-$index").translatedText
+                val rendered = results["part-$index"]?.translatedText ?: original
                 node.nodeValue = original.takeWhile(Char::isWhitespace) + rendered.trim() +
                     original.takeLastWhile(Char::isWhitespace)
             }
