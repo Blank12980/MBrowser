@@ -167,4 +167,119 @@ class OfflinePageFilesTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun applyPendingAssetsHandlesMultiDigitTokensAndUnresolvedPostersWithoutPrefixCollision() {
+        val html = (0..11).joinToString("") { i ->
+            "<img id='i$i' src='mb-pending-asset://img_$i'>"
+        } + "<video poster=\"mb-pending-asset://img_99\"></video>"
+        val resolved = linkedMapOf(
+            "mb-pending-asset://img_1" to "assets/img_1.asset",
+            "mb-pending-asset://img_10" to "assets/img_10.asset",
+        )
+        val unresolved = setOf("mb-pending-asset://img_11", "mb-pending-asset://img_99")
+        val result = OfflinePageFiles.applyPendingAssetsToHtml(html, resolved, unresolved)
+
+        assertTrue(result.contains("src='assets/img_1.asset'"))
+        assertTrue(result.contains("src='assets/img_10.asset'"))
+        assertFalse(result.contains("assets/img_1.asset0"))
+        assertFalse(result.contains("assets/img_1.asset1"))
+        assertFalse(result.contains("img_11"))
+        assertFalse(result.contains("img_99"))
+    }
+
+    @Test
+    fun prepareEmbedsVideoPosterAndSvgImageAssetsAndRestoresLegacyStateFormValues() {
+        val tmpDir = Files.createTempDirectory("offline-poster-svg-test").toFile()
+        try {
+            val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x01)
+            val zipFile = File(tmpDir, "page.zip")
+            val outFile = File(tmpDir, "out.html")
+            val html = """<!doctype html><html><head><title>Media</title></head><body>
+                |<a href="https://example.org/keep">Link</a>
+                |<img src="assets/img_0.png">
+                |<video src="clip.mp4" poster="assets/img_0.png"></video>
+                |<svg><image href="assets/img_0.png"/><image xlink:href='assets/img_0.png'/></svg>
+                |<input id="chk" type="checkbox"><input id="sec" type="password" value="secret">
+                |<select id="sel"><option>Small</option><option>Big</option></select>
+                |<select id="msel" multiple><option selected>A</option><option>B</option></select>
+                |<textarea id="ta">old</textarea>
+                |</body></html>""".trimMargin()
+            val stateJson = """{"formatVersion":3,"formValues":[
+                |{"idx":0,"name":"chk","value":"true"},
+                |{"idx":1,"name":"sec","value":"leaked"},
+                |{"idx":2,"name":"sel","value":"Big"},
+                |{"idx":3,"name":"msel","value":"B"},
+                |{"idx":4,"name":"ta","value":"<updated>"}
+                |]}""".trimMargin()
+            ByteArrayOutputStream().also { baos ->
+                ZipOutputStream(baos).use { zip ->
+                    zip.putNextEntry(ZipEntry("index.html"))
+                    zip.write(html.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                    zip.putNextEntry(ZipEntry("state.json"))
+                    zip.write(stateJson.toByteArray(Charsets.UTF_8))
+                    zip.closeEntry()
+                    zip.putNextEntry(ZipEntry("assets/img_0.png"))
+                    zip.write(pngBytes)
+                    zip.closeEntry()
+                }
+                zipFile.writeBytes(baos.toByteArray())
+            }
+
+            val text = OfflinePageFiles.prepare(zipFile, outFile, zipped = true).readText()
+            assertEquals(4, Regex("data:image/png;base64,").findAll(text).count())
+            assertFalse(text.contains("assets/img_0.png"))
+            assertTrue(text.contains("""href="https://example.org/keep""""))
+            assertTrue(text.contains("""<input id="chk" type="checkbox" checked>"""))
+            assertFalse(text.contains("leaked"))
+            assertTrue(text.contains("<option selected>Big</option>"))
+            assertTrue(text.contains("<option selected>A</option>"))
+            assertTrue(text.contains("<textarea id=\"ta\">&lt;updated&gt;</textarea>"))
+        } finally {
+            tmpDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun offlinePageHttpServerReturns431ForOversizedRequestOrHeaderLine() {
+        val server = OfflinePageHttpServer()
+        try {
+            server.registerBytes("oversized-tab", "<html><body>OK</body></html>".toByteArray(Charsets.UTF_8))
+            val oversized = "a".repeat(9_000)
+
+            val headerStatus = java.net.Socket("127.0.0.1", server.port).use { socket ->
+                socket.soTimeout = 3_000
+                val payload = listOf(
+                    "GET /mb-offline/0000/foo.html HTTP/1.1",
+                    "X-Big: $oversized",
+                    "",
+                    "",
+                ).joinToString("\r\n")
+                socket.getOutputStream().apply {
+                    write(payload.toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+                socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
+            }
+            assertTrue("Expected 431 for oversized header line, got: $headerStatus", headerStatus.contains(" 431 "))
+
+            val reqLineStatus = java.net.Socket("127.0.0.1", server.port).use { socket ->
+                socket.soTimeout = 3_000
+                val payload = listOf(
+                    "GET /$oversized HTTP/1.1",
+                    "",
+                    "",
+                ).joinToString("\r\n")
+                socket.getOutputStream().apply {
+                    write(payload.toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+                socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
+            }
+            assertTrue("Expected 431 for oversized request line, got: $reqLineStatus", reqLineStatus.contains(" 431 "))
+        } finally {
+            server.stop()
+        }
+    }
 }

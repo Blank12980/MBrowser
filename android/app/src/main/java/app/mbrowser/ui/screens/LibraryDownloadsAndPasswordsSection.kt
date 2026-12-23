@@ -178,32 +178,17 @@ private fun DownloadItemActionsSheet(
             StatusBox(title = stringResource(R.string.download_notif_failed), detail = err, tone = SemanticTone.ERROR)
         }
         MBrowserActionsRow {
-            val canPauseOrResume = item.kind == "file" && (item.resumable || item.paused)
-            if (item.failedMessage != null) {
-                val retryLabel = stringResource(
-                    if (item.kind == "file" && item.resumable && item.downloadedBytes > 0) {
-                        R.string.common_resume
-                    } else {
-                        R.string.common_retry
-                    },
-                )
-                MBrowserPrimaryButton(
-                    label = retryLabel,
-                    icon = MBrowserIcons.Refresh,
-                    onClick = {
-                        viewModel.downloads.retryDownload(item)
-                        onDismiss()
-                    },
-                )
-            } else if (!item.completed && canPauseOrResume) {
-                MBrowserSecondaryButton(
-                    label = stringResource(if (item.paused) R.string.common_resume else R.string.tabs_suspend),
-                    onClick = {
-                        viewModel.downloads.toggleDownloadPause(item)
-                        onDismiss()
-                    },
-                )
-            }
+            DownloadPrimaryActionButtons(
+                item = item,
+                onRetry = {
+                    viewModel.downloads.retryDownload(item)
+                    onDismiss()
+                },
+                onTogglePause = {
+                    viewModel.downloads.toggleDownloadPause(item)
+                    onDismiss()
+                },
+            )
             if (item.completed) {
                 MBrowserSecondaryButton(
                     label = stringResource(R.string.dl_open_file),
@@ -365,5 +350,47 @@ private fun NewLocalDocumentSheet(
                 viewModel.docs.openNewLocalDocument(appStr(R.string.newdoc_pptx_filename, "Presentation.pptx"), "", initialBytes = bytes)
             },
         )
+    }
+}
+
+@Composable
+internal fun DownloadPrimaryActionButtons(
+    item: DownloadTaskEntry,
+    onRetry: () -> Unit,
+    onTogglePause: () -> Unit,
+) {
+    if (item.failedMessage != null) {
+        val retryLabel = stringResource(
+            if (item.kind == "file" && item.resumable && item.downloadedBytes > 0) {
+                R.string.common_resume
+            } else {
+                R.string.common_retry
+            },
+        )
+        MBrowserPrimaryButton(
+            label = retryLabel,
+            icon = MBrowserIcons.Refresh,
+            onClick = onRetry,
+        )
+    } else if (!item.completed && item.kind == "file") {
+        when {
+            item.paused && !item.resumable -> MBrowserPrimaryButton(
+                label = stringResource(R.string.common_retry),
+                icon = MBrowserIcons.Refresh,
+                onClick = onRetry,
+            )
+            item.paused -> MBrowserSecondaryButton(
+                label = stringResource(R.string.common_resume),
+                onClick = onTogglePause,
+            )
+            item.resumable -> MBrowserSecondaryButton(
+                label = stringResource(R.string.tabs_suspend),
+                onClick = onTogglePause,
+            )
+            else -> MBrowserSecondaryButton(
+                label = stringResource(R.string.dl_stop_desc),
+                onClick = onTogglePause,
+            )
+        }
     }
 }

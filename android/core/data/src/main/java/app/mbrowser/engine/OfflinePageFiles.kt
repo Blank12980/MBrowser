@@ -2,6 +2,13 @@ package app.mbrowser.engine
 
 import androidx.core.util.AtomicFile
 import app.mbrowser.core.data.R
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
@@ -22,10 +29,16 @@ object OfflinePageFiles {
             """content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; """ +
             """font-src data:; media-src data:; base-uri 'none'; form-action 'none'">"""
     private val head = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
-    private val image = Regex("""(<img\s[^>]*?\bsrc\s*=\s*["'])([^"']+)(["'])""", RegexOption.IGNORE_CASE)
+    private val mediaTag = Regex("""<(img|video|image)\b[^>]*>""", RegexOption.IGNORE_CASE)
+    private val mediaAttr = Regex("""\b(src|poster|xlink:href|href)\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
     private val legacyAsset = Regex("""assets/img_(\d+)\.(webp|png|jpe?g|gif|avif|svg)""", RegexOption.IGNORE_CASE)
+    private val pendingToken = Regex("""mb-pending-asset://[^\s"'<>]+""")
     private val pendingTokenAttr = Regex(
-        """\s+(?:src|href|xlink:href)\s*=\s*(?:"(mb-pending-asset://[^"]+)"|'(mb-pending-asset://[^']+)')""",
+        """\s+(?:src|poster|href|xlink:href)\s*=\s*(?:"(mb-pending-asset://[^"]+)"|'(mb-pending-asset://[^']+)')""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val legacyFormTag = Regex(
+        """<!--[\s\S]*?-->|<style\b[^>]*>[\s\S]*?</style>|<(input|textarea|select)\b[^>]*>(?:[\s\S]*?</\1>)?""",
         RegexOption.IGNORE_CASE,
     )
 
@@ -85,15 +98,24 @@ object OfflinePageFiles {
     ): String {
         if (resolvedReplacements.isEmpty() && unresolvedTokens.isEmpty()) return html
         var out = html
-        for ((token, replacement) in resolvedReplacements) {
-            if (token.isNotEmpty() && out.contains(token)) {
-                out = out.replace(token, replacement)
-            }
-        }
         if (unresolvedTokens.isNotEmpty()) {
             out = pendingTokenAttr.replace(out) { match ->
                 val token = match.groupValues[1].ifEmpty { match.groupValues[2] }
                 if (token in unresolvedTokens) "" else match.value
+            }
+        }
+        if (resolvedReplacements.isNotEmpty()) {
+            out = pendingToken.replace(out) { match ->
+                resolvedReplacements[match.value] ?: match.value
+            }
+            val customKeys = resolvedReplacements.keys
+                .filter { it.isNotEmpty() && !it.startsWith("mb-pending-asset://") }
+                .sortedByDescending { it.length }
+            if (customKeys.isNotEmpty()) {
+                val customPattern = Regex(customKeys.joinToString("|") { Regex.escape(it) })
+                out = customPattern.replace(out) { match ->
+                    resolvedReplacements[match.value] ?: match.value
+                }
             }
         }
         return out
@@ -137,7 +159,133 @@ object OfflinePageFiles {
             html = html.substring(0, insertion) + "<style>" +
                 css.replace("</style", "<\\/style", ignoreCase = true) + "</style>" + html.substring(insertion)
         }
+        val stateJsonText = zip.getEntry("state.json")?.let {
+            zip.getInputStream(it).use { input -> input.readLimited().decodeToString() }
+        }
+        if (!stateJsonText.isNullOrBlank()) {
+            html = applyLegacyStateFormValues(html, stateJsonText)
+        }
         embedZipAssets(zip, html)
+    }
+
+    private fun parseLegacyFormValues(stateJsonText: String): Map<Int, Pair<String, String>> {
+        val stateObj = runCatching { Json.parseToJsonElement(stateJsonText).jsonObject }.getOrNull() ?: return emptyMap()
+        if (stateObj["formAttributesEmbedded"]?.jsonPrimitive?.booleanOrNull == true) return emptyMap()
+        val formArr = runCatching { stateObj["formValues"]?.jsonArray }.getOrNull() ?: return emptyMap()
+        val byIndex = HashMap<Int, Pair<String, String>>(formArr.size)
+        for (element in formArr) {
+            val item = runCatching { element.jsonObject }.getOrNull() ?: continue
+            val idx = item["idx"]?.jsonPrimitive?.intOrNull ?: -1
+            val name = item["name"]?.jsonPrimitive?.content.orEmpty()
+            val value = item["value"]?.jsonPrimitive?.content.orEmpty()
+            if (idx >= 0) byIndex[idx] = name to value
+        }
+        return byIndex
+    }
+
+    private fun applyLegacyStateFormValues(html: String, stateJsonText: String): String {
+        val byIndex = parseLegacyFormValues(stateJsonText)
+        if (byIndex.isEmpty()) return html
+        var domIdx = 0
+        return legacyFormTag.replace(html) { match ->
+            val tag = match.groupValues[1].lowercase()
+            if (tag.isEmpty()) return@replace match.value
+            val idx = domIdx++
+            val (expectedName, value) = byIndex[idx] ?: return@replace match.value
+            rewriteLegacyFormControl(match.value, tag, expectedName, value)
+        }
+    }
+
+    private fun rewriteLegacyFormControl(snippet: String, tag: String, expectedName: String, value: String): String {
+        val openEnd = snippet.indexOf('>')
+        if (openEnd < 0) return snippet
+        val openTag = snippet.substring(0, openEnd + 1)
+        if (expectedName.isNotEmpty()) {
+            val idMatch = Regex("""\b(?:name|id)\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE).find(openTag)
+            if (idMatch != null && idMatch.groupValues[1] != expectedName) return snippet
+        }
+        val escVal = value.replace("&", "&amp;").replace("<", "&lt;")
+            .replace(">", "&gt;").replace("\"", "&quot;").replace("'", "&#39;")
+        return when (tag) {
+            "input" -> rewriteLegacyInputTag(openTag, escVal, value)
+            "textarea" -> "$openTag$escVal</textarea>"
+            "select" -> if (Regex("""\bmultiple\b""", RegexOption.IGNORE_CASE).containsMatchIn(openTag)) {
+                snippet
+            } else {
+                rewriteLegacySelectTag(snippet, value)
+            }
+            else -> snippet
+        }
+    }
+
+    private fun rewriteLegacyInputTag(openTag: String, escVal: String, rawVal: String): String {
+        val type = Regex("""\btype\s*=\s*["']([^"']*)["']""", RegexOption.IGNORE_CASE)
+            .find(openTag)?.groupValues?.getOrNull(1)?.lowercase().orEmpty()
+        return when {
+            type in setOf("password", "hidden", "file", "button", "submit", "reset", "image") -> openTag
+            type == "checkbox" || type == "radio" -> {
+                val checkedRegex = Regex("""\s+\bchecked(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""", RegexOption.IGNORE_CASE)
+                val stripped = openTag.replace(checkedRegex, "")
+                if (rawVal.equals("true", ignoreCase = true)) {
+                    stripped.dropLast(1) + " checked>"
+                } else {
+                    stripped
+                }
+            }
+            else -> {
+                val valRegex = Regex("""\s+\bvalue\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)""", RegexOption.IGNORE_CASE)
+                val stripped = openTag.replace(valRegex, "")
+                stripped.dropLast(1) + " value=\"$escVal\">"
+            }
+        }
+    }
+
+    private fun rewriteLegacySelectTag(snippet: String, selectedValue: String): String {
+        val optPattern = Regex("""<option\b([^>]*)>([\s\S]*?)</option>""", RegexOption.IGNORE_CASE)
+        return optPattern.replace(snippet) { optMatch ->
+            val attrs = optMatch.groupValues[1]
+            val label = optMatch.groupValues[2]
+            val valAttr = Regex("""\bvalue\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE).find(attrs)
+            val optVal = valAttr?.let { it.groupValues[1].ifEmpty { it.groupValues[2] } }
+                ?: label.replace(Regex("<[^>]+>"), "").trim()
+            val selectedRegex = Regex("""\s+\bselected(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+))?""", RegexOption.IGNORE_CASE)
+            val cleanAttrs = attrs.replace(selectedRegex, "")
+            if (optVal == selectedValue) "<option$cleanAttrs selected>$label</option>" else "<option$cleanAttrs>$label</option>"
+        }
+    }
+
+    private class ZipAssetEmbedContext(
+        private val zip: ZipFile,
+        private val assetsByName: Map<String, ZipEntry>,
+        private val legacyAssets: Map<Int, ZipEntry>,
+        private val encodeAsset: (ZipFile, ZipEntry, Int) -> Pair<String, Int>?,
+    ) {
+        private val indices = linkedMapOf<String, Int>()
+        private val encoded = mutableMapOf<String, String>()
+        private var embeddedBytes = 0
+
+        fun rewriteAttr(tagName: String, attrMatch: MatchResult): String {
+            val attrName = attrMatch.groupValues[1].lowercase()
+            val matchesTarget = when (tagName) {
+                "img" -> attrName == "src"
+                "video" -> attrName == "poster"
+                else -> attrName == "href" || attrName == "xlink:href"
+            }
+            if (!matchesTarget) return attrMatch.value
+            val quote = if (attrMatch.value.endsWith("'")) "'" else "\""
+            val url = if (quote == "\"") attrMatch.groupValues[2] else attrMatch.groupValues[IMG_SUFFIX_GROUP]
+            if (url.startsWith("data:", true)) return attrMatch.value
+            val asset = assetsByName[url]
+                ?: (if (tagName == "img") legacyAssets[indices.getOrPut(url) { indices.size }] else null)
+                ?: return attrMatch.value
+            val data = encoded[asset.name]
+                ?: encodeAsset(zip, asset, embeddedBytes)?.also { (dataUrl, addedBytes) ->
+                    embeddedBytes += addedBytes
+                    encoded[asset.name] = dataUrl
+                }?.first
+                ?: return attrMatch.value
+            return "${attrMatch.groupValues[1]}=$quote$data$quote"
+        }
     }
 
     private fun embedZipAssets(zip: ZipFile, html: String): String {
@@ -148,18 +296,12 @@ object OfflinePageFiles {
         }.toMap()
         if (assets.isEmpty() && assetsByName.keys.none { it.startsWith("assets/") }) return html
 
-        val indices = linkedMapOf<String, Int>()
-        var embeddedBytes = 0
-        val encoded = mutableMapOf<String, String>()
-        return image.replace(html) { match ->
-            val url = match.groupValues[2]
-            if (url.startsWith("data:", true)) return@replace match.value
-            val asset = assetsByName[url] ?: assets[indices.getOrPut(url) { indices.size }] ?: return@replace match.value
-            val data = encoded[asset.name] ?: encodeAssetDataUrl(zip, asset, embeddedBytes)?.also { (dataUrl, addedBytes) ->
-                embeddedBytes += addedBytes
-                encoded[asset.name] = dataUrl
-            }?.first ?: return@replace match.value
-            match.groupValues[1] + data + match.groupValues[IMG_SUFFIX_GROUP]
+        val ctx = ZipAssetEmbedContext(zip, assetsByName, assets, ::encodeAssetDataUrl)
+        return mediaTag.replace(html) { tagMatch ->
+            val tagName = tagMatch.groupValues[1].lowercase()
+            mediaAttr.replace(tagMatch.value) { attrMatch ->
+                ctx.rewriteAttr(tagName, attrMatch)
+            }
         }
     }
 
@@ -194,8 +336,8 @@ object OfflinePageFiles {
             dataStr(R.string.offline_err_missing, "Offline file not found")
         }
         val htmlBytes = htmlFile.readBytes()
-        val stateJson = """{"url":${org.json.JSONObject.quote(url)},""" +
-            """"title":${org.json.JSONObject.quote(title)},"scrollPct":$scrollPct,"formatVersion":3}"""
+        val stateJson = """{"url":${JsonPrimitive(url)},""" +
+            """"title":${JsonPrimitive(title)},"scrollPct":$scrollPct,"formatVersion":3}"""
         ZipOutputStream(destOut).use { zip ->
             zip.putNextEntry(ZipEntry("index.html"))
             zip.write(htmlBytes)

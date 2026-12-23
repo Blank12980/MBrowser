@@ -64,8 +64,17 @@ fun ExtensionsScreen(
     var searchDraft by remember { mutableStateOf(extState.searchQuery) }
     var customXpiUrl by remember { mutableStateOf("") }
     var allowPrivateInstall by remember { mutableStateOf(false) }
+    var customInstallSubmitted by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) { viewModel.extensions.refreshInstalled() }
+    LaunchedEffect(extState.installingSlug, extState.statusMessage, extState.errorMessage) {
+        if (customInstallSubmitted && extState.installingSlug == null) {
+            if (extState.errorMessage == null && extState.statusMessage != null) {
+                customXpiUrl = ""
+            }
+            customInstallSubmitted = false
+        }
+    }
 
     MBrowserSectionScaffold(onBack = onBack) { hPad ->
         LazyColumn(
@@ -101,8 +110,8 @@ fun ExtensionsScreen(
                         onAllowPrivateChange = { allowPrivateInstall = it },
                         onRefresh = { viewModel.extensions.refreshInstalled() },
                         onInstallUrl = {
+                            customInstallSubmitted = true
                             viewModel.extensions.installCustomXpi(customXpiUrl, allowPrivateInstall)
-                            customXpiUrl = ""
                         },
                     )
                 }
@@ -201,6 +210,13 @@ private fun AddonPermissionPromptSheet(
             style = MaterialTheme.typography.titleSmall,
             color = MBrowserColors.ink,
         )
+        if (!prompt.isUpdate && prompt.sourceUrl.isNotBlank()) {
+            Text(
+                text = prompt.sourceUrl,
+                style = MaterialTheme.typography.bodySmall,
+                color = MBrowserColors.inkSecondary,
+            )
+        }
         StatusBox(
             title = stringResource(if (permsText.isEmpty()) R.string.ext_perm_none else R.string.ext_perm_requested),
             detail = if (permsText.isEmpty()) stringResource(R.string.ext_perm_base_sub) else "• $permsText",

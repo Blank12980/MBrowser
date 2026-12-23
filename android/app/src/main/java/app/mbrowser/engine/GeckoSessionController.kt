@@ -145,6 +145,8 @@ internal class GeckoSessionController(
         state.pendingOnlineRetries.remove(tabId)
         extensionBridge.clearTabPorts(tabId)
         state.sessionTouchOrder.remove(tabId)
+        state.fullscreenTabs.remove(tabId)
+        mediaBridge.clearIfTabClosed(tabId)
         state.sessions.remove(tabId)?.let { session ->
             runCatching {
                 if (session.isOpen) session.setActive(false)
@@ -164,6 +166,8 @@ internal class GeckoSessionController(
         state.sessionStartedSeq.remove(tabId)
         state.savedSessionStates.remove(tabId)
         state.sessionTouchOrder.remove(tabId)
+        state.fullscreenTabs.remove(tabId)
+        mediaBridge.clearIfTabClosed(tabId)
         state.sessions.remove(tabId)?.close()
         if (isIncognito) {
             offlineBridge.clearTab(tabId)
@@ -183,6 +187,8 @@ internal class GeckoSessionController(
             state.pendingOnlineRetries.remove(id)
             extensionBridge.clearTabPorts(id)
             state.sessionTouchOrder.remove(id)
+            state.fullscreenTabs.remove(id)
+            mediaBridge.clearIfTabClosed(id)
             state.sessions.remove(id)?.let { s ->
                 runCatching {
                     if (s.isOpen) s.setActive(false)
@@ -259,7 +265,10 @@ internal class GeckoSessionController(
             onFullscreenMedia = { enabled, width, height ->
                 if (enabled) state.fullscreenTabs.add(tab.id) else state.fullscreenTabs.remove(tab.id)
                 updateBackgroundMediaPolicy(tab.id)
-                state.mainHandler.post { engine.onFullScreenMediaChanged?.invoke(tab.id, enabled, width, height) }
+                state.mainHandler.post {
+                    if (enabled && state.sessions[tab.id] !== session) return@post
+                    engine.onFullScreenMediaChanged?.invoke(tab.id, enabled, width, height)
+                }
             },
         )
         session.scrollDelegate = object : GeckoSession.ScrollDelegate {

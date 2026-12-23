@@ -257,30 +257,28 @@ pub fn clean_tracking_url(raw_url: &str) -> CleanUrlResult {
         };
     };
 
-    let mut kept: Vec<(String, String)> = Vec::new();
-    let mut removed: Vec<String> = Vec::new();
-
-    for (k, v) in parsed.query_pairs() {
-        let lower = k.to_ascii_lowercase();
-        if TRACKING_PARAMS.contains(&lower.as_str()) || lower.starts_with("utm_") {
-            removed.push(format!("{k}={v}"));
-        } else {
-            kept.push((k.into_owned(), v.into_owned()));
+    let mut removed = Vec::new();
+    if let Some(query) = parsed.query() {
+        // Preserve the original spelling of retained pairs, including bare flags and signatures.
+        let mut kept = Vec::new();
+        for pair in query.split('&') {
+            if let Some((key, value)) = url::form_urlencoded::parse(pair.as_bytes()).next() {
+                let lower = key.to_ascii_lowercase();
+                if lower.starts_with("utm_") || TRACKING_PARAMS.contains(&lower.as_str()) {
+                    removed.push(format!("{key}={value}"));
+                    continue;
+                }
+            }
+            kept.push(pair);
         }
-    }
-
-    if kept.is_empty() {
-        parsed.set_query(None);
-    } else {
-        let mut serializer = url::form_urlencoded::Serializer::new(String::new());
-        for (k, v) in kept {
-            serializer.append_pair(&k, &v);
+        if !removed.is_empty() {
+            let kept = kept.join("&");
+            parsed.set_query((!kept.is_empty()).then_some(kept.as_str()));
         }
-        parsed.set_query(Some(&serializer.finish()));
     }
 
     CleanUrlResult {
-        clean_url: parsed.to_string(),
+        clean_url: parsed.into(),
         removed_params: removed,
     }
 }
@@ -811,9 +809,9 @@ pub fn parse_proxy_uri(uri: &str) -> Option<ParsedProxyConfig> {
     let username = if parsed.username().is_empty() {
         None
     } else {
-        Some(parsed.username().to_string())
+        Some(percent_decode_component(parsed.username()))
     };
-    let password = parsed.password().map(String::from);
+    let password = parsed.password().map(percent_decode_component);
     let proxy_dns = scheme == "socks5h" || protocol == "socks";
 
     Some(ParsedProxyConfig {
@@ -826,13 +824,36 @@ pub fn parse_proxy_uri(uri: &str) -> Option<ParsedProxyConfig> {
     })
 }
 
+fn percent_decode_component(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(h), Some(l)) = (hi, lo) {
+                out.push(((h << 4) | l) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| input.to_string())
+}
+
 pub fn domain_matches_pattern(host: &str, pattern: &str) -> bool {
-    let normalized = host.trim().to_ascii_lowercase();
-    let pat = pattern.trim().to_ascii_lowercase();
+    let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+    let pat = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
     if pat.is_empty() || normalized.is_empty() {
         return false;
     }
     let clean_pat = pat.strip_prefix("*.").unwrap_or(&pat);
+    if clean_pat.is_empty() {
+        return false;
+    }
     normalized == clean_pat || normalized.ends_with(&format!(".{clean_pat}"))
 }
 
@@ -892,11 +913,19 @@ pub fn resolve_site_proxy_route(
 }
 
 pub fn test_proxy_connectivity(proxy_uri: &str) -> ProxyTestResult {
-    let Some(parsed) = parse_proxy_uri(proxy_uri) else {
+    let trimmed = proxy_uri.trim();
+    if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("direct") {
         return ProxyTestResult {
             reachable: true,
             latency_ms: 1,
             error: None,
+        };
+    }
+    let Some(parsed) = parse_proxy_uri(trimmed) else {
+        return ProxyTestResult {
+            reachable: false,
+            latency_ms: 0,
+            error: Some("Invalid proxy URI".into()),
         };
     };
 
@@ -949,6 +978,17 @@ pub fn test_proxy_connectivity(proxy_uri: &str) -> ProxyTestResult {
 mod tests {
     use super::*;
     use std::net::TcpListener;
+
+    #[test]
+    fn clean_tracking_preserves_query_bytes_flags_and_fragment() {
+        let url = "https://shop.example/p?flag&sig=a%20b%2fc~!&it=1&it=2#view?utm_test=no";
+        assert_eq!(clean_tracking_url(url).clean_url, url);
+        let dirty = url.replace("flag&", "flag&%75Tm_source=hello%20world&");
+        let result = clean_tracking_url(&dirty);
+        assert_eq!(result.clean_url, url);
+        assert_eq!(result.removed_params, ["uTm_source=hello world"]);
+        assert_eq!(clean_tracking_url("https://a.example/?gclid=x#here").clean_url, "https://a.example/#here");
+    }
 
     #[test]
     fn clean_tracking_url_strips_utm_and_click_ids_but_keeps_functional_params() {
@@ -1284,5 +1324,40 @@ mod tests {
         let res = clean_tracking_url("https://example.org/watch?v=123&ysclid=abc&mc_eid=zzz");
         assert_eq!(res.clean_url, "https://example.org/watch?v=123");
         assert_eq!(res.removed_params, vec!["ysclid=abc", "mc_eid=zzz"]);
+    }
+}
+
+#[cfg(test)]
+mod bughunt_regression_tests {
+    use super::*;
+
+    #[test]
+    fn proxy_connectivity_rejects_malformed_uri_but_allows_direct() {
+        let bad = test_proxy_connectivity("not-a-valid-proxy-uri");
+        assert!(!bad.reachable);
+        assert!(bad.error.is_some());
+
+        let direct = test_proxy_connectivity("direct");
+        assert!(direct.reachable);
+        assert!(direct.error.is_none());
+
+        let empty = test_proxy_connectivity("");
+        assert!(empty.reachable);
+    }
+
+    #[test]
+    fn parse_proxy_uri_percent_decodes_credentials() {
+        let parsed = parse_proxy_uri("socks5h://user%40corp:p%3Ass%2Fword%251@127.0.0.1:1080")
+            .expect("valid proxy uri");
+        assert_eq!(parsed.username.as_deref(), Some("user@corp"));
+        assert_eq!(parsed.password.as_deref(), Some("p:ss/word%1"));
+    }
+
+    #[test]
+    fn domain_matches_pattern_strips_fqdn_trailing_dot() {
+        assert!(domain_matches_pattern("example.com.", "example.com"));
+        assert!(domain_matches_pattern("sub.example.com.", "*.example.com."));
+        assert!(!domain_matches_pattern("notexample.com.", "example.com"));
+        assert!(!domain_matches_pattern("example.com", "*."));
     }
 }

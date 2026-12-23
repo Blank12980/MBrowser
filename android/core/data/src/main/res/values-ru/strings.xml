@@ -126,6 +126,7 @@
     <string name="transfer_err_encoding">Сервер вернул неожиданное кодирование файла</string>
     <string name="transfer_err_incomplete">Файл получен не полностью</string>
     <string name="transfer_err_excess_data">Сервер прислал лишние данные</string>
+    <string name="transfer_err_interrupted">Загрузка прервана</string>
     <string name="transfer_err_redirects">Слишком много перенаправлений</string>
     <string name="transfer_err_http_schemes">Допустимы только ссылки HTTP и HTTPS</string>
     <string name="transfer_err_empty_redirect">Сервер вернул пустое перенаправление</string>

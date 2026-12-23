@@ -1,6 +1,7 @@
 package app.mbrowser.engine
 
 import app.mbrowser.R
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.withTimeoutOrNull
 import org.mozilla.geckoview.AllowOrDeny
@@ -9,12 +10,15 @@ import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.WebExtension
 import org.mozilla.geckoview.WebExtensionController
 import java.io.IOException
+import java.net.URI
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 private const val ADDONS_TIMEOUT_MS = 35_000L
+private const val INSTALL_TIMEOUT_MS = 120_000L
 private const val PENDING_INSTALL_TTL_MS = 60_000L
+private const val HTTPS_DEFAULT_PORT = 443
 
 data class AddonPermissionPrompt(
     val id: String,
@@ -24,6 +28,7 @@ data class AddonPermissionPrompt(
     val origins: List<String>,
     val isUpdate: Boolean,
     val defaultAllowPrivate: Boolean,
+    val sourceUrl: String = "",
     val onDecision: (allowed: Boolean, allowPrivate: Boolean) -> Unit,
 )
 
@@ -40,6 +45,20 @@ data class InstalledWebExtensionInfo(
     val permissions: List<String>,
 )
 
+internal interface ExtensionsAddonsPort {
+    var onAddonPermissionRequest: ((AddonPermissionPrompt) -> Unit)?
+    var onCancelAddonPrompt: ((String) -> Unit)?
+    suspend fun listInstalledUserAddons(): Result<List<InstalledWebExtensionInfo>>
+    suspend fun installFromUri(
+        xpiUrl: String,
+        allowPrivate: Boolean = false,
+        expectedExtensionId: String? = null,
+    ): Result<InstalledWebExtensionInfo>
+    suspend fun setEnabled(extensionId: String, enabled: Boolean): Result<InstalledWebExtensionInfo>
+    suspend fun setAllowedInPrivateBrowsing(extensionId: String, allowed: Boolean): Result<InstalledWebExtensionInfo>
+    suspend fun uninstall(extensionId: String): Result<Unit>
+}
+
 /**
  * Manages user-installed Mozilla WebExtensions via GeckoView [WebExtensionController]
  * while shielding MBrowser's built-in `mbrowser-core@mbrowser.app` extension from accidental removal.
@@ -47,8 +66,10 @@ data class InstalledWebExtensionInfo(
 class GeckoAddonsController internal constructor(
     private val state: GeckoSharedRuntimeState,
     private val runtimeProvider: () -> GeckoRuntime,
-) {
-    private data class PendingUserInstall(
+    private val nowMs: () -> Long = { System.currentTimeMillis() },
+) : ExtensionsAddonsPort {
+    internal data class PendingUserInstall(
+        val token: String,
         val expectedUri: String,
         val expectedExtensionId: String?,
         val allowPrivate: Boolean,
@@ -58,7 +79,8 @@ class GeckoAddonsController internal constructor(
     private val cachedExtensions = ConcurrentHashMap<String, WebExtension>()
     private val pendingLock = Any()
 
-    var onAddonPermissionRequest: ((AddonPermissionPrompt) -> Unit)? = null
+    override var onAddonPermissionRequest: ((AddonPermissionPrompt) -> Unit)? = null
+    override var onCancelAddonPrompt: ((String) -> Unit)? = null
 
     @Volatile
     private var promptDelegateInstalled = false
@@ -66,57 +88,23 @@ class GeckoAddonsController internal constructor(
     @Volatile
     private var pendingUserInstall: PendingUserInstall? = null
 
+    private var activeInstallToken: String? = null
+    private var activePromptId: String? = null
+    private var activePromptCanceller: (() -> Unit)? = null
+
     private val promptDelegate = object : WebExtensionController.PromptDelegate {
         override fun onInstallPromptRequest(
             extension: WebExtension,
             permissions: Array<out String>,
             origins: Array<out String>,
             dataCollectionPermissions: Array<out String>,
-        ): GeckoResult<WebExtension.PermissionPromptResponse> {
-            val pending = consumePendingInstallLocked()
-            val extId = extension.id
-            val validPending = pending != null &&
-                pending.expectedUri.isNotBlank() &&
-                System.currentTimeMillis() <= pending.expiresAtMs &&
-                (pending.expectedExtensionId == null || pending.expectedExtensionId == extId)
-            if (!validPending) {
-                return GeckoResult.fromValue(WebExtension.PermissionPromptResponse(false, false, false))
-            }
-            val requestedPerms = permissions.map { it }.filter { it.isNotBlank() }
-            val requestedOrigins = origins.map { it }.filter { it.isNotBlank() }
-            val handler = onAddonPermissionRequest
-            if (handler == null) {
-                return GeckoResult.fromValue(
-                    WebExtension.PermissionPromptResponse(true, pending?.allowPrivate == true, false),
-                )
-            }
-            val result = GeckoResult<WebExtension.PermissionPromptResponse>()
-            val decided = AtomicBoolean(false)
-            val extName = extension.metaData?.name?.takeIf { it.isNotBlank() } ?: extId
-            state.mainHandler.post {
-                handler(
-                    AddonPermissionPrompt(
-                        id = "addon-install-${UUID.randomUUID()}",
-                        extensionId = extId,
-                        extensionName = extName,
-                        permissions = requestedPerms,
-                        origins = requestedOrigins,
-                        isUpdate = false,
-                        defaultAllowPrivate = pending?.allowPrivate == true,
-                        onDecision = { allowed, allowPrivate ->
-                            if (decided.compareAndSet(false, true)) {
-                                state.runOnMain {
-                                    result.complete(
-                                        WebExtension.PermissionPromptResponse(allowed, allowPrivate && allowed, false),
-                                    )
-                                }
-                            }
-                        },
-                    ),
-                )
-            }
-            return result
-        }
+        ): GeckoResult<WebExtension.PermissionPromptResponse> = handleInstallPromptRequest(
+            extId = extension.id,
+            extName = extension.metaData?.name?.takeIf { it.isNotBlank() } ?: extension.id,
+            locationUri = extension.location,
+            requestedPerms = permissions.filter { it.isNotBlank() },
+            requestedOrigins = origins.filter { it.isNotBlank() },
+        )
 
         override fun onUpdatePrompt(
             extension: WebExtension,
@@ -165,13 +153,104 @@ class GeckoAddonsController internal constructor(
         ): GeckoResult<AllowOrDeny> = GeckoResult.fromValue(AllowOrDeny.DENY)
     }
 
-    private fun consumePendingInstallLocked(): PendingUserInstall? = synchronized(pendingLock) {
-        val current = pendingUserInstall
-        pendingUserInstall = null
-        current
+    internal fun handleInstallPromptRequest(
+        extId: String,
+        extName: String,
+        locationUri: String?,
+        requestedPerms: List<String>,
+        requestedOrigins: List<String>,
+    ): GeckoResult<WebExtension.PermissionPromptResponse> {
+        val pending = matchAndConsumePendingInstall(extId, locationUri)
+            ?: return GeckoResult.fromValue(WebExtension.PermissionPromptResponse(false, false, false))
+        val handler = onAddonPermissionRequest
+            ?: return GeckoResult.fromValue(WebExtension.PermissionPromptResponse(false, false, false))
+        val result = GeckoResult<WebExtension.PermissionPromptResponse>()
+        val decided = AtomicBoolean(false)
+        val promptId = "addon-install-${UUID.randomUUID()}"
+        registerActivePrompt(pending.token, promptId) {
+            if (decided.compareAndSet(false, true)) {
+                state.runOnMain {
+                    result.complete(WebExtension.PermissionPromptResponse(false, false, false))
+                }
+            }
+        }
+        state.mainHandler.post {
+            handler(
+                AddonPermissionPrompt(
+                    id = promptId,
+                    extensionId = extId,
+                    extensionName = extName.ifBlank { extId },
+                    permissions = requestedPerms,
+                    origins = requestedOrigins,
+                    isUpdate = false,
+                    defaultAllowPrivate = pending.allowPrivate,
+                    sourceUrl = pending.expectedUri,
+                    onDecision = { allowed, allowPrivate ->
+                        if (decided.compareAndSet(false, true)) {
+                            state.runOnMain {
+                                result.complete(
+                                    WebExtension.PermissionPromptResponse(allowed, allowPrivate && allowed, false),
+                                )
+                            }
+                        }
+                    },
+                ),
+            )
+        }
+        return result
     }
 
-    suspend fun listInstalledUserAddons(): Result<List<InstalledWebExtensionInfo>> {
+    internal fun setPendingInstallForTest(
+        expectedUri: String,
+        expectedExtensionId: String? = null,
+        allowPrivate: Boolean = false,
+        expiresAtMs: Long = nowMs() + PENDING_INSTALL_TTL_MS,
+    ): String {
+        val token = UUID.randomUUID().toString()
+        synchronized(pendingLock) {
+            activeInstallToken = token
+            pendingUserInstall = PendingUserInstall(
+                token = token,
+                expectedUri = expectedUri,
+                expectedExtensionId = expectedExtensionId,
+                allowPrivate = allowPrivate,
+                expiresAtMs = expiresAtMs,
+            )
+        }
+        return token
+    }
+
+    internal fun triggerCancelActivePromptForTest(token: String) {
+        cancelActivePromptForToken(token)
+    }
+
+    private fun registerActivePrompt(token: String, promptId: String, canceller: () -> Unit) {
+        synchronized(pendingLock) {
+            if (activeInstallToken == token) {
+                activePromptId = promptId
+                activePromptCanceller = canceller
+            }
+        }
+    }
+
+    internal fun matchAndConsumePendingInstall(
+        extensionId: String,
+        locationUri: String?,
+        now: Long = nowMs(),
+    ): PendingUserInstall? = synchronized(pendingLock) {
+        val pending = pendingUserInstall ?: return@synchronized null
+        if (now > pending.expiresAtMs) {
+            pendingUserInstall = null
+            return@synchronized null
+        }
+        if (!urisMatch(pending.expectedUri, locationUri)) return@synchronized null
+        val expectedId = pending.expectedExtensionId
+        if (expectedId != null && expectedId != extensionId) return@synchronized null
+        pendingUserInstall = null
+        pending
+    }
+
+    override suspend fun listInstalledUserAddons(): Result<List<InstalledWebExtensionInfo>> {
         val controller = ensureController()
         val result = awaitGeckoResultOnMain { controller.list() }
         return result.map { list ->
@@ -182,10 +261,10 @@ class GeckoAddonsController internal constructor(
         }
     }
 
-    suspend fun installFromUri(
+    override suspend fun installFromUri(
         xpiUrl: String,
-        allowPrivate: Boolean = false,
-        expectedExtensionId: String? = null,
+        allowPrivate: Boolean,
+        expectedExtensionId: String?,
     ): Result<InstalledWebExtensionInfo> {
         val cleanUrl = xpiUrl.trim()
         if (!AmoCatalogClient.isAllowedCustomXpiUrl(cleanUrl)) {
@@ -196,16 +275,30 @@ class GeckoAddonsController internal constructor(
             )
         }
         val controller = ensureController()
-        synchronized(pendingLock) {
-            pendingUserInstall = PendingUserInstall(
-                expectedUri = cleanUrl,
-                expectedExtensionId = expectedExtensionId?.trim()?.takeIf { it.isNotBlank() },
-                allowPrivate = allowPrivate,
-                expiresAtMs = System.currentTimeMillis() + PENDING_INSTALL_TTL_MS,
+        val token = UUID.randomUUID().toString()
+        val alreadyBusy = synchronized(pendingLock) {
+            val active = activeInstallToken != null
+            if (!active) {
+                activeInstallToken = token
+                pendingUserInstall = PendingUserInstall(
+                    token = token,
+                    expectedUri = cleanUrl,
+                    expectedExtensionId = expectedExtensionId?.trim()?.takeIf { it.isNotBlank() },
+                    allowPrivate = allowPrivate,
+                    expiresAtMs = nowMs() + PENDING_INSTALL_TTL_MS,
+                )
+            }
+            active
+        }
+        if (alreadyBusy) {
+            return Result.failure(
+                IllegalStateException(
+                    appStr(R.string.addons_install_already_in_progress, "Another extension installation is already in progress"),
+                ),
             )
         }
         return try {
-            val result = awaitGeckoResultOnMain {
+            val result = awaitInstallGeckoResultOnMain(token) {
                 controller.install(cleanUrl, WebExtensionController.INSTALLATION_METHOD_MANAGER)
             }
             result.map { ext ->
@@ -213,13 +306,37 @@ class GeckoAddonsController internal constructor(
                 toInfo(ext)
             }
         } finally {
-            synchronized(pendingLock) {
-                pendingUserInstall = null
+            clearInstallState(token)
+        }
+    }
+
+    private fun clearInstallState(token: String) {
+        synchronized(pendingLock) {
+            if (pendingUserInstall?.token == token) pendingUserInstall = null
+            if (activeInstallToken == token) {
+                activeInstallToken = null
+                activePromptId = null
+                activePromptCanceller = null
             }
         }
     }
 
-    suspend fun setEnabled(extensionId: String, enabled: Boolean): Result<InstalledWebExtensionInfo> {
+    private fun cancelActivePromptForToken(token: String) {
+        var promptId: String? = null
+        var canceller: (() -> Unit)? = null
+        synchronized(pendingLock) {
+            if (activeInstallToken == token) {
+                promptId = activePromptId
+                canceller = activePromptCanceller
+                activePromptId = null
+                activePromptCanceller = null
+            }
+        }
+        canceller?.invoke()
+        promptId?.let { id -> state.mainHandler.post { onCancelAddonPrompt?.invoke(id) } }
+    }
+
+    override suspend fun setEnabled(extensionId: String, enabled: Boolean): Result<InstalledWebExtensionInfo> {
         if (extensionId == BUILTIN_CORE_EXTENSION_ID) {
             return Result.failure(
                 IllegalArgumentException(
@@ -247,7 +364,7 @@ class GeckoAddonsController internal constructor(
         }
     }
 
-    suspend fun setAllowedInPrivateBrowsing(
+    override suspend fun setAllowedInPrivateBrowsing(
         extensionId: String,
         allowed: Boolean,
     ): Result<InstalledWebExtensionInfo> {
@@ -272,7 +389,7 @@ class GeckoAddonsController internal constructor(
         }
     }
 
-    suspend fun uninstall(extensionId: String): Result<Unit> {
+    override suspend fun uninstall(extensionId: String): Result<Unit> {
         if (extensionId == BUILTIN_CORE_EXTENSION_ID) {
             return Result.failure(
                 IllegalArgumentException(
@@ -363,6 +480,68 @@ class GeckoAddonsController internal constructor(
             )
     }
 
+    private suspend fun awaitInstallGeckoResultOnMain(
+        token: String,
+        action: () -> GeckoResult<WebExtension>?,
+    ): Result<WebExtension> {
+        val deferred = CompletableDeferred<Result<WebExtension>>()
+        var launchedResult: GeckoResult<WebExtension>? = null
+        state.runOnMain {
+            if (state.disposed) {
+                deferred.complete(
+                    Result.failure(
+                        IllegalStateException(appStr(R.string.addons_runtime_stopped, "GeckoRuntime is already stopped")),
+                    ),
+                )
+                return@runOnMain
+            }
+            val geckoResult = action()
+            launchedResult = geckoResult
+            if (geckoResult == null) {
+                deferred.complete(
+                    Result.failure(IOException(appStr(R.string.addons_geckoview_no_result, "GeckoView returned no result"))),
+                )
+                return@runOnMain
+            }
+            geckoResult.accept(
+                { ext ->
+                    if (ext == null) {
+                        deferred.complete(
+                            Result.failure(
+                                IOException(appStr(R.string.addons_empty_controller_response, "Empty WebExtensionController response")),
+                            ),
+                        )
+                    } else {
+                        deferred.complete(Result.success(ext))
+                    }
+                },
+                { err ->
+                    deferred.complete(
+                        Result.failure(
+                            err ?: IOException(appStr(R.string.addons_controller_error, "WebExtensionController error")),
+                        ),
+                    )
+                },
+            )
+        }
+        return try {
+            val outcome = withTimeoutOrNull(INSTALL_TIMEOUT_MS) { deferred.await() }
+            if (outcome == null) {
+                state.runOnMain { launchedResult?.cancel() }
+                cancelActivePromptForToken(token)
+                Result.failure(
+                    IOException(appStr(R.string.addons_controller_timeout, "WebExtensionController operation timed out")),
+                )
+            } else {
+                outcome
+            }
+        } catch (ce: CancellationException) {
+            state.runOnMain { launchedResult?.cancel() }
+            cancelActivePromptForToken(token)
+            throw ce
+        }
+    }
+
     private suspend fun awaitVoidGeckoResultOnMain(
         action: () -> GeckoResult<Void>?,
     ): Result<Unit> {
@@ -425,5 +604,25 @@ class GeckoAddonsController internal constructor(
             ext.isBuiltIn || ext.id == BUILTIN_CORE_EXTENSION_ID
 
         internal fun isProtectedId(id: String): Boolean = id == BUILTIN_CORE_EXTENSION_ID
+
+        internal fun canonicalizeInstallUri(raw: String?): String? {
+            val text = raw?.trim().orEmpty()
+            if (text.isEmpty()) return null
+            val uri = runCatching { URI(text) }.getOrNull() ?: return null
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "https" || uri.rawUserInfo != null) return null
+            val host = uri.host?.lowercase()?.takeIf { it.isNotBlank() } ?: return null
+            val port = if (uri.port == HTTPS_DEFAULT_PORT) -1 else uri.port
+            val portPart = if (port > 0) ":$port" else ""
+            val path = uri.rawPath.orEmpty().ifEmpty { "/" }
+            val queryPart = uri.rawQuery?.let { "?$it" }.orEmpty()
+            return "$scheme://$host$portPart$path$queryPart"
+        }
+
+        internal fun urisMatch(expectedUri: String, actualLocation: String?): Boolean {
+            val expected = canonicalizeInstallUri(expectedUri) ?: return false
+            val actual = canonicalizeInstallUri(actualLocation) ?: return false
+            return expected == actual
+        }
     }
 }

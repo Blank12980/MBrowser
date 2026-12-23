@@ -8,7 +8,7 @@ import app.mbrowser.data.FingerprintConfig
 import app.mbrowser.data.MBrowserRepository
 import app.mbrowser.data.ReaderArticleContent
 import app.mbrowser.data.ReadingListEntry
-import app.mbrowser.data.NewTabTitleUtil.isDefaultNewTabTitle
+import app.mbrowser.data.NewTabTitleUtil
 import app.mbrowser.data.SearchEngineEntry
 import app.mbrowser.data.TranslationMode
 import app.mbrowser.data.UndoBannerState
@@ -17,6 +17,7 @@ import app.mbrowser.engine.OfflinePageFiles
 import app.mbrowser.engine.WebPromptRequest
 import app.mbrowser.engine.appStr
 import app.mbrowser.engine.translation.TranslationEngineKind
+import app.mbrowser.engine.translation.TranslationPipelineMode
 import app.mbrowser.rust.RustBridge
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
@@ -158,6 +159,8 @@ internal interface NavigationCoordinatorHooks {
     fun clearDiscoveryCacheIfNeeded()
     fun removePopupParent(tabId: String)
     fun evictTabPreview(tabId: String) {}
+    fun clearFirstPaint(tabId: String) {}
+    fun onBeforeActiveTabChanged(outgoingTabId: String) {}
 }
 
 /**
@@ -177,6 +180,7 @@ class NavigationTabsCoordinator internal constructor(
 ) {
     val groups = TabGroupsController(state, persistence, nowMs)
     internal val pageCache = TabPageCacheTracker(state, enginePort, hooks, scope, ioDispatcher)
+    internal val readerTracker = TabReaderTracker()
 
     fun setAddressInput(value: String) = state.update { it.copy(addressInput = value) }
 
@@ -231,24 +235,11 @@ class NavigationTabsCoordinator internal constructor(
         val activeId = curState.activeTab.id
         if (curState.activeTab.frozen) enginePort.setTabSuspended(activeId, false)
         val isHttp = url.startsWith("http://", true)
-        val tab = curState.activeTab.copy(
-            url = url,
-            title = hostOf(url).ifBlank { url },
-            lastLoadError = null,
-            lastErrorIsProxy = false,
-            isConnectionSecure = !isHttp,
-            insecureConnectionWarning = if (isHttp) appStr(R.string.tracker_http_insecure, "HTTP (not secure)") else null,
-            frozen = false,
-            readerMode = false,
-            offlineEntryId = null,
-            offlineFilePath = null,
-            offlineSourceUrl = null,
-            translationMode = TranslationMode.OFF,
-            translationShowingOriginal = false,
-            lastActiveAtMs = nowMs(),
-        )
+        val insecureWarn = if (isHttp) appStr(R.string.tracker_http_insecure, "HTTP (not secure)") else null
+        val tab = buildNavigatedTab(curState.activeTab, url, hostOf(url).ifBlank { url }, nowMs(), insecureWarn)
         hooks.abortTranslation()
         hooks.takeOfflineOrigin(tab.id)
+        readerTracker.invalidate(tab.id)
         pageCache.onNavigationStarted(tab.id)
         state.update { st ->
             st.copy(
@@ -261,6 +252,8 @@ class NavigationTabsCoordinator internal constructor(
                 chromeHidden = false,
                 chromeManualHidden = false,
                 pageProgress = INITIAL_NAV_PROGRESS,
+                tabPageProgress = st.tabPageProgress + (tab.id to INITIAL_NAV_PROGRESS),
+                readerArticlesByTab = st.readerArticlesByTab - tab.id,
                 activeTextSelection = null,
                 tabs = st.tabs.map { if (it.id == tab.id) tab else it },
             )
@@ -285,7 +278,13 @@ class NavigationTabsCoordinator internal constructor(
     fun stopLoadingActivePage() {
         val tabId = state.value.activeTab.id
         enginePort.stopLoading(tabId)
-        state.update { st -> st.copy(activePageLoads = st.activePageLoads - tabId, pageProgress = FULL_PROGRESS) }
+        state.update { st ->
+            st.copy(
+                activePageLoads = st.activePageLoads - tabId,
+                tabPageProgress = st.tabPageProgress - tabId,
+                pageProgress = FULL_PROGRESS,
+            )
+        }
     }
 
     fun dismissActivePageLoadOverlay() = pageLoadTracker.finishPageLoad(state.value.activeTabId)
@@ -313,6 +312,7 @@ class NavigationTabsCoordinator internal constructor(
                         if (it.id == tab.id) it.copy(lastLoadError = null, lastErrorIsProxy = false) else it
                     })
                 }
+                readerTracker.invalidate(tab.id)
                 enginePort.goBack(tab.id)
             }
             !st.showNewTabHome -> openNewTabHome()
@@ -327,12 +327,12 @@ class NavigationTabsCoordinator internal constructor(
         hooks.prepareRestoredOffline(previous, next.readingList)
         val defaultLibraryTab = if (tab.offlineEntryId != null) LibrarySubTab.READING_LIST else LibrarySubTab.DOWNLOADS
         state.update {
+            val nextShowHome = origin?.wasHome ?: NewTabTitleUtil.isNewTabHome(previous, it.customization.homepageUrl)
             it.copy(
                 activeTabId = previous.id,
-                showNewTabHome = origin?.wasHome ?: (
-                    isDefaultNewTabTitle(previous.title) && previous.url == it.customization.homepageUrl
-                ),
-                addressInput = previous.url,
+                showNewTabHome = nextShowHome,
+                addressInput = if (nextShowHome) "" else previous.url,
+                pageProgress = resolveTabPageProgress(previous.id, it.activePageLoads, it.tabPageProgress),
                 chromeHidden = false,
                 chromeManualHidden = false,
                 activeScreen = origin?.screen ?: MBrowserScreen.LIBRARY,
@@ -377,6 +377,10 @@ class NavigationTabsCoordinator internal constructor(
     }
 
     fun createTab(incognito: Boolean = false, url: String = state.value.customization.homepageUrl, groupId: String? = null) {
+        val outgoingId = state.value.activeTabId
+        if (outgoingId.isNotBlank()) hooks.onBeforeActiveTabChanged(outgoingId)
+        val ts = nowMs()
+        val isHome = url == state.value.customization.homepageUrl
         val next = BrowserTabState(
             id = (if (incognito) "incog-" else "tab-") + UUID.randomUUID().toString().take(TAB_UUID_PREFIX_LEN),
             profileId = state.value.activeProfileId,
@@ -389,17 +393,21 @@ class NavigationTabsCoordinator internal constructor(
             incognito = incognito,
             incognitoProxyEnabled = true,
             groupId = groupId,
+            lastActiveAtMs = ts,
+            isNewTabHome = isHome,
         )
-        val isHome = url == state.value.customization.homepageUrl
+        val display = resolveTabDisplayState(next, state.value.customization.homepageUrl)
         state.update { st ->
+            val updatedExisting = st.tabs.map { if (it.id == outgoingId) it.copy(lastActiveAtMs = ts) else it }
             st.copy(
-                tabs = listOf(next) + st.tabs,
+                tabs = listOf(next) + updatedExisting,
                 activeTabId = next.id,
                 agentPendingAttachments = if (st.activeTab.incognito != next.incognito) emptyList() else st.agentPendingAttachments,
                 pendingQuote = if (st.activeTab.incognito != next.incognito) null else st.pendingQuote,
                 pendingAttachment = if (st.activeTab.incognito != next.incognito) null else st.pendingAttachment,
-                addressInput = if (isHome) "" else next.url,
-                showNewTabHome = isHome,
+                addressInput = display.addressInput,
+                showNewTabHome = display.showNewTabHome,
+                pageProgress = resolveTabPageProgress(next.id, st.activePageLoads, st.tabPageProgress),
                 missingOfflineEntry = null,
                 activeScreen = MBrowserScreen.BROWSER,
                 backStack = emptyList(),
@@ -423,8 +431,10 @@ class NavigationTabsCoordinator internal constructor(
 
     fun selectTab(tabId: String) {
         val target = state.value.tabs.firstOrNull { it.id == tabId } ?: return
-        val changed = state.value.activeTabId != tabId
+        val outgoingId = state.value.activeTabId
+        val changed = outgoingId != tabId
         if (changed) {
+            hooks.onBeforeActiveTabChanged(outgoingId)
             hooks.abortTranslation()
             hooks.dismissActiveWebPromptIf { it?.tabId != tabId }
         }
@@ -432,16 +442,23 @@ class NavigationTabsCoordinator internal constructor(
         val woken = target.copy(sleeping = false, lastActiveAtMs = ts)
         if (target.sleeping) enginePort.setTabSuspended(tabId, false)
         hooks.prepareRestoredOffline(woken, state.value.readingList)
-        val isHome = isDefaultNewTabTitle(woken.title) && woken.url == state.value.customization.homepageUrl
+        val display = resolveTabDisplayState(woken, state.value.customization.homepageUrl)
         state.update { st ->
             st.copy(
-                tabs = st.tabs.map { if (it.id == tabId) woken else it },
+                tabs = st.tabs.map { tab ->
+                    when (tab.id) {
+                        tabId -> woken
+                        outgoingId -> if (changed) tab.copy(lastActiveAtMs = ts) else tab
+                        else -> tab
+                    }
+                },
                 activeTabId = tabId,
                 agentPendingAttachments = if (st.activeTab.incognito != target.incognito) emptyList() else st.agentPendingAttachments,
                 pendingQuote = if (st.activeTab.incognito != target.incognito) null else st.pendingQuote,
                 pendingAttachment = if (st.activeTab.incognito != target.incognito) null else st.pendingAttachment,
-                addressInput = if (isHome) "" else woken.url,
-                showNewTabHome = isHome,
+                addressInput = display.addressInput,
+                showNewTabHome = display.showNewTabHome,
+                pageProgress = resolveTabPageProgress(tabId, st.activePageLoads, st.tabPageProgress),
                 missingOfflineEntry = null,
                 activeScreen = MBrowserScreen.BROWSER,
                 backStack = emptyList(),
@@ -454,7 +471,8 @@ class NavigationTabsCoordinator internal constructor(
             val settings = state.value.translationSettings
             enginePort.updateTranslationWatch(
                 tabId = tabId,
-                watchText = settings.engine(false) != TranslationEngineKind.LEGACY,
+                watchText = settings.effectivePipelineMode() != TranslationPipelineMode.CUSTOM ||
+                    settings.engine(false) != TranslationEngineKind.LEGACY,
                 watchImages = woken.translationMode != TranslationMode.MODE_A_TEXT_CHUNKS,
                 visibleOnlyImages = settings.engine(true) != TranslationEngineKind.LEGACY,
             )
@@ -469,27 +487,25 @@ class NavigationTabsCoordinator internal constructor(
         val target = st.tabs.firstOrNull { it.id == tabId } ?: return
         if (target.pinned && offerUndo) return
         cleanupClosedTabResources(st.activeProfileId, target)
+        val closingActive = st.activeTabId == tabId
+        if (closingActive) hooks.onBeforeActiveTabChanged(tabId)
         val remaining = st.tabs.filterNot { it.id == tabId }.ifEmpty {
-            listOf(BrowserTabState(id = "tab-new-${nowMs()}", profileId = st.activeProfileId, url = st.customization.homepageUrl))
+            listOf(
+                BrowserTabState(
+                    id = "tab-new-${nowMs()}",
+                    profileId = st.activeProfileId,
+                    url = st.customization.homepageUrl,
+                    isNewTabHome = true,
+                ),
+            )
         }
-        val nextActive = if (st.activeTabId == tabId) remaining.first() else remaining.first { it.id == st.activeTabId }
-        val nextClosed = if (target.incognito || !offerUndo) st.closedTabs
-        else (listOf(ClosedTabRecord(target)) + st.closedTabs).take(MAX_CLOSED_TABS)
-        val clearPrivateChats = target.incognito && remaining.none { it.incognito }
         state.update {
-            it.copy(
-                tabs = remaining,
-                closedTabs = nextClosed,
-                activeTabId = nextActive.id,
-                addressInput = nextActive.url,
-                activePageLoads = it.activePageLoads - tabId,
-                sessionVersions = it.sessionVersions - tabId,
-                privateAgentConversations = if (clearPrivateChats) emptyList() else it.privateAgentConversations,
-                privateAiLogs = if (clearPrivateChats) emptyList() else it.privateAiLogs,
-                agentPendingAttachments = if (it.activeTabId == tabId) emptyList() else it.agentPendingAttachments,
-                pendingQuote = if (it.activeTabId == tabId) null else it.pendingQuote,
-                pendingAttachment = if (it.activeTabId == tabId) null else it.pendingAttachment,
-                undoBanner = resolveCloseUndoBanner(it.undoBanner, offerUndo, target.incognito),
+            applyCloseTabState(
+                current = it,
+                target = target,
+                remaining = remaining,
+                offerUndo = offerUndo,
+                undoBanner = resolveCloseUndoBanner(it.undoBanner, offerUndo, target.incognito, target.id),
             )
         }
         if (target.incognito) hooks.syncEngineConfig()
@@ -499,8 +515,10 @@ class NavigationTabsCoordinator internal constructor(
     private fun cleanupClosedTabResources(profileId: String, target: BrowserTabState) {
         if (target.incognito) hooks.clearPrivateTranslationCache(target.id)
         hooks.evictTabPreview(target.id)
+        hooks.clearFirstPaint(target.id)
         hooks.removePopupParent(target.id)
         hooks.takeOfflineOrigin(target.id)
+        readerTracker.clearTab(target.id)
         pageCache.clearTab(target.id)
         hooks.cancelSiteImageJobs(target.id)
         hooks.cancelTabSessionSave(target.id)
@@ -510,13 +528,19 @@ class NavigationTabsCoordinator internal constructor(
         }
     }
 
-    private fun resolveCloseUndoBanner(current: UndoBannerState?, offerUndo: Boolean, incognito: Boolean): UndoBannerState? = when {
+    private fun resolveCloseUndoBanner(
+        current: UndoBannerState?,
+        offerUndo: Boolean,
+        incognito: Boolean,
+        tabId: String,
+    ): UndoBannerState? = when {
         !offerUndo -> current
         incognito -> UndoBannerState(appStr(R.string.nav_private_tab_closed, "Private tab closed"))
         else -> UndoBannerState(
             appStr(R.string.nav_tab_closed, "Tab closed"),
             appStr(R.string.common_undo, "Undo"),
             "undo-tab",
+            targetId = tabId,
         )
     }
 
@@ -524,50 +548,60 @@ class NavigationTabsCoordinator internal constructor(
         val st = state.value
         val toClose = st.tabs.filterNot { it.pinned || it.incognito }
         val closeIds = toClose.map { it.id }.toSet()
-        toClose.forEach {
-            hooks.evictTabPreview(it.id)
-            pageCache.clearTab(it.id)
-            hooks.cancelSiteImageJobs(it.id)
-            hooks.cancelTabSessionSave(it.id)
-            enginePort.closeTabSession(it.id, false)
-        }
-        if (closeIds.isNotEmpty()) {
-            val profileId = st.activeProfileId
-            scope.launch(ioDispatcher) { closeIds.forEach { enginePort.deleteTabSessionState(profileId, it) } }
-        }
         val kept = st.tabs.filter { it.pinned || it.incognito }.ifEmpty {
-            listOf(BrowserTabState(id = "tab-home-${nowMs()}", profileId = st.activeProfileId, url = st.customization.homepageUrl))
+            listOf(
+                BrowserTabState(
+                    id = "tab-home-${nowMs()}",
+                    profileId = st.activeProfileId,
+                    url = st.customization.homepageUrl,
+                    isNewTabHome = true,
+                ),
+            )
         }
+        val nextActive = kept.firstOrNull { it.id == st.activeTabId } ?: kept.first()
+        val activeChanged = nextActive.id != st.activeTabId
+        if (activeChanged) {
+            hooks.onBeforeActiveTabChanged(st.activeTabId)
+            hooks.abortTranslation()
+            hooks.dismissActiveWebPromptIf { it?.tabId in closeIds }
+        }
+        toClose.forEach { cleanupClosedTabResources(st.activeProfileId, it) }
+        val nextDisplay = if (activeChanged) resolveTabDisplayState(nextActive, st.customization.homepageUrl) else null
         state.update {
+            val nextLoads = it.activePageLoads - closeIds
+            val nextTabProgress = it.tabPageProgress - closeIds
+            val nextUndo = if (it.undoBanner?.undoType == "undo-tab") null else it.undoBanner
             it.copy(
                 tabs = kept,
-                closedTabs = (toClose.map { ClosedTabRecord(it) } + it.closedTabs).take(MAX_CLOSED_TABS),
-                activeTabId = kept.first().id,
-                addressInput = kept.first().url,
-                activePageLoads = it.activePageLoads - closeIds,
+                closedTabs = (toClose.map { c -> ClosedTabRecord(c) } + it.closedTabs).take(MAX_CLOSED_TABS),
+                activeTabId = nextActive.id,
+                addressInput = nextDisplay?.addressInput ?: it.addressInput,
+                showNewTabHome = nextDisplay?.showNewTabHome ?: it.showNewTabHome,
+                pageProgress = if (activeChanged) resolveTabPageProgress(nextActive.id, nextLoads, nextTabProgress) else it.pageProgress,
+                activePageLoads = nextLoads,
+                tabPageProgress = nextTabProgress,
+                readerArticlesByTab = it.readerArticlesByTab - closeIds,
                 sessionVersions = it.sessionVersions - closeIds,
+                undoBanner = nextUndo,
                 statusBanner = appStr(R.string.nav_unpinned_closed, "Unpinned regular tabs closed"),
             )
         }
         persistence.persistActiveProfile()
     }
 
-    fun restoreLastClosedTab() {
+    @JvmOverloads
+    fun restoreLastClosedTab(targetId: String? = null) {
         val st = state.value
-        val first = st.closedTabs.firstOrNull() ?: return
-        hooks.prepareRestoredOffline(first.tab, st.readingList)
-        state.update {
-            it.copy(
-                tabs = listOf(first.tab) + it.tabs,
-                closedTabs = it.closedTabs.drop(1),
-                activeTabId = first.tab.id,
-                addressInput = first.tab.url,
-                showNewTabHome = false,
-                activeScreen = MBrowserScreen.BROWSER,
-                backStack = emptyList(),
-                undoBanner = null,
-            )
+        val first = if (!targetId.isNullOrBlank()) {
+            st.closedTabs.firstOrNull { it.tab.id == targetId }
+        } else {
+            st.closedTabs.firstOrNull()
+        } ?: return
+        if (st.activeTabId.isNotBlank() && st.activeTabId != first.tab.id) {
+            hooks.onBeforeActiveTabChanged(st.activeTabId)
         }
+        hooks.prepareRestoredOffline(first.tab, st.readingList)
+        state.update { applyRestoredClosedTabState(it, first, nowMs(), clearUndoAlways = true) }
         persistence.persistActiveProfile()
     }
 
@@ -630,24 +664,41 @@ class NavigationTabsCoordinator internal constructor(
     }
 
     fun toggleReaderMode() {
-        val tab = state.value.activeTab
+        val snapshot = state.value
+        val tab = snapshot.activeTab
         if (tab.readerMode) {
-            state.update { st -> st.copy(tabs = st.tabs.map { if (it.id == tab.id) it.copy(readerMode = false) else it }) }
+            readerTracker.invalidate(tab.id)
+            state.update { st ->
+                st.copy(
+                    readerArticlesByTab = st.readerArticlesByTab - tab.id,
+                    tabs = st.tabs.map { if (it.id == tab.id) it.copy(readerMode = false) else it },
+                )
+            }
             persistence.persistActiveProfile()
             return
         }
-        scope.launch(ioDispatcher) {
+        val profileId = snapshot.activeProfileId
+        val gen = readerTracker.beginRequest(tab.id)
+        val job = scope.launch(ioDispatcher) {
             val (title, blocks) = resolveReaderContent(tab)
+            var applied = false
             state.update { st ->
+                if (st.activeProfileId != profileId || !readerTracker.isCurrent(tab.id, gen)) return@update st
+                val cur = st.tabs.firstOrNull { it.id == tab.id } ?: return@update st
+                val samePage = cur.url == tab.url && cur.offlineEntryId == tab.offlineEntryId && !cur.sleeping
+                if (!samePage) return@update st
+                applied = true
+                val article = ReaderArticleContent(title = title, url = tab.url, blocks = blocks)
                 st.copy(
-                    readerArticle = ReaderArticleContent(title = title, url = tab.url, blocks = blocks),
+                    readerArticlesByTab = st.readerArticlesByTab + (tab.id to article),
                     chromeHidden = false,
                     chromeManualHidden = false,
                     tabs = st.tabs.map { if (it.id == tab.id) it.copy(readerMode = true) else it },
                 )
             }
-            persistence.persistActiveProfile()
+            if (applied) persistence.persistActiveProfile()
         }
+        readerTracker.trackJob(tab.id, job)
     }
 
     fun toggleIncognitoProxy(tabId: String) {
@@ -694,6 +745,5 @@ class NavigationTabsCoordinator internal constructor(
         const val INITIAL_NAV_PROGRESS = 5
         const val FULL_PROGRESS = 100
         const val TAB_UUID_PREFIX_LEN = 8
-        const val MAX_CLOSED_TABS = 25
     }
 }

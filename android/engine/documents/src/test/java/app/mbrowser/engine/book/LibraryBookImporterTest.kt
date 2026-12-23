@@ -1,7 +1,12 @@
 package app.mbrowser.engine.book
 
 import app.mbrowser.data.LibraryBookEntry
+import app.mbrowser.engine.DocumentFormat
+import app.mbrowser.engine.DocumentSection
+import app.mbrowser.engine.LocalDocument
+import app.mbrowser.engine.LocalDocumentSource
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
@@ -94,5 +99,69 @@ class LibraryBookImporterTest {
         assertEquals(listOf("3"), filterAndSortLibraryBooks(books, selectedFormat = "EPUB").map { it.id })
         assertEquals(listOf("1"), filterAndSortLibraryBooks(books, query = "булгаков").map { it.id })
         assertTrue(filterAndSortLibraryBooks(books, query = "несуществующая").isEmpty())
+    }
+
+    @Test
+    fun contentHashDetectsMiddleChangesInLargeFilesAndSupportsLegacyHashes() {
+        val dir = temp.newFolder("large")
+        val payloadA = ByteArray(158_407) { (it % 251).toByte() }
+        val payloadB = payloadA.copyOf().also { it[payloadA.size / 2] = (it[payloadA.size / 2] + 1).toByte() }
+        val fileA = File(dir, "book_a.fb2").apply { writeBytes(payloadA) }
+        val fileA2 = File(dir, "copy_a.fb2").apply { writeBytes(payloadA) }
+        val fileB = File(dir, "book_b.fb2").apply { writeBytes(payloadB) }
+
+        val hashA = computeFileContentHash(fileA)
+        val hashB = computeFileContentHash(fileB)
+        assertEquals(64, hashA.length)
+        assertEquals(hashA, computeFileContentHash(fileA2))
+        assertEquals(hashA, computeBytesContentHash(payloadA))
+        assertNotEquals(hashA, hashB)
+
+        val currentEntry = LibraryBookEntry(
+            id = "a",
+            title = "A",
+            filename = "book_a.fb2",
+            format = "FB2",
+            localPath = fileA.absolutePath,
+            contentHash = hashA,
+        )
+        assertTrue(matchesLibraryBookContent(hashA, currentEntry))
+        assertFalse(matchesLibraryBookContent(hashB, currentEntry))
+
+        val legacyEntry = LibraryBookEntry(
+            id = "leg",
+            title = "L",
+            filename = "book_a.fb2",
+            format = "FB2",
+            localPath = fileA.absolutePath,
+            contentHash = hashA.take(16),
+        )
+        assertTrue(matchesLibraryBookContent(hashA, legacyEntry))
+        assertFalse(matchesLibraryBookContent(hashB, legacyEntry))
+    }
+
+    @Test
+    fun resolveBookStateIdSeparatesSameTitleCharCountBooksAndKeepsSameBookAcrossPaths() {
+        val store = BookStateStore(temp.newFolder("book_state"))
+        val docA = LocalDocument(
+            sections = listOf(DocumentSection(title = "Ch 1", text = "Alpha novel opening text", charCount = 1200)),
+            format = DocumentFormat.BOOK,
+            bookMeta = app.mbrowser.engine.BookMetadata(title = "Chronicles", authors = listOf("Author One"), totalChars = 1200),
+        )
+        val docB = LocalDocument(
+            sections = listOf(DocumentSection(title = "Ch 1", text = "Beta completely different text", charCount = 1200)),
+            format = DocumentFormat.BOOK,
+            bookMeta = app.mbrowser.engine.BookMetadata(title = "Chronicles", authors = listOf("Author Two"), totalChars = 1200),
+        )
+        val idADownloads = resolveBookStateId(docA, LocalDocumentSource("a.fb2", path = "/dl/a.fb2"), store, 1200)
+        val idALibrary = resolveBookStateId(docA, LocalDocumentSource("a.fb2", path = "/lib/a.fb2"), store, 1200)
+        val idB = resolveBookStateId(docB, LocalDocumentSource("b.fb2", path = "/dl/b.fb2"), store, 1200)
+
+        assertEquals(idADownloads, idALibrary)
+        assertNotEquals(idADownloads, idB)
+
+        store.save(BookReadingState(bookId = idADownloads, bookTitle = "Chronicles", lastSectionIndex = 1))
+        assertEquals(0, store.load(idB, "Chronicles").lastSectionIndex)
+        assertEquals(1, store.load(idALibrary, "Chronicles").lastSectionIndex)
     }
 }

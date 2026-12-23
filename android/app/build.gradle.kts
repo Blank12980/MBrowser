@@ -19,8 +19,8 @@ android {
         applicationId = "app.mbrowser"
         minSdk = 26
         targetSdk = 36
-        versionCode = 16
-        versionName = "1.4.1"
+        versionCode = 18
+        versionName = "1.4.3"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
         val targetAbis = (findProperty("mbrowserAbis") as String?)

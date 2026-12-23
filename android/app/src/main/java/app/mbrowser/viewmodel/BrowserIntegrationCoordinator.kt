@@ -9,10 +9,12 @@ import app.mbrowser.R
 import app.mbrowser.data.CustomizationConfig
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.MBrowserRepository
+import app.mbrowser.data.SearchEngineEntry
 import app.mbrowser.engine.AdBlockListId
 import app.mbrowser.engine.AdBlockSubscriptionCatalog
 import app.mbrowser.engine.AdBlockSubscriptionStore
 import app.mbrowser.engine.AppShortcutsManager
+import app.mbrowser.engine.BiometricAvailability
 import app.mbrowser.engine.BiometricLockController
 import app.mbrowser.engine.MBrowserGeckoEngine
 import app.mbrowser.engine.SearchSuggestionsClient
@@ -68,6 +70,14 @@ internal data class IntegrationPlatformDeps(
     val geckoEngine: MBrowserGeckoEngine,
     val subscriptionStore: AdBlockSubscriptionStore,
     val tabPreviews: TabPreviewStore,
+    val biometricAvailability: () -> BiometricAvailability = { BiometricLockController.availability(appContext) },
+    val biometricAuthenticate: (
+        Activity,
+        String,
+        String,
+        () -> Unit,
+        (String) -> Unit,
+    ) -> Unit = BiometricLockController::authenticate,
     val isReady: () -> Boolean = { true },
 )
 
@@ -100,6 +110,9 @@ class BrowserIntegrationCoordinator internal constructor(
     private val _adBlockUpdating = MutableStateFlow(false)
     val adBlockUpdating: StateFlow<Boolean> = _adBlockUpdating.asStateFlow()
 
+    private var suggestionRequestSeq = 0L
+    private var lastSuggestionEngineId: String? = null
+
     private var suggestionJob: Job? = null
     private var pendingStartupAction: (() -> Unit)? = null
 
@@ -109,106 +122,127 @@ class BrowserIntegrationCoordinator internal constructor(
         action()
     }
 
-    fun canUseBiometricLock(): Boolean = BiometricLockController.canAuthenticate(appContext)
+    fun canUseBiometricLock(): Boolean = deps.biometricAvailability() == BiometricAvailability.AVAILABLE
 
     fun isPasswordsAccessAllowed(): Boolean =
         !state.value.customization.biometricLockPasswords || _biometricState.value.passwordsUnlocked
 
+    private data class BiometricLockCopy(
+        val verifyDisableDetail: String,
+        val disableTitle: String,
+        val disableSubtitle: String,
+    )
+
     fun setBiometricLockPasswords(enabled: Boolean, activity: Activity? = null) {
-        if (enabled && !canUseBiometricLock()) {
-            state.setStatus(appStr(R.string.security_setup_screen_lock, "Set up a screen lock or biometrics on your device"))
-            return
-        }
-        if (!enabled && state.value.customization.biometricLockPasswords && canUseBiometricLock()) {
-            val host = activity ?: run {
-                state.setStatus(
-                    appStr(
-                        R.string.security_verify_disable_passwords_detail,
-                        "Verify your identity to disable password protection",
-                    ),
-                )
-                return
-            }
-            BiometricLockController.authenticate(
-                activity = host,
-                title = appStr(R.string.security_disable_passwords_title, "Disable password lock"),
-                subtitle = appStr(
+        updateBiometricLock(
+            enabled = enabled,
+            currentlyEnabled = state.value.customization.biometricLockPasswords,
+            activity = activity,
+            copy = BiometricLockCopy(
+                verifyDisableDetail = appStr(
+                    R.string.security_verify_disable_passwords_detail,
+                    "Verify your identity to disable password protection",
+                ),
+                disableTitle = appStr(R.string.security_disable_passwords_title, "Disable password lock"),
+                disableSubtitle = appStr(
                     R.string.security_remove_password_protection,
                     "Verify your identity to remove password protection",
                 ),
-                onSuccess = {
-                    hooks.updateCustomization { copy(biometricLockPasswords = false) }
-                    _biometricState.update { it.copy(passwordsUnlocked = false) }
-                },
-                onError = { msg -> state.setStatus(msg) },
-            )
-            return
-        }
-        hooks.updateCustomization { copy(biometricLockPasswords = enabled) }
-        if (!enabled) {
-            _biometricState.update { it.copy(passwordsUnlocked = false) }
-        }
+            ),
+            applyEnabled = { value ->
+                hooks.updateCustomization { copy(biometricLockPasswords = value) }
+                if (!value) _biometricState.update { it.copy(passwordsUnlocked = false) }
+            },
+        )
     }
 
     fun setBiometricLockIncognito(enabled: Boolean, activity: Activity? = null) {
-        if (enabled && !canUseBiometricLock()) {
-            state.setStatus(appStr(R.string.security_setup_screen_lock, "Set up a screen lock or biometrics on your device"))
-            return
-        }
-        if (!enabled && state.value.customization.biometricLockIncognito && canUseBiometricLock()) {
-            val host = activity ?: run {
-                state.setStatus(
-                    appStr(
-                        R.string.security_verify_disable_incognito_detail,
-                        "Verify your identity to disable Incognito lock",
-                    ),
-                )
-                return
-            }
-            BiometricLockController.authenticate(
-                activity = host,
-                title = appStr(R.string.security_disable_incognito_title, "Disable Incognito lock"),
-                subtitle = appStr(
+        updateBiometricLock(
+            enabled = enabled,
+            currentlyEnabled = state.value.customization.biometricLockIncognito,
+            activity = activity,
+            copy = BiometricLockCopy(
+                verifyDisableDetail = appStr(
+                    R.string.security_verify_disable_incognito_detail,
+                    "Verify your identity to disable Incognito lock",
+                ),
+                disableTitle = appStr(R.string.security_disable_incognito_title, "Disable Incognito lock"),
+                disableSubtitle = appStr(
                     R.string.security_remove_incognito_protection,
                     "Verify your identity to remove private tabs protection",
                 ),
-                onSuccess = {
-                    hooks.updateCustomization { copy(biometricLockIncognito = false) }
-                    _biometricState.update { it.copy(incognitoUnlocked = false) }
-                },
-                onError = { msg -> state.setStatus(msg) },
-            )
-            return
-        }
-        hooks.updateCustomization { copy(biometricLockIncognito = enabled) }
-        if (!enabled) {
-            _biometricState.update { it.copy(incognitoUnlocked = false) }
+            ),
+            applyEnabled = { value ->
+                hooks.updateCustomization { copy(biometricLockIncognito = value) }
+                if (!value) _biometricState.update { it.copy(incognitoUnlocked = false) }
+            },
+        )
+    }
+
+    private fun updateBiometricLock(
+        enabled: Boolean,
+        currentlyEnabled: Boolean,
+        activity: Activity?,
+        copy: BiometricLockCopy,
+        applyEnabled: (Boolean) -> Unit,
+    ) {
+        val avail = deps.biometricAvailability()
+        when {
+            enabled && avail != BiometricAvailability.AVAILABLE -> reportUnavailableBiometric(avail, enabling = true)
+            enabled -> applyEnabled(true)
+            !currentlyEnabled -> applyEnabled(false)
+            avail != BiometricAvailability.AVAILABLE -> reportUnavailableBiometric(avail, enabling = false)
+            activity == null -> state.setStatus(copy.verifyDisableDetail)
+            else -> deps.biometricAuthenticate(activity, copy.disableTitle, copy.disableSubtitle, { applyEnabled(false) }, state::setStatus)
         }
     }
 
+    private fun reportUnavailableBiometric(avail: BiometricAvailability, enabling: Boolean) {
+        val msg = when (avail) {
+            BiometricAvailability.TEMPORARILY_UNAVAILABLE -> appStr(
+                R.string.security_auth_temporarily_unavailable,
+                "System authentication is temporarily unavailable. Lock remains enabled.",
+            )
+            BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT -> if (enabling) {
+                appStr(R.string.security_setup_screen_lock, "Set up a screen lock or biometrics on your device")
+            } else {
+                appStr(
+                    R.string.security_auth_enrollment_lost,
+                    "Device screen lock or biometrics are not set up. Re-enable screen lock in system settings to disable protection.",
+                )
+            }
+            BiometricAvailability.AVAILABLE -> return
+        }
+        state.setStatus(msg)
+    }
+
     fun unlockPasswords(activity: Activity) {
-        BiometricLockController.authenticate(
-            activity = activity,
-            title = appStr(R.string.security_passwords_access_title, "Password access"),
-            subtitle = appStr(
-                R.string.security_passwords_access_detail,
-                "Verify your identity to view saved passwords",
-            ),
-            onSuccess = { _biometricState.update { it.copy(passwordsUnlocked = true) } },
-            onError = { msg -> state.setStatus(msg) },
+        val avail = deps.biometricAvailability()
+        if (avail != BiometricAvailability.AVAILABLE) {
+            reportUnavailableBiometric(avail, enabling = false)
+            return
+        }
+        deps.biometricAuthenticate(
+            activity,
+            appStr(R.string.security_passwords_access_title, "Password access"),
+            appStr(R.string.security_passwords_access_detail, "Verify your identity to view saved passwords"),
+            { _biometricState.update { it.copy(passwordsUnlocked = true) } },
+            state::setStatus,
         )
     }
 
     fun unlockIncognito(activity: Activity) {
-        BiometricLockController.authenticate(
-            activity = activity,
-            title = appStr(R.string.security_private_tabs_title, "Private tabs"),
-            subtitle = appStr(
-                R.string.security_private_tabs_detail,
-                "Verify your identity to access Incognito tabs",
-            ),
-            onSuccess = { _biometricState.update { it.copy(incognitoUnlocked = true) } },
-            onError = { msg -> state.setStatus(msg) },
+        val avail = deps.biometricAvailability()
+        if (avail != BiometricAvailability.AVAILABLE) {
+            reportUnavailableBiometric(avail, enabling = false)
+            return
+        }
+        deps.biometricAuthenticate(
+            activity,
+            appStr(R.string.security_private_tabs_title, "Private tabs"),
+            appStr(R.string.security_private_tabs_detail, "Verify your identity to access Incognito tabs"),
+            { _biometricState.update { it.copy(incognitoUnlocked = true) } },
+            state::setStatus,
         )
     }
 
@@ -308,15 +342,21 @@ class BrowserIntegrationCoordinator internal constructor(
 
     fun evictTabPreview(tabId: String) = tabPreviews.evict(tabId)
 
-    fun onAddressQueryChanged(query: String) {
+    fun onAddressQueryChanged(query: String, engineOverride: SearchEngineEntry? = null) {
         suggestionJob?.cancel()
+        val reqSeq = ++suggestionRequestSeq
         val st = state.value
-        val engine = st.activeSearchEngine
+        val engine = engineOverride ?: if (st.showNewTabHome) st.homeSearchEngine else st.activeSearchEngine
         val enabled = st.customization.searchSuggestionsEnabled
         val incognito = st.activeTab.incognito
         if (!SearchSuggestionsClient.shouldQuery(query, enabled, incognito, engine)) {
+            lastSuggestionEngineId = engine.id
             _searchSuggestions.value = emptyList()
             return
+        }
+        if (lastSuggestionEngineId != engine.id) {
+            _searchSuggestions.value = emptyList()
+            lastSuggestionEngineId = engine.id
         }
         suggestionJob = scope.launch {
             delay(SUGGESTION_DEBOUNCE_MS)
@@ -329,12 +369,15 @@ class BrowserIntegrationCoordinator internal constructor(
                     )?.first
                 }
             }
-            _searchSuggestions.value = result
+            ensureActive()
+            if (reqSeq == suggestionRequestSeq) _searchSuggestions.value = result
         }
     }
 
     fun clearSearchSuggestions() {
+        suggestionRequestSeq++
         suggestionJob?.cancel()
+        lastSuggestionEngineId = null
         _searchSuggestions.value = emptyList()
     }
 

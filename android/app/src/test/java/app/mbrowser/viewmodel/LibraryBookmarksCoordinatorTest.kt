@@ -4,6 +4,7 @@ import android.net.Uri
 import app.mbrowser.data.BookmarkEntry
 import app.mbrowser.data.BrowserProfile
 import app.mbrowser.data.BrowserTabState
+import app.mbrowser.data.ClosedTabRecord
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.HistoryEntry
 import app.mbrowser.data.LibraryBookEntry
@@ -11,6 +12,7 @@ import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
 import app.mbrowser.data.ProxyProfile
 import app.mbrowser.data.ReadingListEntry
+import app.mbrowser.data.UndoBannerState
 import app.mbrowser.engine.HttpFileTransfer
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.book.ImportBookResult
@@ -62,12 +64,13 @@ class LibraryBookmarksCoordinatorTest {
         ): Pair<ByteArray, String>? = null
     }
 
-    private class FakeGateway : LibraryPlatformGateway {
-        private val tempRoot = File(System.getProperty("java.io.tmpdir") ?: ".")
-        override val filesDir: File = tempRoot
-        override val cacheDir: File = tempRoot
-        override val downloadsDir: File = tempRoot
+    private class FakeGateway(root: File = File(System.getProperty("java.io.tmpdir") ?: ".")) : LibraryPlatformGateway {
+        override val filesDir: File = root
+        override val cacheDir: File = root
+        override val downloadsDir: File = root
+        override val archivesDir: File = File(root, "archives")
         val storedPasswords = mutableListOf<PasswordVaultEntry>()
+        var importedBookmarksOverride: List<NativeBookmarkDto>? = null
         var autofilled: Triple<String, String, String>? = null
         var sharedLink: Pair<String, String>? = null
         var deletedBooks = mutableListOf<String>()
@@ -90,7 +93,8 @@ class LibraryBookmarksCoordinatorTest {
         override fun exportBookmarksHtml(bookmarks: List<NativeBookmarkDto>): String =
             bookmarks.joinToString("\n") { "${it.title}|${it.url}" }
         override fun importBookmarksHtml(html: String): List<NativeBookmarkDto> =
-            listOf(NativeBookmarkDto(id = "bm-imp", title = "Imported", url = "https://imported.test", folder = "Импорт"))
+            importedBookmarksOverride
+                ?: listOf(NativeBookmarkDto(id = "bm-imp", title = "Imported", url = "https://imported.test", folder = "Импорт"))
         override fun openLocalFile(path: String, mime: String) = Unit
         override fun shareLocalFile(file: File, mime: String, title: String) = Unit
         override fun shareLink(title: String, text: String) { sharedLink = title to text }
@@ -103,9 +107,13 @@ class LibraryBookmarksCoordinatorTest {
 
     private class FakeTabHooks : LibraryTabHooks {
         var restoreCalls = 0
+        var lastRestoredTargetId: String? = null
         var debouncedPersists = 0
         override fun closeTab(tabId: String, offerUndo: Boolean) = Unit
-        override fun restoreLastClosedTab() { restoreCalls++ }
+        override fun restoreLastClosedTab(targetId: String?) {
+            restoreCalls++
+            lastRestoredTargetId = targetId
+        }
         override fun prepareRestoredOffline(tab: BrowserTabState, readingList: List<ReadingListEntry>) = Unit
         override fun upsertDownload(entry: DownloadTaskEntry) = Unit
         override fun scheduleDebouncedPersist() { debouncedPersists++ }
@@ -222,5 +230,145 @@ class LibraryBookmarksCoordinatorTest {
         assertEquals("notes.txt", state.value.localDocument?.name)
         docs.closeLocalDocument()
         assertNull(state.value.localDocument)
+    }
+
+    @Test
+    fun undoRestoresEditsWithoutClobberingAndRemovesSnapshotFilesOnDelete() = runTest {
+        val tempRoot = java.nio.file.Files.createTempDirectory("bm-lib-undo").toFile()
+        try {
+            val gw = FakeGateway(tempRoot)
+            gw.archivesDir.mkdirs()
+            val snapOwned = File(gw.archivesDir, "snapshot-r1.html").apply { writeText("<html>1</html>") }
+            val viewerCache = File(gw.archivesDir, "view_r1.html").apply { writeText("<html>v1</html>") }
+            val otherSnap = File(gw.archivesDir, "snapshot-r2.html").apply { writeText("<html>2</html>") }
+            val zipArchive = File(gw.archivesDir, "keep.zip").apply { writeText("zip") }
+
+            val bm1 = BookmarkEntry(id = "bm-1", title = "One", url = "https://1.test", folder = "A", createdAtMs = 100L)
+            val bm2 = BookmarkEntry(id = "bm-2", title = "Two", url = "https://2.test", folder = "A", createdAtMs = 100L)
+            val state = UiStateHolder(
+                MBrowserUiState(
+                    tabs = listOf(BrowserTabState(id = "t1", profileId = "default", url = "https://x.test", title = "T")),
+                    activeTabId = "t1",
+                    bookmarks = listOf(bm1, bm2),
+                    readingList = listOf(
+                        ReadingListEntry(id = "r1", title = "R1", url = "https://r1.test", offlineHtmlPath = snapOwned.absolutePath),
+                        ReadingListEntry(id = "r2", title = "R2", url = "https://r2.test", offlineHtmlPath = otherSnap.absolutePath),
+                    ),
+                ),
+            )
+            val (coord, docs, _, hooks) = build(state, this, gw)
+
+            // BUG-018: empty HTML import shows status message without mutating bookmarks
+            coord.importBookmarksHtml("   ")
+            assertEquals(2, state.value.bookmarks.size)
+            assertFalse(state.value.statusBanner.isNullOrBlank())
+
+            // BUG-011: delete bm1, move/edit bm2 + add bm3 concurrently, then undo restores bm1 & preserves bm2/bm3
+            coord.deleteBookmarks(setOf("bm-1"))
+            coord.moveBookmarksToFolder(setOf("bm-2"), "EditedFolder")
+            coord.addOrUpdateBookmark("Three", "https://3.test", "B", "", "", false)
+            coord.performUndo()
+            assertTrue(state.value.bookmarks.any { it.id == "bm-1" })
+            assertEquals("EditedFolder", state.value.bookmarks.first { it.id == "bm-2" }.folder)
+            assertTrue(state.value.bookmarks.any { it.url == "https://3.test" })
+
+            // BUG-010: password edit undo restores old password without deleting entry or clobbering concurrent entry
+            val pwOrig = PasswordVaultEntry(id = "pw-1", domain = "login.test", username = "alice", password = "old")
+            val pwOther = PasswordVaultEntry(id = "pw-2", domain = "other.test", username = "bob", password = "keep")
+            gw.storedPasswords += listOf(pwOrig, pwOther)
+            state.update { it.copy(passwords = gw.storedPasswords.toList()) }
+            coord.handleCapturedCredentials("t1", "https://login.test/form", "login.test", "alice", "new-pw")
+            coord.confirmPendingCredentialSave(true)
+            advanceUntilIdle()
+            assertEquals("new-pw", gw.storedPasswords.first { it.id == "pw-1" }.password)
+            gw.storedPasswords += PasswordVaultEntry(id = "pw-3", domain = "late.test", username = "carol", password = "p3")
+            coord.performUndo()
+            advanceUntilIdle()
+            assertEquals("old", gw.storedPasswords.first { it.id == "pw-1" }.password)
+            assertTrue(gw.storedPasswords.any { it.id == "pw-3" })
+
+            // BUG-012: removing r1 deletes unreferenced snapshot-r1 & view_r1 while keeping snapshot-r2 & keep.zip
+            coord.removeReadingItem("r1")
+            advanceUntilIdle()
+            assertFalse(snapOwned.exists())
+            assertFalse(viewerCache.exists())
+            assertTrue(otherSnap.exists())
+            assertTrue(zipArchive.exists())
+
+            // BUG-003 & BUG-063: fromRestore=true does NOT auto-complete at 99%, manual scroll bumps progressUpdatedAtMs
+            val beforeProg = state.value.readingList.first { it.id == "r2" }.progressUpdatedAtMs
+            coord.updateReadingProgress("r2", scrollPct = 99, fromRestore = true)
+            assertFalse(state.value.readingList.first { it.id == "r2" }.completed)
+            coord.updateReadingProgress("r2", scrollPct = 50, completed = false)
+            assertTrue(state.value.readingList.first { it.id == "r2" }.progressUpdatedAtMs > beforeProg)
+
+            // BUG-063 / BUG-051: missing targeted undo tab dismisses banner without restoring; present target restores it
+            state.update { it.copy(undoBanner = UndoBannerState("Closed", "Undo", "undo-tab", targetId = "tab-99")) }
+            coord.performUndo()
+            assertNull(state.value.undoBanner)
+            assertNull(hooks.lastRestoredTargetId)
+            val tab99 = ClosedTabRecord(BrowserTabState(id = "tab-99", profileId = "default", url = "https://99.test", title = "99"))
+            state.update {
+                it.copy(
+                    closedTabs = listOf(tab99),
+                    undoBanner = UndoBannerState("Closed", "Undo", "undo-tab", targetId = "tab-99"),
+                )
+            }
+            coord.performUndo()
+            assertNull(state.value.undoBanner)
+            assertTrue(state.value.tabs.any { it.id == "tab-99" })
+
+            // BUG-104 & BUG-098: unsupported DjVu refused in openLibraryBook; same-name different bytes not in library
+            val djvuFile = File(tempRoot, "scan.djvu").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
+            val pdfA = File(tempRoot, "a").apply { mkdirs() }.let { File(it, "same.pdf").apply { writeBytes(byteArrayOf(1, 2, 3)) } }
+            val pdfB = File(tempRoot, "b").apply { mkdirs() }.let { File(it, "same.pdf").apply { writeBytes(byteArrayOf(9, 8, 7)) } }
+            state.update {
+                it.copy(
+                    libraryBooks = listOf(
+                        LibraryBookEntry(id = "dj", title = "Scan", filename = "scan.djvu", format = "DJVU", localPath = djvuFile.absolutePath),
+                        LibraryBookEntry(
+                            id = "pa",
+                            title = "A",
+                            filename = "same.pdf",
+                            format = "PDF",
+                            localPath = pdfA.absolutePath,
+                            fileSizeBytes = pdfA.length(),
+                            contentHash = app.mbrowser.engine.book.computeFileContentHash(pdfA),
+                        ),
+                    ),
+                )
+            }
+            assertFalse(docs.openLibraryBook(state.value.libraryBooks.first { it.id == "dj" }))
+            assertNull(state.value.localDocument)
+            assertFalse(docs.isSourceInLibrary(LocalDocumentSource("same.pdf", path = pdfB.absolutePath)))
+            assertTrue(docs.isSourceInLibrary(LocalDocumentSource("copy.pdf", path = pdfA.absolutePath)))
+
+            // BUG-051: dismissing or restoring targeted closed tab clears its undo banner and never restores another tab
+            val recB = ClosedTabRecord(BrowserTabState(id = "tab-b", profileId = "default", url = "https://b.test", title = "B"))
+            val recC = ClosedTabRecord(BrowserTabState(id = "tab-c", profileId = "default", url = "https://c.test", title = "C"))
+            hooks.lastRestoredTargetId = null
+            state.update {
+                it.copy(
+                    closedTabs = listOf(recC, recB),
+                    undoBanner = UndoBannerState("Tab closed", "Undo", "undo-tab", targetId = "tab-c"),
+                )
+            }
+            coord.dismissClosedTabRecord("tab-c")
+            assertNull(state.value.undoBanner)
+            coord.performUndo()
+            assertNull(hooks.lastRestoredTargetId)
+
+            state.update {
+                it.copy(
+                    closedTabs = listOf(recC, recB),
+                    undoBanner = UndoBannerState("Tab closed", "Undo", "undo-tab", targetId = "tab-c"),
+                )
+            }
+            coord.restoreClosedTabById("tab-c")
+            assertNull(state.value.undoBanner)
+            assertTrue(state.value.tabs.any { it.id == "tab-c" })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }

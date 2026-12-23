@@ -4,6 +4,7 @@ import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.ui.theme.DefaultDarkExtended
 import app.mbrowser.ui.theme.DefaultLightExtended
 import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.engine.resolveExternalContentLength
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -79,5 +80,15 @@ class FileFormatUtilsAndFilterTest {
         assertTrue(darkGray.isDark)
         assertEquals(darkGray.canvas.red, darkGray.canvas.green, 0.001f)
         assertEquals(darkGray.canvas.green, darkGray.canvas.blue, 0.001f)
+    }
+
+    @Test
+    fun resolveExternalContentLengthHonorsIdentityEncodingAndRejectsCompressedSizes() {
+        assertEquals(42L, resolveExternalContentLength(mapOf("Content-Length" to "42")))
+        assertEquals(42L, resolveExternalContentLength(mapOf("content-length" to " 42 ", "Content-Encoding" to "identity")))
+        assertEquals(-1L, resolveExternalContentLength(mapOf("Content-Length" to "42", "content-encoding" to "gzip")))
+        assertEquals(-1L, resolveExternalContentLength(mapOf("Content-Length" to "42", "Content-Encoding" to "br")))
+        assertEquals(-1L, resolveExternalContentLength(mapOf("Content-Length" to "-5")))
+        assertEquals(-1L, resolveExternalContentLength(emptyMap()))
     }
 }

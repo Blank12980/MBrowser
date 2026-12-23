@@ -98,9 +98,11 @@ internal class PageLoadTracker(
                 existing = st.activePageLoads[tabId],
                 now = now,
             )
+            val wasDefaultHome = tab.isNewTabHome || app.mbrowser.data.NewTabTitleUtil.isDefaultNewTabTitle(tab.title, tab.incognito)
+            val samePage = tab.url.substringBefore('#') == url.substringBefore('#')
             val nextTab = tab.copy(
                 url = url,
-                title = if (tab.url != url && host.isNotBlank()) host else tab.title,
+                title = if ((tab.url != url || wasDefaultHome) && host.isNotBlank()) host else tab.title,
                 lastLoadError = null,
                 lastErrorIsProxy = false,
                 isConnectionSecure = !isHttp,
@@ -111,7 +113,8 @@ internal class PageLoadTracker(
                 },
                 sleeping = false,
                 frozen = false,
-                readerMode = false,
+                readerMode = if (samePage) tab.readerMode else false,
+                isNewTabHome = false,
                 offlineEntryId = null,
                 offlineFilePath = null,
                 offlineSourceUrl = null,
@@ -130,6 +133,7 @@ internal class PageLoadTracker(
     ): MBrowserUiState {
         val isActive = st.activeTabId == tabId
         val previousUrl = st.tabs.firstOrNull { it.id == tabId }?.url.orEmpty()
+        val samePage = previousUrl.substringBefore('#') == url.substringBefore('#')
         val keepChromeHidden = ChromeVisibilityPolicy.shouldKeepChromeHiddenOnNavigation(
             st.customization,
             st.chromeHidden,
@@ -140,6 +144,8 @@ internal class PageLoadTracker(
         return st.copy(
             tabs = st.tabs.map { if (it.id == tabId) nextTab else it },
             activePageLoads = st.activePageLoads + (tabId to nextLoad),
+            tabPageProgress = st.tabPageProgress + (tabId to nextLoad.progress),
+            readerArticlesByTab = if (samePage) st.readerArticlesByTab else st.readerArticlesByTab - tabId,
             showNewTabHome = if (isActive) false else st.showNewTabHome,
             missingOfflineEntry = if (isActive) null else st.missingOfflineEntry,
             chromeHidden = if (isActive && !keepChromeHidden) false else st.chromeHidden,
@@ -152,12 +158,19 @@ internal class PageLoadTracker(
 
     fun finishPageLoad(tabId: String) {
         state.update { st ->
-            if (tabId !in st.activePageLoads) {
+            if (tabId !in st.activePageLoads && tabId !in st.tabPageProgress) {
                 st
             } else {
+                val nextLoads = st.activePageLoads - tabId
+                val nextTabProgress = st.tabPageProgress - tabId
                 st.copy(
-                    activePageLoads = st.activePageLoads - tabId,
-                    pageProgress = if (st.activeTabId == tabId) FULL_PROGRESS else st.pageProgress,
+                    activePageLoads = nextLoads,
+                    tabPageProgress = nextTabProgress,
+                    pageProgress = if (st.activeTabId == tabId) FULL_PROGRESS else resolveTabPageProgress(
+                        st.activeTabId,
+                        nextLoads,
+                        nextTabProgress,
+                    ),
                 )
             }
         }
@@ -192,18 +205,20 @@ internal class PageLoadTracker(
         }
         state.update { st ->
             val curLoad = st.activePageLoads[tabId]
+            val prevProgress = max(curLoad?.progress ?: 0, st.tabPageProgress[tabId] ?: 0)
+            val effective = if (progress >= FULL_PROGRESS) FULL_PROGRESS else max(prevProgress, displayedProgress)
             val nextLoads = when {
                 curLoad != null && progress < FULL_PROGRESS -> {
-                    val stage = stageForProgress(progress)
+                    val stage = stageForProgress(effective)
                     val elapsed = (clockMs() - curLoad.startedAtMs).coerceAtLeast(0L)
-                    val shouldLog = curLoad.stageLabel != stage || progress - curLoad.progress >= LOG_PROGRESS_STEP
+                    val shouldLog = curLoad.stageLabel != stage || effective - curLoad.progress >= LOG_PROGRESS_STEP
                     val nextLogs = if (shouldLog) {
-                        (curLoad.logs + PageLoadLogEntry(elapsed, "$displayedProgress%", stage)).takeLast(MAX_PAGE_LOGS)
+                        (curLoad.logs + PageLoadLogEntry(elapsed, "$effective%", stage)).takeLast(MAX_PAGE_LOGS)
                     } else {
                         curLoad.logs
                     }
                     st.activePageLoads + (tabId to curLoad.copy(
-                        progress = max(curLoad.progress, displayedProgress),
+                        progress = effective,
                         stageLabel = stage,
                         logs = nextLogs,
                     ))
@@ -211,8 +226,14 @@ internal class PageLoadTracker(
                 curLoad != null && progress >= FULL_PROGRESS -> st.activePageLoads - tabId
                 else -> st.activePageLoads
             }
+            val nextTabProgress = if (progress >= FULL_PROGRESS) {
+                st.tabPageProgress - tabId
+            } else {
+                st.tabPageProgress + (tabId to effective)
+            }
             st.copy(
-                pageProgress = if (st.activeTabId == tabId) displayedProgress else st.pageProgress,
+                pageProgress = if (st.activeTabId == tabId) effective else st.pageProgress,
+                tabPageProgress = nextTabProgress,
                 activePageLoads = nextLoads,
             )
         }
@@ -313,9 +334,16 @@ internal class PageLoadTracker(
 
     fun recordLoadError(tabId: String, url: String, message: String, isProxyError: Boolean) {
         state.update { st ->
+            val nextLoads = st.activePageLoads - tabId
+            val nextTabProgress = st.tabPageProgress - tabId
             st.copy(
-                activePageLoads = st.activePageLoads - tabId,
-                pageProgress = if (st.activeTabId == tabId) FULL_PROGRESS else st.pageProgress,
+                activePageLoads = nextLoads,
+                tabPageProgress = nextTabProgress,
+                pageProgress = if (st.activeTabId == tabId) FULL_PROGRESS else resolveTabPageProgress(
+                    st.activeTabId,
+                    nextLoads,
+                    nextTabProgress,
+                ),
                 chromeHidden = if (st.activeTabId == tabId) false else st.chromeHidden,
                 chromeManualHidden = if (st.activeTabId == tabId) false else st.chromeManualHidden,
                 addressInput = if (st.activeTabId == tabId && st.activeScreen != MBrowserScreen.ADDRESS_EDITOR) url else st.addressInput,

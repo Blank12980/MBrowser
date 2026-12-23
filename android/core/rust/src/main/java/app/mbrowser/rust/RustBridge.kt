@@ -5,6 +5,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.net.URLDecoder
 import kotlin.coroutines.resume
 
 @Serializable
@@ -740,28 +741,31 @@ object RustBridge {
         }
     }
 
+    private val trackingKeys = setOf(
+        "fbclid", "fb_action_ids", "fb_action_types", "gclid", "gclsrc", "dclid", "yclid", "ysclid",
+        "mc_cid", "mc_eid", "igshid", "si", "ref", "ref_src", "spm", "msclkid", "mkt_tok", "_hsenc",
+        "_hsmi", "ved", "ei", "twclid", "ttclid", "oly_anon_id", "oly_enc_id", "rb_clickid", "s_cid",
+    )
+
     fun kotlinCleanUrlFallback(rawUrl: String): CleanUrlResultDto {
         val qIdx = rawUrl.indexOf('?')
-        if (qIdx < 0) return CleanUrlResultDto(cleanUrl = rawUrl)
-        val base = rawUrl.substring(0, qIdx)
-        val query = rawUrl.substring(qIdx + 1)
-        val tracking = setOf(
-            "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content", "utm_id",
-            "fbclid", "gclid", "dclid", "yclid", "ysclid", "mc_cid", "mc_eid", "igshid",
-            "si", "ref", "ref_src", "spm", "msclkid", "mkt_tok", "ved", "ei", "twclid", "ttclid"
-        )
+        val end = rawUrl.indexOf('#').takeIf { it >= 0 } ?: rawUrl.length
+        if (qIdx !in 0 until end) return CleanUrlResultDto(cleanUrl = rawUrl)
+        val query = rawUrl.substring(qIdx + 1, end)
         val kept = mutableListOf<String>()
         val removed = mutableListOf<String>()
         for (pair in query.split('&')) {
-            if (pair.isBlank()) continue
-            val key = pair.substringBefore('=').lowercase()
-            if (key in tracking || key.startsWith("utm_")) {
+            val rawKey = pair.substringBefore('=')
+            val key = runCatching { URLDecoder.decode(rawKey, "UTF-8") }.getOrDefault(rawKey).lowercase()
+            if (key in trackingKeys || key.startsWith("utm_")) {
                 removed.add(pair)
             } else {
                 kept.add(pair)
             }
         }
-        val clean = if (kept.isEmpty()) base else "$base?${kept.joinToString("&")}"
+        if (removed.isEmpty()) return CleanUrlResultDto(cleanUrl = rawUrl)
+        val remainder = kept.joinToString("&")
+        val clean = rawUrl.substring(0, qIdx) + (if (remainder.isEmpty()) "" else "?$remainder") + rawUrl.substring(end)
         return CleanUrlResultDto(cleanUrl = clean, removedParams = removed)
     }
 

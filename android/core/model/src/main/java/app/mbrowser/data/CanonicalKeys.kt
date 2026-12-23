@@ -2,12 +2,16 @@ package app.mbrowser.data
 
 /** Canonical sentinel/normalization helpers decoupling business logic from localized labels. */
 object NewTabTitleUtil {
-    fun isDefaultNewTabTitle(title: String): Boolean {
+    fun isDefaultNewTabTitle(title: String, incognito: Boolean = false): Boolean {
         val trimmed = title.trim()
         return trimmed.isEmpty() ||
             trimmed.equals("Новая вкладка", ignoreCase = true) ||
-            trimmed.equals("New tab", ignoreCase = true)
+            trimmed.equals("New tab", ignoreCase = true) ||
+            (incognito && (trimmed.equals("Инкогнито", ignoreCase = true) || trimmed.equals("Incognito", ignoreCase = true)))
     }
+
+    fun isNewTabHome(tab: BrowserTabState, homepageUrl: String): Boolean =
+        tab.isNewTabHome || (isDefaultNewTabTitle(tab.title, tab.incognito) && tab.url == homepageUrl)
 }
 
 object HomeWallpaperPresets {

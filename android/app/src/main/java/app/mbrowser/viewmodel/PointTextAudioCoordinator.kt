@@ -27,15 +27,29 @@ import app.mbrowser.rust.TextBlockInputDto
 import app.mbrowser.rust.TextTranslationBatchResponseDto
 import app.mbrowser.rust.transcribeAudio
 import app.mbrowser.rust.translateChunks
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import org.json.JSONObject
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
+
+private const val POINT_TEXT_DOM_TIMEOUT_MS = 4_500L
+
+private data class PointTextRequestToken(
+    val generation: Long,
+    val profileId: String,
+    val inPageId: String?,
+    val originalText: String,
+    val targetLanguage: String,
+)
 
 class PointTextAudioCoordinator internal constructor(
     private val appContext: Context,
@@ -46,14 +60,44 @@ class PointTextAudioCoordinator internal constructor(
     private val aiResolver: AiRuntimeResolverPort,
     private val pageTranslationCache: PageTranslationCache,
     private val geckoEngine: MBrowserGeckoEngine,
-    private val translateSnippetQuick: suspend (String, Boolean) -> Result<String>,
+    private val translateSnippetQuick: suspend (String, Boolean, String) -> Result<QuickSnippetTranslation>,
     private val upsertDownload: (DownloadTaskEntry) -> Unit,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val offlineTranscribeBytes: (suspend (ByteArray) -> Result<String>)? = null,
     private val isOfflineTranscribeReady: () -> Boolean = { false },
+    private val requestTabCommand: suspend (String, String, Long, JSONObject.() -> Unit) -> JSONObject? = geckoEngine::requestTabCommand,
+    private val legacyTranslateChunks: (String) -> TextTranslationBatchResponseDto = RustBridge::translateChunks,
 ) {
+    private val pointTextRequestGen = AtomicLong(0L)
+    private var pointTextJob: Job? = null
+    private var pointTextApplyJob: Job? = null
+
+    private fun bumpPointTextGeneration(cancelApply: Boolean = false): Long {
+        pointTextJob?.cancel()
+        pointTextJob = null
+        if (cancelApply) {
+            pointTextApplyJob?.cancel()
+            pointTextApplyJob = null
+        }
+        return pointTextRequestGen.incrementAndGet()
+    }
+
+    private fun tokenFor(generation: Long, profileId: String, pt: PointTextTranslationState) = PointTextRequestToken(
+        generation = generation,
+        profileId = profileId,
+        inPageId = pt.inPageId,
+        originalText = pt.originalText,
+        targetLanguage = pt.targetLanguage,
+    )
+
+    private fun matchesPointText(cur: MBrowserUiState, token: PointTextRequestToken): Boolean {
+        if (pointTextRequestGen.get() != token.generation || cur.activeProfileId != token.profileId) return false
+        val pt = cur.pointTextState ?: return false
+        return pt.inPageId == token.inPageId && pt.originalText == token.originalText && pt.targetLanguage == token.targetLanguage
+    }
+
     private fun pointTextPageKey(tab: BrowserTabState, lang: String): PageTranslationCache.PageKey {
         val host = runCatching { Uri.parse(tab.url).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("point-text")
         return pageTranslationCache.pageKey(
@@ -66,35 +110,37 @@ class PointTextAudioCoordinator internal constructor(
     }
 
     fun openPointTextTranslation(selectedText: String) {
+        val gen = bumpPointTextGeneration(cancelApply = true)
         val st = state.value
         val tab = st.activeTab
-        val lang = tab.targetLanguage.ifBlank { "ru" }
+        val lang = tab.targetLanguage.trim().lowercase(Locale.ROOT).ifBlank { "ru" }
         val inPageId = "pt-${UUID.randomUUID().toString().take(SHORT_ID_LEN)}"
+        val initialPt = PointTextTranslationState(
+            originalText = selectedText,
+            translatedText = null,
+            showingTranslated = false,
+            cached = false,
+            targetLanguage = lang,
+            loading = false,
+            errorMessage = null,
+            inPageId = inPageId,
+            appliedInPage = false,
+        )
         state.update {
             it.copy(
                 activeTextSelection = null,
-                pointTextState = PointTextTranslationState(
-                    originalText = selectedText,
-                    translatedText = null,
-                    showingTranslated = false,
-                    cached = false,
-                    targetLanguage = lang,
-                    loading = false,
-                    errorMessage = null,
-                    inPageId = inPageId,
-                    appliedInPage = false,
-                ),
+                pointTextState = initialPt,
             )
         }
-        scope.launch(ioDispatcher) {
-            val cached = if (st.translationSettings.engine(false) == TranslationEngineKind.LEGACY) {
-                pageTranslationCache.lookupText(pointTextPageKey(tab, lang), listOf(TextBlockInputDto("sel-0", selectedText)))
-                    .cached.firstOrNull()?.translatedText
-            } else null
+        if (st.translationSettings.engine(false) != TranslationEngineKind.LEGACY) return
+        val token = tokenFor(gen, st.activeProfileId, initialPt)
+        pointTextJob = scope.launch(ioDispatcher) {
+            val cached = pageTranslationCache.lookupText(pointTextPageKey(tab, lang), listOf(TextBlockInputDto("sel-0", selectedText)))
+                .cached.firstOrNull()?.translatedText
             if (!cached.isNullOrBlank()) {
                 state.update { cur ->
+                    if (!matchesPointText(cur, token)) return@update cur
                     val pt = cur.pointTextState ?: return@update cur
-                    if (pt.originalText != selectedText || pt.targetLanguage != lang) return@update cur
                     cur.copy(pointTextState = pt.copy(translatedText = cached, showingTranslated = true, cached = true))
                 }
             }
@@ -103,16 +149,20 @@ class PointTextAudioCoordinator internal constructor(
 
     fun setPointTextTargetLanguage(lang: String) {
         val st = state.value.pointTextState ?: return
-        val cleanLang = lang.trim().ifBlank { "ru" }
+        val cleanLang = lang.trim().lowercase(Locale.ROOT).ifBlank { "ru" }
         if (st.targetLanguage == cleanLang) return
-        state.update {
-            it.copy(
-                pointTextState = st.copy(
+        bumpPointTextGeneration(cancelApply = true)
+        state.update { cur ->
+            val pt = cur.pointTextState ?: return@update cur
+            cur.copy(
+                pointTextState = pt.copy(
                     targetLanguage = cleanLang,
                     translatedText = null,
                     cached = false,
                     errorMessage = null,
                     showingTranslated = false,
+                    loading = false,
+                    appliedInPage = false,
                 ),
             )
         }
@@ -120,34 +170,44 @@ class PointTextAudioCoordinator internal constructor(
     }
 
     fun translatePointText(forceRegenerate: Boolean = false) {
-        val st = state.value.pointTextState ?: return
-        val tab = state.value.activeTab
-        val lang = st.targetLanguage.ifBlank { tab.targetLanguage.ifBlank { "ru" } }
         val snapshot = state.value
+        val st = snapshot.pointTextState ?: return
+        val tab = snapshot.activeTab
+        val lang = st.targetLanguage.trim().lowercase(Locale.ROOT).ifBlank { tab.targetLanguage.ifBlank { "ru" } }
         when {
-            !forceRegenerate && st.cached && st.translatedText != null ->
-                state.update { it.copy(pointTextState = st.copy(showingTranslated = true, errorMessage = null)) }
+            !forceRegenerate && st.translatedText != null ->
+                state.update { cur ->
+                    val pt = cur.pointTextState ?: return@update cur
+                    cur.copy(pointTextState = pt.copy(showingTranslated = true, errorMessage = null))
+                }
             snapshot.translationSettings.engine(false) != TranslationEngineKind.LEGACY ->
-                translateQuickPointSnippet(st, snapshot.activeProfileId, forceRegenerate)
-            else -> translateLegacyPointSnippet(st, tab, snapshot, lang, forceRegenerate)
+                translateQuickPointSnippet(st.copy(targetLanguage = lang), snapshot.activeProfileId, lang, forceRegenerate)
+            else -> translateLegacyPointSnippet(st.copy(targetLanguage = lang), tab, snapshot, lang, forceRegenerate)
         }
     }
 
     private fun translateQuickPointSnippet(
         st: PointTextTranslationState,
         activeProfileId: String,
+        lang: String,
         forceRegenerate: Boolean,
     ) {
-        state.update { it.copy(pointTextState = st.copy(loading = true, errorMessage = null)) }
-        scope.launch {
-            val result = translateSnippetQuick(st.originalText, !forceRegenerate)
-            if (state.value.activeProfileId != activeProfileId) return@launch
-            result.onSuccess { text ->
-                updatePointText {
-                    copy(translatedText = text, showingTranslated = true, cached = true, loading = false, errorMessage = null)
+        val gen = bumpPointTextGeneration()
+        val token = tokenFor(gen, activeProfileId, st)
+        state.update { cur ->
+            val pt = cur.pointTextState ?: return@update cur
+            if (!matchesPointText(cur, token)) return@update cur
+            cur.copy(pointTextState = pt.copy(loading = true, errorMessage = null))
+        }
+        pointTextJob = scope.launch {
+            val result = translateSnippetQuick(st.originalText, !forceRegenerate, lang)
+            result.onSuccess { res ->
+                updatePointTextIfMatched(token) {
+                    copy(translatedText = res.text, showingTranslated = true, cached = res.fromCache, loading = false, errorMessage = null)
                 }
             }.onFailure { error ->
-                updatePointText {
+                if (error is CancellationException) throw error
+                updatePointTextIfMatched(token) {
                     copy(
                         loading = false,
                         errorMessage = error.message ?: appStr(R.string.point_snippet_translate_failed, "Could not translate fragment"),
@@ -176,10 +236,16 @@ class PointTextAudioCoordinator internal constructor(
             }
             return
         }
+        val gen = bumpPointTextGeneration()
+        val token = tokenFor(gen, snapshot.activeProfileId, st)
         val cfg = snapshot.concurrencySettings
-        state.update { it.copy(pointTextState = st.copy(loading = true, errorMessage = null)) }
-        scope.launch(ioDispatcher) {
-            executeLegacyPointRequest(st, tab, cfg, lang, forceRegenerate, llm, fallback, decision)
+        state.update { cur ->
+            val pt = cur.pointTextState ?: return@update cur
+            if (!matchesPointText(cur, token)) return@update cur
+            cur.copy(pointTextState = pt.copy(loading = true, errorMessage = null))
+        }
+        pointTextJob = scope.launch(ioDispatcher) {
+            executeLegacyPointRequest(st, tab, cfg, lang, forceRegenerate, llm, fallback, decision, token)
         }
     }
 
@@ -192,33 +258,20 @@ class PointTextAudioCoordinator internal constructor(
         llm: ResolvedAiModelRuntime,
         fallback: ResolvedAiModelRuntime?,
         decision: ResolvedAiModelRuntime?,
+        token: PointTextRequestToken,
     ) {
         val pageKey = pointTextPageKey(tab, lang)
         val plan = pageTranslationCache.lookupText(pageKey, listOf(TextBlockInputDto("sel-0", st.originalText)))
         if (!forceRegenerate && plan.cached.isNotEmpty()) {
             val cachedText = plan.cached.first().translatedText
-            updatePointText {
+            updatePointTextIfMatched(token) {
                 copy(translatedText = cachedText, showingTranslated = true, cached = true, loading = false, errorMessage = null)
             }
             return
         }
-        val fallbackJson = if (cfg.enableFallbackModel && fallback != null) AiModelsCoordinator.resolvedToDtoJson(fallback) else "null"
-        val payload = """
-            {
-              "blocks": [{"id": "sel-0", "text": ${RustBridge.json.encodeToString(st.originalText)}}],
-              "targetLanguage": ${RustBridge.json.encodeToString(lang)},
-              "primaryModel": ${AiModelsCoordinator.resolvedToDtoJson(llm)},
-              "fallbackModel": $fallbackJson,
-              "decisionModel": ${decision?.let(AiModelsCoordinator::resolvedToDtoJson) ?: "null"},
-              "useDecisionGate": ${cfg.enableDecisionModelOptimization},
-              "minChars": ${cfg.textChunkMinChars},
-              "maxChars": ${cfg.textChunkMaxChars},
-              "maxParallel": 1,
-              "maxRetries": ${cfg.maxRetries}
-            }
-        """.trimIndent()
-        val resp = RustBridge.translateChunks(payload)
-        applyLegacyPointResponse(tab, pageKey, plan, resp)
+        val payload = buildLegacyPointPayload(st.originalText, lang, cfg, llm, fallback, decision)
+        val resp = legacyTranslateChunks(payload)
+        applyLegacyPointResponse(tab, pageKey, plan, resp, token)
     }
 
     private fun applyLegacyPointResponse(
@@ -226,18 +279,21 @@ class PointTextAudioCoordinator internal constructor(
         pageKey: PageTranslationCache.PageKey,
         plan: PageTranslationCache.TextPlan,
         resp: TextTranslationBatchResponseDto,
+        token: PointTextRequestToken,
     ) {
         if (state.value.activeProfileId != tab.profileId) return
         val translated = resp.blocks.firstOrNull()?.translatedText?.takeIf { it.isNotBlank() }
         if (translated != null) pageTranslationCache.storeText(pageKey, plan, resp.blocks)
         val err = resp.error ?: resp.logs.firstOrNull { !it.errorMessage.isNullOrBlank() }?.errorMessage
         state.update { cur ->
-            val curPt = cur.pointTextState ?: return@update cur
-            AiModelsCoordinator.appendLogsToState(cur, resp.logs, tab.incognito).copy(
+            val withLogs = AiModelsCoordinator.appendLogsToState(cur, resp.logs, tab.incognito)
+            val curPt = withLogs.pointTextState
+            if (curPt == null || !matchesPointText(withLogs, token)) return@update withLogs
+            withLogs.copy(
                 pointTextState = curPt.copy(
                     translatedText = translated ?: curPt.translatedText,
                     showingTranslated = translated != null,
-                    cached = translated != null,
+                    cached = false,
                     loading = false,
                     errorMessage = if (translated == null) {
                         err ?: appStr(R.string.point_snippet_translate_error, "Fragment translation error")
@@ -252,35 +308,43 @@ class PointTextAudioCoordinator internal constructor(
         }
     }
 
-    private fun updatePointText(transform: PointTextTranslationState.() -> PointTextTranslationState) {
+    private fun updatePointTextIfMatched(
+        token: PointTextRequestToken,
+        transform: PointTextTranslationState.() -> PointTextTranslationState,
+    ) {
         state.update { cur ->
+            if (!matchesPointText(cur, token)) return@update cur
             val curPt = cur.pointTextState ?: return@update cur
             cur.copy(pointTextState = curPt.transform())
         }
     }
 
     fun applyOrRestorePointTextInPage() {
-        val st = state.value.pointTextState ?: return
-        val tabId = state.value.activeTabId
+        val snapshot = state.value
+        val st = snapshot.pointTextState ?: return
+        if (st.loading || pointTextApplyJob?.isActive == true) return
+        val tabId = snapshot.activeTabId
+        val profileId = snapshot.activeProfileId
         val id = st.inPageId ?: return
         val translated = st.translatedText ?: return
-        if (!st.appliedInPage) {
-            geckoEngine.sendTabCommand("replaceSelectedText", tabId) {
+        val apply = !st.appliedInPage
+        pointTextApplyJob = scope.launch {
+            val resp = requestTabCommand(
+                if (apply) "replaceSelectedText" else "restoreSelectedText",
+                tabId,
+                POINT_TEXT_DOM_TIMEOUT_MS,
+            ) {
                 put("id", id)
-                put("translatedText", translated)
+                if (apply) put("translatedText", translated)
             }
-            state.update {
-                it.copy(
-                    pointTextState = st.copy(appliedInPage = true),
-                    statusBanner = appStr(R.string.point_translation_applied, "Translation applied to page"),
-                )
-            }
-        } else {
-            geckoEngine.sendTabCommand("restoreSelectedText", tabId) { put("id", id) }
-            state.update {
-                it.copy(
-                    pointTextState = st.copy(appliedInPage = false),
-                    statusBanner = appStr(R.string.point_original_restored, "Original text restored"),
+            val ok = resp?.optBoolean("ok") == true
+            val msg = resolvePointApplyMessage(apply, ok)
+            state.update { cur ->
+                val pt = cur.pointTextState ?: return@update cur
+                if (cur.activeProfileId != profileId || cur.activeTabId != tabId || pt.inPageId != id) return@update cur
+                cur.copy(
+                    pointTextState = if (ok) pt.copy(appliedInPage = apply, errorMessage = null) else pt.copy(errorMessage = msg),
+                    statusBanner = msg,
                 )
             }
         }
@@ -292,6 +356,7 @@ class PointTextAudioCoordinator internal constructor(
     }
 
     fun dismissPointText() {
+        bumpPointTextGeneration(cancelApply = true)
         state.update { it.copy(pointTextState = null) }
     }
 
@@ -553,24 +618,7 @@ class PointTextAudioCoordinator internal constructor(
         val incognito = state.value.activeTab.incognito
         scope.launch(ioDispatcher) {
             val saved = runCatching {
-                val bytes = attachment.memoryBytes ?: File(attachment.localPath).takeIf(File::isFile)?.readBytes()
-                check(bytes != null && bytes.isNotEmpty()) {
-                    appStr(R.string.ai_image_unavailable, "Image unavailable")
-                }
-                val rawExt = attachment.filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                val ext = if (rawExt in ALLOWED_IMAGE_EXTS) rawExt else "png"
-                val safeBase = attachment.filename.substringBeforeLast('.')
-                    .replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").ifBlank { "ai_image" }
-                val id = "dl-${UUID.randomUUID()}"
-                val outDir = File(repo.downloadsDirectory(), id).apply { mkdirs() }
-                val outFile = File(outDir, "${safeBase}_${System.currentTimeMillis()}.$ext").apply { writeBytes(bytes) }
-                DownloadTaskEntry(
-                    id = id, filename = outFile.name, sourceUrl = "agent://generated", localPath = outFile.absolutePath,
-                    kind = "image", downloadedBytes = bytes.size.toLong(), totalBytes = bytes.size.toLong(),
-                    resumable = false, completed = true,
-                    summary = appStr(R.string.ai_assistant_image_label, "Image from assistant"),
-                    notificationPrivate = incognito,
-                )
+                saveAgentImageEntry(attachment, repo.downloadsDirectory(), incognito)
             }
             if (state.value.activeProfileId != profileId) return@launch
             saved.onSuccess { entry ->
@@ -587,13 +635,6 @@ class PointTextAudioCoordinator internal constructor(
         }
     }
 
-    private fun imageExtensionFromMime(mime: String): String = when {
-        mime.contains("jpeg", true) || mime.contains("jpg", true) -> "jpg"
-        mime.contains("webp", true) -> "webp"
-        mime.contains("gif", true) -> "gif"
-        else -> "png"
-    }
-
     private companion object {
         const val SHORT_ID_LEN = 8
         const val MAX_ERR_URL_CHARS = 60
@@ -604,6 +645,71 @@ class PointTextAudioCoordinator internal constructor(
         const val MAX_SAFE_BASE = 32
         const val MILLIS_PER_SEC = 1000L
         val AUDIO_EXTS = setOf("mp3", "wav", "ogg", "opus", "m4a", "mp4", "webm", "flac")
-        val ALLOWED_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp")
     }
+}
+
+private val ALLOWED_AGENT_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp")
+
+private fun resolvePointApplyMessage(apply: Boolean, ok: Boolean): String = when {
+    ok && apply -> appStr(R.string.point_translation_applied, "Translation applied to page")
+    ok -> appStr(R.string.point_original_restored, "Original text restored")
+    apply -> appStr(R.string.point_apply_to_page_failed, "Could not apply translation to page")
+    else -> appStr(R.string.point_restore_original_failed, "Could not restore original text on page")
+}
+
+private fun imageExtensionFromMime(mime: String): String = when {
+    mime.contains("jpeg", true) || mime.contains("jpg", true) -> "jpg"
+    mime.contains("webp", true) -> "webp"
+    mime.contains("gif", true) -> "gif"
+    else -> "png"
+}
+
+private fun saveAgentImageEntry(
+    attachment: AgentAttachment,
+    downloadsRoot: File,
+    incognito: Boolean,
+): DownloadTaskEntry {
+    val bytes = attachment.memoryBytes ?: File(attachment.localPath).takeIf(File::isFile)?.readBytes()
+    check(bytes != null && bytes.isNotEmpty()) {
+        appStr(R.string.ai_image_unavailable, "Image unavailable")
+    }
+    val rawExt = attachment.filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val ext = if (rawExt in ALLOWED_AGENT_IMAGE_EXTS) rawExt else "png"
+    val safeBase = attachment.filename.substringBeforeLast('.')
+        .replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").ifBlank { "ai_image" }
+    val id = "dl-${UUID.randomUUID()}"
+    val outDir = File(downloadsRoot, id).apply { mkdirs() }
+    val outFile = File(outDir, "${safeBase}_${System.currentTimeMillis()}.$ext").apply { writeBytes(bytes) }
+    return DownloadTaskEntry(
+        id = id, filename = outFile.name, sourceUrl = "agent://generated", localPath = outFile.absolutePath,
+        kind = "image", downloadedBytes = bytes.size.toLong(), totalBytes = bytes.size.toLong(),
+        resumable = false, completed = true,
+        summary = appStr(R.string.ai_assistant_image_label, "Image from assistant"),
+        notificationPrivate = incognito,
+    )
+}
+
+private fun buildLegacyPointPayload(
+    originalText: String,
+    lang: String,
+    cfg: ConcurrencyAndCacheSettings,
+    llm: ResolvedAiModelRuntime,
+    fallback: ResolvedAiModelRuntime?,
+    decision: ResolvedAiModelRuntime?,
+): String {
+    val fallbackJson = if (cfg.enableFallbackModel && fallback != null) AiModelsCoordinator.resolvedToDtoJson(fallback) else "null"
+    return """
+        {
+          "blocks": [{"id": "sel-0", "text": ${RustBridge.json.encodeToString(originalText)}}],
+          "targetLanguage": ${RustBridge.json.encodeToString(lang)},
+          "primaryModel": ${AiModelsCoordinator.resolvedToDtoJson(llm)},
+          "fallbackModel": $fallbackJson,
+          "decisionModel": ${decision?.let(AiModelsCoordinator::resolvedToDtoJson) ?: "null"},
+          "useDecisionGate": ${cfg.enableDecisionModelOptimization},
+          "minChars": ${cfg.textChunkMinChars},
+          "maxChars": ${cfg.textChunkMaxChars},
+          "maxParallel": 1,
+          "maxRetries": ${cfg.maxRetries}
+        }
+    """.trimIndent()
 }

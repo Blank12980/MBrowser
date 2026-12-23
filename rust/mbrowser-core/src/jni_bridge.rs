@@ -232,7 +232,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeTranslateBatch(
 
 fn get_str(env: &mut JNIEnv, s: JString) -> String {
     env.get_string(&s)
-        .map(|js| String::from(js))
+        .map(String::from)
         .unwrap_or_default()
 }
 
@@ -338,7 +338,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCheckAdblock(
         let t = get_str(&mut env, request_type);
         let decision = get_kernel(handle)
             .map(|k| k.check_adblock(&u, &s, &t))
-            .unwrap_or(crate::proxy_and_adblock::AdBlockDecision {
+            .unwrap_or_else(|| crate::proxy_and_adblock::AdBlockDecision {
                 blocked: false,
                 engine: "none".into(),
                 matched_rule: None,
@@ -664,7 +664,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeCacheGetWithTtl(
     jni_guard!(std::ptr::null_mut(), {
         let h = get_str(&mut env, host);
         let k = get_str(&mut env, key);
-        let ttl = if max_age_ms > 0 { Some(max_age_ms as i64) } else { None };
+        let ttl = if max_age_ms > 0 { Some(max_age_ms) } else { None };
         let bytes = get_kernel(handle)
             .and_then(|kernel| kernel.get_site_cache(&h, &k, ttl))
             .unwrap_or_default();
@@ -846,7 +846,7 @@ pub extern "system" fn Java_app_mbrowser_rust_RustBridge_nativeChunkText(
     jni_guard!(std::ptr::null_mut(), {
         let raw = get_str(&mut env, blocks_json);
         let blocks: Vec<TextBlockInput> = serde_json::from_str(&raw).unwrap_or_default();
-        let chunks = chunk_text_for_translation(&blocks, min_chars as u32, max_chars as u32);
+        let chunks = chunk_text_for_translation(&blocks, min_chars.max(0) as u32, max_chars.max(0) as u32);
         let json = serde_json::to_string(&chunks).unwrap_or_else(|_| "[]".into());
         to_jstring(&mut env, &json)
     })

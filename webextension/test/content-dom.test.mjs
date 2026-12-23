@@ -2,6 +2,49 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { loadContent } from "./helpers/loadContent.mjs";
 
+test("restored pages collapse new ad slots without rescanning unaffected content", async () => {
+  const content = await loadContent({ cosmeticCss: ".ad-slot { display: none !important; }" });
+  const { window, document } = content;
+  try {
+    window.dispatchEvent(new window.PageTransitionEvent("pagehide", { persisted: true }));
+    window.dispatchEvent(new window.PageTransitionEvent("pageshow", { persisted: true }));
+    const queries = [];
+    const query = document.querySelectorAll.bind(document);
+    document.querySelectorAll = selector => {
+      queries.push(selector);
+      return query(selector);
+    };
+    const wrap = document.createElement("div");
+    wrap.innerHTML = '<ins class="ad-slot"></ins>';
+    document.body.append(wrap);
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.equal(wrap.style.display, "none");
+    assert.equal(document.querySelector("main").style.display, "");
+    assert.equal(queries.filter(selector => selector.includes(".ad-slot")).length, 0);
+  } finally {
+    content.cleanup();
+  }
+});
+
+test("cosmetic batches isolate invalid selectors and keep structural matches live", async () => {
+  const content = await loadContent();
+  const { document } = content;
+  try {
+    const list = document.createElement("main");
+    list.innerHTML = '<div class="sponsor" style="display:none"></div>';
+    document.body.append(list);
+    await content.sendCommand("applyCosmeticResources", {
+      siteSelectors: ["[bad", ".sponsor:nth-child(2)", ".sponsor-extra"]
+    });
+    assert.equal(list.lastChild.dataset.mbAdCollapsed, undefined);
+    list.prepend(document.createElement("section"));
+    await new Promise(resolve => setTimeout(resolve, 350));
+    assert.equal(list.lastChild.dataset.mbAdCollapsed, "1");
+  } finally {
+    content.cleanup();
+  }
+});
+
 test("content.js enforces document_changed guard, extracts and translates DOM text, and restores originals", async () => {
   const content = await loadContent({
     url: "https://example.org/news#top",
@@ -127,10 +170,13 @@ test("content.js injects cosmetic CSS on http(s) top frame and skips fingerprint
 
   const online = await loadContent({
     url: "https://news.example.org/",
+    fingerprintJs: "window.__fpRan = true;",
     cosmeticCss: ".ad { display: none; }",
     pageZoomPercent: 120
   });
   try {
+    assert.deepEqual(online.runtimeMessages, ["getDocumentConfig"]);
+    assert.equal(online.window.__fpRan, true);
     const style = online.document.getElementById("mbrowser-adblock-cosmetic");
     assert.ok(style);
     assert.equal(style.textContent, ".ad { display: none; }");
@@ -254,6 +300,128 @@ test("content.js collapses deep ad wrappers and cosmetic ad slots while preservi
     assert.equal(dynAd.dataset.mbAdCollapsed, "1");
     assert.equal(dynWrap.dataset.mbAdCollapsed, "1");
     assert.equal(dynWrap.style.display, "none");
+  } finally {
+    content.cleanup();
+  }
+});
+
+test("collapsed ad wrappers restore when real content arrives or rules clear, and collapse when late CSS or sibling removal empties them", async () => {
+  const content = await loadContent({
+    html: `<!doctype html><html><body>
+      <div id="text-wrap"><ins class="ad-banner"></ins></div>
+      <div id="btn-wrap"><ins class="ad-banner"></ins></div>
+      <div id="late-wrap"><div class="ad-slot"></div></div>
+      <div id="sib-wrap"><span id="keep-title">Heading</span><ins class="ad-banner"></ins></div>
+    </body></html>`
+  });
+  const { document } = content;
+  try {
+    await content.sendCommand("applyCosmeticResources", {
+      css: ".ad-banner { display: none !important; }",
+      siteSelectors: []
+    });
+    const textWrap = document.getElementById("text-wrap");
+    const btnWrap = document.getElementById("btn-wrap");
+    const lateWrap = document.getElementById("late-wrap");
+    const sibWrap = document.getElementById("sib-wrap");
+
+    assert.equal(textWrap.style.display, "none");
+    assert.equal(btnWrap.style.display, "none");
+    assert.notEqual(lateWrap.style.display, "none");
+    assert.notEqual(sibWrap.style.display, "none");
+
+    // BUG-006: appending useful text or button restores wrapper while keeping ad hidden
+    textWrap.append("Article content");
+    const btn = document.createElement("button");
+    btn.textContent = "Continue";
+    btnWrap.append(btn);
+
+    // BUG-007: late stylesheet hiding slot & removing visible sibling collapse emptied wrappers
+    const style = document.createElement("style");
+    style.textContent = ".ad-slot { display: none !important; }";
+    document.head.append(style);
+    document.getElementById("keep-title").remove();
+
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(textWrap.style.display, "");
+    assert.equal(textWrap.querySelector(".ad-banner").dataset.mbAdCollapsed, "1");
+    assert.equal(btnWrap.style.display, "");
+    assert.equal(lateWrap.style.display, "none");
+    assert.equal(sibWrap.style.display, "none");
+
+    // BUG-006: clearing cosmetic rules restores remaining empty wrappers
+    await content.sendCommand("applyCosmeticResources", { css: "", siteSelectors: [] });
+    assert.equal(sibWrap.style.display, "");
+    assert.equal(sibWrap.dataset.mbAdCollapsed, undefined);
+  } finally {
+    content.cleanup();
+  }
+});
+
+test("trimMemory keeps monotonic block IDs and allows reattaching pruned text nodes", async () => {
+  const content = await loadContent({
+    html: "<!doctype html><html><body><p id='p1'>Alpha</p><p id='p2'>Bravo</p><p id='p3'>Charlie</p></body></html>"
+  });
+  const { document } = content;
+  try {
+    const rect = { left: 0, top: 10, right: 200, bottom: 34, width: 200, height: 24 };
+    content.window.HTMLElement.prototype.getClientRects = () => [rect];
+    content.window.HTMLElement.prototype.getBoundingClientRect = () => rect;
+
+    const first = await content.sendCommand("extractTextBlocks");
+    assert.deepEqual(first.blocks.map((b) => b.text), ["Alpha", "Bravo", "Charlie"]);
+
+    const p1 = document.getElementById("p1");
+    p1.remove();
+    await content.sendCommand("trimMemory");
+
+    // BUG-013: new node does not collide with live Charlie ID
+    const p4 = document.createElement("p");
+    p4.id = "p4";
+    p4.textContent = "Delta";
+    document.body.append(p4);
+    const afterDelta = await content.sendCommand("extractTextBlocks");
+    const ids = afterDelta.blocks.map((b) => b.id);
+    assert.equal(new Set(ids).size, 3);
+    assert.deepEqual(afterDelta.blocks.map((b) => b.text), ["Bravo", "Charlie", "Delta"]);
+
+    // BUG-014: reattaching pruned p1 succeeds without content_command_failed
+    p4.remove();
+    await content.sendCommand("trimMemory");
+    document.body.append(p1);
+    const afterReattach = await content.sendCommand("extractTextBlocks");
+    assert.equal(afterReattach.error, undefined);
+    assert.deepEqual(afterReattach.blocks.map((b) => b.text), ["Bravo", "Charlie", "Alpha"]);
+  } finally {
+    content.cleanup();
+  }
+});
+
+test("extractTextBlocks traverses open Shadow DOM and honors closest translate and contenteditable attributes", async () => {
+  const content = await loadContent({
+    html: `<!doctype html><html><body><main>
+      <div id="host"></div>
+      <div translate="no">Skip <span translate="yes">Please translate</span></div>
+      <span contenteditable="false">Static text</span>
+      <span contenteditable="true">Editable text</span>
+    </main></body></html>`
+  });
+  const { document } = content;
+  try {
+    const shadow = document.getElementById("host").attachShadow({ mode: "open" });
+    shadow.innerHTML = "<p>Shadow paragraph</p>";
+    const rect = { left: 0, top: 10, right: 200, bottom: 34, width: 200, height: 24 };
+    content.window.HTMLElement.prototype.getClientRects = () => [rect];
+    content.window.HTMLElement.prototype.getBoundingClientRect = () => rect;
+
+    const extracted = await content.sendCommand("extractTextBlocks", {
+      includeFrames: true,
+      visibleTextOnly: true
+    });
+    assert.deepEqual(
+      extracted.blocks.map((b) => b.text),
+      ["Please translate", "Static text", "Shadow paragraph"]
+    );
   } finally {
     content.cleanup();
   }

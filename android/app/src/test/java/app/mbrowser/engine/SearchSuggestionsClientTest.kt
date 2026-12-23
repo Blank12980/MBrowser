@@ -45,4 +45,16 @@ class SearchSuggestionsClientTest {
         assertEquals(1, fetchCalls)
         assertFalse(SearchSuggestionsClient.shouldQuery("about:blank", enabled = true, incognito = false, googleEngine))
     }
+
+    @Test
+    fun bug086SkipsMalformedAndNonStringSuggestionElementsWithoutDroppingValidItems() {
+        val osMalformed = """["q", ["good one", {}, [], null, false, 423, "good two"]]"""
+        assertEquals(listOf("good one", "good two"), SearchSuggestionsClient.parseSuggestions(osMalformed, "q"))
+
+        val ddgMalformed = """[{"phrase":"alpha"},{"phrase":[]},{},{"phrase":false},{"phrase":423},{"phrase":"beta"}]"""
+        assertEquals(listOf("alpha", "beta"), SearchSuggestionsClient.parseSuggestions(ddgMalformed, "q"))
+
+        val ddgBadFirst = """[null, {"phrase":"gamma"}, {"phrase":"delta"}]"""
+        assertEquals(listOf("gamma", "delta"), SearchSuggestionsClient.parseSuggestions(ddgBadFirst, "q"))
+    }
 }

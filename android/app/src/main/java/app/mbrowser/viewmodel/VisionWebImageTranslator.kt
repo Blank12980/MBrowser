@@ -194,8 +194,9 @@ internal class VisionWebImageTranslator(
         }
         if (rawDescriptors.isEmpty()) return PageImageTranslation()
         emitQueuedLegacyStatuses(tab, documentId, documentUrl, rawDescriptors, alreadyQueuedInUi)
-        val parallelLimit = cfg.maxParallelAiRequests.coerceIn(2, MAX_PARALLEL_AI)
-        val inFlightSem = Semaphore(parallelLimit.coerceIn(MIN_INFLIGHT, MAX_PARALLEL_AI))
+        val parallelLimit = cfg.maxParallelAiRequests.coerceIn(1, MAX_PARALLEL_AI)
+        val inFlightCap = if (parallelLimit <= 1) 1 else parallelLimit.coerceIn(MIN_INFLIGHT, MAX_PARALLEL_AI)
+        val inFlightSem = Semaphore(inFlightCap)
         val ctx = buildVisionBatchContext(
             tab, documentId, documentUrl, mode, language, cfg, model, fallback, decision, rawDescriptors.size, parallelLimit,
         )

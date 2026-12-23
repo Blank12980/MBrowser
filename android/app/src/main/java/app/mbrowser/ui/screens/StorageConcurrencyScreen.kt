@@ -257,7 +257,7 @@ fun StorageConcurrencyScreen(
                             val total = cacheLimitText.toIntOrNull()?.takeIf { it > 0 }
                             val perSite = perSiteLimitText.toIntOrNull()?.takeIf { it > 0 }
                             val ttl = ttlHoursText.toIntOrNull()?.takeIf { it > 0 }
-                            val sleepMins = autoSleepMinutesText.toIntOrNull()?.takeIf { it >= 0 }
+                            val sleepMins = autoSleepMinutesText.toIntOrNull()?.takeIf { it > 0 }
                             when {
                                 total == null || perSite == null -> cacheLimitError = invalidLimitsErr
                                 ttl == null || sleepMins == null -> cacheLimitError = invalidLimitsErr

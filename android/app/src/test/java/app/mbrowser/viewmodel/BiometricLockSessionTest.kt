@@ -120,4 +120,88 @@ class BiometricLockSessionTest {
         coord.runPendingStartupAction()
         assertEquals("https://example.org/post", sharedUrlOpened)
     }
+
+    @Test
+    fun disablingBiometricLockFailsClosedWhenTemporarilyUnavailableOrEnrollmentLost() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Application>()
+        var availability = app.mbrowser.engine.BiometricAvailability.AVAILABLE
+        var authShouldSucceed = true
+        var authCalls = 0
+        val state = UiStateHolder(
+            MBrowserUiState(
+                customization = CustomizationConfig(biometricLockPasswords = true, biometricLockIncognito = true),
+            ),
+        )
+        val coord = BrowserIntegrationCoordinator(
+            state = state,
+            persistence = FakePersistence(),
+            proxyPort = stubProxy,
+            deps = IntegrationPlatformDeps(
+                appContext = context,
+                repo = MBrowserRepository(context),
+                geckoEngine = MBrowserGeckoEngine(context),
+                subscriptionStore = AdBlockSubscriptionStore(tempFolder.newFolder("sub2")),
+                tabPreviews = TabPreviewStore(tempFolder.newFolder("prev2")),
+                biometricAvailability = { availability },
+                biometricAuthenticate = { _, _, _, onSuccess, onError ->
+                    authCalls++
+                    if (authShouldSucceed) onSuccess() else onError("Verification cancelled")
+                },
+            ),
+            hooks = object : IntegrationActionHooks {
+                override fun updateCustomization(block: CustomizationConfig.() -> CustomizationConfig) {
+                    state.update { it.copy(customization = it.customization.block()) }
+                }
+                override fun syncEngineConfig() = Unit
+                override fun updateAdBlock(block: AdBlockConfig.() -> AdBlockConfig) = Unit
+                override fun upsertDownload(entry: DownloadTaskEntry) = Unit
+                override fun openPdfFile(file: File, title: String) = Unit
+                override fun openExternalUrl(url: String, incognito: Boolean?) = Unit
+                override fun createIncognitoTab() = Unit
+                override fun openAssistantWithPrompt(prompt: String, openSheet: Boolean) = Unit
+                override fun navigateScreen(screen: MBrowserScreen) = Unit
+            },
+            scope = TestScope(StandardTestDispatcher(testScheduler)),
+        )
+
+        // HIGH-2: temporarily unavailable keeps both locks enabled and blocks unlock
+        availability = app.mbrowser.engine.BiometricAvailability.TEMPORARILY_UNAVAILABLE
+        coord.setBiometricLockPasswords(false)
+        coord.setBiometricLockIncognito(false)
+        assertEquals(true, state.value.customization.biometricLockPasswords)
+        assertEquals(true, state.value.customization.biometricLockIncognito)
+        coord.unlockPasswords(android.app.Activity())
+        coord.unlockIncognito(android.app.Activity())
+        assertFalse(coord.biometricState.value.passwordsUnlocked)
+        assertFalse(coord.biometricState.value.incognitoUnlocked)
+
+        // HIGH-2: enrollment lost also fails closed and blocks enabling/disabling/unlocking
+        availability = app.mbrowser.engine.BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT
+        coord.setBiometricLockPasswords(false)
+        coord.setBiometricLockIncognito(false)
+        assertEquals(true, state.value.customization.biometricLockPasswords)
+        assertEquals(true, state.value.customization.biometricLockIncognito)
+        assertEquals(0, authCalls)
+
+        // AVAILABLE with null activity or auth failure keeps lock enabled
+        availability = app.mbrowser.engine.BiometricAvailability.AVAILABLE
+        coord.setBiometricLockPasswords(false, activity = null)
+        assertEquals(true, state.value.customization.biometricLockPasswords)
+        authShouldSucceed = false
+        coord.setBiometricLockPasswords(false, activity = android.app.Activity())
+        assertEquals(true, state.value.customization.biometricLockPasswords)
+
+        // AVAILABLE with auth success disables lock and clears unlock flag
+        authShouldSucceed = true
+        coord.unlockPasswords(android.app.Activity())
+        assertEquals(true, coord.biometricState.value.passwordsUnlocked)
+        coord.setBiometricLockPasswords(false, activity = android.app.Activity())
+        assertFalse(state.value.customization.biometricLockPasswords)
+        assertFalse(coord.biometricState.value.passwordsUnlocked)
+
+        // Cannot re-enable when unavailable
+        availability = app.mbrowser.engine.BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT
+        coord.setBiometricLockPasswords(true)
+        assertFalse(state.value.customization.biometricLockPasswords)
+    }
 }

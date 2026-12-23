@@ -11,32 +11,67 @@ import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import app.mbrowser.R
 
+enum class BiometricAvailability {
+    AVAILABLE,
+    TEMPORARILY_UNAVAILABLE,
+    UNAVAILABLE_NO_ENROLLMENT,
+}
+
 /**
  * Platform biometric & device-credential lock helper using framework APIs (zero extra deps).
  */
 object BiometricLockController {
-    fun canAuthenticate(context: Context): Boolean = when {
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> {
-            val manager = context.getSystemService(BiometricManager::class.java)
-            val allowed = BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-            manager?.canAuthenticate(allowed) == BiometricManager.BIOMETRIC_SUCCESS
-        }
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
-            canAuthenticateApi29(context)
-        }
-        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> {
-            context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
-        }
-        else -> false
+    fun availability(context: Context): BiometricAvailability = when {
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> availabilityApi30(context)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> availabilityApi29(context)
+        Build.VERSION.SDK_INT >= Build.VERSION_CODES.P -> availabilityApi28(context)
+        else -> BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT
     }
 
-    @RequiresApi(Build.VERSION_CODES.Q)
-    private fun canAuthenticateApi29(context: Context): Boolean {
+    fun canAuthenticate(context: Context): Boolean = availability(context) == BiometricAvailability.AVAILABLE
+
+    @RequiresApi(Build.VERSION_CODES.R)
+    private fun availabilityApi30(context: Context): BiometricAvailability {
         val manager = context.getSystemService(BiometricManager::class.java)
-        val hasBiometric = manager?.canAuthenticate() == BiometricManager.BIOMETRIC_SUCCESS
-        val hasDeviceLock = context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
-        return hasBiometric || hasDeviceLock
+            ?: return BiometricAvailability.TEMPORARILY_UNAVAILABLE
+        val allowed = BiometricManager.Authenticators.BIOMETRIC_STRONG or
+            BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        val deviceSecure = context.getSystemService(KeyguardManager::class.java)?.isDeviceSecure == true
+        return when (manager.canAuthenticate(allowed)) {
+            BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.AVAILABLE
+            BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED,
+            BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE,
+            -> if (deviceSecure) BiometricAvailability.TEMPORARILY_UNAVAILABLE else BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT
+            else -> BiometricAvailability.TEMPORARILY_UNAVAILABLE
+        }
+    }
+
+    @Suppress("DEPRECATION") // Needed on API 29 for KeyguardManager/BiometricManager compat.
+    @RequiresApi(Build.VERSION_CODES.Q)
+    private fun availabilityApi29(context: Context): BiometricAvailability {
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+        val hasDeviceLock = keyguard?.isDeviceSecure == true
+        val manager = context.getSystemService(BiometricManager::class.java)
+        val bioStatus = manager?.canAuthenticate() ?: BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE
+        return when {
+            hasDeviceLock || bioStatus == BiometricManager.BIOMETRIC_SUCCESS -> BiometricAvailability.AVAILABLE
+            keyguard != null && (
+                bioStatus == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED ||
+                    bioStatus == BiometricManager.BIOMETRIC_ERROR_NO_HARDWARE
+                ) -> BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT
+            else -> BiometricAvailability.TEMPORARILY_UNAVAILABLE
+        }
+    }
+
+    @RequiresApi(Build.VERSION_CODES.P)
+    private fun availabilityApi28(context: Context): BiometricAvailability {
+        val keyguard = context.getSystemService(KeyguardManager::class.java)
+            ?: return BiometricAvailability.TEMPORARILY_UNAVAILABLE
+        return if (keyguard.isDeviceSecure) {
+            BiometricAvailability.AVAILABLE
+        } else {
+            BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT
+        }
     }
 
     fun authenticate(

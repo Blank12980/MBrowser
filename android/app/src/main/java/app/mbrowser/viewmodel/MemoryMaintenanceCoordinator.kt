@@ -47,7 +47,7 @@ class MemoryMaintenanceCoordinator internal constructor(
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
-    private val sessionStateSaveJobs = mutableMapOf<String, Job>()
+    private val sessionStateSaveJobs = ConcurrentHashMap<String, Job>()
     private val latestSessionStatePayloads = ConcurrentHashMap<String, Pair<String, String>>()
     private val firstPaintTabs = ConcurrentHashMap.newKeySet<String>()
     private var backgroundedAtMs = 0L
@@ -80,17 +80,33 @@ class MemoryMaintenanceCoordinator internal constructor(
         firstPaintTabs.remove(tabId)
     }
 
+    internal fun hasFirstPaint(tabId: String): Boolean = tabId in firstPaintTabs
+
+    internal fun firstPaintCount(): Int = firstPaintTabs.size
+
+    private fun isPersistableOpenTab(profileId: String, tabId: String): Boolean {
+        val st = state.value
+        return st.activeProfileId != profileId || st.tabs.any { it.id == tabId && !it.incognito }
+    }
+
     internal fun queueSessionStateSave(tabId: String, profileId: String, serialized: String) {
         latestSessionStatePayloads[tabId] = profileId to serialized
         sessionStateSaveJobs.remove(tabId)?.cancel()
         sessionStateSaveJobs[tabId] = scope.launch(ioDispatcher) {
             delay(SESSION_SAVE_DEBOUNCE_MS)
+            val pair = profileId to serialized
+            if (latestSessionStatePayloads[tabId] != pair || !isPersistableOpenTab(profileId, tabId)) {
+                latestSessionStatePayloads.remove(tabId, pair)
+                return@launch
+            }
             sessionStorage.saveTabSessionState(profileId, tabId, serialized)
-            latestSessionStatePayloads.remove(tabId, profileId to serialized)
+            latestSessionStatePayloads.remove(tabId, pair)
         }
     }
 
     internal fun cancelTabSessionSave(tabId: String) {
+        latestSessionStatePayloads.remove(tabId)
+        firstPaintTabs.remove(tabId)
         sessionStateSaveJobs.remove(tabId)?.cancel()
     }
 
@@ -179,7 +195,9 @@ class MemoryMaintenanceCoordinator internal constructor(
         sessionStateSaveJobs.clear()
         scope.launch(NonCancellable + ioDispatcher) {
             for ((tabId, pair) in pending) {
-                sessionStorage.saveTabSessionState(pair.first, tabId, pair.second)
+                if (latestSessionStatePayloads[tabId] == pair && isPersistableOpenTab(pair.first, tabId)) {
+                    sessionStorage.saveTabSessionState(pair.first, tabId, pair.second)
+                }
                 latestSessionStatePayloads.remove(tabId, pair)
             }
         }
@@ -215,6 +233,8 @@ class MemoryMaintenanceCoordinator internal constructor(
 
     internal suspend fun runPeriodicMaintenanceTick() {
         maintenanceTickCount += 1
+        val liveIds = state.value.tabs.mapTo(HashSet()) { it.id }
+        firstPaintTabs.retainAll(liveIds)
         sleepIdleBackgroundTabs()
         val st = state.value
         val now = elapsedRealtimeMs()

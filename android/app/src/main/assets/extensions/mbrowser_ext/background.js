@@ -302,15 +302,17 @@ let blockedDomainRules = new Map(); // domain -> Array<{ domain, pathPrefix, thi
 let exceptionDomainRules = new Map();
 const adblockNativeCache = new Map();
 const pendingAdblockChecks = new Map();
+const inFlightAdblockChecks = new Map();
 let adblockCheckSeq = 0;
 let requestHeaderOverrides = new Map();
 
 function clearPendingAdblockChecks() {
   for (const pending of pendingAdblockChecks.values()) {
     clearTimeout(pending.timer);
-    pending.resolve({ blocked: false, engine: "none", rule: "" });
+    pending.resolve(null);
   }
   pendingAdblockChecks.clear();
+  inFlightAdblockChecks.clear();
 }
 
 function resolvePendingAdblockCheck(msg) {
@@ -413,6 +415,8 @@ function prepareRequestFilters() {
   blockedDomainRules = new Map();
   exceptionDomainRules = new Map();
   adblockNativeCache.clear();
+  // Old replies may finish their original requests, never enter the new cache.
+  inFlightAdblockChecks.clear();
   if (state.adblock.adGuardEnabled) {
     const structured = state.adblock.adGuardRules;
     if (Array.isArray(structured) && structured.length) {
@@ -732,37 +736,40 @@ function evalLocalAdblock(details, parsed, host) {
 function queryNativeAdblock(details, host) {
   const reqType = normalizeResourceType(details.type);
   const sourceUrl = details.documentUrl || details.originUrl || details.url;
-  const cacheKey = `${reqType}|${getHostname(sourceUrl)}|${details.url}`;
-  if (adblockNativeCache.has(cacheKey)) {
-    const cached = adblockNativeCache.get(cacheKey);
-    if (cached.blocked) {
-      recordBlocked(details, host, cached.rule, cached.engine);
-      scheduleBlockedElementCollapse(details);
-      return { cancel: true };
-    }
-    return {};
-  }
-  const requestId = `ab-${++adblockCheckSeq}`;
-  return new Promise((resolve) => {
-    const timer = setTimeout(() => {
-      pendingAdblockChecks.delete(requestId);
-      resolve({ blocked: false, engine: "none", rule: "" });
-    }, 120);
-    pendingAdblockChecks.set(requestId, { resolve, timer });
+  const cacheKey = `${Boolean(details.incognito)}|${reqType}|${getHostname(sourceUrl)}|${details.url}`;
+  const cached = adblockNativeCache.get(cacheKey);
+  if (cached) return applyAdblockDecision(details, host, cached);
+  let check = inFlightAdblockChecks.get(cacheKey);
+  if (!check) {
+    const requestId = `ab-${++adblockCheckSeq}`;
+    check = new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        pendingAdblockChecks.delete(requestId);
+        resolve(null);
+      }, 120);
+      pendingAdblockChecks.set(requestId, { resolve, timer });
+    }).then((decision) => {
+      if (inFlightAdblockChecks.get(cacheKey) !== check) return decision;
+      inFlightAdblockChecks.delete(cacheKey);
+      if (decision) {
+        if (adblockNativeCache.size >= 2048) {
+          adblockNativeCache.delete(adblockNativeCache.keys().next().value);
+        }
+        adblockNativeCache.set(cacheKey, decision);
+      }
+      return decision;
+    });
+    inFlightAdblockChecks.set(cacheKey, check);
     postToNative({ type: "checkAdblock", requestId, url: details.url, sourceUrl, resourceType: reqType });
-  }).then((decision) => {
-    if (adblockNativeCache.size >= 2048) {
-      const oldest = adblockNativeCache.keys().next().value;
-      if (oldest !== undefined) adblockNativeCache.delete(oldest);
-    }
-    adblockNativeCache.set(cacheKey, decision);
-    if (decision.blocked) {
-      recordBlocked(details, host, decision.rule, decision.engine);
-      scheduleBlockedElementCollapse(details);
-      return { cancel: true };
-    }
-    return {};
-  });
+  }
+  return check.then(decision => applyAdblockDecision(details, host, decision));
+}
+
+function applyAdblockDecision(details, host, decision) {
+  if (!decision?.blocked) return {};
+  recordBlocked(details, host, decision.rule, decision.engine);
+  scheduleBlockedElementCollapse(details);
+  return { cancel: true };
 }
 
 function handleBeforeSendHeaders(details) {
@@ -843,7 +850,13 @@ function handleBeforeSendHeaders(details) {
           continue;
         }
       } else if (fp.referrerPolicy === "origin" || fp.referrerPolicy === "strict-origin") {
-        const refOrigin = parseUrlSafe(header.value)?.origin;
+        const refParsed = parseUrlSafe(header.value);
+        const reqParsed = parseUrlSafe(details.url);
+        if (fp.referrerPolicy === "strict-origin" && refParsed?.protocol === "https:" && reqParsed?.protocol !== "https:") {
+          changed = true;
+          continue;
+        }
+        const refOrigin = refParsed?.origin;
         if (refOrigin && header.value !== refOrigin + "/") {
           next.push({ name: header.name, value: refOrigin + "/" });
           changed = true;
@@ -984,7 +997,7 @@ function syncListeners() {
 
   const fp = state.fingerprint || {};
   pruneArchiveSessions();
-  const needsHeaders = guardRequests || Boolean(state.proxy?.hasIncognitoTabs) ||
+  const needsHeaders = guardRequests || Boolean(state.proxy?.hasAnyIncognitoTabs || state.proxy?.hasIncognitoTabs) ||
     archiveSessions.size > 0 ||
     !fp.sendClientHints ||
     !fp.sendDnt ||
@@ -1033,19 +1046,44 @@ const PRIVILEGED_RELAY_TYPES = new Set([
   "pageTextDiscovered"
 ]);
 
+function fingerprintScript(sender) {
+  return (sender?.tab?.incognito ? state.fingerprint.incognitoAntiFingerprintJs : state.fingerprint.antiFingerprintJs) || "";
+}
+
+function imageCacheEnabled(host, sender) {
+  return Boolean(host && !isLoopbackHost(host) && !sender?.tab?.incognito && isCachedImageHost(host));
+}
+
+function pageZoom(host) {
+  const zoom = host && state.siteZoomLevels ? Number(state.siteZoomLevels[host]) || 100 : 100;
+  return Math.max(50, Math.min(200, zoom));
+}
+
 // Relay content script events back to Kotlin
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === "bindPrivateTab") {
     const tabId = sender?.tab?.id;
-    if (sender?.tab?.incognito && sender.frameId === 0 && tabId >= 0 && typeof msg.policyId === "string") {
+    const validTabId = typeof tabId === "number" && tabId >= 0;
+    if (sender?.tab?.incognito && sender.frameId === 0 && validTabId && typeof msg.policyId === "string") {
       privateTabIds.set(tabId, msg.policyId);
     }
-    return Promise.resolve({ ok: privateTabIds.get(tabId) === msg.policyId });
+    return Promise.resolve({
+      ok: typeof msg.policyId === "string" && validTabId && privateTabIds.get(tabId) === msg.policyId
+    });
+  }
+  if (msg?.type === "getDocumentConfig") {
+    // At document_start the tab may still report the URL of the previous page.
+    const host = getHostname(msg.url || "");
+    return Promise.resolve({
+      uiLang: state.uiLang || "en",
+      js: msg.fingerprintApplied ? "" : fingerprintScript(sender),
+      css: String(state.adblock?.cosmeticCss || ""),
+      zoomPercent: pageZoom(host),
+      enabled: imageCacheEnabled(host, sender)
+    });
   }
   if (msg && msg.type === "getFingerprintScript") {
-    return Promise.resolve({
-      js: (sender?.tab?.incognito ? state.fingerprint.incognitoAntiFingerprintJs : state.fingerprint.antiFingerprintJs) || ""
-    });
+    return Promise.resolve({ js: fingerprintScript(sender), uiLang: state.uiLang || "en" });
   }
   if (msg && msg.type === "getUiLang") {
     return Promise.resolve({ uiLang: state.uiLang || "en" });
@@ -1053,11 +1091,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg && msg.type === "getSiteCacheConfig") {
     const host = getHostname(msg.url || "") || String(msg.host || "").toLowerCase().trim();
     const uiLang = state.uiLang || "en";
-    if (isLoopbackHost(host)) return Promise.resolve({ enabled: false, uiLang });
-    return Promise.resolve({
-      enabled: Boolean(!sender?.tab?.incognito && isCachedImageHost(host)),
-      uiLang
-    });
+    return Promise.resolve({ enabled: imageCacheEnabled(host, sender), uiLang });
   }
   if (msg && msg.type === "getCosmeticCss") {
     return Promise.resolve({
@@ -1065,9 +1099,7 @@ browser.runtime.onMessage.addListener((msg, sender) => {
     });
   }
   if (msg && msg.type === "getPageZoom") {
-    const host = getHostname(sender?.tab?.url || msg.url || "");
-    const zoom = host && state.siteZoomLevels ? Number(state.siteZoomLevels[host]) || 100 : 100;
-    return Promise.resolve({ zoomPercent: Math.max(50, Math.min(200, zoom)) });
+    return Promise.resolve({ zoomPercent: pageZoom(getHostname(msg.url || sender?.tab?.url || "")) });
   }
   if (msg && msg.type === "beginArchiveSession") {
     pruneArchiveSessions();

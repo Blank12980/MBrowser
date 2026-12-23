@@ -198,4 +198,37 @@ class ProfileCustomizationCoordinatorTest {
         coord.hideTranslationBar()
         assertTrue(state.value.customization.translationBarHidden)
     }
+
+    @Test
+    fun bug075And076And077ValidateUrlsAndMigrateEmptyNewTabsOnly() = runTest {
+        val emptyNewTab = BrowserTabState(
+            id = "home",
+            profileId = "p1",
+            url = "https://www.google.com",
+            title = "New tab",
+            isNewTabHome = true,
+        )
+        val realPageAtOldHome = BrowserTabState(
+            id = "real",
+            profileId = "p1",
+            url = "https://www.google.com",
+            title = "Google Search",
+            isNewTabHome = false,
+        )
+        val state = UiStateHolder(MBrowserUiState(activeProfileId = "p1", tabs = listOf(emptyNewTab, realPageAtOldHome), activeTabId = "home"))
+        val coord = build(state, this)
+
+        assertFalse(coord.updateHomepageUrl("example site"))
+        assertEquals("https://www.google.com", state.value.customization.homepageUrl)
+
+        assertTrue(coord.updateHomepageUrl("start.example"))
+        assertEquals("https://start.example", state.value.customization.homepageUrl)
+        assertEquals("https://start.example", state.value.tabs.first { it.id == "home" }.url)
+        assertEquals("https://www.google.com", state.value.tabs.first { it.id == "real" }.url)
+
+        val prevEngineId = state.value.customization.activeSearchEngineId
+        assertFalse(coord.addSearchEngine("Bad1", "https:///?q={query}"))
+        assertFalse(coord.addSearchEngine("Bad2", "https://bad host/?q=%s"))
+        assertEquals(prevEngineId, state.value.customization.activeSearchEngineId)
+    }
 }

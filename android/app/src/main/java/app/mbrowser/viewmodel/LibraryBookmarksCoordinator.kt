@@ -29,11 +29,13 @@ import java.io.File
 import java.net.URI
 import java.util.Calendar
 import java.util.Locale
+import java.util.UUID
 
 internal interface LibraryPlatformGateway {
     val filesDir: File
     val cacheDir: File
     val downloadsDir: File
+    val archivesDir: File
 
     fun queryUriNameAndMime(uri: Uri): Pair<String, String>
     fun importBookToLibrary(source: LocalDocumentSource, existingBooks: List<LibraryBookEntry>): ImportBookResult
@@ -59,6 +61,7 @@ internal class AndroidLibraryPlatformGateway(
     override val filesDir: File get() = appContext.filesDir
     override val cacheDir: File get() = appContext.cacheDir
     override val downloadsDir: File get() = repo.downloadsDirectory()
+    override val archivesDir: File get() = repo.archivesDirectory()
 
     override fun queryUriNameAndMime(uri: Uri): Pair<String, String> {
         val resolver = appContext.contentResolver
@@ -138,7 +141,7 @@ internal class AndroidLibraryPlatformGateway(
 
 internal interface LibraryTabHooks {
     fun closeTab(tabId: String, offerUndo: Boolean)
-    fun restoreLastClosedTab()
+    fun restoreLastClosedTab(targetId: String? = null)
     fun prepareRestoredOffline(tab: app.mbrowser.data.BrowserTabState, readingList: List<ReadingListEntry>)
     fun upsertDownload(entry: DownloadTaskEntry)
     fun scheduleDebouncedPersist()
@@ -153,7 +156,8 @@ class LibraryBookmarksCoordinator internal constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) {
-    private var lastUndoSavedPasswordId: String? = null
+    private var pendingPasswordUndo: PendingPasswordUndo? = null
+    private var pendingBookmarkUndo: Pair<String, List<DeletedBookmarkSnapshot>>? = null
 
     fun addOrUpdateBookmark(
         title: String,
@@ -165,16 +169,23 @@ class LibraryBookmarksCoordinator internal constructor(
         existingId: String? = null,
     ) {
         val tags = tagsCsv.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-        val entry = BookmarkEntry(
-            id = existingId ?: "bm-${System.currentTimeMillis()}",
-            title = title.ifBlank { url },
-            url = url.trim(),
-            folder = folder.ifBlank { appStr(R.string.bm_folder_general, "General") },
-            tags = tags,
-            note = note.trim(),
-            pinnedOnNewTab = pinnedOnNewTab,
-        )
+        val now = System.currentTimeMillis()
+        val resolvedFolder = folder.ifBlank { appStr(R.string.bm_folder_general, "General") }
         state.update { st ->
+            val existing = existingId?.let { id -> st.bookmarks.firstOrNull { it.id == id } }
+            val createdAt = existing?.createdAtMs ?: now
+            val updatedAt = existing?.let { maxOf(now, it.effectiveUpdatedAtMs + 1L) } ?: now
+            val entry = BookmarkEntry(
+                id = existingId ?: "bm-${UUID.randomUUID()}",
+                title = title.ifBlank { url },
+                url = url.trim(),
+                folder = resolvedFolder,
+                tags = tags,
+                note = note.trim(),
+                pinnedOnNewTab = pinnedOnNewTab,
+                createdAtMs = createdAt,
+                updatedAtMs = updatedAt,
+            )
             val list = if (existingId != null) st.bookmarks.map { if (it.id == existingId) entry else it } else listOf(entry) + st.bookmarks
             st.copy(bookmarks = list, statusBanner = appStr(R.string.bm_saved_status, "Bookmark saved"))
         }
@@ -183,16 +194,30 @@ class LibraryBookmarksCoordinator internal constructor(
 
     fun moveBookmarksToFolder(ids: Set<String>, targetFolder: String) {
         if (ids.isEmpty() || targetFolder.isBlank()) return
+        val now = System.currentTimeMillis()
+        val cleanFolder = targetFolder.trim()
         state.update { st ->
-            st.copy(bookmarks = st.bookmarks.map { if (it.id in ids) it.copy(folder = targetFolder.trim()) else it })
+            st.copy(
+                bookmarks = st.bookmarks.map { bm ->
+                    if (bm.id in ids) bm.copy(folder = cleanFolder, updatedAtMs = maxOf(now, bm.effectiveUpdatedAtMs + 1L)) else bm
+                },
+            )
         }
         persistence.persistActiveProfile()
     }
 
     fun deleteBookmarks(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        var deletedAny = false
         state.update { st ->
+            val snapshots = st.bookmarks.mapIndexedNotNull { idx, bm ->
+                if (bm.id in ids) DeletedBookmarkSnapshot(idx, bm) else null
+            }
+            if (snapshots.isEmpty()) return@update st
+            deletedAny = true
+            pendingBookmarkUndo = st.activeProfileId to snapshots
             st.copy(
-                deletedBookmarksBackup = st.bookmarks,
+                deletedBookmarksBackup = snapshots.map { it.entry },
                 bookmarks = st.bookmarks.filterNot { it.id in ids },
                 undoBanner = UndoBannerState(
                     appStr(R.string.bm_selected_deleted, "Selected bookmarks deleted"),
@@ -201,7 +226,7 @@ class LibraryBookmarksCoordinator internal constructor(
                 ),
             )
         }
-        persistence.persistActiveProfile()
+        if (deletedAny) persistence.persistActiveProfile()
     }
 
     fun exportBookmarksHtml(): String = gateway.exportBookmarksHtml(
@@ -209,17 +234,21 @@ class LibraryBookmarksCoordinator internal constructor(
     )
 
     fun importBookmarksHtml(html: String) {
-        val imported = gateway.importBookmarksHtml(html)
-        if (imported.isEmpty()) return
+        val imported = if (html.isBlank()) emptyList() else gateway.importBookmarksHtml(html)
+        if (imported.isEmpty()) {
+            state.setStatus(appStr(R.string.bm_import_empty, "No bookmarks found in file"))
+            return
+        }
         val mapped = imported.map {
             BookmarkEntry(
-                id = "bm-${System.currentTimeMillis()}-${it.url.hashCode()}",
+                id = "bm-${UUID.randomUUID()}",
                 title = it.title,
                 url = it.url,
                 folder = it.folder,
                 tags = it.tags,
                 note = it.note,
                 createdAtMs = it.createdAtMs,
+                updatedAtMs = it.createdAtMs,
             )
         }
         state.update { st ->
@@ -232,31 +261,51 @@ class LibraryBookmarksCoordinator internal constructor(
     }
 
     fun unpinBookmarkFromHome(bookmarkId: String) {
+        val now = System.currentTimeMillis()
         state.update { st ->
             st.copy(
-                bookmarks = st.bookmarks.map { if (it.id == bookmarkId) it.copy(pinnedOnNewTab = false) else it },
+                bookmarks = st.bookmarks.map { bm ->
+                    if (bm.id == bookmarkId) {
+                        bm.copy(pinnedOnNewTab = false, updatedAtMs = maxOf(now, bm.effectiveUpdatedAtMs + 1L))
+                    } else bm
+                },
                 statusBanner = appStr(R.string.bm_removed_from_home, "Site removed from start page"),
             )
         }
         persistence.persistActiveProfile()
     }
 
-    fun updateReadingProgress(id: String, scrollPct: Int, completed: Boolean? = null, scrollY: Int? = null) {
+    fun updateReadingProgress(
+        id: String,
+        scrollPct: Int,
+        completed: Boolean? = null,
+        scrollY: Int? = null,
+        fromRestore: Boolean = false,
+    ) {
+        val clampedPct = scrollPct.coerceIn(0, MAX_PCT)
+        val now = System.currentTimeMillis()
         state.update { st ->
             st.copy(
-                readingList = st.readingList.map {
-                    if (it.id == id) {
-                        it.copy(
-                            savedScrollPct = scrollPct.coerceIn(0, MAX_PCT),
-                            savedScrollY = scrollY ?: it.savedScrollY,
-                            completed = completed ?: (scrollPct >= COMPLETE_PCT || it.completed),
+                readingList = st.readingList.map { item ->
+                    if (item.id == id) {
+                        val nextY = scrollY ?: item.savedScrollY
+                        val nextCompleted = completed ?: if (fromRestore) item.completed else (clampedPct >= COMPLETE_PCT || item.completed)
+                        val changed = nextPctChanged(item, clampedPct, nextY, nextCompleted)
+                        item.copy(
+                            savedScrollPct = clampedPct,
+                            savedScrollY = nextY,
+                            completed = nextCompleted,
+                            progressUpdatedAtMs = if (changed) maxOf(now, item.progressUpdatedAtMs + 1L) else item.progressUpdatedAtMs,
                         )
-                    } else it
+                    } else item
                 },
             )
         }
         hooks.scheduleDebouncedPersist()
     }
+
+    private fun nextPctChanged(item: ReadingListEntry, nextPct: Int, nextY: Int, nextCompleted: Boolean): Boolean =
+        item.savedScrollPct != nextPct || item.savedScrollY != nextY || item.completed != nextCompleted
 
     fun exportOfflineReadingToUri(item: ReadingListEntry, destUri: Uri) {
         scope.launch(ioDispatcher) {
@@ -294,7 +343,13 @@ class LibraryBookmarksCoordinator internal constructor(
     }
 
     fun dismissClosedTabRecord(tabId: String) {
-        state.update { st -> st.copy(closedTabs = st.closedTabs.filterNot { it.tab.id == tabId }) }
+        state.update { st ->
+            val clearUndo = st.undoBanner?.undoType == "undo-tab" && st.undoBanner.targetId == tabId
+            st.copy(
+                closedTabs = st.closedTabs.filterNot { it.tab.id == tabId },
+                undoBanner = if (clearUndo) null else st.undoBanner,
+            )
+        }
         persistence.persistActiveProfile()
     }
 
@@ -302,22 +357,37 @@ class LibraryBookmarksCoordinator internal constructor(
         val st = state.value
         val record = st.closedTabs.firstOrNull { it.tab.id == tabId } ?: return
         hooks.prepareRestoredOffline(record.tab, st.readingList)
-        state.update {
-            it.copy(
-                tabs = listOf(record.tab) + it.tabs,
-                closedTabs = it.closedTabs.filterNot { c -> c.tab.id == tabId },
-                activeTabId = record.tab.id,
-                addressInput = record.tab.url,
-                showNewTabHome = false,
-                activeScreen = MBrowserScreen.BROWSER,
-                backStack = emptyList(),
-            )
-        }
+        state.update { cur -> applyRestoredClosedTabState(cur, record, System.currentTimeMillis()) }
         persistence.persistActiveProfile()
     }
 
     fun removeReadingItem(id: String) {
-        state.update { st -> st.copy(readingList = st.readingList.filterNot { it.id == id }) }
+        var removedEntry: ReadingListEntry? = null
+        var snapshotTabs: List<app.mbrowser.data.BrowserTabState> = emptyList()
+        var remainingReading: List<ReadingListEntry> = emptyList()
+        var snapshotDownloads: List<DownloadTaskEntry> = emptyList()
+        state.update { st ->
+            removedEntry = st.readingList.firstOrNull { it.id == id }
+            remainingReading = st.readingList.filterNot { it.id == id }
+            snapshotTabs = st.tabs
+            snapshotDownloads = st.downloads
+            st.copy(
+                readingList = remainingReading,
+                missingOfflineEntry = if (st.missingOfflineEntry?.id == id) null else st.missingOfflineEntry,
+            )
+        }
+        val target = removedEntry
+        if (target != null) {
+            scope.launch(ioDispatcher) {
+                deleteUnreferencedReadingArtifacts(
+                    removed = target,
+                    remainingReading = remainingReading,
+                    tabs = snapshotTabs,
+                    downloads = snapshotDownloads,
+                    archivesDir = gateway.archivesDir,
+                )
+            }
+        }
         persistence.persistActiveProfile()
     }
 
@@ -366,31 +436,65 @@ class LibraryBookmarksCoordinator internal constructor(
     fun performUndo() {
         val banner = state.value.undoBanner ?: return
         when (banner.undoType) {
-            "undo-tab" -> hooks.restoreLastClosedTab()
-            "undo-bookmarks" -> {
-                state.update { st ->
-                    val restored = st.deletedBookmarksBackup
-                    if (restored.isEmpty()) st.copy(undoBanner = null)
-                    else st.copy(
-                        bookmarks = restored,
-                        deletedBookmarksBackup = emptyList(),
-                        undoBanner = null,
-                        statusBanner = appStr(R.string.bm_restored, "Bookmarks restored"),
-                    )
+            "undo-tab" -> {
+                val targetId = banner.targetId
+                when {
+                    targetId == null -> hooks.restoreLastClosedTab(null)
+                    state.value.closedTabs.any { it.tab.id == targetId } -> restoreClosedTabById(targetId)
+                    else -> dismissUndoBanner()
                 }
-                persistence.persistActiveProfile()
             }
-            "undo-password" -> {
-                val pwdId = lastUndoSavedPasswordId
-                lastUndoSavedPasswordId = null
-                state.update { it.copy(undoBanner = null) }
-                if (!pwdId.isNullOrBlank()) deletePassword(pwdId)
-            }
+            "undo-bookmarks" -> restoreBookmarksUndo()
+            "undo-password" -> restorePasswordUndo()
             else -> dismissUndoBanner()
         }
     }
 
-    fun dismissUndoBanner() = state.update { it.copy(undoBanner = null) }
+    private fun restoreBookmarksUndo() {
+        val saved = pendingBookmarkUndo
+        pendingBookmarkUndo = null
+        state.update { st ->
+            val snapshots = when {
+                saved != null && saved.first == st.activeProfileId -> saved.second
+                st.deletedBookmarksBackup.isNotEmpty() -> st.deletedBookmarksBackup.mapIndexed { idx, bm ->
+                    DeletedBookmarkSnapshot(idx, bm)
+                }
+                else -> emptyList()
+            }
+            if (snapshots.isEmpty()) {
+                st.copy(deletedBookmarksBackup = emptyList(), undoBanner = null)
+            } else {
+                st.copy(
+                    bookmarks = restoreDeletedBookmarksSnapshot(st.bookmarks, snapshots),
+                    deletedBookmarksBackup = emptyList(),
+                    undoBanner = null,
+                    statusBanner = appStr(R.string.bm_restored, "Bookmarks restored"),
+                )
+            }
+        }
+        persistence.persistActiveProfile()
+    }
+
+    private fun restorePasswordUndo() {
+        val undo = pendingPasswordUndo
+        pendingPasswordUndo = null
+        state.update { it.copy(undoBanner = null) }
+        if (undo == null) return
+        scope.launch {
+            val nextPasswords = withContext(ioDispatcher) {
+                gateway.updatePasswords(undo.profileId) { existing -> applyPasswordUndoEntries(existing, undo) }
+            }
+            if (state.value.activeProfileId == undo.profileId) {
+                state.update { it.copy(passwords = nextPasswords) }
+            }
+        }
+    }
+
+    fun dismissUndoBanner() {
+        pendingPasswordUndo = null
+        pendingBookmarkUndo = null
+        state.update { it.copy(undoBanner = null, deletedBookmarksBackup = emptyList()) }
+    }
 
     fun handleCapturedCredentials(
         tabId: String,
@@ -429,7 +533,8 @@ class LibraryBookmarksCoordinator internal constructor(
         val password = pending.password
         scope.launch {
             var changed = false
-            var savedId: String? = null
+            var undoRecord: PendingPasswordUndo? = null
+            val now = System.currentTimeMillis()
             val updated = withContext(ioDispatcher) {
                 gateway.updatePasswords(profileId) { existing ->
                     val exact = existing.firstOrNull {
@@ -439,26 +544,28 @@ class LibraryBookmarksCoordinator internal constructor(
                         exact != null && exact.password == password -> existing
                         exact != null -> {
                             changed = true
-                            savedId = exact.id
-                            existing.map { if (it.id == exact.id) it.copy(password = password) else it }
+                            undoRecord = PendingPasswordUndo(profileId, exact.id, exact)
+                            existing.map { if (it.id == exact.id) it.copy(password = password, updatedAtMs = now) else it }
                         }
                         else -> {
                             changed = true
                             val newEntry = PasswordVaultEntry(
-                                id = "pwd-${System.currentTimeMillis()}",
+                                id = "pwd-${UUID.randomUUID()}",
                                 domain = normalizedHost,
                                 username = username,
                                 password = password,
                                 note = appStr(R.string.pass_saved_confirmed, "Saved with verification"),
+                                updatedAtMs = now,
                             )
-                            savedId = newEntry.id
+                            undoRecord = PendingPasswordUndo(profileId, newEntry.id, null)
                             listOf(newEntry) + existing
                         }
                     }
                 }
             }
-            if (changed && state.value.activeProfileId == profileId) {
-                lastUndoSavedPasswordId = savedId
+            val savedUndo = undoRecord
+            if (changed && savedUndo != null && state.value.activeProfileId == profileId) {
+                pendingPasswordUndo = savedUndo
                 state.update { cur ->
                     cur.copy(
                         passwords = updated,
@@ -466,6 +573,7 @@ class LibraryBookmarksCoordinator internal constructor(
                             appStr(R.string.pass_saved_for_host, "Password saved for %1\$s", normalizedHost),
                             appStr(R.string.common_cancel, "Cancel"),
                             "undo-password",
+                            targetId = savedUndo.entryId,
                         ),
                     )
                 }
@@ -476,11 +584,12 @@ class LibraryBookmarksCoordinator internal constructor(
     fun savePassword(domain: String, username: String, password: String, note: String, existingId: String? = null) {
         val profileId = state.value.activeProfileId
         val entry = PasswordVaultEntry(
-            id = existingId ?: "pwd-${System.currentTimeMillis()}",
+            id = existingId ?: "pwd-${UUID.randomUUID()}",
             domain = domain.trim().lowercase(Locale.ROOT),
             username = username.trim(),
             password = password,
             note = note.trim(),
+            updatedAtMs = System.currentTimeMillis(),
         )
         scope.launch {
             val passwords = withContext(ioDispatcher) {

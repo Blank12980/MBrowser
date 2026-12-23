@@ -1,6 +1,9 @@
 package app.mbrowser.engine.translation
 
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import app.mbrowser.data.PageTranslationCache
+import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.TextTranslationBatchResponseDto
 import app.mbrowser.rust.TranslatedBlockResultDto
@@ -14,10 +17,19 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
+@RunWith(RobolectricTestRunner::class)
 class OfflineTranslationPipelineTest {
 
     @Test
@@ -245,5 +257,125 @@ class OfflineTranslationPipelineTest {
         val ocrImg = ImageTranslationStatus("img-2", "https://a/2.png", ImageTranslationStage.OCR)
         assertTrue(ocrImg.stage.isInFlight)
         assertEquals(2, ocrImg.stage.stepIndex)
+    }
+
+    @Test
+    fun replyTracksAllFromCacheStoreCacheBypassAndSingleSlotConcurrency() = runBlocking {
+        val disk = ConcurrentHashMap<String, ByteArray>()
+        val cache = PageTranslationCache(
+            readDisk = { host, key -> disk["$host::$key"] ?: ByteArray(0) },
+            writeDisk = { host, key, _, bytes -> disk["$host::$key"] = bytes },
+        )
+        val activeCalls = AtomicInteger(0)
+        val maxConcurrent = AtomicInteger(0)
+        val calls = AtomicInteger(0)
+        val engine = TranslationEngine(
+            cache = cache,
+            models = null,
+            llmBatchExecutor = { payloadJson ->
+                val cur = activeCalls.incrementAndGet()
+                maxConcurrent.accumulateAndGet(cur, ::maxOf)
+                val n = calls.incrementAndGet()
+                try {
+                    delay(20L)
+                    val obj = RustBridge.json.parseToJsonElement(payloadJson) as JsonObject
+                    val items = obj["items"] as JsonArray
+                    TextTranslationBatchResponseDto(
+                        blocks = items.map { el ->
+                            val item = el as JsonObject
+                            val id = (item["id"] as JsonPrimitive).content
+                            val text = (item["text"] as JsonPrimitive).content
+                            TranslatedBlockResultDto(id, "V$n:$text")
+                        },
+                    )
+                } finally {
+                    activeCalls.decrementAndGet()
+                }
+            },
+        )
+        val blocks = (0 until 15).map { i -> TranslationBlock("b-$i", "Sample block $i text", "en") }
+        val settings = TranslationSettings(nativeEngine = TranslationEngineKind.LLM, batchItems = 5)
+        val scope = cache.pageKey("p1", "example.com", "https://example.com/single", "ru")
+        val modelJson = """{"id":"llm-1","modelName":"gpt-4o-mini","baseUrl":"https://api.example/v1"}"""
+
+        val fresh = engine.translate(
+            blocks = blocks,
+            target = "ru",
+            kind = TranslationEngineKind.LLM,
+            settings = settings,
+            scope = scope,
+            modelJson = modelJson,
+            useCache = true,
+            storeCache = true,
+            maxParallelRequests = 1,
+        )
+        assertFalse(fresh.allFromCache)
+        assertEquals(1, maxConcurrent.get())
+
+        val cached = engine.translate(
+            blocks = blocks,
+            target = "ru",
+            kind = TranslationEngineKind.LLM,
+            settings = settings,
+            scope = scope,
+            modelJson = modelJson,
+            useCache = true,
+            maxParallelRequests = 1,
+        )
+        assertTrue(cached.allFromCache)
+
+        val bypassed = engine.translate(
+            blocks = blocks,
+            target = "ru",
+            kind = TranslationEngineKind.LLM,
+            settings = settings,
+            scope = scope,
+            modelJson = modelJson,
+            useCache = false,
+            storeCache = true,
+            maxParallelRequests = 1,
+        )
+        assertFalse(bypassed.allFromCache)
+        assertEquals(6, calls.get())
+        assertTrue(bypassed.blocks.all { block -> !block.translatedText.startsWith("V1:") && !block.translatedText.startsWith("V2:") })
+    }
+
+    @Test
+    fun translatePackagedDocumentKeepsOriginalTextWhenTranslatorOmitsBlock() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val xhtml = """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>KeepOriginal</p><p>TranslateMe</p></body></html>"""
+        val epubBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zip ->
+                zip.putNextEntry(ZipEntry("mimetype"))
+                zip.write("application/epub+zip".toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("chapter1.xhtml"))
+                zip.write(xhtml.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            baos.toByteArray()
+        }
+        val outDir = Files.createTempDirectory("mb-epub-tr-test").toFile()
+        try {
+            val dest = File(outDir, "out.epub")
+            translatePackagedDocument(
+                context = app,
+                source = LocalDocumentSource(name = "sample.epub", bytes = epubBytes),
+                destination = dest,
+                translate = { blocks ->
+                    blocks.filter { it.text == "TranslateMe" }
+                        .map { TranslatedBlockResultDto(it.id, "TranslatedValue") }
+                },
+            )
+            val chapterOut = ZipInputStream(dest.inputStream()).use { zis ->
+                generateSequence { zis.nextEntry }.firstOrNull { it.name == "chapter1.xhtml" }?.let {
+                    zis.readBytes().toString(Charsets.UTF_8)
+                }.orEmpty()
+            }
+            assertTrue("Expected omitted block to retain original text, got: $chapterOut", chapterOut.contains("KeepOriginal"))
+            assertTrue("Expected translated block text, got: $chapterOut", chapterOut.contains("TranslatedValue"))
+        } finally {
+            outDir.deleteRecursively()
+        }
     }
 }

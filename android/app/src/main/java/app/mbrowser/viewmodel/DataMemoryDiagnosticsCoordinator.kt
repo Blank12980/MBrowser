@@ -30,7 +30,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.encodeToString
 import java.io.File
@@ -61,7 +60,7 @@ internal interface DiagnosticsEnvironmentPort {
     fun pruneStaleSessionStates(profileId: String, validIds: Set<String>): Long
     fun clearTemporaryFiles(nowMs: Long): Long
     fun isGeckoRuntimeInitialized(): Boolean
-    fun runStressOp(mode: String, iteration: Int)
+    fun runStressOp(mode: StressScenario, iteration: Int)
     fun cleanUrlCheck(url: String): String
     fun localNetworkAccessStatus(): Pair<Boolean, String> =
         true to appStr(R.string.mem_android17_not_required, "Not required (Android < 17)")
@@ -127,14 +126,15 @@ internal class AndroidDiagnosticsEnvironment(
 
     override fun isGeckoRuntimeInitialized(): Boolean = runCatching { geckoEngine.runtime; true }.getOrDefault(false)
 
-    override fun runStressOp(mode: String, iteration: Int) {
-        when (StressScenario.fromWireOrLegacy(mode)) {
+    override fun runStressOp(mode: StressScenario, iteration: Int) {
+        when (mode) {
             StressScenario.ADBLOCK ->
                 RustBridge.checkAdblock("https://metrics.example.com/pixel?i=$iteration", "https://atlas.example/", "script")
             StressScenario.CLEAN_URL ->
                 RustBridge.cleanUrl("https://atlas.example/article?utm_source=test&fbclid=$iteration&page=1")
             StressScenario.BENCHMARK -> RustBridge.lookupBenchmarks("gemini-2.5-flash", "llm")
-            else -> RustBridge.cacheStats()
+            StressScenario.CACHE_INDEX -> RustBridge.cacheStats()
+            StressScenario.MIXED -> error("Mixed mode must be resolved before dispatch")
         }
     }
 
@@ -159,6 +159,7 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    private val onCacheCleared: (String?) -> Unit = {},
 ) : AppEventLogger {
     private var dataMemoryJob: Job? = null
     private var stressJob: Job? = null
@@ -185,6 +186,7 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
             if (clearCache) {
                 pageTranslationCache.clear(host) { env.clearSiteRustCache(host) }
                 env.clearSiteGeckoCache(host)
+                onCacheCleared(host)
             }
             if (clearSiteData && clearCache) {
                 env.clearSiteGeckoStorage(host)
@@ -219,6 +221,7 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             pageTranslationCache.clear { env.clearAllRustCache() }
             env.clearAllGeckoCaches()
+            onCacheCleared(null)
             val stats = env.readCacheStats()
             state.update {
                 it.copy(
@@ -406,31 +409,36 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
             appStr(R.string.diag_stress_started, "Local load test started"),
             mapOf("scenario" to scenario, "load" to load, "rounds" to "$safeRounds"),
         )
-        stressJob = scope.launch(computeDispatcher) {
-            val samples = mutableListOf<Double>()
-            var errors = 0
-            val startedAt = System.nanoTime()
-            var stopped = false
+        val run = StressSamples(safeRounds)
+        val job = scope.launch(computeDispatcher) {
+            run.startedAt = System.nanoTime()
             for (i in 0 until safeRounds) {
-                if (!isActive) {
-                    stopped = true
-                    break
-                }
+                ensureActive()
                 val t0 = System.nanoTime()
-                runCatching {
-                    val mode = if (scenarioKind == StressScenario.MIXED) {
-                        MIXED_STRESS_MODES[i % MIXED_STRESS_MODES.size].wireKey
-                    } else {
-                        scenarioKind.wireKey
+                val mode = if (scenarioKind == StressScenario.MIXED) {
+                    MIXED_STRESS_MODES[i % MIXED_STRESS_MODES.size]
+                } else {
+                    scenarioKind
+                }
+                repeat(opsPerRound) { j ->
+                    ensureActive()
+                    runCatching { env.runStressOp(mode, j) }.onFailure { failure ->
+                        if (failure !is Exception || failure is CancellationException) throw failure
+                        run.errors++
                     }
-                    repeat(opsPerRound) { j -> env.runStressOp(mode, j) }
-                }.onFailure { errors++ }
-                samples.add((System.nanoTime() - t0) / NANOS_PER_MS)
+                    run.attempted++
+                }
+                run.samples.add((System.nanoTime() - t0) / NANOS_PER_MS)
                 if ((i + 1) % STRESS_PROGRESS_STEP == 0 || i + 1 == safeRounds) {
                     state.update { it.copy(stressProgress = (i + 1).toFloat() / safeRounds.toFloat()) }
                 }
             }
-            val result = buildStressResult(scenario, load, safeRounds, opsPerRound, samples, errors, stopped, startedAt)
+        }
+        stressJob = job
+        // Cancellation can precede the first dispatch, when a finally inside launch would never run.
+        job.invokeOnCompletion { cause ->
+            val stopped = cause != null
+            val result = buildStressResult(scenario, load, run, stopped)
             val statusMsg = if (stopped) appStr(R.string.diag_stress_stopped, "Stress test stopped")
             else appStr(R.string.diag_stress_finished, "Stress test finished")
             val logMsg = if (stopped) appStr(R.string.diag_test_stopped, "Test stopped")
@@ -438,25 +446,28 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
             state.update { it.copy(stressRunning = false, stressResult = result, statusBanner = statusMsg) }
             log(
                 catStress,
-                if (errors > 0) "WARN" else "INFO",
+                if (result.errors > 0) "WARN" else "INFO",
                 logMsg,
-                mapOf("ops" to result.completedOps.toString(), "errors" to errors.toString()),
+                mapOf("ops" to result.completedOps.toString(), "errors" to result.errors.toString()),
             )
         }
+    }
+
+    private class StressSamples(val rounds: Int) {
+        val samples = ArrayList<Double>(rounds)
+        var attempted = 0
+        var errors = 0
+        var startedAt = System.nanoTime()
     }
 
     private fun buildStressResult(
         scenario: String,
         load: String,
-        rounds: Int,
-        opsPerRound: Int,
-        samples: List<Double>,
-        errors: Int,
+        run: StressSamples,
         stopped: Boolean,
-        startedAtNano: Long,
     ): StressRunResult {
-        val totalElapsedMs = (System.nanoTime() - startedAtNano) / NANOS_PER_MS_LONG
-        val sorted = samples.sorted()
+        val totalElapsedMs = (System.nanoTime() - run.startedAt) / NANOS_PER_MS_LONG
+        val sorted = run.samples.sorted()
         val avg = if (sorted.isEmpty()) 0.0 else sorted.average()
         val p95Idx = if (sorted.isEmpty()) 0 else (ceil(sorted.size * P95_QUANTILE).toInt() - 1).coerceIn(0, sorted.lastIndex)
         val p95 = sorted.getOrNull(p95Idx) ?: 0.0
@@ -464,13 +475,13 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
         return StressRunResult(
             scenario = scenario,
             load = load,
-            rounds = rounds,
-            completedOps = samples.size * opsPerRound,
+            rounds = run.rounds,
+            completedOps = run.attempted - run.errors,
             avgMs = avg,
             p95Ms = p95,
             maxMs = max,
             elapsedMs = totalElapsedMs,
-            errors = errors,
+            errors = run.errors,
             stoppedEarly = stopped,
             finishedAtMs = System.currentTimeMillis(),
         )

@@ -310,6 +310,7 @@ object DefaultData {
             url = profile.homepageUrl,
             title = biStr("New tab", "Новая вкладка"),
             pinned = true,
+            isNewTabHome = true,
         )
         return PersistedProfileState(
             tabs = listOf(tab1),

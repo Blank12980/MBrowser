@@ -117,7 +117,7 @@ object BackupVaultCrypto {
         require(passphrase.isNotEmpty()) {
             dataStr(R.string.backup_err_passphrase_required, "Enter the passphrase to decrypt the backup.")
         }
-        require(payload.size > HEADER_BYTES + TAG_BITS / Byte.SIZE_BITS) {
+        require(payload.size >= HEADER_BYTES + TAG_BITS / Byte.SIZE_BITS) {
             dataStr(R.string.backup_err_corrupt_enc_file, "Corrupted encrypted backup file.")
         }
         val header = payload.copyOfRange(0, HEADER_BYTES)

@@ -294,7 +294,7 @@ private fun HomeCardsBody(
     var homeItemOnOpen by remember { mutableStateOf<(() -> Unit)?>(null) }
     var homeItemOnRemove by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    fun showItemSheet(title: String, detail: String, onOpen: () -> Unit, onRemove: () -> Unit) {
+    fun showItemSheet(title: String, detail: String, onOpen: () -> Unit, onRemove: (() -> Unit)?) {
         homeItemActionTitle = title
         homeItemActionDetail = detail
         homeItemOnOpen = onOpen
@@ -393,10 +393,15 @@ private fun HomeCardsBody(
                     stringResource(R.string.common_open),
                     onClick = { val act = homeItemOnOpen; homeItemActionTitle = null; act?.invoke() },
                 )
-                MBrowserDangerButton(
-                    stringResource(R.string.home_remove_item),
-                    onClick = { val act = homeItemOnRemove; homeItemActionTitle = null; act?.invoke() },
-                )
+                if (homeItemOnRemove != null) {
+                    MBrowserDangerButton(
+                        stringResource(R.string.home_remove_item),
+                        onClick = { val act = homeItemOnRemove; homeItemActionTitle = null; act?.invoke() },
+                    )
+                }
+            }
+            if (homeItemOnRemove == null) {
+                Text(stringResource(R.string.tabs_pinned_protected), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
             }
         }
     }
@@ -504,10 +509,12 @@ private fun HomeRecentTabsSection(
     state: MBrowserUiState,
     palette: HomePanelPalette,
     viewModel: MBrowserViewModel,
-    onLongPress: (String, String, () -> Unit, () -> Unit) -> Unit,
+    onLongPress: (String, String, () -> Unit, (() -> Unit)?) -> Unit,
 ) {
     val c = MBrowserColors
-    val openRecent = state.tabs.filter { !it.incognito && it.url.startsWith("http", true) && it.id != state.activeTabId }.take(3)
+    val openRecent = remember(state.tabs, state.activeTabId) {
+        app.mbrowser.viewmodel.recentOpenTabsForHome(state.tabs, state.activeTabId)
+    }
     val closedRecent = state.closedTabs.filter { !it.tab.incognito && it.tab.url.startsWith("http", true) }.take(2)
     if (openRecent.isEmpty() && closedRecent.isEmpty()) return
     Text(
@@ -534,9 +541,10 @@ private fun HomeRecentTabsSection(
                     showBottomDivider = idx < openRecent.lastIndex || closedRecent.isNotEmpty(),
                     onClick = { viewModel.tabs.selectTab(recentTab.id) },
                     onLongClick = {
-                        onLongPress(recentTab.title.ifBlank { host }, recentTab.url, { viewModel.tabs.selectTab(recentTab.id) }, {
-                            viewModel.library.dismissContinueReadingItem(tabId = recentTab.id)
-                        })
+                        val removeAct: (() -> Unit)? = if (recentTab.pinned) null else {
+                            { viewModel.library.dismissContinueReadingItem(tabId = recentTab.id) }
+                        }
+                        onLongPress(recentTab.title.ifBlank { host }, recentTab.url, { viewModel.tabs.selectTab(recentTab.id) }, removeAct)
                     },
                 )
             }

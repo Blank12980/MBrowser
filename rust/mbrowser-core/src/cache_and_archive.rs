@@ -5,7 +5,7 @@ use image::{DynamicImage, GenericImageView, ImageEncoder, ImageFormat, RgbaImage
 use lru::LruCache;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::fs;
 use std::io::{BufWriter, Cursor, Write};
 use std::path::{Path, PathBuf};
@@ -85,6 +85,8 @@ struct PersistedCacheEntry {
     filename: String,
     bytes: u64,
     created_at_ms: i64,
+    #[serde(default)]
+    write_seq: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -639,13 +641,24 @@ pub struct SitePartitionedCache {
     resident_bytes: u64,
     lru: LruCache<String, Vec<u8>>,
     host_totals: HashMap<String, (u64, u32)>,
-    entries: HashMap<String, PersistedCacheEntry>,
-    order: VecDeque<(i64, String)>,
+    // Reading metadata uses peek: only writes change the FIFO order of live keys.
+    entries: LruCache<String, PersistedCacheEntry>,
+    next_write_seq: u64,
+    stats_json: Option<String>,
     disk_dir: Option<PathBuf>,
 }
 
 impl SitePartitionedCache {
     const RAM_BUDGET: u64 = 16 * 1024 * 1024;
+
+    fn normalize_host(host: &str) -> &str {
+        let trimmed = host.trim();
+        if trimmed.is_empty() {
+            "global"
+        } else {
+            trimmed
+        }
+    }
 
     pub fn new(max_bytes: u64, per_site_quota_bytes: u64, disk_dir: Option<PathBuf>) -> Self {
         let disk_dir = disk_dir.filter(|dir| fs::create_dir_all(dir).is_ok());
@@ -656,8 +669,9 @@ impl SitePartitionedCache {
             resident_bytes: 0,
             lru: LruCache::unbounded(),
             host_totals: HashMap::new(),
-            entries: HashMap::new(),
-            order: VecDeque::new(),
+            entries: LruCache::unbounded(),
+            next_write_seq: 1,
+            stats_json: None,
             disk_dir,
         };
         cache.load_entries();
@@ -678,7 +692,9 @@ impl SitePartitionedCache {
                 let entry = fs::read(&path)
                     .ok()
                     .and_then(|raw| serde_json::from_slice::<PersistedCacheEntry>(&raw).ok());
-                if let Some(entry) = entry.filter(|e| self.valid_disk_entry(e)) {
+                if let Some(entry) = entry.filter(|e| {
+                    path == dir.join(&e.filename).with_extension("entry") && self.valid_disk_entry(e)
+                }) {
                     self.insert_entry(entry);
                 } else {
                     let _ = fs::remove_file(path);
@@ -692,7 +708,7 @@ impl SitePartitionedCache {
             if let Ok(legacy) = serde_json::from_slice::<Vec<PersistedCacheEntry>>(&raw) {
                 let mut migrated = true;
                 for entry in legacy {
-                    if !self.entries.contains_key(&entry.composite) && self.valid_disk_entry(&entry)
+                    if !self.entries.contains(&entry.composite) && self.valid_disk_entry(&entry)
                     {
                         migrated &= self.write_metadata(&entry);
                         self.insert_entry(entry);
@@ -707,7 +723,7 @@ impl SitePartitionedCache {
         // Interrupted writes can leave a temporary file or a payload without metadata.
         if let Ok(files) = fs::read_dir(&dir) {
             let live: std::collections::HashSet<_> =
-                self.entries.values().map(|e| e.filename.as_str()).collect();
+                self.entries.iter().map(|(_, e)| e.filename.as_str()).collect();
             for file in files.flatten() {
                 let name = file.file_name();
                 let Some(name) = name.to_str() else { continue };
@@ -716,17 +732,24 @@ impl SitePartitionedCache {
                 }
             }
         }
-        self.rebuild_order();
-    }
-
-    fn rebuild_order(&mut self) {
+        self.next_write_seq = self
+            .entries
+            .iter()
+            .map(|(_, e)| e.write_seq)
+            .max()
+            .unwrap_or(0)
+            .saturating_add(1)
+            .max(1);
+        // Directory iteration order is unspecified. Restore FIFO once at startup.
         let mut sorted: Vec<_> = self
             .entries
-            .values()
-            .map(|e| (e.created_at_ms, e.composite.clone()))
+            .iter()
+            .map(|(key, e)| (e.created_at_ms, e.write_seq, key.clone()))
             .collect();
         sorted.sort_unstable();
-        self.order = sorted.into();
+        for (_, _, key) in sorted {
+            self.entries.promote(&key);
+        }
     }
 
     fn valid_disk_entry(&self, entry: &PersistedCacheEntry) -> bool {
@@ -776,19 +799,20 @@ impl SitePartitionedCache {
     }
 
     fn insert_entry(&mut self, entry: PersistedCacheEntry) {
+        self.stats_json = None;
         self.total_bytes += entry.bytes;
         let totals = self.host_totals.entry(entry.host.clone()).or_default();
         totals.0 += entry.bytes;
         totals.1 += 1;
-        self.order.push_back((entry.created_at_ms, entry.composite.clone()));
-        self.entries.insert(entry.composite.clone(), entry);
+        self.entries.put(entry.composite.clone(), entry);
     }
 
     fn remove_entry(&mut self, key: &str, delete_files: bool) {
         if let Some(payload) = self.lru.pop(key) {
             self.resident_bytes -= payload.len() as u64;
         }
-        if let Some(entry) = self.entries.remove(key) {
+        if let Some(entry) = self.entries.pop(key) {
+            self.stats_json = None;
             self.total_bytes -= entry.bytes;
             if let Some(totals) = self.host_totals.get_mut(&entry.host) {
                 totals.0 -= entry.bytes;
@@ -813,43 +837,24 @@ impl SitePartitionedCache {
         if let Some(target_host) = host {
             let mut needed = usage(self).saturating_add(incoming).saturating_sub(limit);
             let mut victims = Vec::new();
-            for (ts, key) in &self.order {
-                if let Some(entry) = self.entries.get(key) {
-                    if entry.created_at_ms == *ts && entry.host == target_host {
-                        victims.push(key.clone());
-                        needed = needed.saturating_sub(entry.bytes);
-                        if needed == 0 {
-                            break;
-                        }
+            for (key, entry) in self.entries.iter().rev() {
+                if entry.host == target_host {
+                    victims.push(key.clone());
+                    needed = needed.saturating_sub(entry.bytes);
+                    if needed == 0 {
+                        break;
                     }
                 }
             }
             for key in victims {
                 self.remove_entry(&key, true);
-                if usage(self).saturating_add(incoming) <= limit {
-                    break;
-                }
-            }
-            if self.order.len() > self.entries.len() * 2 + 64 {
-                self.rebuild_order();
             }
             return;
         }
 
         while self.total_bytes.saturating_add(incoming) > limit {
-            if let Some((ts, key)) = self.order.pop_front() {
-                if self.entries.get(&key).is_some_and(|e| e.created_at_ms == ts) {
-                    self.remove_entry(&key, true);
-                }
-            } else {
-                self.rebuild_order();
-                if self.order.is_empty() {
-                    break;
-                }
-            }
-        }
-        if self.order.len() > self.entries.len() * 2 + 64 {
-            self.rebuild_order();
+            let Some((key, _)) = self.entries.peek_lru() else { break };
+            self.remove_entry(&key.clone(), true);
         }
     }
 
@@ -876,16 +881,14 @@ impl SitePartitionedCache {
     }
 
     pub fn put(&mut self, host: &str, key: &str, kind: &str, payload: Vec<u8>) {
-        let host = if host.trim().is_empty() {
-            "global"
-        } else {
-            host.trim()
-        };
+        let host = Self::normalize_host(host);
         let bytes = payload.len() as u64;
         if bytes == 0 || bytes > self.max_bytes || bytes > self.per_site_quota_bytes {
             return;
         }
         let composite = format!("{host}::{key}");
+        let write_seq = self.next_write_seq;
+        self.next_write_seq = self.next_write_seq.saturating_add(1);
         let entry = PersistedCacheEntry {
             host: host.to_owned(),
             kind: kind.to_owned(),
@@ -893,6 +896,7 @@ impl SitePartitionedCache {
             composite: composite.clone(),
             bytes,
             created_at_ms: crate::utc_time::now_millis(),
+            write_seq,
         };
         if let Some(dir) = &self.disk_dir {
             let path = dir.join(&entry.filename);
@@ -915,13 +919,9 @@ impl SitePartitionedCache {
     }
 
     pub fn get(&mut self, host: &str, key: &str, max_age_ms: Option<i64>) -> Option<Vec<u8>> {
-        let host = if host.trim().is_empty() {
-            "global"
-        } else {
-            host.trim()
-        };
+        let host = Self::normalize_host(host);
         let composite = format!("{host}::{key}");
-        let meta = self.entries.get(&composite)?;
+        let meta = self.entries.peek(&composite)?;
         if max_age_ms
             .is_some_and(|ttl| crate::utc_time::now_millis() - meta.created_at_ms > ttl)
         {
@@ -947,6 +947,7 @@ impl SitePartitionedCache {
     }
 
     pub fn site_bytes(&self, host: &str) -> u64 {
+        let host = Self::normalize_host(host);
         self.host_totals.get(host).map_or(0, |totals| totals.0)
     }
 
@@ -965,11 +966,12 @@ impl SitePartitionedCache {
     }
 
     pub fn clear_site(&mut self, host: &str) {
+        let host = Self::normalize_host(host);
         let keys: Vec<_> = self
             .entries
-            .values()
-            .filter(|e| e.host == host)
-            .map(|e| e.composite.clone())
+            .iter()
+            .filter(|(_, e)| e.host == host)
+            .map(|(key, _)| key.clone())
             .collect();
         for key in keys {
             self.remove_entry(&key, true);
@@ -977,11 +979,9 @@ impl SitePartitionedCache {
     }
 
     pub fn clear_all(&mut self) {
-        let keys: Vec<_> = self.entries.keys().cloned().collect();
-        for key in keys {
-            self.remove_entry(&key, true);
+        while let Some((key, _)) = self.entries.peek_lru() {
+            self.remove_entry(&key.clone(), true);
         }
-        self.order.clear();
     }
 
     pub fn total_bytes(&self) -> u64 {
@@ -994,10 +994,28 @@ impl SitePartitionedCache {
 
     pub fn kinds_summary(&self) -> HashMap<String, u64> {
         let mut map = HashMap::new();
-        for entry in self.entries.values() {
+        for (_, entry) in self.entries.iter() {
             *map.entry(entry.kind.clone()).or_insert(0) += entry.bytes;
         }
         map
+    }
+
+    pub(crate) fn stats_json(&mut self) -> String {
+        if let Some(snapshot) = &self.stats_json {
+            return snapshot.clone();
+        }
+        let snapshot = serde_json::json!({
+            "totalBytes": self.total_bytes(),
+            "entryCount": self.entry_count(),
+            "sites": self.list_site_usage(),
+            "kinds": self.kinds_summary(),
+        })
+        .to_string();
+        // Keep only small reports between reads. Each mutation invalidates the snapshot.
+        if snapshot.len() <= 256 * 1024 {
+            self.stats_json = Some(snapshot.clone());
+        }
+        snapshot
     }
 }
 
@@ -1195,6 +1213,93 @@ mod tests {
     }
 
     #[test]
+    fn reopening_ignores_duplicate_metadata_and_restores_fifo_by_write_time() {
+        let dir = std::env::temp_dir().join(format!("mbrowser-reopen-{}", std::process::id()));
+        let mut cache = SitePartitionedCache::new(2, 2, Some(dir.clone()));
+        for (key, timestamp) in [("a", 200), ("z", 100)] {
+            cache.put("test", key, "page", vec![1]);
+            let filename = SitePartitionedCache::disk_filename_for(&format!("test::{key}"));
+            let path = dir.join(filename).with_extension("entry");
+            let mut meta: PersistedCacheEntry = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            meta.created_at_ms = timestamp;
+            assert!(cache.write_metadata(&meta));
+            if key == "a" {
+                fs::copy(path, dir.join("duplicate.entry")).unwrap();
+            }
+        }
+        drop(cache);
+
+        let mut reopened = SitePartitionedCache::new(2, 2, Some(dir.clone()));
+        assert_eq!(reopened.entry_count(), 2);
+        assert_eq!(reopened.site_bytes("test"), 2);
+        assert!(!dir.join("duplicate.entry").exists());
+        assert_eq!(reopened.get("test", "z", None), Some(vec![1]));
+        reopened.put("test", "new", "page", vec![2]);
+        assert_eq!(reopened.get("test", "z", None), None);
+        assert_eq!(reopened.get("test", "a", None), Some(vec![1]));
+        assert_eq!(reopened.get("test", "new", None), Some(vec![2]));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn overwriting_at_the_same_timestamp_keeps_the_newest_value_and_fifo_position() {
+        let mut cache = SitePartitionedCache::new(2, 2, None);
+        for key in ["a", "b", "a"] {
+            let composite = format!("test::{key}");
+            cache.remove_entry(&composite, false);
+            cache.insert_entry(PersistedCacheEntry {
+                filename: SitePartitionedCache::disk_filename_for(&composite),
+                composite,
+                host: "test".into(),
+                kind: "page".into(),
+                bytes: 1,
+                created_at_ms: 123,
+                write_seq: 0,
+            });
+        }
+        cache.update_budgets(2, 1);
+        assert_eq!(cache.entry_count(), 1);
+        assert!(cache.entries.contains("test::a"));
+        assert_eq!(cache.entries.peek_lru().unwrap().0, "test::a");
+    }
+
+    #[test]
+    fn repeated_writes_do_not_accumulate_eviction_records() {
+        let mut cache = SitePartitionedCache::new(16, 16, None);
+        for i in 0..200 {
+            cache.put("test", "same", "page", vec![i]);
+        }
+        assert_eq!(cache.entries.len(), 1);
+        assert_eq!(cache.site_bytes("test"), 1);
+        assert_eq!(cache.get("test", "same", None), Some(vec![199]));
+        cache.clear_site("test");
+        assert!(cache.entries.is_empty());
+    }
+
+    #[test]
+    fn stats_follow_replacements_eviction_expiry_and_clear() {
+        let kernel = crate::MBrowserKernel::new(vec![], vec![], false, false, 10, 10, None);
+        let stats = || serde_json::from_str::<serde_json::Value>(&kernel.cache_stats_json()).unwrap();
+        let empty = stats();
+        assert_eq!(empty["entryCount"], 0);
+        kernel.put_site_cache("one", "a", "page", vec![1; 8]);
+        assert_eq!(stats()["kinds"]["page"], 8);
+        kernel.put_site_cache("one", "a", "img", vec![2; 6]);
+        assert_eq!(stats()["kinds"], serde_json::json!({"img": 6}));
+        kernel.put_site_cache("two", "b", "page", vec![3; 5]);
+        let populated = stats();
+        assert_eq!(populated["totalBytes"], 5);
+        assert_eq!(populated["sites"][0]["host"], "two");
+        assert_eq!(stats(), populated);
+        assert_eq!(kernel.get_site_cache("two", "b", Some(-1)), None);
+        assert_eq!(stats(), empty);
+        kernel.put_site_cache("one", "a", "page", vec![1; 8]);
+        assert_eq!(stats()["entryCount"], 1);
+        kernel.clear_all_cache();
+        assert_eq!(stats(), empty);
+    }
+
+    #[test]
     fn site_partitioned_cache_evicts_fifo_and_clears_order() {
         let mut cache = SitePartitionedCache::new(30, 30, None);
         cache.put("a.example", "k1", "img", vec![1; 10]);
@@ -1209,6 +1314,49 @@ mod tests {
         assert!(cache.get("d.example", "k4", None).is_some());
         cache.clear_all();
         assert_eq!(cache.entry_count(), 0);
-        assert!(cache.order.is_empty());
+        assert!(cache.entries.is_empty());
+        assert!(cache.lru.is_empty());
+        assert!(cache.host_totals.is_empty());
+    }
+
+    #[test]
+    fn reopening_preserves_write_order_when_timestamps_match_and_reads_legacy_metadata() {
+        let dir = std::env::temp_dir().join(format!("mbrowser-seq-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let mut cache = SitePartitionedCache::new(2, 2, Some(dir.clone()));
+        for (key, byte) in [("z", 1u8), ("a", 2u8)] {
+            cache.put("test", key, "page", vec![byte]);
+            let filename = SitePartitionedCache::disk_filename_for(&format!("test::{key}"));
+            let path = dir.join(filename).with_extension("entry");
+            let mut meta: PersistedCacheEntry = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            meta.created_at_ms = 500;
+            assert!(cache.write_metadata(&meta));
+        }
+        drop(cache);
+
+        let mut reopened = SitePartitionedCache::new(2, 2, Some(dir.clone()));
+        reopened.put("test", "new", "page", vec![3]);
+        assert_eq!(reopened.get("test", "z", None), None);
+        assert_eq!(reopened.get("test", "a", None), Some(vec![2]));
+        assert_eq!(reopened.get("test", "new", None), Some(vec![3]));
+
+        // Legacy metadata without writeSeq still deserializes cleanly.
+        let legacy_json = r#"{"composite":"test::legacy","host":"test","kind":"page","filename":"f.bin","bytes":1,"createdAtMs":100}"#;
+        let legacy: PersistedCacheEntry = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.write_seq, 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn site_bytes_and_clear_site_normalize_host_consistently_with_put_and_get() {
+        let mut cache = SitePartitionedCache::new(64, 64, None);
+        for host in ["", "   ", " site.example "] {
+            cache.put(host, "k1", "page", vec![42]);
+            assert_eq!(cache.site_bytes(host), 1);
+            assert_eq!(cache.get(host, "k1", None), Some(vec![42]));
+            cache.clear_site(host);
+            assert_eq!(cache.site_bytes(host), 0);
+            assert_eq!(cache.get(host, "k1", None), None);
+        }
     }
 }

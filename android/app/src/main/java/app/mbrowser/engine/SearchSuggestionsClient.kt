@@ -5,9 +5,8 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonPrimitive
 import java.net.URLEncoder
 
 private const val MIN_QUERY_LEN = 2
@@ -62,19 +61,21 @@ object SearchSuggestionsClient {
             .toList()
     }
 
+    private fun JsonElement?.asSuggestionString(): String? =
+        (this as? JsonPrimitive)?.takeIf { it.isString }?.content
+
     private fun extractSuggestionStrings(root: JsonElement): List<String> {
         val arr = root as? JsonArray ?: return emptyList()
         if (arr.isEmpty()) return emptyList()
-        val first = arr.first()
-        if (first is JsonObject) {
-            return arr.mapNotNull { el ->
-                (el as? JsonObject)?.get("phrase")?.jsonPrimitive?.contentOrNull
-            }
+        return when {
+            arr.first() is JsonObject ->
+                arr.mapNotNull { (it as? JsonObject)?.get("phrase").asSuggestionString() }
+            arr.size >= 2 && arr[1] is JsonArray ->
+                arr[1].jsonArray.mapNotNull { it.asSuggestionString() }
+            arr.any { it is JsonObject } ->
+                arr.mapNotNull { (it as? JsonObject)?.get("phrase").asSuggestionString() }
+            else -> emptyList()
         }
-        if (arr.size >= 2 && arr[1] is JsonArray) {
-            return arr[1].jsonArray.mapNotNull { el -> el.jsonPrimitive.contentOrNull }
-        }
-        return emptyList()
     }
 
     internal fun looksLikeDirectUrl(trimmed: String): Boolean {

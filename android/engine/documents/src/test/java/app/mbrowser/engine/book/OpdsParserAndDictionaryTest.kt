@@ -150,4 +150,46 @@ class OpdsParserAndDictionaryTest {
         OfflineWordDictionary.clearCustomDictionary(dir)
         assertEquals(0, OfflineWordDictionary.customEntryCount(dir))
     }
+
+    @Test
+    fun resolvesQueryAndFragmentRelativeOpdsHrefAndRecognizesDjvu() {
+        val atomXml = """<?xml version="1.0" encoding="utf-8"?>
+            <feed xmlns="http://www.w3.org/2005/Atom">
+              <title>Books</title>
+              <link rel="next" href="?page=2"/>
+              <link rel="last" href="?page=9#bottom"/>
+              <link rel="self" href="#top"/>
+              <entry>
+                <id>urn:book:djv</id>
+                <title>Scan</title>
+                <link rel="http://opds-spec.org/acquisition" type="image/vnd.djvu" href="files/scan.djv"/>
+              </entry>
+            </feed>
+        """.trimIndent().toByteArray()
+        val atomFeed = OpdsParser.parse(atomXml, "application/atom+xml", "https://a.example/books/feed?page=1#start")
+        assertEquals("https://a.example/books/feed?page=2", atomFeed.nextPageUrl)
+        val djvuLink = atomFeed.entries.single().acquisitionLinks.single()
+        assertEquals("https://a.example/books/files/scan.djv", djvuLink.href)
+        assertEquals("DJVU", OpdsParser.formatLabelForLink(djvuLink))
+
+        val opds2Json = """{
+          "metadata": { "title": "OPDS2" },
+          "links": [
+            { "rel": "next", "href": "?page=3" },
+            { "rel": "search", "href": "?q={searchTerms}" }
+          ],
+          "publications": []
+        }""".toByteArray()
+        val opds2Feed = OpdsParser.parse(opds2Json, "application/opds+json", "https://a.example/books/feed")
+        assertEquals("https://a.example/books/feed?page=3", opds2Feed.nextPageUrl)
+        assertEquals("https://a.example/books/feed?q={searchTerms}", opds2Feed.searchUrlTemplate)
+
+        val openSearchXml = """<OpenSearchDescription xmlns="http://a9.com/-/spec/opensearch/1.1/">
+            <Url type="application/atom+xml;profile=opds-catalog" template="?q={searchTerms}"/>
+        </OpenSearchDescription>""".toByteArray()
+        assertEquals(
+            "https://a.example/books/feed?q={searchTerms}",
+            OpdsParser.parseOpenSearchTemplate(openSearchXml, "https://a.example/books/feed"),
+        )
+    }
 }

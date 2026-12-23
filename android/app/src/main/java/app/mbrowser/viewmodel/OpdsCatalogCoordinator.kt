@@ -1,6 +1,5 @@
 package app.mbrowser.viewmodel
 
-import android.util.Base64
 import app.mbrowser.R
 import app.mbrowser.data.OpdsCatalogEntry
 import app.mbrowser.engine.LocalDocumentSource
@@ -9,9 +8,12 @@ import app.mbrowser.engine.book.OpdsEntry
 import app.mbrowser.engine.book.OpdsFeed
 import app.mbrowser.engine.book.OpdsLink
 import app.mbrowser.engine.book.OpdsParser
+import app.mbrowser.engine.supportsLocalDocument
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,8 +22,10 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
+import java.util.Base64
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicLong
 
 private const val MAX_OPDS_FEED_BYTES = 8 * 1024 * 1024
 private const val MAX_OPDS_BOOK_BYTES = 64 * 1024 * 1024
@@ -72,6 +76,20 @@ class OpdsCatalogCoordinator internal constructor(
 ) {
     private val _uiState = MutableStateFlow(OpdsBrowserUiState())
     val uiState: StateFlow<OpdsBrowserUiState> = _uiState.asStateFlow()
+
+    private val navigationLock = Any()
+    private var activeNavigationJob: Job? = null
+    private val navigationGeneration = AtomicLong(0L)
+
+    private fun cancelActiveNavigation(): Long = synchronized(navigationLock) {
+        val next = navigationGeneration.incrementAndGet()
+        activeNavigationJob?.cancel()
+        activeNavigationJob = null
+        next
+    }
+
+    private fun isCurrentNavigation(gen: Long, catalogId: String): Boolean =
+        navigationGeneration.get() == gen && _uiState.value.activeCatalog?.id == catalogId
 
     fun addCatalog(title: String, rawUrl: String, username: String = "", password: String = "") {
         val cleanUrl = normalizeCatalogUrl(rawUrl)
@@ -142,11 +160,13 @@ class OpdsCatalogCoordinator internal constructor(
     }
 
     fun openCatalog(catalog: OpdsCatalogEntry) {
+        cancelActiveNavigation()
         _uiState.value = OpdsBrowserUiState(activeCatalog = catalog, isLoading = true, loadingHref = catalog.url)
-        openFeedUrl(catalog.url, pushHistory = true)
+        openFeedUrl(catalog.url, pushHistory = false)
     }
 
     fun closeCatalog() {
+        cancelActiveNavigation()
         _uiState.value = OpdsBrowserUiState()
     }
 
@@ -156,28 +176,29 @@ class OpdsCatalogCoordinator internal constructor(
             closeCatalog()
             return false
         }
-        _uiState.update { it.copy(feedStack = stack.dropLast(1), errorMessage = null) }
+        cancelActiveNavigation()
+        _uiState.update {
+            it.copy(
+                feedStack = stack.dropLast(1),
+                isLoading = false,
+                loadingHref = null,
+                errorMessage = null,
+            )
+        }
         return true
     }
 
     fun openFeedUrl(url: String, pushHistory: Boolean = true) {
         val catalog = _uiState.value.activeCatalog ?: return
         val profileId = state.value.activeProfileId
+        val reqGen = cancelActiveNavigation()
         _uiState.update { it.copy(isLoading = true, loadingHref = url, errorMessage = null) }
-        scope.launch {
-            val result = withContext(ioDispatcher) { fetchAndParseFeed(profileId, catalog, url) }
-            if (_uiState.value.activeCatalog?.id != catalog.id) return@launch
-            result.onSuccess { outcome ->
-                handleFeedOutcome(catalog, url, pushHistory, outcome)
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        isLoading = false,
-                        loadingHref = null,
-                        errorMessage = err.message ?: appStr(R.string.opds_load_error, "OPDS loading error"),
-                    )
-                }
-            }
+        val job = scope.launch {
+            executeFeedNavigation(reqGen, profileId, catalog, url, pushHistory)
+        }
+        synchronized(navigationLock) {
+            if (navigationGeneration.get() == reqGen) activeNavigationJob = job
+            else job.cancel()
         }
     }
 
@@ -186,12 +207,15 @@ class OpdsCatalogCoordinator internal constructor(
         val catalog = _uiState.value.activeCatalog ?: return
         val feed = _uiState.value.currentFeed ?: return
         if (trimmed.isEmpty()) return
+        val cachedTemplate = _uiState.value.cachedSearchTemplate
+        val reqGen = cancelActiveNavigation()
         _uiState.update { it.copy(searchQuery = trimmed, isLoading = true, errorMessage = null) }
         val profileId = state.value.activeProfileId
-        scope.launch {
+        val job = scope.launch {
             val templateResult = withContext(ioDispatcher) {
-                resolveSearchTemplate(profileId, catalog, feed, _uiState.value.cachedSearchTemplate)
+                resolveSearchTemplate(profileId, catalog, feed, cachedTemplate)
             }
+            if (!isCurrentNavigation(reqGen, catalog.id)) return@launch
             templateResult.onSuccess { template ->
                 if (template.isNullOrBlank()) {
                     _uiState.update {
@@ -205,15 +229,51 @@ class OpdsCatalogCoordinator internal constructor(
                     }
                 } else {
                     _uiState.update { it.copy(cachedSearchTemplate = template) }
-                    openFeedUrl(OpdsParser.expandSearchTemplate(template, trimmed), pushHistory = true)
+                    executeFeedNavigation(
+                        reqGen = reqGen,
+                        profileId = profileId,
+                        catalog = catalog,
+                        url = OpdsParser.expandSearchTemplate(template, trimmed),
+                        pushHistory = true,
+                    )
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _uiState.update {
                     it.copy(
                         isLoading = false,
                         errorMessage = err.message ?: appStr(R.string.opds_search_failed, "Could not run search"),
                     )
                 }
+            }
+        }
+        synchronized(navigationLock) {
+            if (navigationGeneration.get() == reqGen) activeNavigationJob = job
+            else job.cancel()
+        }
+    }
+
+    private suspend fun executeFeedNavigation(
+        reqGen: Long,
+        profileId: String,
+        catalog: OpdsCatalogEntry,
+        url: String,
+        pushHistory: Boolean,
+    ) {
+        if (!isCurrentNavigation(reqGen, catalog.id)) return
+        _uiState.update { it.copy(isLoading = true, loadingHref = url, errorMessage = null) }
+        val result = withContext(ioDispatcher) { fetchAndParseFeed(profileId, catalog, url) }
+        if (!isCurrentNavigation(reqGen, catalog.id)) return
+        result.onSuccess { outcome ->
+            handleFeedOutcome(catalog, url, pushHistory, outcome)
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            _uiState.update {
+                it.copy(
+                    isLoading = false,
+                    loadingHref = null,
+                    errorMessage = err.message ?: appStr(R.string.opds_load_error, "OPDS loading error"),
+                )
             }
         }
     }
@@ -225,24 +285,13 @@ class OpdsCatalogCoordinator internal constructor(
         scope.launch {
             val downloaded = withContext(ioDispatcher) { fetchBookFile(profileId, catalog, entry, link) }
             downloaded.onSuccess { tempFile ->
-                docs.addLocalDocumentToLibrary(LocalDocumentSource(tempFile.name, path = tempFile.absolutePath)) { added, msg ->
+                docs.importBookWithOutcome(LocalDocumentSource(tempFile.name, path = tempFile.absolutePath)) { outcome ->
                     _uiState.update { it.copy(downloadingHref = null) }
-                    state.setStatus(msg)
-                    if (openImmediately) {
-                        val importedEntry = state.value.libraryBooks.firstOrNull {
-                            it.filename.equals(tempFile.name, ignoreCase = true) ||
-                                it.title.equals(entry.title, ignoreCase = true)
-                        }
-                        if (importedEntry != null) {
-                            docs.openLibraryBook(importedEntry)
-                        } else if (tempFile.isFile) {
-                            state.update { it.copy(localDocument = LocalDocumentSource(tempFile.name, path = tempFile.absolutePath)) }
-                        }
-                    } else if (added) {
-                        tempFile.delete()
-                    }
+                    state.setStatus(outcome.message)
+                    handleDownloadedAcquisitionOutcome(catalog.id, tempFile, outcome, openImmediately)
                 }
             }.onFailure { err ->
+                if (err is CancellationException) throw err
                 _uiState.update {
                     it.copy(
                         downloadingHref = null,
@@ -250,6 +299,37 @@ class OpdsCatalogCoordinator internal constructor(
                     )
                 }
             }
+        }
+    }
+
+    private fun handleDownloadedAcquisitionOutcome(
+        catalogId: String,
+        tempFile: File,
+        outcome: LibraryImportOutcome,
+        openImmediately: Boolean,
+    ) {
+        val importedEntry = outcome.entry
+        if (importedEntry != null) {
+            scope.launch(ioDispatcher) { tempFile.delete() }
+            if (openImmediately && !docs.openLibraryBook(importedEntry)) {
+                reportUnsupportedOpdsFormat(catalogId)
+            }
+            return
+        }
+        if (openImmediately) {
+            if (!docs.openTemporaryLocalDocument(tempFile)) {
+                reportUnsupportedOpdsFormat(catalogId)
+            }
+        } else {
+            scope.launch(ioDispatcher) { tempFile.delete() }
+        }
+    }
+
+    private fun reportUnsupportedOpdsFormat(catalogId: String) {
+        val msg = appStr(R.string.doc_unsupported_viewer_format, "This format cannot be opened in the built-in viewer")
+        state.setStatus(msg)
+        if (_uiState.value.activeCatalog?.id == catalogId) {
+            _uiState.update { it.copy(errorMessage = msg) }
         }
     }
 
@@ -345,12 +425,17 @@ class OpdsCatalogCoordinator internal constructor(
         check(resp.bodyBytes.isNotEmpty()) {
             appStr(R.string.opds_empty_book_file, "Server returned an empty book file")
         }
-        val ext = inferExtFromLink(entry, link, resp.headers["content-disposition"].orEmpty())
+        val ext = inferExtFromLink(link, resp.headers["content-disposition"].orEmpty(), resp.headers["content-type"].orEmpty())
         val safeBase = entry.title.replace(Regex("""[^\p{L}\p{N}._-]+"""), "_").trim('_').ifBlank { "book" }.take(MAX_FILENAME_BASE_LEN)
         val suffixHash = (link.href.hashCode() and SHORT_HASH_MOD).toString(HEX_RADIX)
         val dir = File(cacheDir, "opds_dl").apply { mkdirs() }
         val file = File(dir, "${safeBase}_$suffixHash$ext")
-        file.writeBytes(resp.bodyBytes)
+        try {
+            file.writeBytes(resp.bodyBytes)
+        } catch (ioe: java.io.IOException) {
+            file.delete()
+            throw ioe
+        }
         file
     }
 
@@ -358,7 +443,7 @@ class OpdsCatalogCoordinator internal constructor(
         if (!isSameCatalogOrigin(catalog.url, targetUrl)) return emptyMap()
         val creds = persistence.loadOpdsCredentials(profileId, catalog.id) ?: return emptyMap()
         val raw = "${creds.first}:${creds.second}".toByteArray(Charsets.UTF_8)
-        val token = Base64.encodeToString(raw, Base64.NO_WRAP)
+        val token = Base64.getEncoder().encodeToString(raw)
         return mapOf("Authorization" to "Basic $token")
     }
 
@@ -384,12 +469,12 @@ class OpdsCatalogCoordinator internal constructor(
         }
     }
 
-    private fun inferExtFromLink(entry: OpdsEntry, link: OpdsLink, disposition: String): String {
+    private fun inferExtFromLink(link: OpdsLink, disposition: String, contentType: String): String {
         val filenameHint = Regex("""filename\s*=\s*"?([^";\r\n]+)"?""", RegexOption.IGNORE_CASE)
             .find(disposition)?.groupValues?.get(1).orEmpty()
-        val combined = "$filenameHint ${link.href}".lowercase(Locale.ROOT)
+        val combined = "$filenameHint ${link.href} $contentType".lowercase(Locale.ROOT)
         val formatLabel = OpdsParser.formatLabelForLink(link)
-        return when {
+        val knownExt = when {
             ".fb2.zip" in combined || formatLabel == "FB2.ZIP" -> ".fb2.zip"
             formatLabel == "EPUB" -> ".epub"
             formatLabel == "FB2" -> ".fb2"
@@ -398,9 +483,14 @@ class OpdsCatalogCoordinator internal constructor(
             formatLabel == "AZW3" -> ".azw3"
             formatLabel == "CBZ" -> ".cbz"
             formatLabel == "CBR" -> ".cbr"
-            entry.title.isNotBlank() -> ".epub"
-            else -> ".epub"
+            formatLabel == "DJVU" || ".djvu" in combined || ".djv" in combined || "djvu" in combined -> ".djvu"
+            else -> null
         }
+        if (knownExt != null) return knownExt
+        val urlPath = runCatching { URI(link.href).path.orEmpty() }.getOrDefault("")
+        val candidateName = filenameHint.ifBlank { urlPath.substringAfterLast('/') }
+        val rawExt = candidateName.substringAfterLast('.', "").trim().lowercase(Locale.ROOT)
+        return if (rawExt.matches(Regex("[a-z0-9]{1,8}"))) ".$rawExt" else ".bin"
     }
 
     private fun normalizeCatalogUrl(raw: String): String? {

@@ -3,6 +3,7 @@ package app.mbrowser.viewmodel
 import app.mbrowser.data.BlockedTrackerEvent
 import app.mbrowser.data.BrowserTabState
 import app.mbrowser.data.ProxyProfile
+import app.mbrowser.data.ReaderArticleContent
 import app.mbrowser.engine.AppLocaleManager
 import app.mbrowser.engine.HttpFileTransfer
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -136,5 +137,57 @@ class PageLoadTrackerAndReaderExtractorTest {
         assertTrue(SiteImageCacheCodec.isHostEnabled("other.example", hosts, defaultEnabled = true))
         assertFalse(SiteImageCacheCodec.isHostEnabled("", hosts, defaultEnabled = true))
         assertTrue(SiteImageCacheCodec.cacheKey("https://cdn.example/a.png#frag") == SiteImageCacheCodec.cacheKey("https://cdn.example/a.png"))
+    }
+
+    @Test
+    fun bug043DecodesEntitiesInSinglePassIncludingNumericAndAstralCodePoints() {
+        assertEquals("&lt;tag&gt;", ReaderArticleExtractor.decodeHtmlEntities("&amp;lt;tag&amp;gt;"))
+        assertEquals("© 🌿", ReaderArticleExtractor.decodeHtmlEntities("&#169; &#x1F33F;"))
+        assertEquals("\uFFFD\uFFFD\uFFFD", ReaderArticleExtractor.decodeHtmlEntities("&#0;&#xD800;&#x110000;"))
+        assertEquals("<tag>", ReaderArticleExtractor.decodeHtmlEntities("&lt;tag&gt;"))
+    }
+
+    @Test
+    fun bug053And054PageProgressRemainsMonotonicAndSyncedPerTab() = runTest {
+        val tabA = BrowserTabState(id = "A", profileId = "p1", url = "https://a.test")
+        val tabB = BrowserTabState(id = "B", profileId = "p1", url = "https://b.test")
+        val state = UiStateHolder(MBrowserUiState(tabs = listOf(tabA, tabB), activeTabId = "A"))
+        val tracker = PageLoadTracker(state = state, proxyPort = FakeProxyPort(), scope = this, clockMs = { 1_000L })
+
+        tracker.beginOrUpdatePageLoad("A", "https://a.test", "Load")
+        tracker.updateProgress("A", 80)
+        tracker.updateProgress("A", 30)
+        assertEquals(80, state.value.activePageLoads["A"]?.progress)
+        assertEquals(80, state.value.pageProgress)
+        assertEquals(80, state.value.tabPageProgress["A"])
+
+        // Switching to B and finishing A clears A's progress cleanly
+        state.update { it.copy(activeTabId = "B", pageProgress = 100) }
+        tracker.finishPageLoad("A")
+        assertEquals(100, state.value.pageProgress)
+        assertNull(state.value.tabPageProgress["A"])
+        assertNull(state.value.activePageLoads["A"])
+    }
+
+    @Test
+    fun beginOrUpdatePageLoadPreservesReaderModeForSameBaseUrlAndClearsOnDifferentUrl() = runTest {
+        val article = ReaderArticleContent(title = "Article", url = "https://a.test/post", blocks = listOf("Body"))
+        val tab = BrowserTabState(id = "A", profileId = "p1", url = "https://a.test/post", readerMode = true)
+        val state = UiStateHolder(
+            MBrowserUiState(
+                tabs = listOf(tab),
+                activeTabId = "A",
+                readerArticlesByTab = mapOf("A" to article),
+            ),
+        )
+        val tracker = PageLoadTracker(state = state, proxyPort = FakeProxyPort(), scope = this, clockMs = { 1_000L })
+
+        tracker.beginOrUpdatePageLoad("A", "https://a.test/post#section-1", "Load")
+        assertTrue(state.value.tabs.first { it.id == "A" }.readerMode)
+        assertEquals(article, state.value.readerArticlesByTab["A"])
+
+        tracker.beginOrUpdatePageLoad("A", "https://a.test/other", "Load")
+        assertFalse(state.value.tabs.first { it.id == "A" }.readerMode)
+        assertNull(state.value.readerArticlesByTab["A"])
     }
 }

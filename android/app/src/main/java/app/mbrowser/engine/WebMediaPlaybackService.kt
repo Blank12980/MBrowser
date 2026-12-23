@@ -270,6 +270,7 @@ class WebMediaPlaybackService : Service() {
 
     private fun stopGracefully() {
         isForeground = false
+        WebMediaControlRegistry.serviceRunning = false
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }

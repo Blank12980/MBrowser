@@ -18,7 +18,6 @@ import app.mbrowser.engine.docStr
 import app.mbrowser.engine.documents.R
 import app.mbrowser.engine.readLocalDocument
 import java.io.File
-import java.io.RandomAccessFile
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -81,27 +80,30 @@ fun cleanTitleFromFilename(filename: String): String {
 fun computeFileContentHash(file: File): String {
     if (!file.isFile) return ""
     val digest = MessageDigest.getInstance("SHA-256")
-    val len = file.length()
-    digest.update(len.toString().toByteArray(Charsets.UTF_8))
-    val window = 64 * 1024
-    RandomAccessFile(file, "r").use { raf ->
-        val buf = ByteArray(minOf(window.toLong(), len).toInt())
-        if (buf.isNotEmpty()) {
-            raf.readFully(buf)
-            digest.update(buf)
-        }
-        if (len > window) {
-            val tailSize = minOf(window.toLong(), len - window).toInt()
-            val tailBuf = ByteArray(tailSize)
-            raf.seek(len - tailSize)
-            raf.readFully(tailBuf)
-            digest.update(tailBuf)
+    val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+    file.inputStream().use { input ->
+        while (true) {
+            val n = input.read(buf)
+            if (n <= 0) break
+            digest.update(buf, 0, n)
         }
     }
-    return digest.digest().take(CONTENT_HASH_PREFIX_BYTES).joinToString("") { "%02x".format(it) }
+    return digest.digest().joinToString("") { "%02x".format(it) }
 }
 
-private const val CONTENT_HASH_PREFIX_BYTES = 8
+fun computeBytesContentHash(bytes: ByteArray): String {
+    if (bytes.isEmpty()) return ""
+    return MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+}
+
+fun matchesLibraryBookContent(candidateHash: String, existing: LibraryBookEntry): Boolean {
+    if (candidateHash.isBlank() || existing.contentHash.isBlank()) return false
+    if (!File(existing.localPath).isFile) return false
+    if (existing.contentHash.length == candidateHash.length) {
+        return existing.contentHash.equals(candidateHash, ignoreCase = true)
+    }
+    return computeFileContentHash(File(existing.localPath)) == candidateHash
+}
 
 fun filterAndSortLibraryBooks(
     books: List<LibraryBookEntry>,
@@ -186,9 +188,7 @@ object LibraryBookImporter {
             }
 
             val contentHash = computeFileContentHash(tmpFile)
-            val existing = existingBooks.firstOrNull {
-                it.contentHash.isNotBlank() && it.contentHash == contentHash && File(it.localPath).isFile
-            }
+            val existing = existingBooks.firstOrNull { matchesLibraryBookContent(contentHash, it) }
             if (existing != null) {
                 return ImportBookResult(existing, alreadyExisted = true)
             }
@@ -308,7 +308,14 @@ object LibraryBookImporter {
         val resolvedTitle = meta?.title?.takeIf { it.isNotBlank() } ?: fallback.title
         val resolvedAuthor = meta?.authors?.takeIf { it.isNotEmpty() }?.joinToString(", ") ?: fallback.author
         val totalChars = meta?.totalChars ?: parsed.sections.sumOf { it.charCount }
-        val bookStateId = computeBookId(source.name, destFile.absolutePath, meta?.title, totalChars)
+        val bookStateId = computeBookId(
+            docName = source.name,
+            sourcePathOrUri = destFile.absolutePath,
+            bookTitle = meta?.title,
+            totalChars = totalChars,
+            bookAuthors = meta?.authors.orEmpty(),
+            contentFingerprint = computeBookContentFingerprint(parsed),
+        )
         val coverImg = parsed.images.firstOrNull { it.id == meta?.coverImageId } ?: parsed.images.firstOrNull()
         val coverPath = coverImg?.let { saveScaledCoverBytes(it.bytes, coverDest) }
         return fallback.copy(

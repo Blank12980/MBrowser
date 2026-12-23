@@ -35,7 +35,7 @@ pub struct FingerprintPolicy {
     pub block_clipboard_read: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeBookmark {
     pub id: String,
@@ -58,6 +58,8 @@ fn escape_html(input: &str) -> String {
 fn unescape_html(input: &str) -> String {
     input
         .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&apos;", "'")
         .replace("&gt;", ">")
         .replace("&lt;", "<")
         .replace("&amp;", "&")
@@ -130,81 +132,324 @@ fn js_string_literal(value: &str) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-/// Netscape HTML bookmark importer restoring folders, titles, tags, and DD notes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum HtmlToken {
+    Tag {
+        name: String,
+        closing: bool,
+        raw_attrs: String,
+    },
+    Text(String),
+}
+
+fn find_tag_end(bytes: &[u8], start_after_lt: usize) -> usize {
+    let mut i = start_after_lt;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        let b = bytes[i];
+        match quote {
+            Some(q) => {
+                if b == q {
+                    quote = None;
+                } else if b == b'\n' || b == b'\r' || b == b'<' {
+                    // Unclosed quote before newline/next tag: rewind search without quote mode.
+                    quote = None;
+                    continue;
+                }
+            }
+            None => {
+                if b == b'>' {
+                    return i;
+                }
+                if b == b'"' || b == b'\'' {
+                    // Only enter quote mode if matching quote exists before `<` or newline.
+                    let rest = &bytes[i + 1..];
+                    let has_match = rest
+                        .iter()
+                        .take_while(|&&ch| ch != b'\n' && ch != b'\r' && ch != b'<')
+                        .any(|&ch| ch == b);
+                    if has_match {
+                        quote = Some(b);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+    bytes.len()
+}
+
+fn tokenize_bookmark_html(html: &str) -> Vec<HtmlToken> {
+    let mut tokens = Vec::new();
+    let bytes = html.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'<' {
+            if html[i..].starts_with("<!--") {
+                if let Some(end_rel) = html[i + 4..].find("-->") {
+                    i += 4 + end_rel + 3;
+                    continue;
+                }
+                break;
+            }
+            let end = find_tag_end(bytes, i + 1);
+            if end >= bytes.len() {
+                break;
+            }
+            let inside = html[i + 1..end].trim();
+            i = end + 1;
+            if inside.is_empty() || inside.starts_with('!') || inside.starts_with('?') {
+                continue;
+            }
+            let (closing, rest) = if let Some(stripped) = inside.strip_prefix('/') {
+                (true, stripped.trim_start())
+            } else {
+                (false, inside)
+            };
+            let rest = rest.trim_end_matches('/').trim_end();
+            let name_end = rest
+                .find(|ch: char| ch.is_ascii_whitespace())
+                .unwrap_or(rest.len());
+            let name = rest[..name_end].to_ascii_uppercase();
+            if name.is_empty() {
+                continue;
+            }
+            let raw_attrs = rest[name_end..].trim().to_string();
+            tokens.push(HtmlToken::Tag {
+                name,
+                closing,
+                raw_attrs,
+            });
+        } else {
+            let next_lt = html[i..].find('<').map_or(bytes.len(), |rel| i + rel);
+            if next_lt > i {
+                tokens.push(HtmlToken::Text(html[i..next_lt].to_string()));
+            }
+            i = next_lt;
+        }
+    }
+    tokens
+}
+
+fn parse_tag_attr(raw_attrs: &str, target_name: &str) -> Option<String> {
+    let bytes = raw_attrs.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            break;
+        }
+        let name_start = i;
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() && bytes[i] != b'=' {
+            i += 1;
+        }
+        let attr_name = &raw_attrs[name_start..i];
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        let value = if i < bytes.len() && bytes[i] == b'=' {
+            i += 1;
+            while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+                i += 1;
+            }
+            if i >= bytes.len() {
+                None
+            } else if bytes[i] == b'"' || bytes[i] == b'\'' {
+                let q = bytes[i];
+                i += 1;
+                let val_start = i;
+                while i < bytes.len() && bytes[i] != q {
+                    i += 1;
+                }
+                if i < bytes.len() {
+                    let v = &raw_attrs[val_start..i];
+                    i += 1;
+                    Some(v)
+                } else {
+                    None
+                }
+            } else {
+                let val_start = i;
+                while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+                    i += 1;
+                }
+                Some(&raw_attrs[val_start..i])
+            }
+        } else {
+            Some("")
+        };
+        if attr_name.eq_ignore_ascii_case(target_name) {
+            return value.map(unescape_html);
+        }
+    }
+    None
+}
+
+fn parse_add_date_ms(raw: Option<String>) -> i64 {
+    let parsed = raw
+        .as_deref()
+        .map(str::trim)
+        .and_then(|s| s.parse::<i64>().ok());
+    match parsed {
+        Some(val) if val > 0 && val < 100_000_000_000 => val.saturating_mul(1000),
+        Some(val) if (100_000_000_000..=99_999_999_999_999).contains(&val) => val,
+        _ => crate::utc_time::now_millis(),
+    }
+}
+
+fn flush_dd_note(results: &mut [NativeBookmark], dd_buf: &mut String, capturing_dd: &mut bool) {
+    if !*capturing_dd {
+        return;
+    }
+    *capturing_dd = false;
+    let normalized = dd_buf.replace("\r\n", "\n").replace('\r', "\n");
+    let trimmed = normalized.trim();
+    if let Some(last) = results.last_mut() {
+        last.note = unescape_html(trimmed);
+    }
+    dd_buf.clear();
+}
+
+/// Netscape HTML bookmark importer restoring folders, titles, tags, dates, and multi-line DD notes.
 pub fn import_netscape_bookmarks(html: &str) -> Vec<NativeBookmark> {
     let mut results: Vec<NativeBookmark> = Vec::new();
-    let mut current_folder = crate::i18n::tr("Imported", "Импорт").to_string();
+    let default_folder = crate::i18n::tr("Imported", "Импорт").to_string();
+    let mut folder_stack: Vec<Option<String>> = Vec::new();
+    let mut pending_folder: Option<String> = None;
 
-    for line in html.lines() {
-        let trimmed = line.trim();
-        let upper = trimmed.to_ascii_uppercase();
+    let mut capturing_h3 = false;
+    let mut h3_buf = String::new();
+    let mut pending_anchor: Option<(String, Vec<String>, i64)> = None;
+    let mut anchor_buf = String::new();
+    let mut capturing_dd = false;
+    let mut dd_buf = String::new();
+    let mut last_was_bookmark = false;
 
-        if let (Some(h3_start), Some(h3_end)) = (upper.find("<H3"), upper.find("</H3>")) {
-            if let Some(gt) = trimmed[h3_start..].find('>') {
-                let body_start = h3_start + gt + 1;
-                if body_start <= h3_end {
-                    let name = &trimmed[body_start..h3_end];
-                    if !name.trim().is_empty() {
-                        current_folder = unescape_html(name.trim());
-                    }
+    for token in tokenize_bookmark_html(html) {
+        match token {
+            HtmlToken::Text(text) => {
+                if capturing_h3 {
+                    h3_buf.push_str(&text);
+                } else if pending_anchor.is_some() {
+                    anchor_buf.push_str(&text);
+                } else if capturing_dd {
+                    dd_buf.push_str(&text);
                 }
             }
-            continue;
-        }
-
-        if let Some(a_idx) = upper.find("<A ") {
-            if let Some(href_idx) = upper[a_idx..].find("HREF=\"") {
-                let url_start = a_idx + href_idx + 6;
-                if let Some(url_end_rel) = trimmed[url_start..].find('"') {
-                    let url = unescape_html(&trimmed[url_start..url_start + url_end_rel]);
-                    if !is_safe_bookmark_url(&url) {
-                        continue;
-                    }
-                    let mut tags = Vec::new();
-                    if let Some(tags_idx) = upper[a_idx..].find("TAGS=\"") {
-                        let t_start = a_idx + tags_idx + 6;
-                        if let Some(t_end_rel) = trimmed[t_start..].find('"') {
-                            tags = unescape_html(&trimmed[t_start..t_start + t_end_rel])
-                                .split(',')
-                                .map(|s| s.trim().to_string())
-                                .filter(|s| !s.is_empty())
-                                .collect();
-                        }
-                    }
-                    let title = if let (Some(gt), Some(close_a)) =
-                        (trimmed[a_idx..].find('>'), upper.find("</A>"))
-                    {
-                        let body_start = a_idx + gt + 1;
-                        if body_start <= close_a {
-                            unescape_html(trimmed[body_start..close_a].trim())
-                        } else {
-                            url.clone()
-                        }
-                    } else {
-                        url.clone()
-                    };
-
-                    results.push(NativeBookmark {
-                        id: format!("bm-imp-{}", results.len() + 1),
-                        title,
-                        url,
-                        folder: current_folder.clone(),
-                        tags,
-                        note: String::new(),
-                        created_at_ms: crate::utc_time::now_millis(),
-                    });
+            HtmlToken::Tag {
+                name,
+                closing,
+                raw_attrs,
+            } => {
+                let stops_dd = matches!(
+                    name.as_str(),
+                    "DT" | "DL" | "H3" | "H1" | "A" | "HR" | "DD"
+                );
+                if capturing_dd && ((closing && name == "DD") || stops_dd) {
+                    flush_dd_note(&mut results, &mut dd_buf, &mut capturing_dd);
                 }
-            }
-            continue;
-        }
 
-        if upper.starts_with("<DD>") {
-            if let Some(last) = results.last_mut() {
-                last.note = unescape_html(trimmed[4..].trim());
+                match (closing, name.as_str()) {
+                    (false, "H3") => {
+                        capturing_h3 = true;
+                        h3_buf.clear();
+                        pending_anchor = None;
+                        anchor_buf.clear();
+                        last_was_bookmark = false;
+                    }
+                    (true, "H3") => {
+                        if capturing_h3 {
+                            capturing_h3 = false;
+                            let folder_name = unescape_html(h3_buf.trim());
+                            if !folder_name.is_empty() {
+                                pending_folder = Some(folder_name);
+                            }
+                            h3_buf.clear();
+                        }
+                        last_was_bookmark = false;
+                    }
+                    (false, "DL") => {
+                        folder_stack.push(pending_folder.take());
+                        last_was_bookmark = false;
+                    }
+                    (true, "DL") => {
+                        let _ = folder_stack.pop();
+                        pending_folder = None;
+                        last_was_bookmark = false;
+                    }
+                    (false, "HR") => {
+                        last_was_bookmark = false;
+                    }
+                    (false, "A") => {
+                        pending_anchor = None;
+                        anchor_buf.clear();
+                        if let Some(url) = parse_tag_attr(&raw_attrs, "HREF") {
+                            if is_safe_bookmark_url(&url) {
+                                let tags = parse_tag_attr(&raw_attrs, "TAGS")
+                                    .map(|raw| {
+                                        raw.split(',')
+                                            .map(|s| s.trim().to_string())
+                                            .filter(|s| !s.is_empty())
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                let created_at_ms =
+                                    parse_add_date_ms(parse_tag_attr(&raw_attrs, "ADD_DATE"));
+                                pending_anchor = Some((url, tags, created_at_ms));
+                            }
+                        }
+                    }
+                    (true, "A") => {
+                        if let Some((url, tags, created_at_ms)) = pending_anchor.take() {
+                            let raw_title = unescape_html(anchor_buf.trim());
+                            let title = if raw_title.is_empty() {
+                                url.clone()
+                            } else {
+                                raw_title
+                            };
+                            let folder = pending_folder
+                                .as_deref()
+                                .or_else(|| {
+                                    folder_stack
+                                        .iter()
+                                        .rev()
+                                        .flatten()
+                                        .next()
+                                        .map(String::as_str)
+                                })
+                                .unwrap_or(&default_folder)
+                                .to_string();
+                            results.push(NativeBookmark {
+                                id: format!("bm-imp-{}", results.len() + 1),
+                                title,
+                                url,
+                                folder,
+                                tags,
+                                note: String::new(),
+                                created_at_ms,
+                            });
+                            last_was_bookmark = true;
+                        }
+                        anchor_buf.clear();
+                    }
+                    (false, "DD") => {
+                        if last_was_bookmark {
+                            capturing_dd = true;
+                            dd_buf.clear();
+                        }
+                    }
+                    (false, "BR") if capturing_dd => {
+                        dd_buf.push('\n');
+                    }
+                    _ => {}
+                }
             }
         }
     }
 
+    flush_dd_note(&mut results, &mut dd_buf, &mut capturing_dd);
     results
 }
 
@@ -501,8 +746,72 @@ mod tests {
         assert_eq!(docs.folder, "Work & R&D");
         assert_eq!(docs.tags, vec!["rust", "android"]);
         assert_eq!(docs.note, "Line1 \"quoted\" & safe");
-        assert!(docs.created_at_ms > 0);
+        assert_eq!(docs.created_at_ms, 1_700_000_000_000);
         assert_eq!(home.folder, "General");
+    }
+
+    #[test]
+    fn netscape_bookmarks_preserve_multiline_notes_dates_nested_folders_and_html_variants() {
+        let _guard = crate::i18n::lock_ui_lang_for_test();
+        crate::i18n::set_ui_language("en");
+
+        // BUG-015 & BUG-016: multi-line note with blank line & exact ADD_DATE roundtrip.
+        let note_text = "first line\n\nsecond line\n  indented <DT>&\"'";
+        let input = vec![NativeBookmark {
+            id: "b-ml".into(),
+            title: "Multi".into(),
+            url: "https://example.org/multi".into(),
+            folder: "Notes".into(),
+            tags: vec![],
+            note: note_text.into(),
+            created_at_ms: 1_234_567_890_000,
+        }];
+        let exported = export_netscape_bookmarks(&input);
+        let roundtrip = import_netscape_bookmarks(&exported);
+        assert_eq!(roundtrip.len(), 1);
+        assert_eq!(roundtrip[0].note, note_text);
+        assert_eq!(roundtrip[0].created_at_ms, 1_234_567_890_000);
+
+        // BUG-017: nested folders restore parent and root after </DL>.
+        let nested_html = r#"<!DOCTYPE NETSCAPE-Bookmark-file-1>
+        <DL><p>
+          <DT><H3>Books</H3>
+          <DD>Folder description should not overwrite bookmark notes
+          <DL><p>
+            <DT><H3>Fiction</H3>
+            <DL><p>
+              <DT><A HREF="https://a.example/1" ADD_DATE="1234567890">One</A>
+            </DL><p>
+            <DT><A HREF="https://a.example/2">Two</A>
+          </DL><p>
+          <DT><A HREF="https://a.example/3">Three</A>
+        </DL><p>"#;
+        let nested = import_netscape_bookmarks(nested_html);
+        assert_eq!(nested.len(), 3);
+        assert_eq!(nested[0].folder, "Fiction");
+        assert_eq!(nested[0].created_at_ms, 1_234_567_890_000);
+        assert_eq!(nested[1].folder, "Books");
+        assert!(nested[1].created_at_ms > 0);
+        assert_eq!(nested[2].folder, "Imported");
+
+        // BUG-018: multi-line, minified single-line, and single-quoted variants yield identical entries.
+        let multiline = "<DL><p>\n<DT><H3>Tech</H3>\n<DL><p>\n\
+            <DT><A HREF=\"https://ex.org/1\" ADD_DATE=\"1700000001\" TAGS=\"a,b\">One</A>\n\
+            <DT><A HREF=\"https://ex.org/2\" ADD_DATE=\"1700000002\">Two</A>\n\
+            <DT><A HREF=\"https://ex.org/3\" ADD_DATE=\"1700000003\">Three</A>\n\
+            </DL><p></DL><p>";
+        let minified = multiline.replace('\n', "");
+        let single_quoted = "<DL><p>\n<DT><H3>Tech</H3>\n<DL><p>\n\
+            <DT><a href='https://ex.org/1' add_date='1700000001' tags='a,b'>One</a>\n\
+            <DT><a href='https://ex.org/2' add_date='1700000002'>Two</a>\n\
+            <DT><a href='https://ex.org/3' add_date='1700000003'>Three</a>\n\
+            </DL><p></DL><p>";
+        let p_multi = import_netscape_bookmarks(multiline);
+        let p_min = import_netscape_bookmarks(&minified);
+        let p_single = import_netscape_bookmarks(single_quoted);
+        assert_eq!(p_multi.len(), 3);
+        assert_eq!(p_multi, p_min);
+        assert_eq!(p_multi, p_single);
     }
 
     #[test]

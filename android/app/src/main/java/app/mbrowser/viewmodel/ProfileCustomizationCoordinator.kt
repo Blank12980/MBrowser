@@ -16,7 +16,7 @@ import app.mbrowser.data.DefaultData
 import app.mbrowser.data.DownloadTaskEntry
 import app.mbrowser.data.HomeBackgroundType
 import app.mbrowser.data.MBrowserRepository
-import app.mbrowser.data.NewTabTitleUtil.isDefaultNewTabTitle
+import app.mbrowser.data.NewTabTitleUtil
 import app.mbrowser.data.OcrSettings
 import app.mbrowser.data.PasswordVaultEntry
 import app.mbrowser.data.PersistedProfileState
@@ -35,6 +35,48 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
+import java.net.URI
+
+private const val DEFAULT_HOMEPAGE_URL = "https://www.google.com"
+private const val MAX_VALID_PORT = 65_535
+private const val FULL_PROGRESS_PCT = 100
+private val EXPLICIT_SCHEME_REGEX = Regex("""^[a-zA-Z][a-zA-Z0-9+.-]*:""")
+private val HOST_PORT_PREFIX_REGEX = Regex("""^[a-zA-Z0-9.-]+:\d+(?:/|$|\?|#)""")
+
+private fun hasValidHttpHostAndPort(uri: URI): Boolean {
+    val scheme = uri.scheme?.lowercase()
+    if (scheme != "http" && scheme != "https") return false
+    val host = uri.host?.takeIf { it.isNotBlank() } ?: return false
+    val hostOk = host.contains('.') || host.equals("localhost", ignoreCase = true) || host.startsWith("[")
+    return hostOk && (uri.port == -1 || uri.port in 1..MAX_VALID_PORT)
+}
+
+internal fun normalizeAndValidateHomepageUrl(rawUrl: String): String? {
+    val trimmed = rawUrl.trim()
+    if (trimmed.isEmpty()) return DEFAULT_HOMEPAGE_URL
+    if (trimmed.any(Char::isWhitespace)) return null
+    val hasHttp = trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
+    if (!hasHttp && EXPLICIT_SCHEME_REGEX.containsMatchIn(trimmed) && !HOST_PORT_PREFIX_REGEX.containsMatchIn(trimmed)) {
+        return null
+    }
+    val candidate = if (hasHttp) trimmed else "https://$trimmed"
+    val parsed = runCatching { URI(candidate) }.getOrNull() ?: return null
+    return if (hasValidHttpHostAndPort(parsed)) candidate else null
+}
+
+internal fun normalizeAndValidateSearchEngineTemplate(rawTemplate: String): String? {
+    val trimmed = rawTemplate.trim()
+    if (trimmed.isEmpty() || trimmed.any(Char::isWhitespace)) return null
+    if (!trimmed.contains("{query}") && !trimmed.contains("%s")) return null
+    val hasHttp = trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
+    if (!hasHttp && EXPLICIT_SCHEME_REGEX.containsMatchIn(trimmed) && !HOST_PORT_PREFIX_REGEX.containsMatchIn(trimmed)) {
+        return null
+    }
+    val normalized = if (hasHttp) trimmed else "https://$trimmed"
+    val sampleUrl = SearchEngineEntry("", "", normalized).buildSearchUrl("test query", "test%20query")
+    val parsed = runCatching { URI(sampleUrl) }.getOrNull() ?: return null
+    return if (hasValidHttpHostAndPort(parsed)) normalized else null
+}
 
 internal interface ProfileMediaGateway {
     fun saveCompressedAvatar(source: LocalDocumentSource): String?
@@ -162,15 +204,21 @@ class ProfileCustomizationCoordinator internal constructor(
         hooks.closeAllEngineSessions()
         val loaded = persistence.loadLatestProfileState(profile)
         val profilePasswords = persistence.loadPasswords(profile.id)
-        val tabs = loaded.tabs.ifEmpty { DefaultData.initialProfileState(profile).tabs }
-        val activeTab = tabs.firstOrNull { it.id == loaded.activeTabId } ?: tabs.first()
-        hooks.prepareRestoredOffline(activeTab, loaded.readingList)
+        val cleanLoaded = loaded.copy(
+            tabs = loaded.tabs.map { if (it.readerMode) it.copy(readerMode = false) else it },
+            closedTabs = loaded.closedTabs.map { rec ->
+                if (rec.tab.readerMode) rec.copy(tab = rec.tab.copy(readerMode = false)) else rec
+            },
+        )
+        val tabs = cleanLoaded.tabs.ifEmpty { DefaultData.initialProfileState(profile).tabs }
+        val activeTab = tabs.firstOrNull { it.id == cleanLoaded.activeTabId } ?: tabs.first()
+        hooks.prepareRestoredOffline(activeTab, cleanLoaded.readingList)
         hooks.switchRustCacheDir(
             persistence.cacheDirectoryPath(profile.id),
-            loaded.concurrencySettings.maxCacheBudgetMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
-            loaded.concurrencySettings.perSiteQuotaMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
+            cleanLoaded.concurrencySettings.maxCacheBudgetMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
+            cleanLoaded.concurrencySettings.perSiteQuotaMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
         )
-        state.update { st -> applySwitchedProfileState(st, profile, loaded, tabs, activeTab, profilePasswords) }
+        state.update { st -> applySwitchedProfileState(st, profile, cleanLoaded, tabs, activeTab, profilePasswords) }
         hooks.syncEngineAndRefreshStats()
         if (!persistence.suppressPersistenceForPendingRestart) {
             persistence.saveProfiles(state.value.profiles, profile.id)
@@ -188,15 +236,19 @@ class ProfileCustomizationCoordinator internal constructor(
         activeTab: BrowserTabState,
         profilePasswords: List<PasswordVaultEntry>,
     ): MBrowserUiState {
-        val isHomeTab = isDefaultNewTabTitle(activeTab.title) && activeTab.url == loaded.customization.homepageUrl
+        val display = resolveTabDisplayState(activeTab, loaded.customization.homepageUrl)
         return st.copy(
             activeProfileId = profile.id,
             tabs = tabs,
             closedTabs = loaded.closedTabs,
             activeTabId = activeTab.id,
             tabGroups = loaded.tabGroups,
-            addressInput = if (isHomeTab) "" else activeTab.url,
-            showNewTabHome = isHomeTab,
+            addressInput = display.addressInput,
+            showNewTabHome = display.showNewTabHome,
+            readerArticlesByTab = emptyMap(),
+            activePageLoads = emptyMap(),
+            tabPageProgress = emptyMap(),
+            pageProgress = FULL_PROGRESS_PCT,
             bookmarks = loaded.bookmarks,
             libraryBooks = loaded.libraryBooks,
             opdsCatalogs = loaded.opdsCatalogs,
@@ -285,11 +337,11 @@ class ProfileCustomizationCoordinator internal constructor(
         switchProfile(profile.id)
     }
 
-    fun updateHomepageUrl(rawUrl: String) {
-        val clean = rawUrl.trim().ifBlank { DEFAULT_HOMEPAGE_URL }
-        val normalized = if (clean.startsWith("http://", true) || clean.startsWith("https://", true)) clean else "https://$clean"
+    fun updateHomepageUrl(rawUrl: String): Boolean {
+        val normalized = normalizeAndValidateHomepageUrl(rawUrl) ?: return false
         updateCustomization { copy(homepageUrl = normalized) }
         state.setStatus(appStr(R.string.home_page_saved, "Start page saved"))
+        return true
     }
 
     fun markHomeConfigured() {
@@ -317,8 +369,30 @@ class ProfileCustomizationCoordinator internal constructor(
 
     fun updateCustomization(update: CustomizationConfig.() -> CustomizationConfig) {
         state.update { st ->
+            val oldHome = st.customization.homepageUrl
             val next = st.customization.update()
+            val homeChanged = next.homepageUrl != oldHome
+            val nextTabs = if (homeChanged) {
+                st.tabs.map { tab ->
+                    if (NewTabTitleUtil.isNewTabHome(tab, oldHome)) tab.copy(url = next.homepageUrl, isNewTabHome = true) else tab
+                }
+            } else {
+                st.tabs
+            }
+            val nextClosed = if (homeChanged) {
+                st.closedTabs.map { rec ->
+                    if (NewTabTitleUtil.isNewTabHome(rec.tab, oldHome)) {
+                        rec.copy(tab = rec.tab.copy(url = next.homepageUrl, isNewTabHome = true))
+                    } else {
+                        rec
+                    }
+                }
+            } else {
+                st.closedTabs
+            }
             st.copy(
+                tabs = nextTabs,
+                closedTabs = nextClosed,
                 customization = next,
                 profiles = st.profiles.map {
                     if (it.id == st.activeProfileId) {
@@ -330,15 +404,10 @@ class ProfileCustomizationCoordinator internal constructor(
         persistence.persistActiveProfile()
     }
 
-    fun addSearchEngine(name: String, urlTemplate: String) {
+    fun addSearchEngine(name: String, urlTemplate: String): Boolean {
         val cleanName = name.trim()
-        val cleanTpl = urlTemplate.trim()
-        if (cleanName.isEmpty() || cleanTpl.isEmpty()) return
-        val normalizedTpl = if (cleanTpl.startsWith("http://", true) || cleanTpl.startsWith("https://", true)) {
-            cleanTpl
-        } else {
-            "https://$cleanTpl"
-        }
+        val normalizedTpl = normalizeAndValidateSearchEngineTemplate(urlTemplate)
+        if (cleanName.isEmpty() || normalizedTpl == null) return false
         val entry = SearchEngineEntry(
             id = "se-${System.currentTimeMillis()}",
             name = cleanName,
@@ -349,6 +418,7 @@ class ProfileCustomizationCoordinator internal constructor(
             copy(searchEngines = searchEngines + entry, activeSearchEngineId = entry.id)
         }
         state.setStatus(appStr(R.string.search_engine_added, "Search engine \"%1\$s\" added", cleanName))
+        return true
     }
 
     fun deleteSearchEngine(engineId: String) {
@@ -457,7 +527,6 @@ class ProfileCustomizationCoordinator internal constructor(
     }
 
     private companion object {
-        const val DEFAULT_HOMEPAGE_URL = "https://www.google.com"
         const val MAX_AI_LOG_ENTRIES = 250
         const val BYTES_PER_MB = 1024L * 1024L
     }

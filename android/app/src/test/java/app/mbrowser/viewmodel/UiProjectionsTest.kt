@@ -23,6 +23,7 @@ import kotlinx.coroutines.yield
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -156,5 +157,28 @@ class UiProjectionsTest {
         )
         assertFalse(builtRegular.showNewTabHome)
         assertEquals("https://news.example/1", builtRegular.addressInput)
+
+        // BUG-042 & BUG-074: persisted readerMode resets to false; incognito new tab stays home
+        val readerTab = BrowserTabState(id = "t-r", profileId = "p1", title = "Story", url = "https://news.example/2", readerMode = true)
+        val builtReader = buildInitialUiState(
+            profilesList = listOf(profile),
+            activeProf = profile,
+            profileState = PersistedProfileState(tabs = listOf(readerTab), customization = CustomizationConfig(homepageUrl = homeUrl)),
+            activeTab = readerTab,
+            initialPasswords = emptyList(),
+        )
+        assertFalse(builtReader.activeTab.readerMode)
+        assertNull(builtReader.readerArticle)
+
+        val privHome = BrowserTabState(id = "t-p", profileId = "p1", title = "Инкогнито", url = homeUrl, incognito = true)
+        val builtPrivHome = buildInitialUiState(
+            profilesList = listOf(profile),
+            activeProf = profile,
+            profileState = PersistedProfileState(tabs = listOf(privHome), customization = CustomizationConfig(homepageUrl = homeUrl)),
+            activeTab = privHome,
+            initialPasswords = emptyList(),
+        )
+        assertTrue(builtPrivHome.showNewTabHome)
+        assertEquals("", builtPrivHome.addressInput)
     }
 }

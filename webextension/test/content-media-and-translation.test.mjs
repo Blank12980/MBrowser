@@ -284,3 +284,142 @@ test("content.js fetches image/media base64, trims memory, recovers transient im
     content.cleanup();
   }
 });
+
+test("image extraction handles cloned imgs, commas in srcset, deep hidden ancestors, and preserves lazy loading off-screen", async () => {
+  const content = await loadContent({
+    url: "https://example.org/gallery",
+    html: `<!doctype html><html><body>
+      <img id="first" src="https://example.org/one.png" width="300" height="300">
+      <img id="lazy-srcset" data-srcset="https://example.org/a.png 1x, https://example.org/p,x.png 2x" width="300" height="300">
+      <aside id="hidden-box" style="display:none"><div><img id="deep-hidden" data-src="https://example.org/hidden.png"></div></aside>
+      <img id="far" loading="lazy" src="https://example.org/far.png" width="300" height="300">
+    </body></html>`
+  });
+  const { document } = content;
+  try {
+    const first = document.getElementById("first");
+    const lazySrcset = document.getElementById("lazy-srcset");
+    const deepHidden = document.getElementById("deep-hidden");
+    const far = document.getElementById("far");
+    far.loading = "lazy";
+    const nearRect = { left: 0, top: 20, right: 300, bottom: 320, width: 300, height: 300 };
+    const farRect = { left: 0, top: 10000, right: 300, bottom: 10300, width: 300, height: 300 };
+    first.getBoundingClientRect = () => nearRect;
+    lazySrcset.getBoundingClientRect = () => nearRect;
+    deepHidden.getBoundingClientRect = () => ({ left: 0, top: 0, right: 0, bottom: 0, width: 0, height: 0 });
+    far.getBoundingClientRect = () => farRect;
+
+    const firstPass = await content.sendCommand("extractTextBlocks", { includeImages: true, visibleImagesOnly: true });
+    assert.deepEqual(
+      firstPass.images.map((im) => im.src),
+      ["https://example.org/one.png", "https://example.org/p,x.png"]
+    );
+    assert.equal(far.loading, "lazy");
+    assert.equal(far.getAttribute("loading"), "lazy");
+
+    // BUG-024: cloned img gets distinct image ID
+    const cloned = first.cloneNode(true);
+    cloned.id = "cloned";
+    cloned.src = "https://example.org/two.png";
+    cloned.getBoundingClientRect = () => nearRect;
+    document.body.append(cloned);
+
+    const secondPass = await content.sendCommand("extractTextBlocks", { includeImages: true, visibleImagesOnly: true });
+    assert.deepEqual(
+      secondPass.images.map((im) => im.src),
+      ["https://example.org/one.png", "https://example.org/p,x.png", "https://example.org/two.png"]
+    );
+  } finally {
+    content.cleanup();
+  }
+});
+
+test("watch mode re-queues skipped text blocks, observes data-original/data-srcset, watches iframes, re-applies reverted translations, and prioritizes visible blocks", async () => {
+  const content = await loadContent({
+    url: "https://example.org/feed",
+    html: `<!doctype html><html><body>
+      <div id="pre-wrap"></div>
+      <p id="visible-p">First</p>
+      <img id="dyn-img" width="300" height="300">
+      <iframe id="sub"></iframe>
+    </body></html>`
+  });
+  const { document, window } = content;
+  try {
+    const visibleRect = { left: 0, top: 10, right: 200, bottom: 40, width: 200, height: 30 };
+    const preloadRect = { left: 0, top: 1500, right: 200, bottom: 1530, width: 200, height: 30 };
+    const offscreenFrameRect = { left: 0, top: 10000, right: 300, bottom: 10300, width: 300, height: 300 };
+
+    const visibleP = document.getElementById("visible-p");
+    visibleP.getClientRects = () => [visibleRect];
+    visibleP.getBoundingClientRect = () => visibleRect;
+
+    const preWrap = document.getElementById("pre-wrap");
+    for (let i = 0; i < 800; i++) {
+      const p = document.createElement("p");
+      p.textContent = `Preload ${i}`;
+      p.getClientRects = () => [preloadRect];
+      p.getBoundingClientRect = () => preloadRect;
+      preWrap.append(p);
+    }
+
+    const sub = document.getElementById("sub");
+    sub.getBoundingClientRect = () => offscreenFrameRect;
+    sub.contentDocument.body.innerHTML = "<p id='fp'>Frame text</p>";
+    const fp = sub.contentDocument.getElementById("fp");
+    fp.getClientRects = () => [visibleRect];
+    fp.getBoundingClientRect = () => visibleRect;
+
+    // BUG-037 & BUG-040: off-screen iframe is excluded and visible heading beats 800 preload nodes
+    const initial = await content.sendCommand("extractTextBlocks", { includeFrames: true, visibleTextOnly: true });
+    assert.equal(initial.blocks[0].text, "First");
+    assert.ok(!initial.blocks.some((b) => b.text === "Frame text"));
+
+    // Move iframe into view & start watch mode
+    sub.getBoundingClientRect = () => ({ left: 0, top: 30, right: 300, bottom: 330, width: 300, height: 300 });
+    await content.sendCommand("applyTextTranslations", {
+      items: [{ id: initial.blocks[0].id, sourceText: "First", translatedText: "Первый" }]
+    });
+    await content.sendCommand("watchTextTranslation", { enabled: true, initial: initial.blocks });
+    await new Promise((r) => setTimeout(r, 300));
+    const skippedBatch = content.portMessages.find((m) => m.type === "pageTextDiscovered");
+    assert.ok(skippedBatch?.blocks.some((b) => b.text === "Frame text"));
+
+    // BUG-027: skipped ack allows re-discovery upon resuming watch mode without duplicating translated blocks
+    await content.sendCommand("ackTranslationDiscovery", { reportId: skippedBatch.reportId, skipped: true });
+    await content.sendCommand("watchTextTranslation", { enabled: false });
+    const countBeforeResume = content.portMessages.filter((m) => m.type === "pageTextDiscovered").length;
+    await content.sendCommand("watchTextTranslation", { enabled: true });
+    await new Promise((r) => setTimeout(r, 300));
+    const resumedBatches = content.portMessages.filter((m) => m.type === "pageTextDiscovered");
+    assert.equal(resumedBatches.length, countBeforeResume + 1);
+    assert.ok(resumedBatches.at(-1).blocks.some((b) => b.text === "Frame text"));
+    await content.sendCommand("ackTranslationDiscovery", { reportId: resumedBatches.at(-1).reportId, skipped: false });
+
+    // BUG-038: iframe DOM mutation triggers discovery without outer scroll
+    fp.firstChild.nodeValue = "Updated frame text";
+    await new Promise((r) => setTimeout(r, 320));
+    assert.ok(content.portMessages.filter((m) => m.type === "pageTextDiscovered").at(-1).blocks.some((b) => b.text === "Updated frame text"));
+
+    // BUG-039: framework rewriting original text over translated node gets re-translated
+    visibleP.firstChild.nodeValue = "First";
+    await new Promise((r) => setTimeout(r, 150));
+    assert.equal(visibleP.textContent, "Первый");
+
+    // BUG-028: image watch picks up data-original attribute change without scroll
+    const dynImg = document.getElementById("dyn-img");
+    dynImg.getBoundingClientRect = () => ({ left: 0, top: 20, right: 300, bottom: 320, width: 300, height: 300 });
+    await content.sendCommand("setActiveImageTranslationWatch", { enabled: true, visibleOnly: true, initialImages: [] });
+    await new Promise((r) => setTimeout(r, 300));
+    dynImg.setAttribute("data-original", "https://example.org/scene.png");
+    await new Promise((r) => setTimeout(r, 320));
+    assert.ok(content.portMessages.some(
+      (m) => m.type === "pageImagesDiscovered" && m.images.some((im) => im.src === "https://example.org/scene.png")
+    ));
+    await content.sendCommand("watchTextTranslation", { enabled: false });
+    await content.sendCommand("setActiveImageTranslationWatch", { enabled: false });
+    window.dispatchEvent(new window.Event("pagehide"));
+  } finally {
+    content.cleanup();
+  }
+});

@@ -116,6 +116,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         pageTranslationCache = pageTranslationCache,
         env = AndroidDiagnosticsEnvironment(appContext, repo, geckoEngine),
         scope = viewModelScope,
+        onCacheCleared = { host -> tabs.pageCache.clearCachedUrls(host) },
     )
 
     val privacy: PrivacyProxyCoordinator = PrivacyProxyCoordinator(
@@ -307,6 +308,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             pageTranslationCache = pageTranslationCache,
             engineBinder = { engineBinder },
             onEvictTabPreview = { tabId -> integrations.evictTabPreview(tabId) },
+            onBeforeActiveTabChanged = { outgoingTabId ->
+                if (mediaFind.findState.value.visible) mediaFind.closeFindInPage(outgoingTabId)
+            },
         ),
         scope = viewModelScope,
     )
@@ -341,7 +345,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         aiResolver = aiModels,
         pageTranslationCache = pageTranslationCache,
         geckoEngine = geckoEngine,
-        translateSnippetQuick = { text, useCache -> translation.translateSnippetQuick(text, useCache) },
+        translateSnippetQuick = { text, useCache, lang -> translation.translateSnippetQuickDetailed(text, useCache, lang) },
         upsertDownload = { entry -> downloads.upsertDownload(entry) },
         scope = viewModelScope,
         offlineTranscribeBytes = { bytes -> transcribeAudioBytesOffline(translationModelStore, bytes) },
@@ -454,12 +458,18 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             }
         }
         viewModelScope.launch {
+            var previousTabId = stateHolder.value.activeTabId
             stateHolder.flow
                 .map { it.activeTabId to it.activeScreen }
                 .distinctUntilChanged()
                 .drop(1)
-                .collect {
-                    if (mediaFind.findState.value.visible) mediaFind.closeFindInPage()
+                .collect { (nextTabId, _) ->
+                    val switchedTab = previousTabId != nextTabId
+                    if (mediaFind.findState.value.visible) {
+                        mediaFind.closeFindInPage(previousTabId)
+                    }
+                    if (switchedTab) mediaFind.onActiveTabChanged(nextTabId)
+                    previousTabId = nextTabId
                 }
         }
         engineBinder.wireCallbacks()
@@ -475,18 +485,19 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         val profileState = bundle.state
         val activeTab = bundle.tab
         val offlineFile = bundle.offlineFile
-        if (!isDefaultNewTabTitle(activeTab.title)) engineBinder.setPreloadedSession(activeTab.id, bundle.sessionState)
+        if (!app.mbrowser.data.NewTabTitleUtil.isNewTabHome(activeTab, profileState.customization.homepageUrl)) {
+            engineBinder.setPreloadedSession(activeTab.id, bundle.sessionState)
+        }
         if (offlineFile != null) geckoEngine.offline.prepareOfflineFile(activeTab.id, offlineFile)
         stateHolder.value = initialState
 
-        engineBinder.recordInitialAdBlockRules(stateHolder.value.adBlockConfig)
         diagnostics.log(
             appStr(R.string.common_ui, "UI"),
             "INFO",
             appStr(R.string.vm_session_started, "Browser session started"),
             mapOf("profile" to activeProf.name),
         )
-        engineBinder.syncEngineConfig()
+        engineBinder.syncInitialEngineConfig(bundle.adBlockBundle)
         _startupPhase.value = StartupPhase.READY
         _ready.value = true
         integrations.runPendingStartupAction()

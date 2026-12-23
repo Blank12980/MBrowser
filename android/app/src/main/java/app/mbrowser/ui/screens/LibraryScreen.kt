@@ -62,7 +62,7 @@ fun LibraryScreen(
     ) { uri ->
         if (uri != null) {
             val html = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
-            if (html.isNotBlank()) viewModel.library.importBookmarksHtml(html)
+            viewModel.library.importBookmarksHtml(html)
         }
     }
 

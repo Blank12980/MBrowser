@@ -102,14 +102,25 @@ internal fun BrowserFindInPageBar(
                 )
             }
             if (findState.query.isNotEmpty()) {
-                val countText = if (findState.total > 0) "${findState.current}/${findState.total}" else "0/0"
+                val countText = when {
+                    findState.failed -> stringResource(R.string.common_error)
+                    findState.searching -> "…"
+                    findState.total > 0 -> "${findState.current}/${findState.total}"
+                    else -> "0/0"
+                }
+                val countColor = when {
+                    findState.failed -> c.error
+                    findState.searching -> c.inkSecondary
+                    findState.total > 0 -> c.ink
+                    else -> c.error
+                }
                 Text(
                     text = countText,
                     style = MaterialTheme.typography.labelMedium.copy(
                         fontFamily = FontFamily.Monospace,
                         fontFeatureSettings = "tnum",
                     ),
-                    color = if (findState.total > 0) c.ink else c.error,
+                    color = countColor,
                     modifier = Modifier
                         .padding(horizontal = 4.dp)
                         .testTag(MBrowserTestTags.FIND_IN_PAGE_COUNT),

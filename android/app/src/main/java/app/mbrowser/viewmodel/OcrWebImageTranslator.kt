@@ -259,9 +259,12 @@ internal class OcrWebImageTranslator(
             )
         }
         val ctx = createBatchContext(tab, documentId, documentUrl, language, cfg, settings, composeImages, jobs.size)
-        val inFlightSem = Semaphore(
-            if (isLowMemoryDevice()) LOW_MEM_INFLIGHT else ctx.parallelNet.coerceIn(MIN_NET_INFLIGHT, MAX_NET_INFLIGHT),
-        )
+        val inFlightCap = when {
+            ctx.parallelNet <= 1 -> 1
+            isLowMemoryDevice() -> LOW_MEM_INFLIGHT
+            else -> ctx.parallelNet.coerceIn(MIN_NET_INFLIGHT, MAX_NET_INFLIGHT)
+        }
+        val inFlightSem = Semaphore(inFlightCap)
         coroutineScope {
             jobs.map { job ->
                 async(ioDispatcher) { inFlightSem.withPermit { processSingleOcrJob(ctx, job) } }
@@ -312,7 +315,7 @@ internal class OcrWebImageTranslator(
         val lama = models.installedPath("lama")
         val rawPageUrl = if (tab.isOffline) tab.offlineSourceUrl ?: tab.url else documentUrl
         val pageHost = Uri.parse(rawPageUrl).host.orEmpty().lowercase(Locale.ROOT).ifBlank { "offline" }
-        val parallelNet = cfg.maxParallelAiRequests.coerceIn(2, MAX_PARALLEL_NET)
+        val parallelNet = cfg.maxParallelAiRequests.coerceIn(1, MAX_PARALLEL_NET)
         val sig = buildBatchPipelineSig(
             language, kind, effectiveSettings, effectiveOcr, settings, composeImages, lama?.name.orEmpty(),
         )

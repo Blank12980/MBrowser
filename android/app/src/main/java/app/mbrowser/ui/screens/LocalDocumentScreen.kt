@@ -52,7 +52,7 @@ import app.mbrowser.engine.book.BookNarrationState
 import app.mbrowser.engine.book.BookReadingMode
 import app.mbrowser.engine.book.BookReadingState
 import app.mbrowser.engine.book.BookStateStore
-import app.mbrowser.engine.book.computeBookId
+import app.mbrowser.engine.book.resolveBookStateId
 import app.mbrowser.engine.readLocalDocument
 import app.mbrowser.ui.theme.DialogKeyboardMode
 import app.mbrowser.ui.theme.LocalReducedMotion
@@ -167,17 +167,7 @@ internal fun LocalDocumentScreen(
             if (doc.format == DocumentFormat.BOOK) {
                 val resolvedTitle = doc.bookMeta?.title?.takeIf { it.isNotBlank() } ?: source.name
                 val totalChars = doc.bookMeta?.totalChars ?: doc.sections.sumOf { it.charCount }
-                val primaryId = computeBookId(
-                    docName = source.name,
-                    sourcePathOrUri = source.path ?: source.uri?.toString(),
-                    bookTitle = doc.bookMeta?.title,
-                    totalChars = totalChars,
-                )
-                val legacyIds = listOf(
-                    computeBookId(source.name, source.path ?: source.uri?.toString(), null, totalChars),
-                    computeBookId(source.name, source.path ?: source.uri?.toString(), null, 0),
-                )
-                val id = bookStore.resolveExistingBookId(primaryId, legacyIds)
+                val id = resolveBookStateId(doc, source, bookStore, totalChars)
                 val loaded = withContext(Dispatchers.IO) { bookStore.load(id, resolvedTitle) }
                 bookId = id
                 bookState = loaded

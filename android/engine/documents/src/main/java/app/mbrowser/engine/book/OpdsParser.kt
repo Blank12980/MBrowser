@@ -95,7 +95,7 @@ object OpdsParser {
             "azw3" in typeLower || hrefLower.endsWith(".azw3") -> "AZW3"
             "cbz" in typeLower || hrefLower.endsWith(".cbz") -> "CBZ"
             "cbr" in typeLower || hrefLower.endsWith(".cbr") -> "CBR"
-            "djvu" in typeLower || hrefLower.endsWith(".djvu") -> "DJVU"
+            "djvu" in typeLower || hrefLower.endsWith(".djvu") || hrefLower.endsWith(".djv") -> "DJVU"
             else -> link.title.ifBlank {
                 typeLower.substringAfter('/').uppercase(Locale.ROOT)
                     .ifBlank { docStr(R.string.doc_opds_file_upper, "FILE") }
@@ -359,10 +359,12 @@ private fun resolveHref(baseUrl: String, rawHref: String): String? {
     val trimmed = rawHref.trim()
     if (trimmed.isEmpty()) return null
     return runCatching {
-        if ('{' in trimmed || '}' in trimmed) {
-            URL(URL(baseUrl), trimmed).toString()
-        } else {
-            URI(baseUrl).resolve(trimmed).toString()
+        URI(baseUrl)
+        when {
+            trimmed.startsWith("?") -> "${baseUrl.substringBefore('#').substringBefore('?')}$trimmed"
+            trimmed.startsWith("#") -> "${baseUrl.substringBefore('#')}$trimmed"
+            '{' in trimmed || '}' in trimmed -> URL(URL(baseUrl), trimmed).toString()
+            else -> URI(baseUrl).resolve(trimmed).toString()
         }
     }.getOrNull()
 }

@@ -544,37 +544,3 @@ internal fun buildInlineAnnotated(
     }
     if (strikeAll) pop()
 }
-
-private val KEYWORD_REGEX = Regex(
-    """\b(fun|val|var|class|object|interface|return|if|else|when|for|while|import|""" +
-        """package|const|let|function|async|await|def|from|true|false|null|None|public|private|internal)\b""",
-)
-private val STRING_REGEX = Regex("""("([^"\\]|\\.)*"|'([^'\\]|\\.)*')""")
-private val COMMENT_REGEX = Regex("""(//.*$|#.*$)""", RegexOption.MULTILINE)
-private val NUMBER_REGEX = Regex("""\b\d+(\.\d+)?\b""")
-
-internal fun highlightSyntax(
-    code: String,
-    language: String,
-    ink: Color,
-    accent: Color,
-    muted: Color,
-    stringColor: Color,
-): AnnotatedString = buildAnnotatedString {
-    append(code)
-    addStyle(SpanStyle(color = ink), 0, code.length)
-    for (m in KEYWORD_REGEX.findAll(code)) {
-        addStyle(SpanStyle(color = accent, fontWeight = FontWeight.SemiBold), m.range.first, m.range.last + 1)
-    }
-    for (m in NUMBER_REGEX.findAll(code)) {
-        addStyle(SpanStyle(color = accent), m.range.first, m.range.last + 1)
-    }
-    for (m in STRING_REGEX.findAll(code)) {
-        addStyle(SpanStyle(color = stringColor), m.range.first, m.range.last + 1)
-    }
-    if (language.lowercase() in setOf("", "kt", "kotlin", "java", "js", "ts", "py", "python", "rs", "rust", "sh", "bash")) {
-        for (m in COMMENT_REGEX.findAll(code)) {
-            addStyle(SpanStyle(color = muted, fontStyle = FontStyle.Italic), m.range.first, m.range.last + 1)
-        }
-    }
-}

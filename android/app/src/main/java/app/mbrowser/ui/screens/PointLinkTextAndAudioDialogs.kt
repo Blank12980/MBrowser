@@ -273,8 +273,8 @@ fun PointTextDialog(
     viewModel: MBrowserViewModel,
 ) {
     val c = MBrowserColors
-    LaunchedEffect(textState.originalText, textState.targetLanguage) {
-        val noCachedResult = !textState.cached && textState.translatedText == null
+    LaunchedEffect(textState.inPageId, textState.originalText, textState.targetLanguage) {
+        val noCachedResult = textState.translatedText == null
         if (noCachedResult && !textState.loading && textState.errorMessage == null) {
             viewModel.pointText.translatePointText(forceRegenerate = false)
         }
