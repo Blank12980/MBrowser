@@ -2,7 +2,6 @@
 
 package app.mbrowser.ui.screens
 
-import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -96,7 +96,7 @@ internal fun CodeAndTextEditor(
         pushEdit(TextFieldValue(nextText, TextRange(cursor)))
     }
 
-    val isHtml = extension in setOf("html", "htm", "svg")
+    val isHtml = extension in setOf("html", "htm", "xhtml", "mhtml", "mht", "svg")
     val isMarkdown = extension in setOf("md", "mdown", "markdown", "mdx")
     val isJson = extension == "json"
 
@@ -241,18 +241,43 @@ internal fun CodeAndTextEditor(
         HorizontalDivider(thickness = 1.dp, color = c.divider)
 
         if (isHtml && htmlLivePreview) {
+            val preparedPreview = remember(value.text) {
+                app.mbrowser.engine.prepareHtmlForViewer(
+                    value.text,
+                    app.mbrowser.engine.HtmlRenderOptions(allowJavaScript = false),
+                )
+            }
+            var lastLoadedHtml by remember { mutableStateOf<String?>(null) }
+            var previewWebView by remember { mutableStateOf<WebView?>(null) }
+            DisposableEffect(Unit) {
+                onDispose {
+                    previewWebView?.let { web ->
+                        web.stopLoading()
+                        web.loadUrl(SANDBOX_BASE_URL)
+                        web.destroy()
+                    }
+                    previewWebView = null
+                }
+            }
             AndroidView(
                 modifier = Modifier.weight(1f).fillMaxWidth().background(androidx.compose.ui.graphics.Color.White),
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        settings.javaScriptEnabled = false
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        configureSandboxedHtmlWebView(
+                            webView = this,
+                            allowJavaScript = false,
+                            viewportMode = app.mbrowser.engine.HtmlViewportMode.MOBILE,
+                            zoomPercent = 100,
+                        )
+                        webViewClient = SandboxedHtmlWebViewClient()
+                        previewWebView = this
                     }
                 },
                 update = { web ->
-                    web.loadDataWithBaseURL(null, value.text, "text/html", "UTF-8", null)
+                    if (lastLoadedHtml != preparedPreview) {
+                        lastLoadedHtml = preparedPreview
+                        web.loadDataWithBaseURL(SANDBOX_BASE_URL, preparedPreview, "text/html", "UTF-8", null)
+                    }
                 },
             )
         } else {

@@ -178,7 +178,7 @@ private const val MAX_ROWS = 2_000
 private const val MAX_COLUMNS = 96
 private val textExtensions = setOf(
     "txt", "md", "mdown", "markdown", "mdx", "rst", "log", "json", "xml", "yaml", "yml", "toml", "ini",
-    "kt", "js", "ts", "css", "rs", "py", "csv", "tsv", "tab", "html", "htm", "xhtml", "sql", "sh",
+    "kt", "js", "ts", "css", "rs", "py", "csv", "tsv", "tab", "html", "htm", "xhtml", "mhtml", "mht", "sql", "sh",
     "java", "c", "h", "cpp", "hpp", "go", "rb", "php", "swift", "properties", "cfg", "conf", "env",
     "diff", "patch",
 )
@@ -277,7 +277,7 @@ fun classifyDocumentFormat(ext: String): DocumentFormat = when (ext.lowercase(Lo
     "pdf" -> DocumentFormat.PDF
     "md", "mdown", "markdown", "mdx" -> DocumentFormat.MARKDOWN
     "json" -> DocumentFormat.JSON
-    "html", "htm", "xhtml" -> DocumentFormat.HTML
+    "html", "htm", "xhtml", "mhtml", "mht" -> DocumentFormat.HTML
     "csv", "tsv", "tab", "xlsx", "xlsm", "xltx", "xltm", "ods" -> DocumentFormat.SPREADSHEET
     "docx", "docm", "dotx", "dotm", "odt", "rtf" -> DocumentFormat.WORD_DOC
     "pptx", "pptm", "ppsx", "ppsm", "odp" -> DocumentFormat.PRESENTATION
@@ -313,9 +313,16 @@ private fun buildTextLocalDocument(bytes: ByteArray, ext: String, format: Docume
             val rows = parseSeparatedRows(text, ext != "csv")
             LocalDocument(listOf(DocumentSection("", text, rows)), sourceText = text, format = DocumentFormat.SPREADSHEET)
         }
-        "html", "htm", "xhtml" -> {
-            val rendered = readableHtmlText(text).ifBlank { text }
-            LocalDocument(listOf(DocumentSection("", rendered)), sourceText = text, simplified = true, format = DocumentFormat.HTML)
+        "html", "htm", "xhtml", "mhtml", "mht" -> {
+            val htmlSource = if (ext == "mhtml" || ext == "mht") extractMhtmlPrimaryHtml(bytes) else text
+            val analysis = analyzeHtmlDocument(htmlSource)
+            val rendered = readableHtmlText(htmlSource).ifBlank { htmlSource }
+            LocalDocument(
+                listOf(DocumentSection(analysis.title, rendered)),
+                sourceText = htmlSource,
+                simplified = false,
+                format = DocumentFormat.HTML,
+            )
         }
         else -> LocalDocument(
             listOf(DocumentSection("", text)),

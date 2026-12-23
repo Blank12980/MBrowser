@@ -32,7 +32,9 @@ private val AUDIO_EXTS = setOf("mp3", "wav", "ogg", "opus", "flac", "m4a", "aac"
 private val ARCHIVE_EXTS = setOf("zip", "rar", "7z", "tar", "gz", "bz2", "xz", "cbz", "cbr")
 private val BOOK_EXTS = setOf("epub", "fb2", "fbz", "mobi", "prc", "azw", "azw3", "djvu")
 private val TABLE_EXTS = setOf("xls", "xlsx", "xlsm", "csv", "tsv", "ods")
-private val CODE_EXTS = setOf("json", "xml", "html", "htm", "css", "js", "ts", "kt", "kts", "java", "py", "rs", "yaml", "yml", "toml", "sh")
+private val CODE_EXTS = setOf(
+    "json", "xml", "html", "htm", "xhtml", "mhtml", "mht", "css", "js", "ts", "kt", "kts", "java", "py", "rs", "yaml", "yml", "toml", "sh",
+)
 private val DOC_EXTS = setOf("pdf", "doc", "docx", "docm", "odt", "rtf", "txt", "md", "markdown", "ppt", "pptx", "pptm", "odp", "log")
 
 private const val BYTES_PER_UNIT_LONG = 1024L
@@ -123,6 +125,8 @@ internal fun mimeTypeForFilename(filename: String): String {
         "md", "markdown" -> "text/markdown"
         "json" -> "application/json"
         "html", "htm" -> "text/html"
+        "xhtml" -> "application/xhtml+xml"
+        "mhtml", "mht" -> "multipart/related"
         "webp" -> "image/webp"
         else -> "*/*"
     }
