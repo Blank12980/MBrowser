@@ -122,6 +122,7 @@ private val CSP_META_REGEX = Regex("""<meta\b[^>]*http-equiv\s*=\s*["']?content-
 private val BOUNDARY_REGEX = Regex("""boundary\s*=\s*"?([^"\r\n;]+)"?""", RegexOption.IGNORE_CASE)
 private val MHTML_HTML_PART_REGEX = Regex("""content-type\s*:\s*text/html""", RegexOption.IGNORE_CASE)
 private val MHTML_ENCODING_REGEX = Regex("""content-transfer-encoding\s*:\s*([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
+private val BASIC_ENTITY_REGEX = Regex("""&(nbsp|amp|lt|gt|quot|apos|#39);""")
 private val VOID_HTML_TAGS = setOf(
     "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source", "track", "wbr",
 )
@@ -226,7 +227,11 @@ fun prepareHtmlForViewer(rawHtml: String, options: HtmlRenderOptions): String {
     val withHead = insertIntoHead(cleaned, buildHeadInjection(options))
     val themeCss = buildViewerThemeCss(options)
     if (themeCss.isEmpty()) return withHead
-    val styleBlock = "\n<style id=\"mbrowser-viewer-theme\">\n$themeCss\n</style>\n"
+    val styleBlock = """
+        |<style id="mbrowser-viewer-theme">
+        |$themeCss
+        |</style>
+        |""".trimMargin()
     val headClose = HEAD_CLOSE_REGEX.find(withHead)
     if (headClose != null) {
         return withHead.substring(0, headClose.range.first) + styleBlock + withHead.substring(headClose.range.first)
@@ -285,11 +290,25 @@ private fun buildReaderModeHtml(html: String, options: HtmlRenderOptions): Strin
     val effectiveTheme = if (options.theme == HtmlViewerTheme.ORIGINAL) HtmlViewerTheme.LIGHT else options.theme
     val palette = viewerThemePalette(effectiveTheme)
     val fontPx = options.fontSizeSp.coerceIn(MIN_READER_FONT_SP, MAX_READER_FONT_SP)
+    val readerCss = buildReaderModeCss(palette, fontPx)
     return """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="UTF-8">
 <style>
+$readerCss
+</style>
+</head>
+<body>
+$headerHtml
+<main class="mb-reader-body">
+$innerBody
+</main>
+</body>
+</html>"""
+}
+
+private fun buildReaderModeCss(palette: ThemePalette, fontPx: Int): String = """
   * { box-sizing: border-box; max-width: 100%; }
   body {
     margin: 0 auto;
@@ -325,16 +344,7 @@ private fun buildReaderModeHtml(html: String, options: HtmlRenderOptions): Strin
   th, td { border: 1px solid ${palette.border}; padding: 8px 10px; text-align: left; }
   th { background: ${palette.surface}; }
   hr { border: 0; border-top: 1px solid ${palette.border}; margin: 1.5em 0; }
-</style>
-</head>
-<body>
-$headerHtml
-<main class="mb-reader-body">
-$innerBody
-</main>
-</body>
-</html>"""
-}
+""".trimIndent()
 
 private fun buildHeadInjection(options: HtmlRenderOptions): String {
     val scriptPolicy = if (options.allowJavaScript) "'unsafe-inline'" else "'none'"
@@ -491,10 +501,15 @@ private fun consumeNextHtmlToken(state: HtmlFormatState) {
     val tagName = extractTagName(lower)
     val isSelfClosing = token.endsWith("/>") || tagName in VOID_HTML_TAGS
 
+    val isOpeningTag = !isClosing && !isSpecial && !isSelfClosing
     if (isClosing) state.indent = (state.indent - 1).coerceAtLeast(0)
-    appendIndentedLine(state.out, state.indent, token)
-    if (!isClosing && !isSpecial && !isSelfClosing && tagName.isNotEmpty()) {
-        if (tagName in RAW_HTML_TAGS) state.rawTagEnd = "</$tagName" else state.indent++
+    if (isOpeningTag && tagName in RAW_HTML_TAGS) {
+        repeat(state.indent) { state.out.append("  ") }
+        state.out.append(token)
+        state.rawTagEnd = "</$tagName"
+    } else {
+        appendIndentedLine(state.out, state.indent, token)
+        if (isOpeningTag && tagName.isNotEmpty()) state.indent++
     }
     state.pos = gt + 1
 }
@@ -534,8 +549,10 @@ private fun extractTagName(lowerToken: String): String {
 
 fun extractMhtmlPrimaryHtml(rawBytes: ByteArray): String {
     val raw = rawBytes.toString(Charsets.ISO_8859_1)
-    val boundary = BOUNDARY_REGEX.find(raw)?.groupValues?.get(1)?.trim() ?: return decodeText(rawBytes)
-    val parts = raw.split("--$boundary")
+    val headerEndIdx = raw.indexOf("\r\n\r\n").takeIf { it >= 0 } ?: raw.indexOf("\n\n")
+    val outerHeaders = if (headerEndIdx >= 0) raw.substring(0, headerEndIdx) else raw
+    val boundary = BOUNDARY_REGEX.find(outerHeaders)?.groupValues?.get(1)?.trim() ?: return decodeText(rawBytes)
+    val parts = raw.split("--$boundary").drop(1).takeWhile { !it.startsWith("--") }
     val matchedHtml = parts.firstNotNullOfOrNull(::decodeMhtmlPartIfHtml)
     return matchedHtml ?: decodeText(rawBytes)
 }
@@ -546,7 +563,7 @@ private fun decodeMhtmlPartIfHtml(part: String): String? {
     val headerBlock = part.substring(0, sepIdx)
     if (!MHTML_HTML_PART_REGEX.containsMatchIn(headerBlock)) return null
     val sepLen = if (part.startsWith("\r\n\r\n", sepIdx)) CRLF_SEP_LEN else LF_SEP_LEN
-    val bodyRaw = part.substring(sepIdx + sepLen).trimEnd('-', '\r', '\n')
+    val bodyRaw = part.substring(sepIdx + sepLen).trimEnd('\r', '\n')
     val charsetName = ATTR_CHARSET_REGEX.find(headerBlock)?.groupValues?.get(1).orEmpty()
     val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
     val encoding = MHTML_ENCODING_REGEX.find(headerBlock)?.groupValues?.get(1)?.lowercase(Locale.ROOT).orEmpty()
@@ -602,11 +619,15 @@ private fun escapeHtmlText(text: String): String = text
     .replace(">", "&gt;")
     .replace("\"", "&quot;")
 
-private fun decodeBasicEntities(text: String): String = text
-    .replace("&nbsp;", " ")
-    .replace("&amp;", "&")
-    .replace("&lt;", "<")
-    .replace("&gt;", ">")
-    .replace("&quot;", "\"")
-    .replace("&#39;", "'")
-    .replace("&apos;", "'")
+private fun decodeBasicEntities(text: String): String =
+    BASIC_ENTITY_REGEX.replace(text) { match ->
+        when (match.groupValues[1]) {
+            "nbsp" -> " "
+            "amp" -> "&"
+            "lt" -> "<"
+            "gt" -> ">"
+            "quot" -> "\""
+            "apos", "#39" -> "'"
+            else -> match.value
+        }
+    }

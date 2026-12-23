@@ -118,27 +118,53 @@ class LocalHtmlDocumentTest {
 
     @Test
     fun extractMhtmlPrimaryHtmlDecodesQuotedPrintableAndBase64() {
-        val qpMhtml = (
-            "MIME-Version: 1.0\r\n" +
-                "Content-Type: multipart/related; boundary=\"BOUND123\"\r\n\r\n" +
-                "--BOUND123\r\n" +
-                "Content-Type: text/html; charset=\"utf-8\"\r\n" +
-                "Content-Transfer-Encoding: quoted-printable\r\n\r\n" +
-                "<html><body><h1>=D0=9F=D1=80=D0=B8=D0=B2=D0=B5=D1=82</h1></body></html>\r\n" +
-                "--BOUND123--\r\n"
-            ).toByteArray(Charsets.ISO_8859_1)
+        val qpMhtml = listOf(
+            "MIME-Version: 1.0",
+            "Content-Type: multipart/related; boundary=\"BOUND123\"",
+            "",
+            "--BOUND123",
+            "Content-Type: text/html; charset=\"utf-8\"",
+            "Content-Transfer-Encoding: quoted-printable",
+            "",
+            "<html><body><h1>=D0=9F=D1=80=D0=B8=D0=B2=D0=B5=D1=82</h1></body></html>",
+            "--BOUND123--",
+            "",
+        ).joinToString("\r\n").toByteArray(Charsets.ISO_8859_1)
         assertTrue(extractMhtmlPrimaryHtml(qpMhtml).contains("Привет"))
 
         val b64Body = Base64.getEncoder().encodeToString("<html><body><p>Base64 OK</p></body></html>".toByteArray(Charsets.UTF_8))
-        val b64Mhtml = (
-            "Content-Type: multipart/related; boundary=B64PART\n\n" +
-                "--B64PART\n" +
-                "Content-Type: text/html; charset=utf-8\n" +
-                "Content-Transfer-Encoding: base64\n\n" +
-                "$b64Body\n" +
-                "--B64PART--\n"
-            ).toByteArray(Charsets.ISO_8859_1)
+        val b64Mhtml = listOf(
+            "Content-Type: multipart/related; boundary=B64PART",
+            "",
+            "--B64PART",
+            "Content-Type: text/html; charset=utf-8",
+            "Content-Transfer-Encoding: base64",
+            "",
+            b64Body,
+            "--B64PART--",
+            "",
+        ).joinToString("\n").toByteArray(Charsets.ISO_8859_1)
         assertTrue(extractMhtmlPrimaryHtml(b64Mhtml).contains("Base64 OK"))
+    }
+
+    @Test
+    fun decodeEntitiesIsSinglePassAndMhtmlUsesHeaderBoundaryWithoutStrippingCommentDashes() {
+        val html = "<html><head><title>A &amp;lt;b&amp;gt; B</title></head><body><p>ok</p></body></html>"
+        assertEquals("A &lt;b&gt; B", analyzeHtmlDocument(html).title)
+
+        val mhtml = listOf(
+            "Content-Type: multipart/related; boundary=\"REALBOUND\"",
+            "",
+            "--REALBOUND",
+            "Content-Type: text/html; charset=utf-8",
+            "",
+            "<html><body><p>boundary=fake</p><!-- end -->",
+            "--REALBOUND--",
+            "",
+        ).joinToString("\r\n").toByteArray(Charsets.ISO_8859_1)
+        val extracted = extractMhtmlPrimaryHtml(mhtml)
+        assertTrue("Expected fake boundary text preserved, got: $extracted", extracted.contains("boundary=fake"))
+        assertTrue("Expected trailing HTML comment preserved, got: $extracted", extracted.endsWith("<!-- end -->"))
     }
 
     @Test

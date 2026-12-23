@@ -27,6 +27,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -240,6 +241,24 @@ internal fun CodeAndTextEditor(
         HorizontalDivider(thickness = 1.dp, color = c.divider)
 
         if (isHtml && htmlLivePreview) {
+            val preparedPreview = remember(value.text) {
+                app.mbrowser.engine.prepareHtmlForViewer(
+                    value.text,
+                    app.mbrowser.engine.HtmlRenderOptions(allowJavaScript = false),
+                )
+            }
+            var lastLoadedHtml by remember { mutableStateOf<String?>(null) }
+            var previewWebView by remember { mutableStateOf<WebView?>(null) }
+            DisposableEffect(Unit) {
+                onDispose {
+                    previewWebView?.let { web ->
+                        web.stopLoading()
+                        web.loadUrl(SANDBOX_BASE_URL)
+                        web.destroy()
+                    }
+                    previewWebView = null
+                }
+            }
             AndroidView(
                 modifier = Modifier.weight(1f).fillMaxWidth().background(androidx.compose.ui.graphics.Color.White),
                 factory = { ctx ->
@@ -251,14 +270,14 @@ internal fun CodeAndTextEditor(
                             zoomPercent = 100,
                         )
                         webViewClient = SandboxedHtmlWebViewClient()
+                        previewWebView = this
                     }
                 },
                 update = { web ->
-                    val prepared = app.mbrowser.engine.prepareHtmlForViewer(
-                        value.text,
-                        app.mbrowser.engine.HtmlRenderOptions(allowJavaScript = false),
-                    )
-                    web.loadDataWithBaseURL("about:blank", prepared, "text/html", "UTF-8", null)
+                    if (lastLoadedHtml != preparedPreview) {
+                        lastLoadedHtml = preparedPreview
+                        web.loadDataWithBaseURL(SANDBOX_BASE_URL, preparedPreview, "text/html", "UTF-8", null)
+                    }
                 },
             )
         } else {

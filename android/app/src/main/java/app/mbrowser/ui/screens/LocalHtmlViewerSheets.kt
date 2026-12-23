@@ -25,6 +25,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalLocale
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,7 +63,6 @@ internal fun HtmlInspectorSheet(
     onDismiss: () -> Unit,
 ) {
     var selectedTab by remember { mutableIntStateOf(if (analysis.headings.isNotEmpty()) TAB_OUTLINE else TAB_INFO) }
-    val c = MBrowserColors
 
     MBrowserBottomSheet(
         title = stringResource(R.string.html_inspector),
@@ -183,7 +183,7 @@ private fun HtmlInfoTab(
     analysis: HtmlDocumentAnalysis,
     allowJavaScript: Boolean,
 ) {
-    val sizeKb = "%.1f KB".format(analysis.byteSize / BYTES_PER_KB)
+    val sizeKb = String.format(LocalLocale.current.platformLocale, "%.1f KB", analysis.byteSize / BYTES_PER_KB)
     val sandboxTitle = if (allowJavaScript) {
         stringResource(R.string.html_sandbox_js_on)
     } else {
@@ -251,7 +251,6 @@ private fun HtmlLinksTab(
     onOpenExternalUrl: (String) -> Unit,
     onCopyUrl: (String) -> Unit,
 ) {
-    val c = MBrowserColors
     if (links.isEmpty()) {
         StatusBox(
             title = stringResource(R.string.html_no_links),
@@ -339,17 +338,21 @@ internal fun HtmlDisplaySettingsSheet(
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    MBrowserIconButton(MBrowserIcons.ZoomOut, stringResource(R.string.html_zoom_out)) {
-                        onChangeZoom(zoomPercent - ZOOM_STEP)
-                    }
+                    MBrowserIconButton(
+                        icon = MBrowserIcons.ZoomOut,
+                        contentDescription = stringResource(R.string.html_zoom_out),
+                        onClick = { onChangeZoom(zoomPercent - ZOOM_STEP) },
+                    )
                     InspectorTabChip(
                         label = "$DEFAULT_ZOOM%",
                         active = zoomPercent == DEFAULT_ZOOM,
                         onClick = { onChangeZoom(DEFAULT_ZOOM) },
                     )
-                    MBrowserIconButton(MBrowserIcons.ZoomIn, stringResource(R.string.html_zoom_in)) {
-                        onChangeZoom(zoomPercent + ZOOM_STEP)
-                    }
+                    MBrowserIconButton(
+                        icon = MBrowserIcons.ZoomIn,
+                        contentDescription = stringResource(R.string.html_zoom_in),
+                        onClick = { onChangeZoom(zoomPercent + ZOOM_STEP) },
+                    )
                 }
             }
             androidx.compose.material3.HorizontalDivider(thickness = 1.dp, color = c.divider)

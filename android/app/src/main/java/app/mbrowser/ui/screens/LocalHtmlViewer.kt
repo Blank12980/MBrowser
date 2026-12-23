@@ -2,16 +2,8 @@
 
 package app.mbrowser.ui.screens
 
-import android.annotation.SuppressLint
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
-import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
-import android.webkit.WebSettings
 import android.webkit.WebView
-import android.webkit.WebViewClient
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,12 +12,10 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -33,10 +23,8 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -46,16 +34,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import app.mbrowser.R
 import app.mbrowser.engine.HtmlRenderOptions
 import app.mbrowser.engine.HtmlViewMode
@@ -70,9 +55,6 @@ import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserExtendedColors
 import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
-import app.mbrowser.ui.theme.MBrowserTextButton
-import java.io.ByteArrayInputStream
-import java.util.Locale
 
 private const val HTML_PREFS_NAME = "mbrowser_html_viewer_prefs"
 private const val PREF_THEME = "html_theme"
@@ -82,8 +64,6 @@ private const val DEFAULT_ZOOM = 100
 private const val MIN_SOURCE_FONT_SP = 11
 private const val SOURCE_FONT_OFFSET = 2
 private const val SOURCE_LINE_HEIGHT_OFFSET = 5
-private const val HTTP_FORBIDDEN = 403
-private const val SANDBOX_BASE_URL = "about:blank"
 
 @Composable
 internal fun LocalHtmlViewer(
@@ -153,31 +133,6 @@ internal fun LocalHtmlViewer(
             findTotalMatches = 0
         } else {
             web.findAllAsync(searchQuery)
-        }
-    }
-
-    LaunchedEffect(webViewRef, pendingAnchorId, viewMode) {
-        val anchor = pendingAnchorId ?: return@LaunchedEffect
-        val web = webViewRef ?: return@LaunchedEffect
-        if (viewMode != HtmlViewMode.SOURCE) {
-            val encoded = Uri.encode(anchor)
-            if (allowJavaScript) {
-                val safeJs = anchor.replace("\\", "\\\\").replace("'", "\\'")
-                web.evaluateJavascript(
-                    "document.getElementById('$safeJs')?.scrollIntoView({behavior:'smooth',block:'start'});",
-                    null,
-                )
-            } else {
-                web.loadUrl("javascript:void(0)")
-                web.loadDataWithBaseURL(
-                    "$SANDBOX_BASE_URL#$encoded",
-                    preparedHtml,
-                    "text/html",
-                    "UTF-8",
-                    null,
-                )
-            }
-            pendingAnchorId = null
         }
     }
 
@@ -259,6 +214,8 @@ internal fun LocalHtmlViewer(
                     zoomPercent = zoomPercent,
                     theme = theme,
                     reloadNonce = reloadNonce,
+                    pendingAnchorId = pendingAnchorId,
+                    onAnchorConsumed = { pendingAnchorId = null },
                     onWebViewReady = { web -> webViewRef = web },
                     onNavStateChanged = { back, fwd ->
                         canGoBack = back
@@ -471,45 +428,6 @@ private fun HtmlModePill(
 }
 
 @Composable
-private fun HtmlFindMatchStrip(
-    activeIndex: Int,
-    totalMatches: Int,
-    onPrev: () -> Unit,
-    onNext: () -> Unit,
-) {
-    val c = MBrowserColors
-    val countText = if (totalMatches > 0) "${activeIndex + 1} / $totalMatches" else "0 / 0"
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(c.surface)
-            .padding(horizontal = 12.dp, vertical = 4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween,
-    ) {
-        Text(
-            text = stringResource(R.string.html_find_matches, countText),
-            style = MaterialTheme.typography.labelMedium,
-            color = c.inkSecondary,
-        )
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            MBrowserIconButton(
-                MBrowserIcons.ChevronLeft,
-                stringResource(R.string.html_prev_match),
-                onClick = onPrev,
-                enabled = totalMatches > 0,
-            )
-            MBrowserIconButton(
-                MBrowserIcons.Next,
-                stringResource(R.string.html_next_match),
-                onClick = onNext,
-                enabled = totalMatches > 0,
-            )
-        }
-    }
-}
-
-@Composable
 private fun HtmlSourceCodePane(
     rawHtml: String,
     extension: String,
@@ -606,198 +524,4 @@ private fun HtmlSourceCodePane(
             }
         }
     }
-}
-
-@Composable
-private fun ExternalLinkConfirmBanner(
-    url: String,
-    onOpen: () -> Unit,
-    onCopy: () -> Unit,
-    onDismiss: () -> Unit,
-    modifier: Modifier = Modifier,
-) {
-    val c = MBrowserColors
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        color = c.surface,
-        shadowElevation = 6.dp,
-        border = androidx.compose.foundation.BorderStroke(1.dp, c.divider),
-    ) {
-        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(MBrowserIcons.Globe, contentDescription = null, tint = c.accent, modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = stringResource(R.string.html_open_external_prompt),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = c.ink,
-                    modifier = Modifier.weight(1f),
-                )
-                MBrowserIconButton(MBrowserIcons.Close, stringResource(R.string.common_close), onClick = onDismiss)
-            }
-            Text(
-                text = url,
-                style = MaterialTheme.typography.bodySmall,
-                color = c.inkSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                MBrowserTextButton(stringResource(R.string.common_copy), onClick = onCopy)
-                Spacer(Modifier.width(8.dp))
-                MBrowserTextButton(stringResource(R.string.html_open_in_browser), onClick = onOpen)
-            }
-        }
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun SandboxedHtmlWebView(
-    preparedHtml: String,
-    allowJavaScript: Boolean,
-    viewportMode: HtmlViewportMode,
-    zoomPercent: Int,
-    theme: HtmlViewerTheme,
-    reloadNonce: Int,
-    onWebViewReady: (WebView) -> Unit,
-    onNavStateChanged: (Boolean, Boolean) -> Unit,
-    onFindMatchesChanged: (Int, Int) -> Unit,
-    onExternalLinkTapped: (String) -> Unit,
-    onBlockedLinkTapped: () -> Unit,
-) {
-    val lastLoadedKey = remember { mutableStateOf("") }
-    var activeWebView by remember { mutableStateOf<WebView?>(null) }
-
-    DisposableEffect(Unit) {
-        onDispose {
-            activeWebView?.let { web ->
-                web.stopLoading()
-                web.loadUrl(SANDBOX_BASE_URL)
-                web.destroy()
-            }
-            activeWebView = null
-        }
-    }
-
-    AndroidView(
-        modifier = Modifier.fillMaxSize().background(htmlCanvasBackground(theme)),
-        factory = { ctx ->
-            WebView(ctx).apply {
-                configureSandboxedHtmlWebView(this, allowJavaScript, viewportMode, zoomPercent)
-                setFindListener { active, count, _ -> onFindMatchesChanged(active, count) }
-                webViewClient = SandboxedHtmlWebViewClient(
-                    onNavStateChanged = { view -> onNavStateChanged(view.canGoBack(), view.canGoForward()) },
-                    onExternalLink = onExternalLinkTapped,
-                    onBlockedLink = onBlockedLinkTapped,
-                )
-                activeWebView = this
-                onWebViewReady(this)
-            }
-        },
-        update = { web ->
-            configureSandboxedHtmlWebView(web, allowJavaScript, viewportMode, zoomPercent)
-            val loadKey = "$reloadNonce|$allowJavaScript|${viewportMode.name}|${preparedHtml.hashCode()}|${preparedHtml.length}"
-            if (lastLoadedKey.value != loadKey) {
-                lastLoadedKey.value = loadKey
-                web.loadDataWithBaseURL(SANDBOX_BASE_URL, preparedHtml, "text/html", "UTF-8", null)
-            }
-        },
-    )
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-internal fun configureSandboxedHtmlWebView(
-    webView: WebView,
-    allowJavaScript: Boolean,
-    viewportMode: HtmlViewportMode,
-    zoomPercent: Int,
-) {
-    webView.settings.apply {
-        javaScriptEnabled = allowJavaScript
-        allowFileAccess = false
-        allowContentAccess = false
-        @Suppress("DEPRECATION")
-        allowFileAccessFromFileURLs = false
-        @Suppress("DEPRECATION")
-        allowUniversalAccessFromFileURLs = false
-        databaseEnabled = false
-        domStorageEnabled = allowJavaScript
-        setGeolocationEnabled(false)
-        @Suppress("DEPRECATION")
-        saveFormData = false
-        cacheMode = WebSettings.LOAD_NO_CACHE
-        builtInZoomControls = true
-        displayZoomControls = false
-        setSupportZoom(true)
-        useWideViewPort = viewportMode == HtmlViewportMode.DESKTOP
-        loadWithOverviewMode = viewportMode == HtmlViewportMode.DESKTOP
-        textZoom = clampHtmlZoomPercent(zoomPercent)
-    }
-}
-
-internal class SandboxedHtmlWebViewClient(
-    private val onNavStateChanged: (WebView) -> Unit = {},
-    private val onExternalLink: (String) -> Unit = {},
-    private val onBlockedLink: () -> Unit = {},
-) : WebViewClient() {
-
-    override fun onPageFinished(view: WebView, url: String?) {
-        super.onPageFinished(view, url)
-        onNavStateChanged(view)
-    }
-
-    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? {
-        val scheme = request.url?.scheme?.lowercase(Locale.ROOT).orEmpty()
-        if (scheme == "about" || scheme == "data" || scheme == "blob") {
-            return null
-        }
-        return WebResourceResponse(
-            "text/plain",
-            "UTF-8",
-            HTTP_FORBIDDEN,
-            "Blocked by MBrowser offline sandbox",
-            emptyMap(),
-            ByteArrayInputStream(ByteArray(0)),
-        )
-    }
-
-    override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-        val uri = request.url ?: return true
-        val raw = uri.toString()
-        val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
-        return when {
-            raw.startsWith("$SANDBOX_BASE_URL#") || scheme == "about" -> false
-            scheme == "http" || scheme == "https" -> {
-                onExternalLink(raw)
-                true
-            }
-            else -> {
-                onBlockedLink()
-                true
-            }
-        }
-    }
-}
-
-private fun htmlCanvasBackground(theme: HtmlViewerTheme): Color = when (theme) {
-    HtmlViewerTheme.ORIGINAL, HtmlViewerTheme.LIGHT -> Color.White
-    HtmlViewerTheme.SEPIA -> Color(0xFFF5ECD7)
-    HtmlViewerTheme.DARK -> Color(0xFF14171C)
-    HtmlViewerTheme.AMOLED -> Color.Black
-}
-
-@Composable
-internal fun htmlThemeShortLabel(theme: HtmlViewerTheme): String = when (theme) {
-    HtmlViewerTheme.ORIGINAL -> stringResource(R.string.html_theme_original)
-    HtmlViewerTheme.LIGHT -> stringResource(R.string.html_theme_light)
-    HtmlViewerTheme.SEPIA -> stringResource(R.string.html_theme_sepia)
-    HtmlViewerTheme.DARK -> stringResource(R.string.html_theme_dark)
-    HtmlViewerTheme.AMOLED -> stringResource(R.string.html_theme_amoled)
-}
-
-private fun copyTextToClipboard(context: Context, label: String, text: String) {
-    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
-    clipboard.setPrimaryClip(ClipData.newPlainText(label, text))
 }
