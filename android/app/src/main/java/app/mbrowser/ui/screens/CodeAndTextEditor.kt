@@ -2,7 +2,6 @@
 
 package app.mbrowser.ui.screens
 
-import android.webkit.WebSettings
 import android.webkit.WebView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -96,7 +95,7 @@ internal fun CodeAndTextEditor(
         pushEdit(TextFieldValue(nextText, TextRange(cursor)))
     }
 
-    val isHtml = extension in setOf("html", "htm", "svg")
+    val isHtml = extension in setOf("html", "htm", "xhtml", "mhtml", "mht", "svg")
     val isMarkdown = extension in setOf("md", "mdown", "markdown", "mdx")
     val isJson = extension == "json"
 
@@ -245,14 +244,21 @@ internal fun CodeAndTextEditor(
                 modifier = Modifier.weight(1f).fillMaxWidth().background(androidx.compose.ui.graphics.Color.White),
                 factory = { ctx ->
                     WebView(ctx).apply {
-                        settings.javaScriptEnabled = false
-                        settings.allowFileAccess = false
-                        settings.allowContentAccess = false
-                        settings.cacheMode = WebSettings.LOAD_NO_CACHE
+                        configureSandboxedHtmlWebView(
+                            webView = this,
+                            allowJavaScript = false,
+                            viewportMode = app.mbrowser.engine.HtmlViewportMode.MOBILE,
+                            zoomPercent = 100,
+                        )
+                        webViewClient = SandboxedHtmlWebViewClient()
                     }
                 },
                 update = { web ->
-                    web.loadDataWithBaseURL(null, value.text, "text/html", "UTF-8", null)
+                    val prepared = app.mbrowser.engine.prepareHtmlForViewer(
+                        value.text,
+                        app.mbrowser.engine.HtmlRenderOptions(allowJavaScript = false),
+                    )
+                    web.loadDataWithBaseURL("about:blank", prepared, "text/html", "UTF-8", null)
                 },
             )
         } else {
