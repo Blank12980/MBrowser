@@ -288,6 +288,26 @@ internal fun LocalDocumentBodySwitch(
                     onScrollDirectionChanged = if (isBookDoc) onScrollDirectionChanged else null,
                 )
             }
+            doc.format == DocumentFormat.HTML -> {
+                LocalHtmlViewer(
+                    rawHtml = if (doc.sourceText != null) draft.text else doc.sections.getOrNull(index)?.text.orEmpty(),
+                    extension = source.extension,
+                    searchQuery = search.takeIf { showSearch }.orEmpty(),
+                    readerFontSizeSp = readerFontSizeSp,
+                    filteredColors = filteredColors,
+                    fullscreen = fullscreen,
+                    onOpenUrl = { url ->
+                        viewModel.tabs.navigateToInput(url)
+                        onCloseDoc()
+                    },
+                    onUpdateHtmlSource = { updated ->
+                        onDraftChange(TextFieldValue(updated, TextRange(updated.length)))
+                        onSaveMessage(null)
+                    },
+                    onNotify = onSaveMessage,
+                    modifier = modifier,
+                )
+            }
             else -> {
                 LocalDocumentTextReaderBody(
                     doc = doc,
