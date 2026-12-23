@@ -240,4 +240,46 @@ class OfflinePageFilesTest {
             tmpDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun offlinePageHttpServerReturns431ForOversizedRequestOrHeaderLine() {
+        val server = OfflinePageHttpServer()
+        try {
+            server.registerBytes("oversized-tab", "<html><body>OK</body></html>".toByteArray(Charsets.UTF_8))
+            val oversized = "a".repeat(9_000)
+
+            val headerStatus = java.net.Socket("127.0.0.1", server.port).use { socket ->
+                socket.soTimeout = 3_000
+                val payload = listOf(
+                    "GET /mb-offline/0000/foo.html HTTP/1.1",
+                    "X-Big: $oversized",
+                    "",
+                    "",
+                ).joinToString("\r\n")
+                socket.getOutputStream().apply {
+                    write(payload.toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+                socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
+            }
+            assertTrue("Expected 431 for oversized header line, got: $headerStatus", headerStatus.contains(" 431 "))
+
+            val reqLineStatus = java.net.Socket("127.0.0.1", server.port).use { socket ->
+                socket.soTimeout = 3_000
+                val payload = listOf(
+                    "GET /$oversized HTTP/1.1",
+                    "",
+                    "",
+                ).joinToString("\r\n")
+                socket.getOutputStream().apply {
+                    write(payload.toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+                socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
+            }
+            assertTrue("Expected 431 for oversized request line, got: $reqLineStatus", reqLineStatus.contains(" 431 "))
+        } finally {
+            server.stop()
+        }
+    }
 }

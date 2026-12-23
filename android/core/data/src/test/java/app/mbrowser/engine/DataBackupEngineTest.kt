@@ -34,6 +34,13 @@ class DataBackupEngineTest {
     }
 
     @Test
+    fun vaultCryptoDecryptsZeroBytePlaintext() {
+        val encrypted = BackupVaultCrypto.encryptBytes(ByteArray(0), "secret-pass")
+        val decrypted = BackupVaultCrypto.decryptBytes(encrypted, "secret-pass")
+        assertEquals(0, decrypted.size)
+    }
+
+    @Test
     fun pathRewriterAndGeckoFilterWorkAsExpected() {
         val srcPkg = "app.mbrowser.debug"
         val srcFiles = "/data/user/0/app.mbrowser.debug/files"

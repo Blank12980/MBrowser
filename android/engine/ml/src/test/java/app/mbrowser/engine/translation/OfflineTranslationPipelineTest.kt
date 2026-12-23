@@ -1,6 +1,9 @@
 package app.mbrowser.engine.translation
 
+import android.app.Application
+import androidx.test.core.app.ApplicationProvider
 import app.mbrowser.data.PageTranslationCache
+import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.TextTranslationBatchResponseDto
 import app.mbrowser.rust.TranslatedBlockResultDto
@@ -14,10 +17,19 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.zip.ZipEntry
+import java.util.zip.ZipInputStream
+import java.util.zip.ZipOutputStream
 
+@RunWith(RobolectricTestRunner::class)
 class OfflineTranslationPipelineTest {
 
     @Test
@@ -326,5 +338,44 @@ class OfflineTranslationPipelineTest {
         assertFalse(bypassed.allFromCache)
         assertEquals(6, calls.get())
         assertTrue(bypassed.blocks.all { block -> !block.translatedText.startsWith("V1:") && !block.translatedText.startsWith("V2:") })
+    }
+
+    @Test
+    fun translatePackagedDocumentKeepsOriginalTextWhenTranslatorOmitsBlock() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val xhtml = """<?xml version="1.0" encoding="utf-8"?><html xmlns="http://www.w3.org/1999/xhtml"><body><p>KeepOriginal</p><p>TranslateMe</p></body></html>"""
+        val epubBytes = ByteArrayOutputStream().use { baos ->
+            ZipOutputStream(baos).use { zip ->
+                zip.putNextEntry(ZipEntry("mimetype"))
+                zip.write("application/epub+zip".toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+                zip.putNextEntry(ZipEntry("chapter1.xhtml"))
+                zip.write(xhtml.toByteArray(Charsets.UTF_8))
+                zip.closeEntry()
+            }
+            baos.toByteArray()
+        }
+        val outDir = Files.createTempDirectory("mb-epub-tr-test").toFile()
+        try {
+            val dest = File(outDir, "out.epub")
+            translatePackagedDocument(
+                context = app,
+                source = LocalDocumentSource(name = "sample.epub", bytes = epubBytes),
+                destination = dest,
+                translate = { blocks ->
+                    blocks.filter { it.text == "TranslateMe" }
+                        .map { TranslatedBlockResultDto(it.id, "TranslatedValue") }
+                },
+            )
+            val chapterOut = ZipInputStream(dest.inputStream()).use { zis ->
+                generateSequence { zis.nextEntry }.firstOrNull { it.name == "chapter1.xhtml" }?.let {
+                    zis.readBytes().toString(Charsets.UTF_8)
+                }.orEmpty()
+            }
+            assertTrue("Expected omitted block to retain original text, got: $chapterOut", chapterOut.contains("KeepOriginal"))
+            assertTrue("Expected translated block text, got: $chapterOut", chapterOut.contains("TranslatedValue"))
+        } finally {
+            outDir.deleteRecursively()
+        }
     }
 }

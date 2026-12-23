@@ -140,16 +140,27 @@ class LocalDubbingStreamServer : Closeable {
         val hasValidToken: Boolean,
     )
 
+    private sealed interface AsciiLine {
+        data object Eof : AsciiLine
+        data object TooLong : AsciiLine
+        class Text(val value: String) : AsciiLine
+    }
+
     private fun handleClient(client: Socket) {
         client.use { socket ->
             runCatching { socket.soTimeout = SOCKET_TIMEOUT_MS }
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
-            val requestLine = readAsciiLine(input)
-            val headers = if (requestLine != null) readHeadersOrNull(input) else null
-            val parts = requestLine?.trim()?.split(' ').orEmpty()
+            val reqLineResult = readAsciiLine(input)
+            if (reqLineResult is AsciiLine.Eof) return
+            if (reqLineResult is AsciiLine.TooLong) {
+                sendText(output, HTTP_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large")
+                return
+            }
+            val requestLine = (reqLineResult as AsciiLine.Text).value
+            val headers = readHeadersOrNull(input)
+            val parts = requestLine.trim().split(' ')
             val req = when {
-                requestLine == null -> null
                 headers == null -> {
                     sendText(output, HTTP_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large")
                     null
@@ -284,20 +295,31 @@ class LocalDubbingStreamServer : Closeable {
         val map = LinkedHashMap<String, String>()
         var totalBytes = 0
         var count = 0
-        while (true) {
+        var valid = true
+        var done = false
+        while (!done && valid) {
             val line = readAsciiLine(input)
-            if (line.isNullOrEmpty()) break
-            count++
-            totalBytes += line.length + 2
-            if (count > MAX_HEADERS || totalBytes > MAX_TOTAL_HEADER_BYTES || line.length >= MAX_HEADER_LINE_CHARS) {
-                return null
-            }
-            val colon = line.indexOf(':')
-            if (colon > 0) {
-                map[line.substring(0, colon).trim().lowercase(Locale.ROOT)] = line.substring(colon + 1).trim()
+            if (line is AsciiLine.TooLong) {
+                valid = false
+            } else if (line !is AsciiLine.Text || line.value.isEmpty()) {
+                done = true
+            } else {
+                count++
+                totalBytes += line.value.length + 2
+                valid = count <= MAX_HEADERS &&
+                    totalBytes <= MAX_TOTAL_HEADER_BYTES &&
+                    line.value.length < MAX_HEADER_LINE_CHARS
+                if (valid) parseHeaderLine(line.value, map)
             }
         }
-        return map
+        return if (valid) map else null
+    }
+
+    private fun parseHeaderLine(raw: String, map: MutableMap<String, String>) {
+        val colon = raw.indexOf(':')
+        if (colon > 0) {
+            map[raw.substring(0, colon).trim().lowercase(Locale.ROOT)] = raw.substring(colon + 1).trim()
+        }
     }
 
     private fun parseQuery(raw: String): Map<String, String> {
@@ -382,22 +404,22 @@ class LocalDubbingStreamServer : Closeable {
         )
     }
 
-    private fun readAsciiLine(input: InputStream): String? {
+    private fun readAsciiLine(input: InputStream): AsciiLine {
         val buf = StringBuilder(HEADER_LINE_BUF_SIZE)
         var b = input.read()
-        if (b == -1) return null
+        if (b == -1) return AsciiLine.Eof
         var done = false
         var seen = 0
         while (!done && b != -1) {
             if (b == '\n'.code) {
                 done = true
             } else {
-                if (++seen > MAX_HEADER_LINE_CHARS + 2) return null
+                if (++seen > MAX_HEADER_LINE_CHARS + 2) return AsciiLine.TooLong
                 if (b != '\r'.code && buf.length < MAX_HEADER_LINE_CHARS) buf.append(b.toChar())
                 b = input.read()
             }
         }
-        return buf.toString()
+        return AsciiLine.Text(buf.toString())
     }
 
     private class SessionCueStore {

@@ -1063,11 +1063,12 @@ function pageZoom(host) {
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === "bindPrivateTab") {
     const tabId = sender?.tab?.id;
-    if (sender?.tab?.incognito && sender.frameId === 0 && tabId >= 0 && typeof msg.policyId === "string") {
+    const validTabId = typeof tabId === "number" && tabId >= 0;
+    if (sender?.tab?.incognito && sender.frameId === 0 && validTabId && typeof msg.policyId === "string") {
       privateTabIds.set(tabId, msg.policyId);
     }
     return Promise.resolve({
-      ok: typeof msg.policyId === "string" && tabId >= 0 && privateTabIds.get(tabId) === msg.policyId
+      ok: typeof msg.policyId === "string" && validTabId && privateTabIds.get(tabId) === msg.policyId
     });
   }
   if (msg?.type === "getDocumentConfig") {

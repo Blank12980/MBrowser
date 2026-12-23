@@ -296,6 +296,7 @@ object ProxyHttpExecutor {
         hostnameVerifier: HostnameVerifier,
     ): SSLSocket {
         val sslSocket = sslSocketFactory.createSocket(rawSocket, targetHost, targetPort, true) as SSLSocket
+        var succeeded = false
         try {
             sslSocket.soTimeout = readTimeoutMs
             runCatching {
@@ -309,10 +310,10 @@ object ProxyHttpExecutor {
                     dataStr(R.string.proxy_err_cert, "Failed to verify certificate for %1\$s", targetHost),
                 )
             }
+            succeeded = true
             return sslSocket
-        } catch (t: Throwable) {
-            runCatching { sslSocket.close() }
-            throw t
+        } finally {
+            if (!succeeded) runCatching { sslSocket.close() }
         }
     }
 

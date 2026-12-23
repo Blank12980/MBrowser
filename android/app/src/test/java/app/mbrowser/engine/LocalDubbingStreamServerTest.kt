@@ -117,4 +117,30 @@ class LocalDubbingStreamServerTest {
             server.close()
         }
     }
+
+    @Test
+    fun rejectsOversizedHeaderLineWith431() {
+        val server = LocalDubbingStreamServer()
+        try {
+            val port = server.ensureStarted()
+            val oversized = "x".repeat(9_000)
+            val statusLine = java.net.Socket("127.0.0.1", port).use { socket ->
+                socket.soTimeout = 3_000
+                val payload = listOf(
+                    "GET /cue?session=s1&id=c1 HTTP/1.1",
+                    "X-Huge: $oversized",
+                    "",
+                    "",
+                ).joinToString("\r\n")
+                socket.getOutputStream().apply {
+                    write(payload.toByteArray(Charsets.US_ASCII))
+                    flush()
+                }
+                socket.getInputStream().bufferedReader(Charsets.US_ASCII).readLine().orEmpty()
+            }
+            assertTrue("Expected 431 for oversized header line, got: $statusLine", statusLine.contains(" 431 "))
+        } finally {
+            server.close()
+        }
+    }
 }

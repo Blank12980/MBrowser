@@ -88,7 +88,7 @@ jstring newUtf8String(JNIEnv *env, const char *data, size_t len) {
     }
     jclass strCls = env->FindClass("java/lang/String");
     jmethodID ctor = strCls ? env->GetMethodID(strCls, "<init>", "([BLjava/lang/String;)V") : nullptr;
-    jstring charset = env->NewStringUTF("UTF-8");
+    jstring charset = (strCls && ctor) ? env->NewStringUTF("UTF-8") : nullptr;
     jstring out = (strCls && ctor && charset)
         ? static_cast<jstring>(env->NewObject(strCls, ctor, bytes, charset))
         : nullptr;
