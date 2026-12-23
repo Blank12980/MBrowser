@@ -37,6 +37,7 @@ fn solve_quad(t1: f32, t2: f32) -> f32 {
 }
 
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn known_min_axis(t: &[f32], flag: &[u8], w: usize, h: usize, x: isize, y: isize, dx: isize, dy: isize) -> f32 {
     let mut best = f32::INFINITY;
     for s in [-1isize, 1isize] {

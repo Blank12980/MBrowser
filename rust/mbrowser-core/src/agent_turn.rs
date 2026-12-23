@@ -261,32 +261,28 @@ impl Round {
         {
             self.ttft = started.elapsed().as_millis().max(1) as u64;
         }
-        if !text.is_empty() {
-            if self.text.len() < MAX_SSE_BUFFER_BYTES {
-                let remaining = MAX_SSE_BUFFER_BYTES - self.text.len();
-                let mut take = remaining.min(text.len());
-                while take > 0 && !text.is_char_boundary(take) {
-                    take -= 1;
-                }
-                if take > 0 {
-                    let slice = &text[..take];
-                    self.text.push_str(slice);
-                    emit(sink, json!({"kind":"text","text":slice}))?;
-                }
+        if !text.is_empty() && self.text.len() < MAX_SSE_BUFFER_BYTES {
+            let remaining = MAX_SSE_BUFFER_BYTES - self.text.len();
+            let mut take = remaining.min(text.len());
+            while take > 0 && !text.is_char_boundary(take) {
+                take -= 1;
+            }
+            if take > 0 {
+                let slice = &text[..take];
+                self.text.push_str(slice);
+                emit(sink, json!({"kind":"text","text":slice}))?;
             }
         }
-        if !reasoning.is_empty() {
-            if self.reasoning.len() < MAX_SSE_BUFFER_BYTES {
-                let remaining = MAX_SSE_BUFFER_BYTES - self.reasoning.len();
-                let mut take = remaining.min(reasoning.len());
-                while take > 0 && !reasoning.is_char_boundary(take) {
-                    take -= 1;
-                }
-                if take > 0 {
-                    let slice = &reasoning[..take];
-                    self.reasoning.push_str(slice);
-                    emit(sink, json!({"kind":"reasoning","text":slice}))?;
-                }
+        if !reasoning.is_empty() && self.reasoning.len() < MAX_SSE_BUFFER_BYTES {
+            let remaining = MAX_SSE_BUFFER_BYTES - self.reasoning.len();
+            let mut take = remaining.min(reasoning.len());
+            while take > 0 && !reasoning.is_char_boundary(take) {
+                take -= 1;
+            }
+            if take > 0 {
+                let slice = &reasoning[..take];
+                self.reasoning.push_str(slice);
+                emit(sink, json!({"kind":"reasoning","text":slice}))?;
             }
         }
         if let Some(details) = delta["reasoning_details"].as_array() {
@@ -557,7 +553,9 @@ async fn read_public_page(url_str: &str, proxy_uri: Option<&str>) -> Result<(Str
         .headers()
         .get(reqwest::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
     let html = mime.starts_with("text/html") || mime.starts_with("application/xhtml+xml");
     if !html && !mime.starts_with("text/plain") && !mime.starts_with("text/markdown") && !mime.is_empty() {
         return Err(crate::i18n::tr("Page did not return HTML or plain text", "Страница не вернула HTML или текст").into());
@@ -689,6 +687,7 @@ fn add_source_and_emit(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_tool(
     name: &str,
     args: &Value,

@@ -27,13 +27,13 @@ pub struct MBrowserKernel {
 
 enum KernelCache {
     Pending { bytes: u64, per_site: u64, directory: Option<PathBuf> },
-    Loaded(SitePartitionedCache),
+    Loaded(Box<SitePartitionedCache>),
 }
 
 impl KernelCache {
     fn get(&mut self) -> &mut SitePartitionedCache {
         if let Self::Pending { bytes, per_site, directory } = self {
-            *self = Self::Loaded(SitePartitionedCache::new(*bytes, *per_site, directory.take()));
+            *self = Self::Loaded(Box::new(SitePartitionedCache::new(*bytes, *per_site, directory.take())));
         }
         match self {
             Self::Loaded(cache) => cache,

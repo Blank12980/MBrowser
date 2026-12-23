@@ -10,6 +10,7 @@ import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.Locale
@@ -138,36 +139,56 @@ class OfflinePageHttpServer {
         }
     }
 
+    private sealed interface AsciiLine {
+        data object Eof : AsciiLine
+        data object TooLong : AsciiLine
+        class Text(val value: String) : AsciiLine
+    }
+
     private fun handleClient(client: Socket) {
         client.use { socket ->
             runCatching { socket.soTimeout = SOCKET_TIMEOUT_MS }
             val input = BufferedInputStream(socket.getInputStream())
             val output = socket.getOutputStream()
 
-            val requestLine = readAsciiLine(input) ?: return
-            if (!drainHeaderLinesBounded(input)) {
-                sendSimpleResponse(output, HTTP_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large")
-                return
+            when (val requestLineResult = readAsciiLine(input)) {
+                AsciiLine.Eof -> Unit
+                AsciiLine.TooLong ->
+                    sendSimpleResponse(output, HTTP_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large")
+                is AsciiLine.Text -> handleParsedRequest(requestLineResult.value, input, output)
             }
-
-            val (method, entry) = resolveRequestEntry(requestLine, output) ?: return
-            writeEntryResponse(output, method, entry)
         }
+    }
+
+    private fun handleParsedRequest(requestLine: String, input: InputStream, output: OutputStream) {
+        if (!drainHeaderLinesBounded(input)) {
+            sendSimpleResponse(output, HTTP_HEADER_FIELDS_TOO_LARGE, "Request Header Fields Too Large")
+            return
+        }
+        val (method, entry) = resolveRequestEntry(requestLine, output) ?: return
+        writeEntryResponse(output, method, entry)
     }
 
     private fun drainHeaderLinesBounded(input: InputStream): Boolean {
         var count = 0
         var totalBytes = 0
-        var hdr = readAsciiLine(input)
-        while (!hdr.isNullOrEmpty()) {
-            count++
-            totalBytes += hdr.length + 2
-            if (count > MAX_HEADERS || totalBytes > MAX_TOTAL_HEADER_BYTES || hdr.length >= MAX_HEADER_LINE_CHARS) {
-                return false
+        var ok = true
+        var done = false
+        while (!done && ok) {
+            val hdr = readAsciiLine(input)
+            if (hdr is AsciiLine.TooLong) {
+                ok = false
+            } else if (hdr !is AsciiLine.Text || hdr.value.isEmpty()) {
+                done = true
+            } else {
+                count++
+                totalBytes += hdr.value.length + 2
+                ok = count <= MAX_HEADERS &&
+                    totalBytes <= MAX_TOTAL_HEADER_BYTES &&
+                    hdr.value.length < MAX_HEADER_LINE_CHARS
             }
-            hdr = readAsciiLine(input)
         }
-        return true
+        return ok
     }
 
     private fun resolveRequestEntry(requestLine: String, output: OutputStream): Pair<String, Entry>? {
@@ -183,8 +204,12 @@ class OfflinePageHttpServer {
         }
         val rawTarget = parts[1].substringBefore('#').substringBefore('?')
         val expectedPrefix = "$PATH_PREFIX$sessionToken/"
+        val prefixMatches = rawTarget.length >= expectedPrefix.length && MessageDigest.isEqual(
+            rawTarget.substring(0, expectedPrefix.length).toByteArray(Charsets.UTF_8),
+            expectedPrefix.toByteArray(Charsets.UTF_8),
+        )
         val key = rawTarget
-            .takeIf { it.startsWith(expectedPrefix) && it.endsWith(".html") }
+            .takeIf { prefixMatches && it.endsWith(".html") }
             ?.removePrefix(expectedPrefix)
             ?.removeSuffix(".html")
             ?.takeUnless { it.isEmpty() || '/' in it || '\\' in it || ".." in it }
@@ -257,18 +282,20 @@ class OfflinePageHttpServer {
         }
     }
 
-    private fun readAsciiLine(input: InputStream): String? {
-        val buf = StringBuilder(128)
+    private fun readAsciiLine(input: InputStream): AsciiLine {
+        val buf = StringBuilder(HEADER_LINE_BUF_SIZE)
         var b = input.read()
-        if (b == -1) return null
+        if (b == -1) return AsciiLine.Eof
+        var seen = 0
         while (b != -1) {
             if (b == '\n'.code) break
+            if (++seen > MAX_HEADER_LINE_CHARS + 2) return AsciiLine.TooLong
             if (b != '\r'.code && buf.length < MAX_HEADER_LINE_CHARS) {
                 buf.append(b.toChar())
             }
             b = input.read()
         }
-        return buf.toString()
+        return AsciiLine.Text(buf.toString())
     }
 
     companion object {

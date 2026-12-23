@@ -15,7 +15,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::runtime::Runtime;
 use tokio::sync::Semaphore;
 
-static OPENROUTER_MODELS_CACHE: Lazy<Mutex<Option<(Instant, Vec<Value>)>>> =
+type OpenRouterModelsCacheEntry = Option<(Instant, Vec<Value>)>;
+
+static OPENROUTER_MODELS_CACHE: Lazy<Mutex<OpenRouterModelsCacheEntry>> =
     Lazy::new(|| Mutex::new(None));
 
 pub(crate) static TOKIO_RT: Lazy<Runtime> = Lazy::new(|| {
@@ -672,16 +674,16 @@ pub fn fetch_model_benchmarks_online(
     };
 
     if let Some(list) = models {
-        let short_target = target.split('/').last().unwrap_or(&target);
+        let short_target = target.split('/').next_back().unwrap_or(&target);
         let matched = list.iter().find(|item| {
             let id = item["id"].as_str().unwrap_or("").to_ascii_lowercase();
             let slug = item["canonical_slug"].as_str().unwrap_or("").to_ascii_lowercase();
-            let id_short = id.split('/').last().unwrap_or(&id);
+            let id_short = id.split('/').next_back().unwrap_or(&id);
             id == target || slug == target || id_short == short_target
         }).or_else(|| {
             list.iter().find(|item| {
                 let id = item["id"].as_str().unwrap_or("").to_ascii_lowercase();
-                id.contains(short_target) || short_target.contains(id.split('/').last().unwrap_or(&id))
+                id.contains(short_target) || short_target.contains(id.split('/').next_back().unwrap_or(&id))
             })
         });
 
@@ -999,7 +1001,7 @@ fn matches_ascii_ci(chars: &[char], idx: usize, pat: &str) -> bool {
         && chars[idx..idx + p.len()]
             .iter()
             .zip(p.iter())
-            .all(|(a, b)| a.to_ascii_lowercase() == b.to_ascii_lowercase())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
 }
 
 fn scan_token_chars(chars: &[char], start: usize) -> usize {
@@ -1962,6 +1964,7 @@ fn parse_translated_blocks(raw: &str, fallback_blocks: &[TextBlockInput]) -> Vec
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn translate_text_blocks_parallel(
     blocks: Vec<TextBlockInput>,
     target_language: String,
@@ -2171,6 +2174,7 @@ pub fn remap_overlay_block_for_tile(
 
 /// Mode B: compresses each image (and slices tall manga strips into gutter-aligned panels),
 /// and invokes Vision LLM in parallel to place coordinate translation blocks.
+#[allow(clippy::too_many_arguments)]
 pub fn translate_images_overlay_parallel(
     images: Vec<ImageInputItem>,
     target_language: String,
@@ -2199,6 +2203,7 @@ pub fn translate_images_overlay_parallel(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn translate_images_overlay_parallel_with_options(
     images: Vec<ImageInputItem>,
     target_language: String,
@@ -2675,6 +2680,7 @@ async fn request_image_via_edits(
     Ok((bytes, 0, 0))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn translate_images_redraw_parallel(
     images: Vec<ImageInputItem>,
     target_language: String,
@@ -2699,6 +2705,7 @@ pub fn translate_images_redraw_parallel(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn translate_images_redraw_parallel_with_options(
     images: Vec<ImageInputItem>,
     target_language: String,

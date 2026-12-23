@@ -296,19 +296,25 @@ object ProxyHttpExecutor {
         hostnameVerifier: HostnameVerifier,
     ): SSLSocket {
         val sslSocket = sslSocketFactory.createSocket(rawSocket, targetHost, targetPort, true) as SSLSocket
-        sslSocket.soTimeout = readTimeoutMs
-        runCatching {
-            val params = sslSocket.sslParameters
-            params.endpointIdentificationAlgorithm = "HTTPS"
-            sslSocket.sslParameters = params
+        var succeeded = false
+        try {
+            sslSocket.soTimeout = readTimeoutMs
+            runCatching {
+                val params = sslSocket.sslParameters
+                params.endpointIdentificationAlgorithm = "HTTPS"
+                sslSocket.sslParameters = params
+            }
+            sslSocket.startHandshake()
+            if (!hostnameVerifier.verify(targetHost, sslSocket.session)) {
+                throw SSLPeerUnverifiedException(
+                    dataStr(R.string.proxy_err_cert, "Failed to verify certificate for %1\$s", targetHost),
+                )
+            }
+            succeeded = true
+            return sslSocket
+        } finally {
+            if (!succeeded) runCatching { sslSocket.close() }
         }
-        sslSocket.startHandshake()
-        if (!hostnameVerifier.verify(targetHost, sslSocket.session)) {
-            throw SSLPeerUnverifiedException(
-                dataStr(R.string.proxy_err_cert, "Failed to verify certificate for %1\$s", targetHost),
-            )
-        }
-        return sslSocket
     }
 
     private fun writeTunnelPostRequest(
@@ -320,7 +326,12 @@ object ProxyHttpExecutor {
         headers: Map<String, String>,
         bodyBytes: ByteArray,
     ) {
-        val pathAndQuery = parsedUrl.file.ifEmpty { "/" }
+        val rawPath = parsedUrl.file
+        val pathAndQuery = when {
+            rawPath.isEmpty() -> "/"
+            rawPath.startsWith('?') -> "/$rawPath"
+            else -> rawPath
+        }
         if (containsControlOrCrLf(pathAndQuery) || pathAndQuery.any { it.isWhitespace() }) {
             throw IOException(dataStr(R.string.proxy_err_req_path, "Invalid HTTP request path"))
         }

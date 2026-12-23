@@ -1616,10 +1616,7 @@ fn render_phonemes(word: &str, stress_vowel_idx: Option<usize>, out: &mut String
         }
 
         // Consonants
-        let next_softens = match next {
-            Some('е' | 'ё' | 'и' | 'ю' | 'я' | 'ь') => true,
-            _ => false,
-        };
+        let next_softens = matches!(next, Some('е' | 'ё' | 'и' | 'ю' | 'я' | 'ь'));
         let soft = is_palatalizable(ch) && next_softens;
         let ipa_c = match ch {
             'б' => "b",
@@ -1657,7 +1654,7 @@ fn render_phonemes(word: &str, stress_vowel_idx: Option<usize>, out: &mut String
 fn is_sorted_lexicon(entries: &[(&str, u8)]) -> bool {
     entries
         .windows(2)
-        .all(|w| w[0].0.cmp(&w[1].0) == std::cmp::Ordering::Less)
+        .all(|w| w[0].0.cmp(w[1].0) == std::cmp::Ordering::Less)
 }
 
 #[cfg(test)]
@@ -1668,7 +1665,7 @@ mod tests {
     #[test]
     fn static_tables_are_strictly_sorted() {
         assert!(is_sorted_lexicon(STRESS_DICT));
-        assert!(LATIN_LEXICON.windows(2).all(|w| w[0].0.cmp(&w[1].0) == Ordering::Less));
+        assert!(LATIN_LEXICON.windows(2).all(|w| w[0].0.cmp(w[1].0) == Ordering::Less));
         assert!(UNSTRESSED_CLITICS.windows(2).all(|w| w[0] < w[1]));
     }
 

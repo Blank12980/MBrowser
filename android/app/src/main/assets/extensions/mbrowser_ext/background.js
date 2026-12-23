@@ -850,7 +850,13 @@ function handleBeforeSendHeaders(details) {
           continue;
         }
       } else if (fp.referrerPolicy === "origin" || fp.referrerPolicy === "strict-origin") {
-        const refOrigin = parseUrlSafe(header.value)?.origin;
+        const refParsed = parseUrlSafe(header.value);
+        const reqParsed = parseUrlSafe(details.url);
+        if (fp.referrerPolicy === "strict-origin" && refParsed?.protocol === "https:" && reqParsed?.protocol !== "https:") {
+          changed = true;
+          continue;
+        }
+        const refOrigin = refParsed?.origin;
         if (refOrigin && header.value !== refOrigin + "/") {
           next.push({ name: header.name, value: refOrigin + "/" });
           changed = true;
@@ -991,7 +997,7 @@ function syncListeners() {
 
   const fp = state.fingerprint || {};
   pruneArchiveSessions();
-  const needsHeaders = guardRequests || Boolean(state.proxy?.hasIncognitoTabs) ||
+  const needsHeaders = guardRequests || Boolean(state.proxy?.hasAnyIncognitoTabs || state.proxy?.hasIncognitoTabs) ||
     archiveSessions.size > 0 ||
     !fp.sendClientHints ||
     !fp.sendDnt ||
@@ -1057,10 +1063,13 @@ function pageZoom(host) {
 browser.runtime.onMessage.addListener((msg, sender) => {
   if (msg?.type === "bindPrivateTab") {
     const tabId = sender?.tab?.id;
-    if (sender?.tab?.incognito && sender.frameId === 0 && tabId >= 0 && typeof msg.policyId === "string") {
+    const validTabId = typeof tabId === "number" && tabId >= 0;
+    if (sender?.tab?.incognito && sender.frameId === 0 && validTabId && typeof msg.policyId === "string") {
       privateTabIds.set(tabId, msg.policyId);
     }
-    return Promise.resolve({ ok: privateTabIds.get(tabId) === msg.policyId });
+    return Promise.resolve({
+      ok: typeof msg.policyId === "string" && validTabId && privateTabIds.get(tabId) === msg.policyId
+    });
   }
   if (msg?.type === "getDocumentConfig") {
     // At document_start the tab may still report the URL of the previous page.

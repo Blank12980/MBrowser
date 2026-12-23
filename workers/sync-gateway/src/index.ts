@@ -117,10 +117,11 @@ async function authorizeRequest(request: Request, env: SyncEnv): Promise<Respons
     return jsonResponse({ error: "Server bearer token is not configured" }, 503);
   }
   const auth = request.headers.get("Authorization") ?? "";
-  if (!auth.startsWith("Bearer ")) {
+  const bearerMatch = /^bearer\s+(.+)$/i.exec(auth.trim());
+  if (!bearerMatch) {
     return jsonResponse({ error: "Unauthorized" }, 401);
   }
-  const token = auth.slice("Bearer ".length).trim();
+  const token = bearerMatch[1].trim();
   const ok = await timingSafeTokenEqual(token, env.SYNC_BEARER_TOKEN);
   if (!ok) {
     return jsonResponse({ error: "Unauthorized" }, 401);
@@ -198,11 +199,12 @@ async function handlePutSlot(
     );
   }
 
-  const ifMatch = normalizeEtagHeader(request.headers.get("If-Match"));
-  if (ifMatch) {
+  const rawIfMatch = request.headers.get("If-Match");
+  if (rawIfMatch !== null) {
+    const ifMatch = normalizeEtagHeader(rawIfMatch);
     const existing = await env.SYNC_VAULT.getWithMetadata<SlotMetadata>(key, { type: "arrayBuffer" });
     const currentRev = existing.metadata?.revision ?? "";
-    if (!currentRev || currentRev !== ifMatch) {
+    if (!ifMatch || !currentRev || currentRev !== ifMatch) {
       return jsonResponse(
         { error: "Revision conflict", currentRevision: currentRev },
         412,
@@ -234,11 +236,12 @@ async function handlePutSlot(
 }
 
 async function handleDeleteSlot(request: Request, env: SyncEnv, key: string): Promise<Response> {
-  const ifMatch = normalizeEtagHeader(request.headers.get("If-Match"));
-  if (ifMatch) {
+  const rawIfMatch = request.headers.get("If-Match");
+  if (rawIfMatch !== null) {
+    const ifMatch = normalizeEtagHeader(rawIfMatch);
     const existing = await env.SYNC_VAULT.getWithMetadata<SlotMetadata>(key, { type: "arrayBuffer" });
     const currentRev = existing.metadata?.revision ?? "";
-    if (!currentRev || currentRev !== ifMatch) {
+    if (!ifMatch || !currentRev || currentRev !== ifMatch) {
       return jsonResponse(
         { error: "Revision conflict", currentRevision: currentRev },
         412,

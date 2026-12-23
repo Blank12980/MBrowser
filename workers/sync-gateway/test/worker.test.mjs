@@ -222,3 +222,45 @@ test("enforces configured token, method allowlist, body size, and delete precond
   );
   assert.equal(validDelete.status, 204);
 });
+
+test("accepts case-insensitive Bearer auth scheme (RFC 7235)", async () => {
+  const env = makeEnv();
+  const res = await worker.fetch(
+    new Request("https://sync.example/v1/sync/case-slot", {
+      headers: { Authorization: `bearer ${env.SYNC_BEARER_TOKEN}` },
+    }),
+    env,
+  );
+  assert.equal(res.status, 404);
+});
+
+test("rejects empty If-Match header with 412 instead of bypassing precondition", async () => {
+  const env = makeEnv();
+  const headers = { Authorization: `Bearer ${env.SYNC_BEARER_TOKEN}` };
+  const url = "https://sync.example/v1/sync/ifmatch-empty";
+
+  const put1 = await worker.fetch(
+    new Request(url, { method: "PUT", headers, body: makeMbvkBytes("v1") }),
+    env,
+  );
+  assert.equal(put1.status, 200);
+
+  const putEmptyIfMatch = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...headers, "If-Match": '""' },
+      body: makeMbvkBytes("v2"),
+    }),
+    env,
+  );
+  assert.equal(putEmptyIfMatch.status, 412);
+
+  const delEmptyIfMatch = await worker.fetch(
+    new Request(url, {
+      method: "DELETE",
+      headers: { ...headers, "If-Match": "" },
+    }),
+    env,
+  );
+  assert.equal(delEmptyIfMatch.status, 412);
+});

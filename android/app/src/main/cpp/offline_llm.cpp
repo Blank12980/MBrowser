@@ -2,6 +2,8 @@
 #include <llama.h>
 
 #include <algorithm>
+#include <cmath>
+#include <climits>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -53,6 +55,7 @@ struct StopCheck {
 
     bool active() const {
         if (cancelled && cancelled->load(std::memory_order_acquire)) return false;
+        if (!callback) return true;
         return activeMethod && env->CallBooleanMethod(callback, activeMethod) == JNI_TRUE
             && !env->ExceptionCheck();
     }
@@ -70,7 +73,33 @@ StopCheck stopCheck(JNIEnv *env, jobject callback, const std::atomic<bool> *canc
 void fail(JNIEnv *env, const char *message) {
     if (env->ExceptionCheck()) return;
     jclass type = env->FindClass("java/lang/IllegalStateException");
-    if (type) env->ThrowNew(type, message);
+    if (type) {
+        env->ThrowNew(type, message);
+        env->DeleteLocalRef(type);
+    }
+}
+
+jstring newUtf8String(JNIEnv *env, const char *data, size_t len) {
+    if (!data || len > static_cast<size_t>(INT_MAX)) return nullptr;
+    jbyteArray bytes = env->NewByteArray(static_cast<jsize>(len));
+    if (!bytes) return nullptr;
+    if (len > 0) {
+        env->SetByteArrayRegion(bytes, 0, static_cast<jsize>(len), reinterpret_cast<const jbyte *>(data));
+    }
+    jclass strCls = env->FindClass("java/lang/String");
+    jmethodID ctor = strCls ? env->GetMethodID(strCls, "<init>", "([BLjava/lang/String;)V") : nullptr;
+    jstring charset = (strCls && ctor) ? env->NewStringUTF("UTF-8") : nullptr;
+    jstring out = (strCls && ctor && charset)
+        ? static_cast<jstring>(env->NewObject(strCls, ctor, bytes, charset))
+        : nullptr;
+    if (charset) env->DeleteLocalRef(charset);
+    if (strCls) env->DeleteLocalRef(strCls);
+    env->DeleteLocalRef(bytes);
+    return out;
+}
+
+float sanitizeFloat(float value, float fallback, float lo, float hi) {
+    return std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;
 }
 
 std::string text(JNIEnv *env, jstring value) {
@@ -368,12 +397,13 @@ Sampler buildSamplerChain(
         if (!constrained) return Sampler(nullptr, llama_sampler_free);
         llama_sampler_chain_add(chain.get(), constrained);
     }
-    if (temperature <= 0.01f) {
+    const float cleanTemp = std::isfinite(temperature) ? temperature : 0.0f;
+    if (cleanTemp <= 0.01f) {
         llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
     } else {
-        const float safeTopP = std::clamp(topP, 0.05f, 1.0f);
-        const float safeRep = std::clamp(repeatPenalty, 1.0f, 1.5f);
-        const float safeTemp = std::clamp(temperature, 0.05f, 2.0f);
+        const float safeTopP = sanitizeFloat(topP, 0.9f, 0.05f, 1.0f);
+        const float safeRep = sanitizeFloat(repeatPenalty, 1.1f, 1.0f, 1.5f);
+        const float safeTemp = sanitizeFloat(cleanTemp, 0.7f, 0.05f, 2.0f);
         llama_sampler_chain_add(chain.get(), llama_sampler_init_top_k(40));
         llama_sampler_chain_add(chain.get(), llama_sampler_init_top_p(safeTopP, 1));
         llama_sampler_chain_add(chain.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, safeRep, 0.0f, 0.0f));
@@ -487,7 +517,7 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_completeStreamingEx(
         fail(env, "Не удалось применить схему команд модели");
         return nullptr;
     }
-    const int outputLimit = std::clamp<int>(static_cast<int>(pvals[0]), 16, 4096);
+    const int outputLimit = static_cast<int>(sanitizeFloat(pvals[0], 512.0f, 16.0f, 4096.0f));
     jbyteArray out = runCompletion(env, *session, input, outputLimit, chain.get(), callback, stats, tokenSink);
     if (callback) env->DeleteLocalRef(callback);
     if (tokenSink) env->DeleteLocalRef(tokenSink);
@@ -507,13 +537,15 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_completeText(
     const auto *vocab = llama_model_get_vocab(session->model.get());
     const int outputLimit = std::clamp<int>(maxTokens, 32, 2048);
     Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
-    if (temperature <= 0.01f) {
+    const float cleanTemp = std::isfinite(temperature) ? temperature : 0.0f;
+    if (cleanTemp <= 0.01f) {
         llama_sampler_chain_add(chain.get(), llama_sampler_init_greedy());
     } else {
+        const float safeTemp = sanitizeFloat(cleanTemp, 0.7f, 0.05f, 2.0f);
         llama_sampler_chain_add(chain.get(), llama_sampler_init_top_k(20));
         llama_sampler_chain_add(chain.get(), llama_sampler_init_top_p(0.6f, 1));
         llama_sampler_chain_add(chain.get(), llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), 64, 1.05f, 0.0f, 0.0f));
-        llama_sampler_chain_add(chain.get(), llama_sampler_init_temp(temperature));
+        llama_sampler_chain_add(chain.get(), llama_sampler_init_temp(safeTemp));
         llama_sampler_chain_add(chain.get(), llama_sampler_init_dist(42));
     }
     return runCompletion(env, *session, input, outputLimit, chain.get(), callback, stats);
@@ -547,7 +579,7 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_inspectModel(JNIEnv *env, jobj
     out += "\"ctxTrain\":" + std::to_string(ctxTrain) + ",";
     out += "\"params\":" + std::to_string(params) + ",";
     out += "\"hasChatTemplate\":" + std::string(hasTmpl ? "true" : "false") + "}";
-    return env->NewStringUTF(out.c_str());
+    return newUtf8String(env, out.data(), out.size());
 }
 
 extern "C" JNIEXPORT jstring JNICALL
@@ -583,7 +615,7 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_formatChat(
         if (needed < 0 || static_cast<size_t>(needed) >= buf.size()) return nullptr;
     }
     buf[static_cast<size_t>(needed)] = '\0';
-    return env->NewStringUTF(buf.data());
+    return newUtf8String(env, buf.data(), static_cast<size_t>(needed));
 }
 
 extern "C" JNIEXPORT void JNICALL

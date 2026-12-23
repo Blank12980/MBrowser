@@ -314,11 +314,13 @@ class ProxyHttpExecutorTest {
         return buf.toString(Charsets.ISO_8859_1.name())
     }
 
-    private class PassthroughSslSocketFactory : SSLSocketFactory() {
+    private class PassthroughSslSocketFactory(
+        private val onSocketCreated: (PassthroughSslSocket) -> Unit = {},
+    ) : SSLSocketFactory() {
         override fun getDefaultCipherSuites(): Array<String> = emptyArray()
         override fun getSupportedCipherSuites(): Array<String> = emptyArray()
         override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
-            PassthroughSslSocket(s, host, port)
+            PassthroughSslSocket(s, host, port).also(onSocketCreated)
         override fun createSocket(host: String, port: Int): Socket = throw UnsupportedOperationException()
         override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket = throw UnsupportedOperationException()
         override fun createSocket(host: InetAddress, port: Int): Socket = throw UnsupportedOperationException()
@@ -330,6 +332,8 @@ class ProxyHttpExecutorTest {
         private val targetHost: String,
         private val targetPort: Int,
     ) : SSLSocket() {
+        var closed: Boolean = false
+            private set
         private var params = SSLParameters()
         override fun getInputStream(): InputStream = delegate.getInputStream()
         override fun getOutputStream(): OutputStream = delegate.getOutputStream()
@@ -337,7 +341,10 @@ class ProxyHttpExecutorTest {
             delegate.soTimeout = timeout
         }
         override fun getSoTimeout(): Int = delegate.soTimeout
-        override fun close() = delegate.close()
+        override fun close() {
+            closed = true
+            delegate.close()
+        }
         override fun getSSLParameters(): SSLParameters = params
         override fun setSSLParameters(params: SSLParameters) {
             this.params = params
@@ -549,6 +556,92 @@ class ProxyHttpExecutorTest {
             targetServer.close()
             tOrigin.join(2000)
             tTarget.join(2000)
+        }
+    }
+
+    @Test
+    fun httpsTunnelNormalizesQueryOnlyPathAndClosesSslSocketOnVerifierFailure() {
+        val capturedInnerRequest = AtomicReference<String>("")
+        val queryServer = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
+        val queryThread = thread(isDaemon = true) {
+            queryServer.accept().use { client ->
+                val input = client.getInputStream()
+                val output = client.getOutputStream()
+                readHttpHeaderBlock(input)
+                output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                output.flush()
+                val innerHead = readHttpHeaderBlock(input)
+                capturedInnerRequest.set(innerHead)
+                val body = "ok"
+                val resp = listOf(
+                    "HTTP/1.1 200 OK",
+                    "Content-Length: ${body.length}",
+                    "Connection: close",
+                    "",
+                    body,
+                ).joinToString("\r\n")
+                output.write(resp.toByteArray(Charsets.ISO_8859_1))
+                output.flush()
+            }
+        }
+        try {
+            val proxy = Proxy(
+                Proxy.Type.HTTP,
+                InetSocketAddress.createUnresolved("127.0.0.1", queryServer.localPort),
+            )
+            val resp = ProxyHttpExecutor.post(
+                url = "https://api.fish.audio?foo=bar",
+                headers = mapOf("Content-Type" to "application/json"),
+                bodyBytes = "{}".toByteArray(Charsets.UTF_8),
+                proxy = proxy,
+                sslSocketFactory = PassthroughSslSocketFactory(),
+                hostnameVerifier = HostnameVerifier { _, _ -> true },
+            )
+            assertEquals(200, resp.statusCode)
+            assertTrue(
+                "Expected normalized query-only path, got: ${capturedInnerRequest.get()}",
+                capturedInnerRequest.get().startsWith("POST /?foo=bar HTTP/1.1"),
+            )
+        } finally {
+            queryServer.close()
+            queryThread.join(2000)
+        }
+
+        val createdSocket = AtomicReference<PassthroughSslSocket?>(null)
+        val failServer = ServerSocket(0, 2, InetAddress.getByName("127.0.0.1"))
+        val failThread = thread(isDaemon = true) {
+            runCatching {
+                failServer.accept().use { client ->
+                    val input = client.getInputStream()
+                    val output = client.getOutputStream()
+                    readHttpHeaderBlock(input)
+                    output.write("HTTP/1.1 200 Connection Established\r\n\r\n".toByteArray(Charsets.ISO_8859_1))
+                    output.flush()
+                }
+            }
+        }
+        try {
+            val proxy = Proxy(
+                Proxy.Type.HTTP,
+                InetSocketAddress.createUnresolved("127.0.0.1", failServer.localPort),
+            )
+            val result = runCatching {
+                ProxyHttpExecutor.post(
+                    url = "https://api.fish.audio/v1/tts",
+                    headers = mapOf("Content-Type" to "application/json"),
+                    bodyBytes = "{}".toByteArray(Charsets.UTF_8),
+                    proxy = proxy,
+                    sslSocketFactory = PassthroughSslSocketFactory { createdSocket.set(it) },
+                    hostnameVerifier = HostnameVerifier { _, _ -> false },
+                )
+            }
+            assertTrue(result.exceptionOrNull() is javax.net.ssl.SSLPeerUnverifiedException)
+            val sock = createdSocket.get()
+            assertNotNull(sock)
+            assertTrue(sock!!.closed)
+        } finally {
+            failServer.close()
+            failThread.join(2000)
         }
     }
 }
