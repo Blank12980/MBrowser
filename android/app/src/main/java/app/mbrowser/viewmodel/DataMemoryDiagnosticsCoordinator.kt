@@ -588,7 +588,7 @@ class DataMemoryDiagnosticsCoordinator internal constructor(
                 "abis": ${RustBridge.json.encodeToString(env.supportedAbis)}
               },
               "engines": {
-                "geckoView": "162.0.20261204170453",
+                "geckoView": "162.0.20261214154921",
                 "rustNativeLoaded": ${env.isRustNativeLoaded}
               },
               "session": {
