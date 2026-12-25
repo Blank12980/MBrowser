@@ -368,7 +368,7 @@ cd rust/mbrowser-core && cargo test --locked
 
 ### Проверки CI и безопасность цепочки поставок
 
-GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт, тесты и V8-покрытие WebExtension (`webextension-check`, Node 22 + ESLint 9 + `node:test`), тесты Python-утилит моделей и SBOM (`python-tools-check`, `pytest`), изолированную задачу `detekt` (`verifyUiModularity`, `verifyLocalizationParity` и нулевой baseline Detekt по всем 7 Gradle-модулям), а в основном контуре `build` — Rust-тесты, multi-module Android Lint, JVM и Robolectric Compose UI-тесты, контроль покрытия Kover (`minBound(33)` для корня + пороговые правила по каждому из 7 модулей) и инструментальные `@SmallTest` + `@LargeTest` E2E-тесты на эмуляторе API 36. Отдельный workflow [`supply-chain.yml`](.github/workflows/supply-chain.yml) выполняет `cargo-audit`, `cargo-deny`, `npm audit`, генерацию объединённого **CycloneDX 1.5 SBOM** (`cyclonedxBom` + `tools/sbom/merge_sbom.py`) и сканирование `osv-scanner` (см. [SECURITY.md](SECURITY.md)).
+GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт, тесты и V8-покрытие WebExtension (`webextension-check`, Node 22 + ESLint 10 + `node:test`), тесты Python-утилит моделей и SBOM (`python-tools-check`, `pytest`), изолированную задачу `detekt` (`verifyUiModularity`, `verifyLocalizationParity` и нулевой baseline Detekt по всем 7 Gradle-модулям), а в основном контуре `build` — Rust-тесты, multi-module Android Lint, JVM и Robolectric Compose UI-тесты, контроль покрытия Kover (`minBound(33)` для корня + пороговые правила по каждому из 7 модулей) и инструментальные `@SmallTest` + `@LargeTest` E2E-тесты на эмуляторе API 36. Отдельный workflow [`supply-chain.yml`](.github/workflows/supply-chain.yml) выполняет `cargo-audit`, `cargo-deny`, `npm audit`, генерацию объединённого **CycloneDX 1.5 SBOM** (`cyclonedxBom` + `tools/sbom/merge_sbom.py`) и сканирование `osv-scanner` (см. [SECURITY.md](SECURITY.md)).
 
 Из каталога `android` запустите `./gradlew verifyUiModularity verifyLocalizationParity detekt lintDebug test testDebugUnitTest :koverVerify` (в Windows используйте `.\gradlew.bat`), а для WebExtension в `webextension/` — `npm ci && npm run lint && npm run test:coverage`. Подробный справочник команд находится в [PASSPORT.md](PASSPORT.md).
 
@@ -387,7 +387,7 @@ MBrowser/
 │   ├── core/                         # :core:rust, :core:model, :core:data, :core:designsystem
 │   ├── engine/                       # :engine:documents и :engine:ml
 │   └── app/src/                      # :app (MainActivity, Compose UI, ViewModel-координаторы, GeckoView, C++, тесты)
-├── webextension/                     # ESLint 9 и node:test + jsdom тесты для mbrowser_ext
+├── webextension/                     # ESLint 10 и node:test + jsdom тесты для mbrowser_ext
 ├── workers/sync-gateway/             # Опциональный шаблон Cloudflare Worker + KV для E2EE-синхронизации
 ├── rust/mbrowser-core/               # Нативное ядро на Rust (libmbrowser_core.so)
 │   └── src/                          # AdGuard/uBlock, прокси, кэш/ZIP, FMM-ретушь, G2P, OCR/перевод, AI, JNI

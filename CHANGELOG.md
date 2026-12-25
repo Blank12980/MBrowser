@@ -4,6 +4,25 @@
 
 ## [Unreleased]
 
+## [1.4.4] - 2026-12-25
+
+### Безопасность и зависимости
+
+- Обновлён движок Mozilla GeckoView до `162.0.1` (`162.0.20261214154921`, PR #33).
+- Обновлены зависимости Rust (`base64 0.23.1`, `tokio 1.54.2`, `zip 9.10.0`) и инструменты проверки WebExtension (`eslint 10.17.0`, `globals 17.15.0`).
+
+### Исправлено
+
+- **Комплексные исправления по итогам 3-итерационного аудита BugHunt по всем 8 подсистемам:**
+  - **C++ JNI (`offline_llm.cpp`):** добавлен контроль переполнения `int64_t` при расчёте длины токенов, динамический ограниченный буфер `llama_token_to_piece` (до 8 КБ), проверка `ExceptionCheck()` и лимит 4 МиБ в `formatChat`.
+  - **Rust Core (`rust/mbrowser-core/`):** добавлена обработка `res.exceptions` и кросс-движкового `$generichide` в AdBlock (`proxy_and_adblock.rs`), регистронезависимая проверка SSE `Content-Type`, пустые `data:` keepalive и сброс незавершённой строки в `agent_turn.rs`, учёт границ слов и буквенно-цифровых токенов в `russian_g2p.rs`, корректная обработка непарных backticks и пунктуации в конце URL в `translation_core.rs`, ограниченное декодирование изображений и дедупликация имён файлов в ZIP (`cache_and_archive.rs`), возврат ошибки при частичном сбое тайла ретуши и строгое соблюдение `safe_max` при чанкинге (`ai_orchestrator.rs`).
+  - **WebExtension (`mbrowser_ext`):** ранний отказ от anti-fingerprint на офлайн-страницах, расширенный список запрещённых пользовательских заголовков и защита от CRLF-инъекции, сохранение приватности счётчика блокировок в инкогнито, политика `strict-origin-when-cross-origin`, fail-closed проверка `expectedHost` при автозаполнении, защита `tryEmitCapturedCredentials` (`topFrame` + HTTPS), nonce-токены `@import` и экранирование `url()` в `rewriteCss`, потоковый лимит 25 МиБ в `fetchMediaBase64` (с безопасным чтением заголовков), обработка нечётных/пустых PCM-буферов и проверка устаревшей сессии дубляжа.
+  - **Sync Gateway (`workers/sync-gateway`):** строгое соблюдение RFC 9110 для слабых `ETag` в `If-Match`, wildcard-предусловий (`*`) и множественных `ETag` в `If-None-Match`, потоковое чтение метаданных слота.
+  - **Python-утилиты (`tools/translation/`, `tools/sbom/`):** исправления в `generate_catalog.py`, `verify_marian.py` и `merge_sbom.py` с регрессионными тестами.
+  - **Android Core (`:core:data`):** изоляция и освобождение `ThreadLocal` прокси-аутентификации, обработка `EOFException` и пустого GZIP в `ProxyHttpExecutor`, профильные ключи API/прокси в `SecureVault` без отравления кэша на сбое, безопасное закрытие отменённых потоков и очистка `.mbrowser-part` при `EOFException` в `DownloadManagerEngine`, расширенная редакция секретов в `AgentSecretRedactor`, учёт `incognito_pdf` в `DataMemoryMeter`, исправления `NetworkAddressPolicy`, `OfflinePageHttpServer`, `LocalNetworkAccessHelper` и `DataBackupEngine`.
+  - **Документы и ML (`:engine:documents`, `:engine:ml`):** отложенное закрытие сессий `PdfTextSession`/`PdfViewerSession`, учёт поворота 90°/270° в `PdfTextExtractor`, лимит текста 48 МиБ и сохранение `<svg><image>` в `EpubZipReader`, разбор `extra_data_flags` в MOBI, фильтрация не-MPEG контейнеров в `StreamingAudioSupport`, проверка границ `drawPrivacyBlur`, fail-closed `Mp4MetadataCodec`, EXIF-кодек JPEG и `LocalHtmlDocument`; в ML — `NonCancellable` в `PrioritySlotMultiplexer`, потокобезопасное освобождение `PiperLocalTtsSynthesizer`, откат `HybridFinalizeHelper` при отмене, защищённый XML-парсер и UTF-16 в `PackagedDocumentTranslation`, запрет редиректов и лимит 4 МиБ в `XiaomiOcrEngine`, исправления `FastVisionPipeline`, `LocalLlmStore`, `GgufHeaderInspector`, `PaddleOnnxOcrEngine` и `OfflineAgent`.
+  - **Движок приложения, координаторы и UI (`:app`):** защита от подмены адресной строки/TLS, запрет обхода прокси для loopback с публичных страниц, обработка `dataCollectionPermissions` и `addons.dispose()`, совместимая с API 37 проверка биометрии API 28, SSRF-проверка `fetchSnapshotAsset`, проверка `profileId` и слияние правок в `CloudSyncCoordinator`, обработка ошибок `launchCloudAgentTurn`, очистка хранилища на main-потоке в `GeckoStorageController`, обработка отмены файловых и фоновых промптов в `GeckoPromptDelegate`, очистка колбэков разрешений и защита от повторного интента в `MainActivity`, загрузка `skillFilePath` в `DubbingCoordinator`, защита от утечки инкогнито при биометрической блокировке, изоляция `LocalHtmlWebViewSandbox`, исправление фоторедактора, сортировки таблиц (`sortRevision`) и сброса dead-zone pull-to-refresh.
+
 ## [1.4.3] - 2026-12-23
 
 ### Добавлено

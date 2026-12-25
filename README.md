@@ -370,7 +370,7 @@ cd rust/mbrowser-core && cargo test --locked
 
 ### CI & Supply-Chain Security
 
-GitHub Actions runs repository hygiene checks (`repo-hygiene`), WebExtension lint, unit tests, and V8 coverage (`webextension-check` on Node 22 with ESLint 9 and `node:test`), Python model and SBOM tool tests (`python-tools-check`, `pytest`), an isolated `detekt` job (`verifyUiModularity`, `verifyLocalizationParity`, and zero-baseline Detekt across all 7 Gradle modules), and the main `build` job running Rust unit tests, multi-module Android Lint, JVM & Robolectric Compose UI tests, Kover coverage gates (`minBound(33)` merged plus per-module bounds across all 7 subprojects), and API 36 emulator `@SmallTest` + `@LargeTest` E2E suites. Separately, [`supply-chain.yml`](.github/workflows/supply-chain.yml) runs `cargo-audit`, `cargo-deny`, `npm audit`, unified **CycloneDX 1.5 SBOM** generation (`cyclonedxBom` + `tools/sbom/merge_sbom.py`), and `osv-scanner` (see [SECURITY.md](SECURITY.md)).
+GitHub Actions runs repository hygiene checks (`repo-hygiene`), WebExtension lint, unit tests, and V8 coverage (`webextension-check` on Node 22 with ESLint 10 and `node:test`), Python model and SBOM tool tests (`python-tools-check`, `pytest`), an isolated `detekt` job (`verifyUiModularity`, `verifyLocalizationParity`, and zero-baseline Detekt across all 7 Gradle modules), and the main `build` job running Rust unit tests, multi-module Android Lint, JVM & Robolectric Compose UI tests, Kover coverage gates (`minBound(33)` merged plus per-module bounds across all 7 subprojects), and API 36 emulator `@SmallTest` + `@LargeTest` E2E suites. Separately, [`supply-chain.yml`](.github/workflows/supply-chain.yml) runs `cargo-audit`, `cargo-deny`, `npm audit`, unified **CycloneDX 1.5 SBOM** generation (`cyclonedxBom` + `tools/sbom/merge_sbom.py`), and `osv-scanner` (see [SECURITY.md](SECURITY.md)).
 
 From `android`, run `./gradlew verifyUiModularity verifyLocalizationParity detekt lintDebug test testDebugUnitTest :koverVerify` (use `.\gradlew.bat` on Windows), and from `webextension/`, run `npm ci && npm run lint && npm run test:coverage`. See [PASSPORT.md](PASSPORT.md) for the full command reference.
 
@@ -389,7 +389,7 @@ MBrowser/
 │   ├── core/                         # :core:rust, :core:model, :core:data, :core:designsystem
 │   ├── engine/                       # :engine:documents and :engine:ml
 │   └── app/src/                      # :app (MainActivity, Compose UI, ViewModel coordinators, GeckoView, C++, tests)
-├── webextension/                     # ESLint 9 and node:test + jsdom harness for mbrowser_ext
+├── webextension/                     # ESLint 10 and node:test + jsdom harness for mbrowser_ext
 ├── workers/sync-gateway/             # Optional self-hosted Cloudflare Worker + KV template for E2EE cloud sync
 ├── rust/mbrowser-core/               # Native Rust core (libmbrowser_core.so)
 │   └── src/                          # AdGuard/uBlock, proxy, cache/ZIP, FMM inpaint, G2P, OCR/translate, AI, JNI
