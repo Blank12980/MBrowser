@@ -340,6 +340,7 @@ internal class GeckoSharedRuntimeState(
     val sessionTouchOrder = ConcurrentHashMap<String, Long>()
     val deadSessions = ConcurrentHashMap.newKeySet<String>()
     val lastKnownTabs = ConcurrentHashMap<String, app.mbrowser.data.BrowserTabState>()
+    val committedUrls = ConcurrentHashMap<String, String>()
     val sessionLoadSeq = ConcurrentHashMap<String, Long>()
     val sessionStartedSeq = ConcurrentHashMap<String, Long>()
     val loadWatchdogs = ConcurrentHashMap<String, Runnable>()

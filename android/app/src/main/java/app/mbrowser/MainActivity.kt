@@ -338,16 +338,10 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun isUntrustedInternalUri(uri: Uri): Boolean {
-        val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT) ?: return true
-        if (scheme == "file") return true
-        return scheme == "content" && uri.authority.equals("$packageName.fileprovider", ignoreCase = true)
-    }
-
     private fun handleShareIntent(intent: Intent) {
         val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
         if (streamUri != null) {
-            if (!isUntrustedInternalUri(streamUri)) {
+            if (!isUntrustedIncomingUri(streamUri, packageName)) {
                 viewModel.docs.openDocumentFromUri(streamUri)
             }
             return
@@ -359,7 +353,7 @@ class MainActivity : ComponentActivity() {
     private fun handleViewIntent(intent: Intent) {
         val data = intent.data ?: return
         if (data.scheme.equals("content", ignoreCase = true)) {
-            if (!isUntrustedInternalUri(data)) {
+            if (!isUntrustedIncomingUri(data, packageName)) {
                 viewModel.docs.openDocumentFromUri(data)
             }
             return
@@ -381,4 +375,15 @@ class MainActivity : ComponentActivity() {
         } else null
         viewModel.tabs.openExternalUrl(incomingUrl, profileId = profileId, incognito = incognito)
     }
+}
+
+internal fun isUntrustedIncomingUri(uri: Uri, ownPackageName: String): Boolean {
+    val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT) ?: return true
+    if (scheme != "content") return true
+    if (!uri.authority.equals("$ownPackageName.fileprovider", ignoreCase = true)) return false
+    val segments = uri.pathSegments.orEmpty()
+    val isSharedFile = segments.size >= 2 &&
+        segments.first() == "shared" &&
+        segments.none { it.isEmpty() || it == "." || it == ".." }
+    return !isSharedFile
 }

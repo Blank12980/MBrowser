@@ -11,6 +11,20 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebRequestError
 
+internal fun shouldIgnoreSyntheticBlankLocation(
+    targetUrl: String,
+    hasCommittedUrl: Boolean,
+    hasOfflineTarget: Boolean,
+    pendingLoadPhase: PageLoadPhaseState?,
+): Boolean {
+    if (!targetUrl.equals("about:blank", ignoreCase = true)) return false
+    val pendingUncommittedHttp = pendingLoadPhase != null &&
+        !pendingLoadPhase.committed &&
+        (pendingLoadPhase.url.startsWith("http://", ignoreCase = true) ||
+            pendingLoadPhase.url.startsWith("https://", ignoreCase = true))
+    return !hasCommittedUrl || hasOfflineTarget || pendingUncommittedHttp
+}
+
 /**
  * Builds and implements [GeckoSession.NavigationDelegate] including offline loopback routing,
  * dual adblock filtering, and auto-retry scheduling.
@@ -46,9 +60,20 @@ internal class GeckoNavigationDelegate(
             val targetUrl = url?.trim().orEmpty()
             if (targetUrl.isEmpty() || offlineBridge.isOwnOfflineUrl(targetUrl)) return
             if (isHttpOrHttpsUrl(targetUrl)) {
+                state.committedUrls[tab.id] = targetUrl
                 onDocumentUrlChanged(targetUrl)
                 handleLocationCommitted(tab, targetUrl)
+            } else if (
+                shouldIgnoreSyntheticBlankLocation(
+                    targetUrl = targetUrl,
+                    hasCommittedUrl = state.committedUrls.containsKey(tab.id),
+                    hasOfflineTarget = offlineBridge.hasOfflineTarget(tab.id),
+                    pendingLoadPhase = state.loadPhases[tab.id],
+                )
+            ) {
+                return
             } else {
+                state.committedUrls[tab.id] = targetUrl
                 onDocumentUrlChanged(targetUrl)
                 state.lastKnownTabs[tab.id] = (state.lastKnownTabs[tab.id] ?: tab).copy(
                     url = targetUrl,

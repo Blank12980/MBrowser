@@ -258,7 +258,7 @@ internal class GeckoSessionDelegates(
                 )
             }
         } else if (startedSeq == curSeq) {
-            val committedUrl = state.lastKnownTabs[tab.id]?.url?.takeIf { it.isNotBlank() }
+            val committedUrl = state.committedUrls[tab.id]?.takeIf { it.isNotBlank() }
             if (committedUrl != null && !offlineTargetBridge.isOwnOfflineUrl(committedUrl)) {
                 engine.onPageNavigated?.invoke(tab.id, committedUrl, null)
             }

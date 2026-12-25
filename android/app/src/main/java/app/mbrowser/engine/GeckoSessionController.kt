@@ -143,6 +143,7 @@ internal class GeckoSessionController(
         cancelLoadWatchdog(tabId)
         state.loadPhases.remove(tabId)
         state.pendingOnlineRetries.remove(tabId)
+        state.committedUrls.remove(tabId)
         extensionBridge.clearTabPorts(tabId)
         state.sessionTouchOrder.remove(tabId)
         state.fullscreenTabs.remove(tabId)
@@ -161,6 +162,7 @@ internal class GeckoSessionController(
         extensionBridge.clearTabPorts(tabId)
         state.deadSessions.remove(tabId)
         state.lastKnownTabs.remove(tabId)
+        state.committedUrls.remove(tabId)
         state.lastPageBaseUrls.remove(tabId)
         state.sessionLoadSeq.remove(tabId)
         state.sessionStartedSeq.remove(tabId)
@@ -185,6 +187,7 @@ internal class GeckoSessionController(
             cancelLoadWatchdog(id)
             state.loadPhases.remove(id)
             state.pendingOnlineRetries.remove(id)
+            state.committedUrls.remove(id)
             extensionBridge.clearTabPorts(id)
             state.sessionTouchOrder.remove(id)
             state.fullscreenTabs.remove(id)
@@ -225,6 +228,7 @@ internal class GeckoSessionController(
         cancelLoadWatchdog(tab.id)
         state.loadPhases.remove(tab.id)
         state.pendingOnlineRetries.remove(tab.id)
+        state.committedUrls.remove(tab.id)
         extensionBridge.clearTabPorts(tab.id)
         if (state.sessions[tab.id] === deadSession) {
             state.sessions.remove(tab.id)
@@ -356,6 +360,7 @@ internal class GeckoSessionController(
         cancelLoadWatchdog(tab.id)
         state.loadPhases.remove(tab.id)
         state.pendingOnlineRetries.remove(tab.id)
+        state.committedUrls.remove(tab.id)
         extensionBridge.clearTabPorts(tab.id)
         createSessionInternal(tab, fingerprint, openImmediately = true)
         engine.onSessionRecreated?.invoke(tab.id)
@@ -374,6 +379,7 @@ internal class GeckoSessionController(
     private fun recycleSessionForRetry(tabId: String) {
         state.sessions.remove(tabId)?.let { stale -> runCatching { stale.close() } }
         state.deadSessions.remove(tabId)
+        state.committedUrls.remove(tabId)
         extensionBridge.clearTabPorts(tabId)
         onBumpNetworkEpoch("recycle-session")
     }
@@ -487,6 +493,7 @@ internal class GeckoSessionController(
             .minByOrNull { id -> state.sessionTouchOrder[id] ?: 0L }
             ?: return
         clearTabLoadTracking(victimId)
+        state.committedUrls.remove(victimId)
         extensionBridge.clearTabPorts(victimId)
         state.sessionTouchOrder.remove(victimId)
         state.sessions.remove(victimId)?.let { victim ->
