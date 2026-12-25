@@ -164,12 +164,12 @@ class MBrowserRepository(
         loaded: PersistedProfileState,
     ): PersistedProfileState {
         val hydratedKeys = loaded.aiApiKeys.map { k ->
-            val storedSecret = getVaultSecret("api_key_secret_${k.id}")
+            val storedSecret = getScopedVaultSecret("api_key_secret_${profile.id}_${k.id}", "api_key_secret_${k.id}")
             if (storedSecret.isNotEmpty()) k.copy(secretKey = storedSecret) else k
         }
         val hydratedProxies = loaded.proxyProfiles.map { p ->
-            val storedUser = getVaultSecret("proxy_user_${p.id}")
-            val storedPass = getVaultSecret("proxy_pass_${p.id}")
+            val storedUser = getScopedVaultSecret("proxy_user_${profile.id}_${p.id}", "proxy_user_${p.id}")
+            val storedPass = getScopedVaultSecret("proxy_pass_${profile.id}_${p.id}", "proxy_pass_${p.id}")
             p.copy(
                 username = storedUser.ifEmpty { p.username },
                 password = storedPass.ifEmpty { p.password },
@@ -272,20 +272,6 @@ class MBrowserRepository(
         return mapped
     }
 
-    private fun sanitizeTtsModelVoices(
-        models: List<AiModelConfig>,
-        cleanVoices: List<TtsVoice>,
-    ): List<AiModelConfig> = models.map { m ->
-        val defaultVoiceId = m.ttsConfig.defaultVoiceEntityId
-        if (m.role == AiModelRole.TTS && defaultVoiceId != null &&
-            voicesForTtsModel(cleanVoices, m.id).none { it.id == defaultVoiceId }
-        ) {
-            m.copy(ttsConfig = m.ttsConfig.copy(defaultVoiceEntityId = null))
-        } else {
-            m
-        }
-    }
-
     private fun migrateLegacyTabSessions(profileId: String, tabs: List<BrowserTabState>): List<BrowserTabState> =
         tabs.filterNot { it.incognito }.map { tab ->
             val legacyState = tab.savedSessionState
@@ -299,34 +285,17 @@ class MBrowserRepository(
             }
         }
 
-    private fun migrateLoadedConversations(loaded: PersistedProfileState): List<AgentConversation> =
-        loaded.agentConversations.filterNot { it.isPrivate }.ifEmpty {
-            if (loaded.agentMessages.isNotEmpty() && loaded.tabs.any { it.id == loaded.activeTabId && !it.incognito }) {
-                listOf(
-                    AgentConversation(
-                        id = "conv-migrated",
-                        title = loaded.agentMessages.firstOrNull { it.isUser }?.text?.take(MIGRATED_TITLE_LEN)
-                            ?: dataStr(R.string.repo_default_chat_title, "Chat"),
-                        messages = loaded.agentMessages,
-                        updatedAtMs = loaded.agentMessages.last().createdAtMs,
-                    ),
-                )
-            } else {
-                emptyList()
-            }
-        }
-
     @Synchronized
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     fun saveProfileState(profileId: String, state: PersistedProfileState) {
         // Never persist Incognito tabs/downloads, private chats, or plaintext secrets in unencrypted JSON.
         val sanitizedKeys = state.aiApiKeys.map { k ->
-            saveVaultSecret("api_key_secret_${k.id}", k.secretKey)
+            saveVaultSecret("api_key_secret_${profileId}_${k.id}", k.secretKey)
             k.copy(secretKey = "")
         }
         val sanitizedProxies = state.proxyProfiles.map { p ->
-            saveVaultSecret("proxy_user_${p.id}", p.username)
-            saveVaultSecret("proxy_pass_${p.id}", p.password)
+            saveVaultSecret("proxy_user_${profileId}_${p.id}", p.username)
+            saveVaultSecret("proxy_pass_${profileId}_${p.id}", p.password)
             if (p.username.isNotEmpty() || p.password.isNotEmpty()) p.copy(username = "", password = "") else p
         }
         saveVaultSecret("ocr_xiaomi_api_key_$profileId", state.ocrSettings.xiaomiApiKey)
@@ -390,10 +359,26 @@ class MBrowserRepository(
      */
     private val vaultSecretCache = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    private fun getVaultSecret(vaultKey: String): String =
-        vaultSecretCache.getOrPut(vaultKey) {
-            runCatching { vault.get(vaultKey) }.getOrNull().orEmpty()
-        }
+    private fun getScopedVaultSecret(scopedKey: String, legacyKey: String): String {
+        val scoped = getVaultSecret(scopedKey)
+        return scoped.ifEmpty { getVaultSecret(legacyKey) }
+    }
+
+    private fun getVaultSecret(vaultKey: String): String {
+        vaultSecretCache[vaultKey]?.let { return it }
+        val loaded = runCatching { vault.get(vaultKey) }
+        return loaded.fold(
+            onSuccess = { value ->
+                val resolved = value.orEmpty()
+                vaultSecretCache[vaultKey] = resolved
+                resolved
+            },
+            onFailure = { err ->
+                android.util.Log.w("MBrowserRepository", "Vault read failed for $vaultKey: ${err.message}")
+                ""
+            },
+        )
+    }
 
     fun loadPasswords(profileId: String = "profile-personal"): List<PasswordVaultEntry> {
         val raw = vault.get("passwords_vault_json_$profileId") ?: return emptyList()
@@ -484,8 +469,16 @@ class MBrowserRepository(
             )
             val opdsUserPrefix = "opds_user_${valid}_"
             val opdsPassPrefix = "opds_pass_${valid}_"
+            val apiKeyPrefix = "api_key_secret_${valid}_"
+            val proxyUserPrefix = "proxy_user_${valid}_"
+            val proxyPassPrefix = "proxy_pass_${valid}_"
             val keysToRemove = entries.keys.filter { key ->
-                key in exactKeys || key.startsWith(opdsUserPrefix) || key.startsWith(opdsPassPrefix)
+                key in exactKeys ||
+                    key.startsWith(opdsUserPrefix) ||
+                    key.startsWith(opdsPassPrefix) ||
+                    key.startsWith(apiKeyPrefix) ||
+                    key.startsWith(proxyUserPrefix) ||
+                    key.startsWith(proxyPassPrefix)
             }
             if (keysToRemove.isNotEmpty()) {
                 keysToRemove.forEach { entries.remove(it) }
@@ -612,26 +605,10 @@ class MBrowserRepository(
         }.getOrNull()
     }
 
-    fun saveTtsSkillText(fileName: String, content: String): String {
-        val dir = ttsSkillsDirectory()
-        val safeBase = fileName.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").take(80)
-            .ifBlank { "tts_skill.md" }
-        val finalName = if (safeBase.endsWith(".md", true) || safeBase.endsWith(".txt", true)) safeBase else "$safeBase.md"
-        val dest = File(dir, finalName)
-        val atomic = AtomicFile(dest)
-        val stream = atomic.startWrite()
-        try {
-            stream.write(content.toByteArray(Charsets.UTF_8))
-            atomic.finishWrite(stream)
-        } catch (e: java.io.IOException) {
-            atomic.failWrite(stream)
-            throw e
-        }
-        return dest.absolutePath
-    }
+    fun saveTtsSkillText(fileName: String, content: String): String =
+        writeTtsSkillFile(ttsSkillsDirectory(), fileName, content)
 
     private companion object {
-        const val MIGRATED_TITLE_LEN = 56
         const val ATTACHMENT_NAME_LIMIT = 64
         const val MAX_AGENT_ATTACHMENT_BYTES = 24L * 1024L * 1024L
         const val LOG_IMG_EXTERNALIZE_MIN_CHARS = 4_096
@@ -641,24 +618,81 @@ class MBrowserRepository(
         val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp")
     }
 
-    fun readTtsSkillContent(filePath: String, inlineFallback: String = ""): String {
-        if (filePath.isNotBlank()) {
-            val file = File(filePath)
-            if (file.isFile) {
-                return runCatching { file.readText(Charsets.UTF_8) }.getOrDefault(inlineFallback)
-            }
+    fun readTtsSkillContent(filePath: String, inlineFallback: String = ""): String =
+        readTtsSkillFileOrFallback(filePath, inlineFallback)
+
+    fun deleteTtsSkillFile(filePath: String) =
+        deleteTtsSkillFileInDir(ttsSkillsDirectory(), filePath)
+}
+
+private const val REPO_MIGRATED_TITLE_LEN = 56
+private const val REPO_TTS_SKILL_NAME_LIMIT = 80
+
+private fun sanitizeTtsModelVoices(
+    models: List<AiModelConfig>,
+    cleanVoices: List<TtsVoice>,
+): List<AiModelConfig> = models.map { m ->
+    val defaultVoiceId = m.ttsConfig.defaultVoiceEntityId
+    if (m.role == AiModelRole.TTS && defaultVoiceId != null &&
+        voicesForTtsModel(cleanVoices, m.id).none { it.id == defaultVoiceId }
+    ) {
+        m.copy(ttsConfig = m.ttsConfig.copy(defaultVoiceEntityId = null))
+    } else {
+        m
+    }
+}
+
+private fun migrateLoadedConversations(loaded: PersistedProfileState): List<AgentConversation> =
+    loaded.agentConversations.filterNot { it.isPrivate }.ifEmpty {
+        if (loaded.agentMessages.isNotEmpty() && loaded.tabs.any { it.id == loaded.activeTabId && !it.incognito }) {
+            listOf(
+                AgentConversation(
+                    id = "conv-migrated",
+                    title = loaded.agentMessages.firstOrNull { it.isUser }?.text?.take(REPO_MIGRATED_TITLE_LEN)
+                        ?: dataStr(R.string.repo_default_chat_title, "Chat"),
+                    messages = loaded.agentMessages,
+                    updatedAtMs = loaded.agentMessages.last().createdAtMs,
+                ),
+            )
+        } else {
+            emptyList()
         }
-        return inlineFallback
     }
 
-    fun deleteTtsSkillFile(filePath: String) {
-        if (filePath.isBlank()) return
-        runCatching {
-            val dir = ttsSkillsDirectory().canonicalFile
-            val target = File(filePath).canonicalFile
-            if (target.parentFile == dir && target.isFile) {
-                target.delete()
-            }
+private fun writeTtsSkillFile(dir: File, fileName: String, content: String): String {
+    val safeBase = fileName.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").take(REPO_TTS_SKILL_NAME_LIMIT)
+        .ifBlank { "tts_skill.md" }
+    val finalName = if (safeBase.endsWith(".md", true) || safeBase.endsWith(".txt", true)) safeBase else "$safeBase.md"
+    val dest = File(dir, finalName)
+    val atomic = AtomicFile(dest)
+    val stream = atomic.startWrite()
+    try {
+        stream.write(content.toByteArray(Charsets.UTF_8))
+        atomic.finishWrite(stream)
+    } catch (e: java.io.IOException) {
+        atomic.failWrite(stream)
+        throw e
+    }
+    return dest.absolutePath
+}
+
+private fun readTtsSkillFileOrFallback(filePath: String, inlineFallback: String): String {
+    if (filePath.isNotBlank()) {
+        val file = File(filePath)
+        if (file.isFile) {
+            return runCatching { file.readText(Charsets.UTF_8) }.getOrDefault(inlineFallback)
+        }
+    }
+    return inlineFallback
+}
+
+private fun deleteTtsSkillFileInDir(dir: File, filePath: String) {
+    if (filePath.isBlank()) return
+    runCatching {
+        val canonicalDir = dir.canonicalFile
+        val target = File(filePath).canonicalFile
+        if (target.parentFile == canonicalDir && target.isFile) {
+            target.delete()
         }
     }
 }

@@ -53,8 +53,14 @@ def package(pack_id, repo, runtime, files, source="", target=""):
             digest = hashlib.sha256(data).hexdigest()
             size = len(data)
         contents.append(dict(name=name, url=url, bytes=size, sha256=digest))
+    card = info.get("cardData") or {}
+    raw_license = card.get("license")
+    if isinstance(raw_license, list):
+        license_str = " OR ".join(str(item).strip() for item in raw_license if str(item).strip())
+    else:
+        license_str = str(raw_license or "")
     return dict(id=pack_id, source=source, target=target, runtime=runtime, repository=repo,
-                revision=revision, license=info.get("cardData", {}).get("license", ""),
+                revision=revision, license=license_str,
                 files=contents)
 
 
@@ -100,13 +106,12 @@ def main():
     assets = root / "android/app/src/main/assets"
     catalog = assets / "translation-models.json"
     existing = json.loads(catalog.read_text(encoding="utf-8")) if catalog.exists() else []
-    # The speech packages use pinned files from release archives, outside the Hugging Face generator.
-    entries.extend(pack for pack in existing if pack["runtime"] == "speech")
     if args.marian_directory is not None:
         entries.extend(json.loads(path.read_text(encoding="utf-8"))
                        for path in sorted(args.marian_directory.glob("marian-*-ru.json")))
-    else:
-        entries.extend(pack for pack in existing if pack["runtime"] == "marian")
+    generated_ids = {pack["id"] for pack in entries if isinstance(pack, dict) and pack.get("id")}
+    # Preserve external packs (speech, local_llm, offline_agent, slm_gguf, detectors, untouched marian).
+    entries.extend(pack for pack in existing if pack.get("id") not in generated_ids)
     catalog.write_text(
         json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )

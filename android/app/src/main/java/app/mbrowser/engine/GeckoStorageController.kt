@@ -26,25 +26,25 @@ class GeckoStorageController internal constructor(
         }
     }
 
-    fun clearSiteStorage(host: String) {
+    fun clearSiteStorage(host: String) = state.runOnMain {
         runCatching {
             runtimeProvider().storageController.clearDataFromHost(host, StorageController.ClearFlags.ALL)
         }
     }
 
-    fun clearSiteCacheOnly(host: String) {
+    fun clearSiteCacheOnly(host: String) = state.runOnMain {
         runCatching {
             runtimeProvider().storageController.clearDataFromHost(host, StorageController.ClearFlags.ALL_CACHES)
         }
     }
 
-    fun clearSiteDataOnly(host: String) {
+    fun clearSiteDataOnly(host: String) = state.runOnMain {
         runCatching {
             runtimeProvider().storageController.clearDataFromHost(host, StorageController.ClearFlags.SITE_DATA)
         }
     }
 
-    fun clearAllGeckoCaches() {
+    fun clearAllGeckoCaches() = state.runOnMain {
         runCatching {
             runtimeProvider().storageController.clearData(StorageController.ClearFlags.ALL_CACHES)
         }

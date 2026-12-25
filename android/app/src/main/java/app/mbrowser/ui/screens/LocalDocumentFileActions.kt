@@ -97,6 +97,37 @@ internal suspend fun overwriteLocalDocumentFile(
     }
 }
 
+private const val MAX_SAFE_SHARE_FILENAME_LEN = 120
+private val UNSAFE_SHARE_FILENAME_CHARS = Regex("[^A-Za-z0-9._-]")
+
+internal fun sanitizeShareFileName(raw: String, fallback: String): String {
+    val leaf = raw.replace('\\', '/').substringAfterLast('/').trim()
+    val cleaned = leaf.replace(UNSAFE_SHARE_FILENAME_CHARS, "_").trim('.')
+    if (cleaned.isBlank() || cleaned == "." || cleaned == "..") return fallback
+    val truncated = if (cleaned.length <= MAX_SAFE_SHARE_FILENAME_LEN) {
+        cleaned
+    } else {
+        val ext = cleaned.substringAfterLast('.', "").take(12)
+        if (ext.isNotEmpty() && cleaned.contains('.')) {
+            val baseLen = (MAX_SAFE_SHARE_FILENAME_LEN - ext.length - 1).coerceAtLeast(1)
+            "${cleaned.substringBeforeLast('.').take(baseLen)}.$ext"
+        } else {
+            cleaned.take(MAX_SAFE_SHARE_FILENAME_LEN)
+        }
+    }
+    return truncated.takeIf { it.isNotBlank() && it != "." && it != ".." } ?: fallback
+}
+
+internal fun safeChildFile(dir: File, rawFileName: String, fallback: String): File {
+    dir.mkdirs()
+    val safeName = sanitizeShareFileName(rawFileName, fallback)
+    val candidate = File(dir, safeName)
+    val canonicalDir = dir.canonicalFile
+    val canonicalCandidate = candidate.canonicalFile
+    check(canonicalCandidate.parentFile == canonicalDir) { "Unsafe target file path" }
+    return canonicalCandidate
+}
+
 internal suspend fun sharePreparedDocument(
     context: Context,
     sourceName: String,
@@ -105,8 +136,8 @@ internal suspend fun sharePreparedDocument(
 ) {
     val file = withContext(Dispatchers.IO) {
         runCatching {
-            val out = File(context.cacheDir, "share_docs").apply { mkdirs() }
-                .let { File(it, sourceName.ifBlank { "document.txt" }) }
+            val shareDir = File(context.cacheDir, "shared")
+            val out = safeChildFile(shareDir, sourceName, "document.txt")
             out.writeBytes(bytes)
             out
         }.getOrNull()
@@ -115,13 +146,17 @@ internal suspend fun sharePreparedDocument(
         onFailureMessage(appStr(R.string.doc_share_prep_failed, "Failed to prepare file for sharing"))
         return
     }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "*/*"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "*/*"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure {
+        onFailureMessage(appStr(R.string.doc_share_prep_failed, "Failed to prepare file for sharing"))
     }
-    context.startActivity(Intent.createChooser(intent, sourceName).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
 internal suspend fun exportLocalDocumentToPdf(
@@ -132,10 +167,15 @@ internal suspend fun exportLocalDocumentToPdf(
     editableSections: List<DocumentSection>,
 ): Result<File> = withContext(Dispatchers.IO) {
     runCatching {
-        val baseName = sourceName.substringBeforeLast('.').ifBlank { "document" }
+        val baseRaw = sourceName.replace('\\', '/').substringAfterLast('/').substringBeforeLast('.')
+        val baseName = sanitizeShareFileName(baseRaw, "document")
         val pdfDir = context.getExternalFilesDir(android.os.Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
         val outDir = File(pdfDir, "exported_pdf")
-        val outFile = File(outDir, "${baseName}_${System.currentTimeMillis() % PDF_EXPORT_SUFFIX_MOD}.pdf")
+        val outFile = safeChildFile(
+            outDir,
+            "${baseName}_${System.currentTimeMillis() % PDF_EXPORT_SUFFIX_MOD}.pdf",
+            "document.pdf",
+        )
         val textBody = if (doc.sourceText != null) draftText else editableSections.joinToString("\n\n") { s ->
             val header = if (s.title.isNotBlank()) s.title + "\n" else ""
             val rowsTxt = if (s.rows.isNotEmpty()) s.rows.joinToString("\n") { it.joinToString(" | ") } else s.text

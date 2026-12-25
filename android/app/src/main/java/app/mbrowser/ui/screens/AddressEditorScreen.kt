@@ -104,11 +104,14 @@ fun AddressEditorScreen(
     val query = state.addressInput.trim()
     val queryLower = query.lowercase()
 
-    val matchingTabs = remember(state.tabs, state.activeTabId, queryLower) {
+    val biometric by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
+    val incognitoLocked = state.customization.biometricLockIncognito && !biometric.incognitoUnlocked
+    val matchingTabs = remember(state.tabs, state.activeTabId, queryLower, incognitoLocked) {
         if (queryLower.isEmpty()) emptyList()
         else state.tabs.asSequence()
             .filter {
                 it.id != state.activeTabId &&
+                    (!incognitoLocked || !it.incognito) &&
                     (it.title.contains(queryLower, ignoreCase = true) || it.url.contains(queryLower, ignoreCase = true))
             }
             .take(3)

@@ -245,3 +245,86 @@ def test_generate_catalog_builds_manifest_and_validates_ocr_sha(monkeypatch, tmp
     assert catalog.count(speech) == 1
     assert dicts["paddle-v6-rec"] == ["a", "b", "я"]
     assert hashlib.sha256(yml_bytes).hexdigest() == yml_sha
+
+
+def test_generate_catalog_preserves_external_packs_and_handles_null_card_data(monkeypatch, tmp_path):
+    yaml_mod = types.ModuleType("yaml")
+    yaml_mod.safe_load = lambda raw: {"PostProcess": {"character_dict": ["a"]}}
+    monkeypatch.setitem(sys.modules, "yaml", yaml_mod)
+    if str(TOOLS_DIR) not in sys.path:
+        monkeypatch.syspath_prepend(str(TOOLS_DIR))
+    generate_catalog = importlib.reload(importlib.import_module("generate_catalog"))
+
+    yml_bytes = b"PostProcess:\n  character_dict: [a]\n"
+
+    def fake_fetch(url):
+        if "api/models/" in url:
+            siblings = [
+                {"rfilename": f, "size": 12, "lfs": {"sha256": f"sha-{f}"}}
+                for f in (
+                    "model.tflite", "source.spm", "target.spm", "vocab.json", "config.json",
+                    "generation_config.json", "onnx/encoder_model_quantized.onnx",
+                    "onnx/decoder_model_quantized.onnx", "onnx/decoder_with_past_model_quantized.onnx",
+                    "sentencepiece.bpe.model", "tokenizer.json", "encoder_model.onnx", "decoder_model.onnx",
+                    "preprocessor_config.json", "vocab.txt", "detector.onnx", "inference.onnx", "lama_fp32.onnx",
+                )
+            ]
+            siblings.append({"rfilename": "inference.yml", "size": len(yml_bytes)})
+            return json.dumps({"sha": "rev999", "cardData": None, "siblings": siblings}).encode("utf-8")
+        return yml_bytes
+
+    monkeypatch.setattr(generate_catalog, "fetch", fake_fetch)
+
+    fake_root = tmp_path / "repo2"
+    (fake_root / "tools/translation").mkdir(parents=True)
+    (fake_root / "android/app/src/main/assets").mkdir(parents=True)
+    monkeypatch.setattr(generate_catalog, "__file__", str(fake_root / "tools/translation/generate_catalog.py"))
+
+    marian_dir = tmp_path / "marian_partial"
+    marian_dir.mkdir()
+    (marian_dir / "marian-en-ru.json").write_text(
+        json.dumps({"id": "marian-en-ru", "runtime": "marian", "files": []}),
+        encoding="utf-8",
+    )
+
+    existing_packs = [
+        {"id": "sts-sensevoice", "runtime": "speech", "files": []},
+        {"id": "offline-agent-qwen35", "runtime": "offline_agent", "files": []},
+        {"id": "local-llm-qwen3-1.7b", "runtime": "local_llm", "files": []},
+        {"id": "marian-ja-ru", "runtime": "marian", "files": []},
+    ]
+    (fake_root / "android/app/src/main/assets/translation-models.json").write_text(
+        json.dumps(existing_packs), encoding="utf-8",
+    )
+    monkeypatch.setattr(sys, "argv", ["generate_catalog.py", "--marian-directory", str(marian_dir)])
+    generate_catalog.main()
+
+    catalog = json.loads((fake_root / "android/app/src/main/assets/translation-models.json").read_text(encoding="utf-8"))
+    ids = {p["id"] for p in catalog}
+    assert {"sts-sensevoice", "offline-agent-qwen35", "local-llm-qwen3-1.7b", "marian-en-ru", "marian-ja-ru"}.issubset(ids)
+
+
+def test_verify_marian_rejects_empty_dir_and_duplicate_zip_entries(monkeypatch, tmp_path):
+    _install_fake_ml_modules(monkeypatch, tmp_path)
+    verify_marian = importlib.reload(importlib.import_module("verify_marian"))
+
+    empty_dir = tmp_path / "empty_packs"
+    empty_dir.mkdir()
+    monkeypatch.setattr(sys, "argv", ["verify_marian.py", str(empty_dir)])
+    with pytest.raises(ValueError, match="No marian-\\*-ru.json manifests"):
+        verify_marian.main()
+
+    dup_dir = tmp_path / "dup_packs"
+    dup_dir.mkdir()
+    payload = b"abc"
+    sha = hashlib.sha256(payload).hexdigest()
+    (dup_dir / "marian-en-ru.json").write_text(
+        json.dumps({"id": "marian-en-ru", "files": [{"name": "config.json", "bytes": 3, "sha256": sha}]}),
+        encoding="utf-8",
+    )
+    with zipfile.ZipFile(dup_dir / "marian-en-ru.zip", "w") as archive:
+        archive.writestr("config.json", payload)
+        archive.writestr("config.json", payload)
+    monkeypatch.setattr(sys, "argv", ["verify_marian.py", str(dup_dir)])
+    with pytest.raises(ValueError, match="Duplicate entries"):
+        verify_marian.main()

@@ -12,6 +12,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -80,7 +81,7 @@ class PrioritySlotMultiplexer(maxSlots: Int = MAX_MUX_SLOTS) {
         return try {
             block()
         } finally {
-            release()
+            withContext(NonCancellable) { release() }
             ticket?.cancel()
         }
     }
@@ -106,7 +107,7 @@ class PrioritySlotMultiplexer(maxSlots: Int = MAX_MUX_SLOTS) {
         return WaiterToken(pending)
     }
 
-    private suspend fun handleCancelledWaiter(pending: Waiter) {
+    private suspend fun handleCancelledWaiter(pending: Waiter) = withContext(NonCancellable) {
         var shouldRelease = false
         mutex.withLock {
             if (!waiters.remove(pending) && pending.ready.isCompleted) {

@@ -112,7 +112,7 @@ class GeckoAddonsController internal constructor(
             origins: Array<out String>,
             dataCollectionPermissions: Array<out String>,
         ): GeckoResult<AllowOrDeny> {
-            val newPerms = permissions.map { it }.filter { it.isNotBlank() }
+            val newPerms = (permissions.map { it } + dataCollectionPermissions.map { it }).filter { it.isNotBlank() }
             val newOrigins = origins.map { it }.filter { it.isNotBlank() }
             if (newPerms.isEmpty() && newOrigins.isEmpty()) {
                 return GeckoResult.fromValue(AllowOrDeny.ALLOW)
@@ -218,6 +218,21 @@ class GeckoAddonsController internal constructor(
             )
         }
         return token
+    }
+
+    fun dispose() {
+        if (promptDelegateInstalled) {
+            runCatching { runtimeProvider().webExtensionController.promptDelegate = null }
+            promptDelegateInstalled = false
+        }
+        synchronized(pendingLock) {
+            pendingUserInstall = null
+            activeInstallToken = null
+            activePromptId = null
+            activePromptCanceller = null
+        }
+        onAddonPermissionRequest = null
+        onCancelAddonPrompt = null
     }
 
     internal fun triggerCancelActivePromptForTest(token: String) {

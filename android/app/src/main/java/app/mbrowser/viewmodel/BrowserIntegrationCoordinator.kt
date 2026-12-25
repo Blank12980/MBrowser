@@ -247,13 +247,10 @@ class BrowserIntegrationCoordinator internal constructor(
     }
 
     fun lockAllOnBackground() {
-        val cfg = state.value.customization
-        if (cfg.biometricLockPasswords || cfg.biometricLockIncognito) {
-            _biometricState.value = BiometricSessionState(
-                passwordsUnlocked = false,
-                incognitoUnlocked = false,
-            )
-        }
+        _biometricState.value = BiometricSessionState(
+            passwordsUnlocked = false,
+            incognitoUnlocked = false,
+        )
     }
 
     fun zoomForHost(host: String): Int {

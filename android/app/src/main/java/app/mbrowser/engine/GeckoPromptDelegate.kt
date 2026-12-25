@@ -317,20 +317,27 @@ internal class GeckoPromptDelegate(
             result.complete(prompt.dismiss())
             return result
         }
+        prompt.setDelegate(object : GeckoSession.PromptDelegate.PromptInstanceDelegate {
+            override fun onPromptDismiss(p: GeckoSession.PromptDelegate.BasePrompt) {
+                completed.set(true)
+            }
+        })
         state.mainHandler.post {
-            handler(
-                MBrowserGeckoEngine.WebFilePromptRequest(
-                    id = "fp-${UUID.randomUUID()}",
-                    title = promptTitle,
-                    allowMultiple = allowMultiple,
-                    mimeTypes = mimeTypes,
-                    captureMode = prompt.capture,
-                    onComplete = { uris ->
-                        if (!completed.compareAndSet(false, true)) return@WebFilePromptRequest
-                        completeFilePrompt(prompt, result, allowMultiple, uris)
-                    },
-                ),
-            )
+            if (!completed.get() && !prompt.isComplete) {
+                handler(
+                    MBrowserGeckoEngine.WebFilePromptRequest(
+                        id = "fp-${UUID.randomUUID()}",
+                        title = promptTitle,
+                        allowMultiple = allowMultiple,
+                        mimeTypes = mimeTypes,
+                        captureMode = prompt.capture,
+                        onComplete = { uris ->
+                            if (!completed.compareAndSet(false, true)) return@WebFilePromptRequest
+                            completeFilePrompt(prompt, result, allowMultiple, uris)
+                        },
+                    ),
+                )
+            }
         }
         return result
     }
@@ -419,7 +426,10 @@ internal class GeckoPromptDelegate(
             }
         }
         val handler = engine.onWebPromptRequest
-        if (handler == null) {
+        val isProxyAuth = prompt is GeckoSession.PromptDelegate.AuthPrompt &&
+            (prompt.authOptions.flags and GeckoSession.PromptDelegate.AuthPrompt.AuthOptions.Flags.PROXY) != 0
+        val isBackgroundTab = state.visibleTabId != null && state.visibleTabId != tabId
+        if (handler == null || (isBackgroundTab && !isProxyAuth)) {
             safeComplete { prompt.dismiss() }
             return result
         }

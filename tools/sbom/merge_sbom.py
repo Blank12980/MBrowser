@@ -13,7 +13,7 @@ import uuid
 from typing import Any
 
 SPEC_VERSION = "1.5"
-REQ_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)\s*(?:==|>=|~=)\s*([^\s;#]+)")
+REQ_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(?:==|>=|~=)\s*([^\s;#,]+)")
 
 
 def _spdx_license(raw: str) -> list[dict[str, Any]]:
@@ -121,7 +121,8 @@ def parse_python_requirements(req_path: pathlib.Path) -> list[dict[str, Any]]:
         if not match:
             continue
         name, version = match.group(1), match.group(2)
-        purl = f"pkg:pypi/{name.lower()}@{version}"
+        normalized_name = re.sub(r"[-_.]+", "-", name).lower()
+        purl = f"pkg:pypi/{normalized_name}@{version}"
         components.append({
             "type": "library",
             "bom-ref": purl,
@@ -140,11 +141,15 @@ def parse_ml_catalog(models_json_path: pathlib.Path) -> list[dict[str, Any]]:
         if not pack_id:
             continue
         rev = str(pack.get("revision") or "main")
-        hashes = [
-            {"alg": "SHA-256", "content": f["sha256"]}
-            for f in pack.get("files", [])
-            if isinstance(f, dict) and len(str(f.get("sha256", ""))) == 64
-        ]
+        seen_hashes: set[str] = set()
+        hashes: list[dict[str, str]] = []
+        for f in pack.get("files", []):
+            if not isinstance(f, dict):
+                continue
+            sha = str(f.get("sha256", "")).strip()
+            if re.fullmatch(r"[0-9a-fA-F]{64}", sha) and sha.lower() not in seen_hashes:
+                seen_hashes.add(sha.lower())
+                hashes.append({"alg": "SHA-256", "content": sha.lower()})
         comp: dict[str, Any] = {
             "type": "machine-learning-model",
             "bom-ref": f"mbrowser-model:{pack_id}@{rev}",
@@ -184,18 +189,26 @@ def build_unified_sbom(
     requirements: list[pathlib.Path] | None = None,
 ) -> dict[str, Any]:
     groups: list[list[dict[str, Any]]] = []
-    if android_sbom and android_sbom.is_file():
+    if android_sbom is not None:
+        if not android_sbom.is_file():
+            raise FileNotFoundError(f"Missing SBOM input: {android_sbom}")
         groups.append(load_android_sbom(android_sbom))
-    if cargo_lock and cargo_lock.is_file():
+    if cargo_lock is not None:
+        if not cargo_lock.is_file():
+            raise FileNotFoundError(f"Missing SBOM input: {cargo_lock}")
         groups.append(parse_cargo_lock(cargo_lock))
-    if models_json and models_json.is_file():
+    if models_json is not None:
+        if not models_json.is_file():
+            raise FileNotFoundError(f"Missing SBOM input: {models_json}")
         groups.append(parse_ml_catalog(models_json))
     for pkg in npm_packages or []:
-        if pkg.is_file():
-            groups.append(parse_npm_packages(pkg))
+        if not pkg.is_file():
+            raise FileNotFoundError(f"Missing SBOM input: {pkg}")
+        groups.append(parse_npm_packages(pkg))
     for req in requirements or []:
-        if req.is_file():
-            groups.append(parse_python_requirements(req))
+        if not req.is_file():
+            raise FileNotFoundError(f"Missing SBOM input: {req}")
+        groups.append(parse_python_requirements(req))
 
     components = merge_components(groups)
     seed = hashlib.sha256(

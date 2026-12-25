@@ -59,41 +59,71 @@ class PdfTextSession internal constructor(
     private val doc: PDDocument,
 ) : Closeable {
     private val docMutex = Mutex()
+    private val lifecycleLock = Any()
     private val pageCache = HashMap<Int, PdfPageTextLayer>()
     private var outlineCache: List<PdfOutlineEntry>? = null
+    private var inFlight = 0
+    private var pendingClose = false
 
     @Volatile
     private var closed = false
 
     val pageCount: Int get() = doc.numberOfPages
 
-    suspend fun extractPage(pageIndex: Int): PdfPageTextLayer = withContext(Dispatchers.IO) {
-        docMutex.withLock {
-            if (closed) return@withLock PdfPageTextLayer(pageIndex, emptyList(), "")
+    private suspend fun <T> withOpenDoc(fallback: T, block: () -> T): T = withContext(Dispatchers.IO) {
+        val entered = synchronized(lifecycleLock) {
+            if (closed || pendingClose) {
+                false
+            } else {
+                inFlight++
+                true
+            }
+        }
+        if (!entered) return@withContext fallback
+        try {
+            docMutex.withLock {
+                if (closed || pendingClose) fallback else block()
+            }
+        } finally {
+            synchronized(lifecycleLock) {
+                inFlight--
+                if (pendingClose && inFlight == 0) closeLocked()
+            }
+        }
+    }
+
+    suspend fun extractPage(pageIndex: Int): PdfPageTextLayer =
+        withOpenDoc(PdfPageTextLayer(pageIndex, emptyList(), "")) {
             pageCache.getOrPut(pageIndex) { PdfTextExtractor.extractPageFromDoc(doc, pageIndex) }
         }
+
+    suspend fun extractAllPages(): Map<Int, PdfPageTextLayer> = withOpenDoc(emptyMap()) {
+        val result = LinkedHashMap<Int, PdfPageTextLayer>(doc.numberOfPages)
+        for (idx in 0 until doc.numberOfPages) {
+            result[idx] = pageCache.getOrPut(idx) { PdfTextExtractor.extractPageFromDoc(doc, idx) }
+        }
+        result
     }
 
-    suspend fun extractAllPages(): Map<Int, PdfPageTextLayer> = withContext(Dispatchers.IO) {
-        docMutex.withLock {
-            if (closed) return@withLock emptyMap()
-            val result = LinkedHashMap<Int, PdfPageTextLayer>(doc.numberOfPages)
-            for (idx in 0 until doc.numberOfPages) {
-                result[idx] = pageCache.getOrPut(idx) { PdfTextExtractor.extractPageFromDoc(doc, idx) }
-            }
-            result
-        }
-    }
-
-    suspend fun extractOutline(): List<PdfOutlineEntry> = withContext(Dispatchers.IO) {
-        docMutex.withLock {
-            if (closed) return@withLock emptyList()
-            outlineCache ?: PdfTextExtractor.extractOutlineFromDoc(doc).also { outlineCache = it }
-        }
+    suspend fun extractOutline(): List<PdfOutlineEntry> = withOpenDoc(emptyList()) {
+        outlineCache ?: PdfTextExtractor.extractOutlineFromDoc(doc).also { outlineCache = it }
     }
 
     override fun close() {
+        synchronized(lifecycleLock) {
+            if (closed) return
+            if (inFlight > 0) {
+                pendingClose = true
+            } else {
+                closeLocked()
+            }
+        }
+    }
+
+    private fun closeLocked() {
+        if (closed) return
         closed = true
+        pendingClose = false
         pageCache.clear()
         outlineCache = null
         runCatching { doc.close() }
@@ -401,8 +431,12 @@ object PdfTextExtractor {
 
         for (pos in positions) {
             val ch = pos.unicode.orEmpty()
-            val pw = pos.pageWidth.coerceAtLeast(1f)
-            val ph = pos.pageHeight.coerceAtLeast(1f)
+            val dir = ((pos.dir % 360f) + 360f) % 360f
+            val isRotated90Or270 = dir in 45f..135f || dir in 225f..315f
+            val rawPw = pos.pageWidth.coerceAtLeast(1f)
+            val rawPh = pos.pageHeight.coerceAtLeast(1f)
+            val pw = if (isRotated90Or270) rawPh else rawPw
+            val ph = if (isRotated90Or270) rawPw else rawPh
             val x = pos.xDirAdj
             val y = pos.yDirAdj
             val gw = pos.widthDirAdj.coerceAtLeast(0.5f)

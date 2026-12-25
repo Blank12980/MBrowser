@@ -34,6 +34,29 @@ class PaddleOnnxOcrEngine(
     private var translationDetStamp: String = ""
     private var cachedDict: List<String> = emptyList()
     private var cachedStamp: String = ""
+    private var inFlightCount: Int = 0
+    private var pendingRelease: Boolean = false
+
+    private fun closeAllSessionsLocked() {
+        runCatching { detSession?.close() }
+        runCatching { recSession?.close() }
+        runCatching { translationDetSession?.close() }
+        detSession = null
+        recSession = null
+        translationDetSession = null
+        translationDetStamp = ""
+        cachedStamp = ""
+        pendingRelease = false
+    }
+
+    private fun releaseInferenceLease() {
+        synchronized(lock) {
+            if (inFlightCount > 0) inFlightCount--
+            if (inFlightCount == 0 && pendingRelease) {
+                closeAllSessionsLocked()
+            }
+        }
+    }
 
     suspend fun recognize(bitmap: Bitmap): Result<OcrResult> = withContext(Dispatchers.IO) {
         runCatching {
@@ -62,42 +85,47 @@ class PaddleOnnxOcrEngine(
     ): Result<List<OcrLine>> = withContext(Dispatchers.IO) {
         runCatching {
             if (boxes.isEmpty()) return@runCatching emptyList()
-            val (env, det, rec, loadedDict) = ensureRecAndOptionalDet(recFile, dict, detFallbackFile)
-            val recHeight = inferRecInputHeight(rec)
-            val out = mutableListOf<OcrLine>()
-            for (box in boxes) {
-                currentCoroutineContext().ensureActive()
-                val crop = cropNormalized(bitmap, box) ?: continue
-                try {
-                    val strips = splitCropIntoLineBitmaps(crop) { bmp ->
-                        det?.let { runDetection(env, it, bmp) }.orEmpty()
-                    }
-                    val texts = mutableListOf<String>()
-                    var confSum = 0f
-                    var confCount = 0
-                    for (strip in strips) {
-                        val (raw, conf) = try {
-                            runRecognition(env, rec, strip, recHeight, loadedDict)
-                        } finally {
-                            if (strip !== crop) strip.recycle()
+            val loaded = ensureRecAndOptionalDet(recFile, dict, detFallbackFile)
+            try {
+                val (env, det, rec, loadedDict) = loaded
+                val recHeight = inferRecInputHeight(rec)
+                val out = mutableListOf<OcrLine>()
+                for (box in boxes) {
+                    currentCoroutineContext().ensureActive()
+                    val crop = cropNormalized(bitmap, box) ?: continue
+                    try {
+                        val strips = splitCropIntoLineBitmaps(crop) { bmp ->
+                            det?.let { runDetection(env, it, bmp) }.orEmpty()
                         }
-                        val norm = Normalizer.normalize(raw, Normalizer.Form.NFC).trim()
-                        if (norm.isNotEmpty()) {
-                            texts += norm
-                            confSum += conf
-                            confCount++
+                        val texts = mutableListOf<String>()
+                        var confSum = 0f
+                        var confCount = 0
+                        for (strip in strips) {
+                            val (raw, conf) = try {
+                                runRecognition(env, rec, strip, recHeight, loadedDict)
+                            } finally {
+                                if (strip !== crop) strip.recycle()
+                            }
+                            val norm = Normalizer.normalize(raw, Normalizer.Form.NFC).trim()
+                            if (norm.isNotEmpty()) {
+                                texts += norm
+                                confSum += conf
+                                confCount++
+                            }
                         }
+                        val combined = texts.joinToString(" ").trim()
+                        if (combined.isNotEmpty()) {
+                            val avgConf = if (confCount > 0) (confSum / confCount).coerceIn(0.1f, 1f) else 0.8f
+                            out += buildProportionalLine(combined, box, avgConf)
+                        }
+                    } finally {
+                        if (crop !== bitmap) crop.recycle()
                     }
-                    val combined = texts.joinToString(" ").trim()
-                    if (combined.isNotEmpty()) {
-                        val avgConf = if (confCount > 0) (confSum / confCount).coerceIn(0.1f, 1f) else 0.8f
-                        out += buildProportionalLine(combined, box, avgConf)
-                    }
-                } finally {
-                    if (crop !== bitmap) crop.recycle()
                 }
+                sortLinesReadingOrder(out)
+            } finally {
+                releaseInferenceLease()
             }
-            sortLinesReadingOrder(out)
         }
     }
 
@@ -121,7 +149,7 @@ class PaddleOnnxOcrEngine(
         runDetection(env, session, bitmap)
     }
 
-    private suspend fun recognizeWithSessions(bitmap: Bitmap, sessions: LoadedSessions): OcrResult {
+    private suspend fun recognizeWithSessions(bitmap: Bitmap, sessions: LoadedSessions): OcrResult = try {
         val started = System.currentTimeMillis()
         val (env, det, rec, dict) = sessions
         val lines = mutableListOf<OcrLine>()
@@ -138,24 +166,23 @@ class PaddleOnnxOcrEngine(
             }
         }
         val ordered = sortLinesReadingOrder(lines)
-        return OcrResult(
+        OcrResult(
             engine = OcrEngineKind.PADDLE_OCR,
             lines = ordered,
             fullText = ordered.joinToString("\n") { it.text },
             durationMs = (System.currentTimeMillis() - started).coerceAtLeast(1L),
         )
+    } finally {
+        releaseInferenceLease()
     }
 
     fun releaseSessions() {
         synchronized(lock) {
-            runCatching { detSession?.close() }
-            runCatching { recSession?.close() }
-            runCatching { translationDetSession?.close() }
-            detSession = null
-            recSession = null
-            translationDetSession = null
-            translationDetStamp = ""
-            cachedStamp = ""
+            if (inFlightCount > 0) {
+                pendingRelease = true
+            } else {
+                closeAllSessionsLocked()
+            }
         }
     }
 
@@ -177,13 +204,18 @@ class PaddleOnnxOcrEngine(
             recFile.lastModified(), dictionary?.hashCode() ?: dictFile.lastModified()).joinToString("|")
         val sessionsReady = detSession != null && recSession != null
         val cacheValid = cachedStamp == stamp && cachedDict.isNotEmpty()
-        if (sessionsReady && cacheValid) {
+        if (sessionsReady && cacheValid && !pendingRelease) {
+            inFlightCount++
             return@synchronized LoadedSessions(env, detSession!!, recSession!!, cachedDict)
         }
-        runCatching { detSession?.close() }
-        runCatching { recSession?.close() }
-        detSession = null
-        recSession = null
+        if (pendingRelease && inFlightCount == 0) {
+            closeAllSessionsLocked()
+        } else {
+            runCatching { detSession?.close() }
+            runCatching { recSession?.close() }
+            detSession = null
+            recSession = null
+        }
         OrtSession.SessionOptions().use { opts ->
             configureOrtSessionOptions(opts, lowMemory = false)
             detSession = env.createSession(detFile.absolutePath, opts)
@@ -191,6 +223,7 @@ class PaddleOnnxOcrEngine(
         }
         cachedDict = dictionary ?: dictFile.readLines(Charsets.UTF_8).filter(String::isNotEmpty)
         cachedStamp = stamp
+        inFlightCount++
         LoadedSessions(env, detSession!!, recSession!!, cachedDict)
     }
 
@@ -203,13 +236,19 @@ class PaddleOnnxOcrEngine(
         val detKey = detFallbackFile?.takeIf(File::isFile)?.let { "${it.absolutePath}|${it.lastModified()}" } ?: ""
         val stamp = "rec:${recFile.absolutePath}|${recFile.lastModified()}|$detKey|${dictionary.hashCode()}"
         val activeRec = recSession
-        if (activeRec != null && cachedStamp == stamp && cachedDict.isNotEmpty()) {
+        val cacheValid = activeRec != null && cachedStamp == stamp && cachedDict.isNotEmpty()
+        if (cacheValid && !pendingRelease) {
+            inFlightCount++
             return@synchronized LoadedRecSession(env, detSession, activeRec, cachedDict)
         }
-        runCatching { detSession?.close() }
-        runCatching { recSession?.close() }
-        detSession = null
-        recSession = null
+        if (pendingRelease && inFlightCount == 0) {
+            closeAllSessionsLocked()
+        } else {
+            runCatching { detSession?.close() }
+            runCatching { recSession?.close() }
+            detSession = null
+            recSession = null
+        }
         OrtSession.SessionOptions().use { opts ->
             configureOrtSessionOptions(opts, lowMemory = false)
             recSession = env.createSession(recFile.absolutePath, opts)
@@ -219,6 +258,7 @@ class PaddleOnnxOcrEngine(
         }
         cachedDict = dictionary
         cachedStamp = stamp
+        inFlightCount++
         LoadedRecSession(env, detSession, recSession!!, cachedDict)
     }
 
@@ -423,25 +463,34 @@ class PaddleOnnxOcrEngine(
             return tail
         }
 
-        fun sortBoxesReadingOrder(boxes: List<NormalizedRect>): List<NormalizedRect> =
-            boxes.sortedWith { a, b ->
-                val avgH = ((a.height + b.height) * 0.5f).coerceAtLeast(0.01f)
-                if (kotlin.math.abs(a.centerY - b.centerY) <= avgH * SAME_LINE_CENTER_RATIO) {
-                    a.left.compareTo(b.left)
+        private fun <T> sortByReadingOrder(items: List<T>, boundsOf: (T) -> NormalizedRect): List<T> {
+            if (items.size <= 1) return items
+            val sorted = items.sortedWith(compareBy({ boundsOf(it).centerY }, { boundsOf(it).left }))
+            val rows = mutableListOf<MutableList<T>>()
+            var anchorCenterY = 0f
+            var anchorHeight = 0f
+            for (item in sorted) {
+                val rect = boundsOf(item)
+                val sameRow = rows.isNotEmpty() && run {
+                    val avgH = ((anchorHeight + rect.height) * 0.5f).coerceAtLeast(0.01f)
+                    kotlin.math.abs(rect.centerY - anchorCenterY) <= avgH * SAME_LINE_CENTER_RATIO
+                }
+                if (sameRow) {
+                    rows.last().add(item)
                 } else {
-                    a.top.compareTo(b.top)
+                    rows.add(mutableListOf(item))
+                    anchorCenterY = rect.centerY
+                    anchorHeight = rect.height
                 }
             }
+            return rows.flatMap { row -> row.sortedBy { boundsOf(it).left } }
+        }
+
+        fun sortBoxesReadingOrder(boxes: List<NormalizedRect>): List<NormalizedRect> =
+            sortByReadingOrder(boxes) { it }
 
         private fun sortLinesReadingOrder(lines: List<OcrLine>): List<OcrLine> =
-            lines.sortedWith { a, b ->
-                val avgH = ((a.bounds.height + b.bounds.height) * 0.5f).coerceAtLeast(0.01f)
-                if (kotlin.math.abs(a.bounds.centerY - b.bounds.centerY) <= avgH * SAME_LINE_CENTER_RATIO) {
-                    a.bounds.left.compareTo(b.bounds.left)
-                } else {
-                    a.bounds.top.compareTo(b.bounds.top)
-                }
-            }
+            sortByReadingOrder(lines) { it.bounds }
 
         fun decodeCtcGreedy(
             logits: FloatArray,

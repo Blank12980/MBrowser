@@ -247,9 +247,10 @@ internal fun LocalDocumentScreen(
         val count = doc?.sections?.size ?: 0
         val index = page.coerceIn(0, (count - 1).coerceAtLeast(0))
 
+        val narrationMutator = remember { mutableStateOf<((BookReadingState) -> BookReadingState) -> Unit>({}) }
         val narrationController = rememberManagedBookNarrationController(
-            context, scope, doc, source.name, bookId, bookState, audioChunkStore, bookStore,
-            page, viewModel, onUpdatePage = { page = it }, onUpdateBookState = { bookState = it },
+            context, doc, source.name, bookId, bookState, audioChunkStore,
+            page, viewModel, onUpdatePage = { page = it }, onMutateBookState = { fn -> narrationMutator.value(fn) },
         )
         val narrationState by narrationController?.state?.collectAsStateWithLifecycle()
             ?: remember { mutableStateOf(BookNarrationState()) }
@@ -270,6 +271,7 @@ internal fun LocalDocumentScreen(
                 bookmarksCount = updated.bookmarks.size,
             )
         }
+        narrationMutator.value = ::updateBookState
 
         fun toggleBookmarkAt(secIdx: Int, secTitle: String, paraIdx: Int, excerpt: String) {
             updateBookState { cur ->

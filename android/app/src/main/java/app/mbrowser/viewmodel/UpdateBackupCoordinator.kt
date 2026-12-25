@@ -165,6 +165,7 @@ class UpdateBackupCoordinator internal constructor(
     private val onOpenUrlInBrowser: (String) -> Unit,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val isPasswordsUnlocked: () -> Boolean = { true },
+    private val isPasswordsSessionUnlocked: () -> Boolean = isPasswordsUnlocked,
 ) {
     private val _appUpdateState = MutableStateFlow(AppUpdateUiState())
     val appUpdateState: StateFlow<AppUpdateUiState> = _appUpdateState.asStateFlow()
@@ -487,7 +488,8 @@ class UpdateBackupCoordinator internal constructor(
     fun exportBrowserData(treeUri: Uri, passphrase: String) {
         if (_dataBackupState.value.isBusy) return
         val options = _dataBackupState.value.options
-        if (options.includeVault && !isPasswordsUnlocked()) {
+        val activeLocked = options.includeVault && !isPasswordsUnlocked()
+        if (activeLocked) {
             _dataBackupState.update {
                 it.copy(
                     errorMessage = appStr(
@@ -513,6 +515,7 @@ class UpdateBackupCoordinator internal constructor(
         backupJob = scope.launch {
             runCatching {
                 persistence.persistActiveProfile(immediate = true)
+                verifyOtherProfilesUnlockedIfNeeded(options)
                 withContext(ioDispatcher) {
                     gateway.exportBackup(treeUri, options, passphrase) { prog ->
                         _dataBackupState.update { it.copy(progress = prog) }
@@ -537,6 +540,23 @@ class UpdateBackupCoordinator internal constructor(
                     it.copy(isBusy = false, activeOperation = null, progress = null, errorMessage = msg)
                 }
             }
+        }
+    }
+
+    private suspend fun verifyOtherProfilesUnlockedIfNeeded(options: BackupOptions) {
+        if (!options.includeVault || isPasswordsSessionUnlocked()) return
+        val otherLocked = withContext(ioDispatcher) {
+            val activeId = state.value.activeProfileId
+            state.value.profiles.any { profile ->
+                profile.id != activeId &&
+                    persistence.loadLatestProfileState(profile).customization.biometricLockPasswords
+            }
+        }
+        check(!otherLocked) {
+            appStr(
+                R.string.backup_unlock_passwords_first,
+                "Unlock passwords with biometrics before exporting vault",
+            )
         }
     }
 

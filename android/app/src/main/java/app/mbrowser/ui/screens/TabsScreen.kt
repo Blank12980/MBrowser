@@ -115,20 +115,22 @@ fun TabsScreen(
                         )
                     }
 
-                    item {
-                        MBrowserActionsRow {
-                            MBrowserPrimaryButton(
-                                label = stringResource(R.string.nav_new_tab),
-                                icon = MBrowserIcons.Plus,
-                                onClick = { viewModel.tabs.createTab(incognito = showingPrivate) },
-                                modifier = Modifier.testTag(
-                                    if (showingPrivate) {
-                                        MBrowserTestTags.TABS_NEW_PRIVATE_BUTTON
-                                    } else {
-                                        MBrowserTestTags.TABS_NEW_NORMAL_BUTTON
-                                    },
-                                ),
-                            )
+                    if (!(showingPrivate && incognitoLocked)) {
+                        item {
+                            MBrowserActionsRow {
+                                MBrowserPrimaryButton(
+                                    label = stringResource(R.string.nav_new_tab),
+                                    icon = MBrowserIcons.Plus,
+                                    onClick = { viewModel.tabs.createTab(incognito = showingPrivate) },
+                                    modifier = Modifier.testTag(
+                                        if (showingPrivate) {
+                                            MBrowserTestTags.TABS_NEW_PRIVATE_BUTTON
+                                        } else {
+                                            MBrowserTestTags.TABS_NEW_NORMAL_BUTTON
+                                        },
+                                    ),
+                                )
+                            }
                         }
                     }
 

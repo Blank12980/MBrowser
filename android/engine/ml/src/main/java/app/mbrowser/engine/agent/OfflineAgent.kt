@@ -473,12 +473,9 @@ class OfflineAgent {
 }
 
 fun directOfflineCommand(input: String): OfflineCommand? {
-    val normalized = input.trim().trimEnd('.', '!', '?').lowercase()
-    val exactAction = directExactAction(normalized)
-    if (exactAction != null) return exactAction
-    val cleaned = input.trim().trimEnd('.', '!', '?')
-    val regexMatch = directRegexCommand(cleaned)
-    return regexMatch
+    val cleaned = input.trim().trimEnd('.', '!', '?').trim()
+    val normalized = cleaned.lowercase()
+    return directExactAction(normalized) ?: directRegexCommand(cleaned)
 }
 
 private fun directExactAction(normalized: String): OfflineCommand? {
@@ -522,9 +519,12 @@ private fun directRegexCommand(cleaned: String): OfflineCommand? {
         RegexOption.IGNORE_CASE,
     ).matchEntire(cleaned)
     return when {
-        historySearch != null -> OfflineCommand(OfflineAction.HISTORY.wire, text = historySearch.groupValues[1])
-        bookmarkSearch != null -> OfflineCommand(OfflineAction.BOOKMARKS.wire, text = bookmarkSearch.groupValues[1])
-        bookSearch != null -> OfflineCommand(OfflineAction.SEARCH_BOOK.wire, text = bookSearch.groupValues[1])
+        historySearch != null -> historySearch.groupValues[1].trim().takeIf { it.isNotEmpty() }
+            ?.let { OfflineCommand(OfflineAction.HISTORY.wire, text = it) }
+        bookmarkSearch != null -> bookmarkSearch.groupValues[1].trim().takeIf { it.isNotEmpty() }
+            ?.let { OfflineCommand(OfflineAction.BOOKMARKS.wire, text = it) }
+        bookSearch != null -> bookSearch.groupValues[1].trim().takeIf { it.isNotEmpty() }
+            ?.let { OfflineCommand(OfflineAction.SEARCH_BOOK.wire, text = it) }
         search != null -> {
             val target = search.groupValues[1]
             val act = if (target.equals("истории", true) || target.equals("history", true)) {
@@ -532,7 +532,7 @@ private fun directRegexCommand(cleaned: String): OfflineCommand? {
             } else {
                 OfflineAction.SAVED
             }
-            OfflineCommand(act.wire, text = search.groupValues[2])
+            search.groupValues[2].trim().takeIf { it.isNotEmpty() }?.let { OfflineCommand(act.wire, text = it) }
         }
         else -> null
     }

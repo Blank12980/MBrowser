@@ -218,7 +218,9 @@ test("content.js handles agent patches, undo, freeze, cosmetic css, autofill, se
     await content.sendCommand("setPageFrozen", { frozen: false });
     assert.equal(content.document.getElementById("mbrowser-freeze-style"), null);
 
-    const fillRes = await content.sendCommand("autofill", { username: "bob@example.org", password: "pw!" });
+    assert.equal((await content.sendCommand("autofill", { username: "bob@example.org", password: "pw!" })).ok, false);
+    assert.equal((await content.sendCommand("autofill", { username: "bob@example.org", password: "pw!", expectedHost: "evil.example.org" })).ok, false);
+    const fillRes = await content.sendCommand("autofill", { username: "bob@example.org", password: "pw!", expectedHost: "app.example.org" });
     assert.equal(fillRes.ok, true);
     assert.equal(content.document.getElementById("user").value, "bob@example.org");
     assert.equal(content.document.getElementById("pwd").value, "pw!");

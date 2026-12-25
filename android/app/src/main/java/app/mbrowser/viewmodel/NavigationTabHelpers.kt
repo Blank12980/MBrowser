@@ -141,7 +141,7 @@ internal fun buildNavigatedTab(
     title = title,
     lastLoadError = null,
     lastErrorIsProxy = false,
-    isConnectionSecure = !url.startsWith("http://", true),
+    isConnectionSecure = false,
     insecureConnectionWarning = insecureWarning,
     frozen = false,
     readerMode = false,

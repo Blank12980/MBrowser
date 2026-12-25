@@ -58,6 +58,10 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
 
     val findState by viewModel.mediaFind.findState.collectAsStateWithLifecycle()
     val fullscreenState by viewModel.mediaFind.fullscreenState.collectAsStateWithLifecycle()
+    val biometric by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
+    val incognitoLocked = state.activeTab.incognito &&
+        state.customization.biometricLockIncognito &&
+        !biometric.incognitoUnlocked
 
     val screenState = rememberSaveableStateHolder()
     val onBack: () -> Unit = { viewModel.chrome.navigateBack() }
@@ -65,14 +69,14 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
     BackHandler(
         enabled = fullscreenState.isFullscreen || findState.visible ||
             state.showAgentSheet || state.activeScreen != MBrowserScreen.BROWSER ||
-            !state.showNewTabHome || state.missingOfflineEntry != null,
+            (!incognitoLocked && (!state.showNewTabHome || state.missingOfflineEntry != null)),
     ) {
         when {
             fullscreenState.isFullscreen -> viewModel.mediaFind.exitFullScreen()
             findState.visible -> viewModel.mediaFind.closeFindInPage()
             state.showAgentSheet -> viewModel.agent.closeAgentSheet()
             state.activeScreen != MBrowserScreen.BROWSER -> viewModel.chrome.navigateBack()
-            else -> viewModel.tabs.browserBack()
+            !incognitoLocked -> viewModel.tabs.browserBack()
         }
     }
 

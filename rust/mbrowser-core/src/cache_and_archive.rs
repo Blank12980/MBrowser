@@ -255,7 +255,7 @@ pub fn compute_aspect_aware_dimensions(
 
 /// Intermediate image compression used before sending images to AI models,
 /// after receiving generated translated images, for caching, and for page archives.
-fn decode_image_bounded(raw_image: &[u8]) -> Option<DynamicImage> {
+pub(crate) fn decode_image_bounded(raw_image: &[u8]) -> Option<DynamicImage> {
     let mut reader = image::ImageReader::new(Cursor::new(raw_image))
         .with_guessed_format()
         .ok()?;
@@ -535,6 +535,7 @@ fn write_page_archive_into<W: Write + std::io::Seek>(
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
 
     let mut asset_entries = Vec::new();
+    let mut used_paths = std::collections::HashSet::new();
     for asset in input.images {
         let compressed = compress_image_lossless(&asset.data);
         let ext = match compressed.mime_type.as_str() {
@@ -548,14 +549,19 @@ fn write_page_archive_into<W: Write + std::io::Seek>(
             .filename
             .replace("..", "")
             .replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
-        let entry_path = format!("assets/{safe_name}.{ext}");
+        let mut entry_path = format!("assets/{safe_name}.{ext}");
+        let mut suffix = 2u32;
+        while !used_paths.insert(entry_path.clone()) {
+            entry_path = format!("assets/{safe_name}_{suffix}.{ext}");
+            suffix += 1;
+        }
         let token_placeholder = format!("assets/{safe_name}.asset");
         if html_out.contains(&token_placeholder) {
-            html_out = html_out.replace(&token_placeholder, &entry_path);
+            html_out = html_out.replacen(&token_placeholder, &entry_path, 1);
         }
         let quoted_placeholder = format!("assets/{safe_name}\"");
         if html_out.contains(&quoted_placeholder) {
-            html_out = html_out.replace(&quoted_placeholder, &format!("{entry_path}\""));
+            html_out = html_out.replacen(&quoted_placeholder, &format!("{entry_path}\""), 1);
         }
         zip.start_file(&entry_path, options)?;
         zip.write_all(&compressed.bytes)?;
@@ -1358,5 +1364,34 @@ mod tests {
             assert_eq!(cache.site_bytes(host), 0);
             assert_eq!(cache.get(host, "k1", None), None);
         }
+    }
+
+    #[test]
+    fn archive_page_to_zip_deduplicates_colliding_sanitized_asset_filenames() {
+        let mut png_buf = Cursor::new(Vec::new());
+        DynamicImage::ImageRgb8(image::RgbImage::from_pixel(4, 4, image::Rgb([1, 2, 3])))
+            .write_to(&mut png_buf, ImageFormat::Png)
+            .unwrap();
+        let data = png_buf.into_inner();
+        let zip_bytes = archive_page_to_zip(PageArchiveInput {
+            url: "https://example.org/dup".into(),
+            title: "Dup Assets".into(),
+            html_snapshot: "<html><body><img src=\"assets/a_b.asset\"><img src=\"assets/a_b.asset\"></body></html>".into(),
+            images: vec![
+                ArchiveAsset { filename: "a/b".into(), data: data.clone() },
+                ArchiveAsset { filename: "a:b".into(), data },
+            ],
+            inline_css: String::new(),
+            state_json: "{}".into(),
+            max_image_dim: 1280,
+            webp_quality: 80,
+        });
+        assert!(!zip_bytes.is_empty());
+        let mut archive = zip::ZipArchive::new(Cursor::new(zip_bytes)).unwrap();
+        let names: Vec<String> = (0..archive.len())
+            .map(|i| archive.by_index(i).unwrap().name().unwrap().into_owned())
+            .collect();
+        assert!(names.iter().any(|n| n == "assets/a_b.png" || n == "assets/a_b.webp"));
+        assert!(names.iter().any(|n| n == "assets/a_b_2.png" || n == "assets/a_b_2.webp"));
     }
 }

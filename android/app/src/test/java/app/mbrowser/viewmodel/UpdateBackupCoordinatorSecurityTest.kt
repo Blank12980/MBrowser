@@ -211,4 +211,55 @@ class UpdateBackupCoordinatorSecurityTest {
             coord.appUpdateState.value.errorMessage,
         )
     }
+
+    @Test
+    fun exportVaultBlockedWhenAnotherProfileHasBiometricLockPasswordsEnabled() = runTest {
+        val dir = tempFolder.newFolder("upd-cross-profile-lock")
+        var exportInvoked = false
+        val gateway = object : UpdateBackupGateway by FakeGateway(dir) {
+            override suspend fun exportBackup(
+                treeUri: Uri,
+                options: BackupOptions,
+                passphrase: String,
+                onProgress: (BackupProgress) -> Unit,
+            ): BackupSummary {
+                exportInvoked = true
+                error("should not export")
+            }
+        }
+        val lockedProfile = BrowserProfile(id = "locked-prof", name = "Locked", initials = "LK")
+        val unlockedProfile = BrowserProfile(id = "unlocked-prof", name = "Unlocked", initials = "UL")
+        val persistence = object : ProfilePersistencePort by FakePersistence() {
+            override fun loadLatestProfileState(profile: BrowserProfile): PersistedProfileState =
+                if (profile.id == lockedProfile.id) {
+                    PersistedProfileState(customization = app.mbrowser.data.CustomizationConfig(biometricLockPasswords = true))
+                } else {
+                    PersistedProfileState()
+                }
+        }
+        val dispatcher = StandardTestDispatcher(testScheduler)
+        val coord = UpdateBackupCoordinator(
+            state = UiStateHolder(
+                MBrowserUiState(
+                    profiles = listOf(unlockedProfile, lockedProfile),
+                    activeProfileId = unlockedProfile.id,
+                    customization = app.mbrowser.data.CustomizationConfig(biometricLockPasswords = false),
+                ),
+            ),
+            persistence = persistence,
+            logger = FakeLogger(),
+            proxyPort = FakeProxyPort(),
+            gateway = gateway,
+            scope = this,
+            onUpdateCustomization = {},
+            onOpenUrlInBrowser = {},
+            ioDispatcher = dispatcher,
+            isPasswordsUnlocked = { true },
+            isPasswordsSessionUnlocked = { false },
+        )
+        coord.exportBrowserData(Uri.parse("content://example/tree"), "StrongPassphrase1!")
+        advanceUntilIdle()
+        assertFalse(exportInvoked)
+        assertTrue(coord.dataBackupState.value.errorMessage.orEmpty().isNotBlank())
+    }
 }

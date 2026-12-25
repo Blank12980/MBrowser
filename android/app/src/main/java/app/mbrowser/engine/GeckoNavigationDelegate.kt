@@ -43,9 +43,21 @@ internal class GeckoNavigationDelegate(
             hasUserGesture: Boolean,
         ) {
             if (state.sessions[tab.id] !== session) return
-            if (url?.startsWith("http", ignoreCase = true) == true && !OfflinePageHttpServer.isOfflineUrl(url)) {
-                onDocumentUrlChanged(url)
-                handleLocationCommitted(tab, url)
+            val targetUrl = url?.trim().orEmpty()
+            if (targetUrl.isEmpty() || offlineBridge.isOwnOfflineUrl(targetUrl)) return
+            if (isHttpOrHttpsUrl(targetUrl)) {
+                onDocumentUrlChanged(targetUrl)
+                handleLocationCommitted(tab, targetUrl)
+            } else {
+                onDocumentUrlChanged(targetUrl)
+                state.lastKnownTabs[tab.id] = (state.lastKnownTabs[tab.id] ?: tab).copy(
+                    url = targetUrl,
+                    isConnectionSecure = false,
+                )
+                sessionOps.cancelLoadWatchdog(tab.id)
+                state.loadPhases.remove(tab.id)
+                engine.onPageNavigated?.invoke(tab.id, targetUrl, null)
+                engine.onSecurityChanged?.invoke(tab.id, false, false, null)
             }
         }
 
@@ -75,12 +87,12 @@ internal class GeckoNavigationDelegate(
         request: GeckoSession.NavigationDelegate.LoadRequest,
         lastDocumentUrl: String,
     ): GeckoResult<AllowOrDeny> {
-        val isOfflineLoopback = OfflinePageHttpServer.isOfflineUrl(reqUri)
+        val isOfflineLoopback = offlineBridge.isOwnOfflineUrl(reqUri)
         val offlineDecision = evaluateOfflineRequest(tab, reqUri, request, isOfflineLoopback)
         if (offlineDecision != null) return offlineDecision
         if (!isHttpOrHttpsUrl(reqUri)) return GeckoResult.fromValue(AllowOrDeny.ALLOW)
-        if (isNavigationAdblocked(reqUri, lastDocumentUrl)) return GeckoResult.fromValue(AllowOrDeny.DENY)
         val currentTab = state.lastKnownTabs[tab.id] ?: tab
+        if (isNavigationAdblocked(reqUri, lastDocumentUrl, currentTab.incognito)) return GeckoResult.fromValue(AllowOrDeny.DENY)
         return extensionBridge.awaitSafeNavigation(
             tabId = tab.id,
             url = reqUri,
@@ -95,30 +107,35 @@ internal class GeckoNavigationDelegate(
         request: GeckoSession.NavigationDelegate.LoadRequest,
         isOfflineLoopback: Boolean,
     ): GeckoResult<AllowOrDeny>? {
+        val hasOffline = offlineBridge.hasOfflineTarget(tab.id)
         val copyFile = offlineBridge.fileForTab(tab.id)
-        if (copyFile != null && !request.isDirectNavigation) {
+        if (hasOffline && !request.isDirectNavigation) {
             val isExternalHttp = request.hasUserGesture && !isOfflineLoopback && isHttpOrHttpsUrl(reqUri)
             if (isExternalHttp) {
                 state.mainHandler.post { engine.onOfflineLink?.invoke(tab.id, reqUri) }
             }
-            val localUri = offlineBridge.urlForTab(tab.id) ?: Uri.fromFile(copyFile).toString()
-            if (reqUri.substringBefore('#') != localUri) return GeckoResult.fromValue(AllowOrDeny.DENY)
+            val localUri = offlineBridge.urlForTab(tab.id) ?: copyFile?.let { Uri.fromFile(it).toString() }
+            if (localUri == null || reqUri.substringBefore('#') != localUri) {
+                return GeckoResult.fromValue(AllowOrDeny.DENY)
+            }
         }
         return if (isOfflineLoopback) GeckoResult.fromValue(AllowOrDeny.ALLOW) else null
     }
 
-    private fun isNavigationAdblocked(reqUri: String, lastDocumentUrl: String): Boolean {
+    private fun isNavigationAdblocked(reqUri: String, lastDocumentUrl: String, incognito: Boolean): Boolean {
         val host = parseHttpHost(reqUri)
         val matchedFastHost = findMatchedFastHost(host)
         if (matchedFastHost != null) {
-            val event = BlockedTrackerEvent(
-                id = "blk-${SystemClock.elapsedRealtimeNanos()}",
-                domain = host,
-                url = reqUri,
-                rule = "||$matchedFastHost^",
-                engine = "AdGuard",
-            )
-            engine.onAdsBlocked?.invoke(listOf(event), 1)
+            if (!incognito) {
+                val event = BlockedTrackerEvent(
+                    id = "blk-${SystemClock.elapsedRealtimeNanos()}",
+                    domain = host,
+                    url = reqUri,
+                    rule = "||$matchedFastHost^",
+                    engine = "AdGuard",
+                )
+                engine.onAdsBlocked?.invoke(listOf(event), 1)
+            }
             return true
         }
         if (extensionBridge.hasRustSubscriptions || extensionBridge.hasComplexCustomAdblock) {
@@ -187,7 +204,7 @@ internal class GeckoNavigationDelegate(
         if (state.sessions[tab.id] !== session) return GeckoResult.fromValue(null)
         sessionOps.cancelLoadWatchdog(tab.id)
         state.loadPhases.remove(tab.id)
-        val isHttp = uri?.startsWith("http", ignoreCase = true) == true && !OfflinePageHttpServer.isOfflineUrl(uri)
+        val isHttp = uri?.startsWith("http", ignoreCase = true) == true && !offlineBridge.isOwnOfflineUrl(uri)
         val curAttempt = if (uri != null) state.loadRetryCounts[tab.id to uri] ?: 0 else 0
         val retryDecision = decideLoadErrorRetry(
             errorCode = error.code,

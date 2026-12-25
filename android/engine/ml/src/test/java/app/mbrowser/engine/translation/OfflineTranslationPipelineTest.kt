@@ -7,8 +7,10 @@ import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.rust.RustBridge
 import app.mbrowser.rust.TextTranslationBatchResponseDto
 import app.mbrowser.rust.TranslatedBlockResultDto
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -141,6 +143,9 @@ class OfflineTranslationPipelineTest {
         val activeCalls = AtomicInteger(0)
         val maxConcurrentCalls = AtomicInteger(0)
         val totalCalls = AtomicInteger(0)
+        val twoConcurrent = CompletableDeferred<Unit>()
+        val releaseFirstBatch = CompletableDeferred<Unit>()
+        val firstBatchDelivered = CompletableDeferred<Unit>()
         val deliveredBatches = Collections.synchronizedList(mutableListOf<List<String>>())
         val progressSnapshots = Collections.synchronizedList(mutableListOf<TranslationBatchProgress>())
 
@@ -149,19 +154,24 @@ class OfflineTranslationPipelineTest {
             models = null,
             llmBatchExecutor = { payloadJson ->
                 val active = activeCalls.incrementAndGet()
-                maxConcurrentCalls.accumulateAndGet(active, ::maxOf)
-                val callNo = totalCalls.incrementAndGet()
+                val peak = maxConcurrentCalls.accumulateAndGet(active, ::maxOf)
+                if (peak >= 2) {
+                    twoConcurrent.complete(Unit)
+                    releaseFirstBatch.complete(Unit)
+                }
+                totalCalls.incrementAndGet()
                 try {
                     val obj = RustBridge.json.parseToJsonElement(payloadJson) as JsonObject
                     val items = obj["items"] as JsonArray
                     val firstText = ((items.first() as JsonObject)["text"] as JsonPrimitive).content
-                    // Make the batch containing block 0 fast and the next batch deliberately slower
-                    val delayMs = when {
-                        firstText.contains("Block 0 ") -> 60L
-                        firstText.contains("Block 6 ") -> 280L
-                        else -> 160L
+                    withTimeout(5_000L) {
+                        if (firstText.contains("Block 0 ")) {
+                            twoConcurrent.await()
+                            releaseFirstBatch.await()
+                        } else {
+                            firstBatchDelivered.await()
+                        }
                     }
-                    delay(delayMs)
                     val translated = items.map { el ->
                         val item = el as JsonObject
                         val id = (item["id"] as JsonPrimitive).content
@@ -197,7 +207,11 @@ class OfflineTranslationPipelineTest {
             scope = scope,
             modelJson = modelJson,
             maxParallelRequests = 4,
-            onBatch = { batch -> deliveredBatches.add(batch.map { it.id }) },
+            onBatch = { batch ->
+                val ids = batch.map { it.id }
+                deliveredBatches.add(ids)
+                if ("blk-0" in ids) firstBatchDelivered.complete(Unit)
+            },
             onProgress = { progressSnapshots.add(it) },
         )
 

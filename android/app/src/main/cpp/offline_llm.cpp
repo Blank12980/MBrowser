@@ -54,6 +54,7 @@ struct StopCheck {
     const std::atomic<bool> *cancelled;
 
     bool active() const {
+        if (env->ExceptionCheck()) return false;
         if (cancelled && cancelled->load(std::memory_order_acquire)) return false;
         if (!callback) return true;
         return activeMethod && env->CallBooleanMethod(callback, activeMethod) == JNI_TRUE
@@ -102,12 +103,54 @@ float sanitizeFloat(float value, float fallback, float lo, float hi) {
     return std::isfinite(value) ? std::clamp(value, lo, hi) : fallback;
 }
 
+void appendUtf8CodePoint(std::string &out, uint32_t cp) {
+    if (cp <= 0x7Fu) {
+        out.push_back(static_cast<char>(cp));
+    } else if (cp <= 0x7FFu) {
+        out.push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0xFFFFu) {
+        out.push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp <= 0x10FFFFu) {
+        out.push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out.push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out.append("\xEF\xBF\xBD", 3);
+    }
+}
+
 std::string text(JNIEnv *env, jstring value) {
     if (!value) return {};
-    const char *utf = env->GetStringUTFChars(value, nullptr);
-    if (!utf) return {};
-    std::string result(utf);
-    env->ReleaseStringUTFChars(value, utf);
+    const jsize len = env->GetStringLength(value);
+    if (len <= 0) return {};
+    const jchar *chars = env->GetStringChars(value, nullptr);
+    if (!chars) return {};
+    std::string result;
+    result.reserve(static_cast<size_t>(len) * 2);
+    for (jsize i = 0; i < len; ++i) {
+        const uint32_t unit = chars[i];
+        if (unit >= 0xD800u && unit <= 0xDBFFu) {
+            if (i + 1 < len) {
+                const uint32_t low = chars[i + 1];
+                if (low >= 0xDC00u && low <= 0xDFFFu) {
+                    const uint32_t cp = 0x10000u + (((unit - 0xD800u) << 10) | (low - 0xDC00u));
+                    appendUtf8CodePoint(result, cp);
+                    ++i;
+                    continue;
+                }
+            }
+            appendUtf8CodePoint(result, 0xFFFDu);
+        } else if (unit >= 0xDC00u && unit <= 0xDFFFu) {
+            appendUtf8CodePoint(result, 0xFFFDu);
+        } else {
+            appendUtf8CodePoint(result, unit);
+        }
+    }
+    env->ReleaseStringChars(value, chars);
     return result;
 }
 
@@ -239,7 +282,7 @@ jbyteArray runCompletion(
         return nullptr;
     }
     const int nCtx = static_cast<int>(llama_n_ctx(session.context.get()));
-    if (count + outputLimit > nCtx) {
+    if (static_cast<int64_t>(count) + static_cast<int64_t>(outputLimit) > static_cast<int64_t>(nCtx)) {
         report(env, stats, count, 0, 0, 0, elapsedMs(started, Clock::now()));
         return env->NewByteArray(0);
     }
@@ -294,14 +337,24 @@ jbyteArray runCompletion(
         if (llama_vocab_is_eog(vocab, token)) break;
         ++generated;
         char piece[256];
-        const int length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
+        std::vector<char> bigPiece;
+        const char *piecePtr = piece;
+        int length = llama_token_to_piece(vocab, token, piece, sizeof(piece), 0, false);
         if (length < 0) {
-            llama_memory_clear(mem, false);
-            fail(env, "Локальная модель вернула слишком длинный токен");
-            return nullptr;
+            const int64_t needed = -static_cast<int64_t>(length);
+            if (needed > 0 && needed <= 8192) {
+                bigPiece.resize(static_cast<size_t>(needed));
+                length = llama_token_to_piece(vocab, token, bigPiece.data(), static_cast<int32_t>(needed), 0, false);
+                piecePtr = bigPiece.data();
+            }
+            if (length < 0) {
+                llama_memory_clear(mem, false);
+                fail(env, "Локальная модель вернула слишком длинный токен");
+                return nullptr;
+            }
         }
-        completed.append(piece, static_cast<size_t>(length));
-        emitter.emit(piece, length, generated, firstTokenMs);
+        completed.append(piecePtr, static_cast<size_t>(length));
+        emitter.emit(piecePtr, length, generated, firstTokenMs);
         if (step + 1 >= outputLimit) break;
         const int status = llama_decode(session.context.get(), llama_batch_get_one(&token, 1));
         if (abortCheck.aborted || session.cancelled.load(std::memory_order_acquire)) {
@@ -599,16 +652,22 @@ Java_app_mbrowser_engine_agent_OfflineAgentNative_formatChat(
     std::vector<llama_chat_message> msgs(static_cast<size_t>(n));
     for (jsize i = 0; i < n; ++i) {
         auto rObj = static_cast<jstring>(env->GetObjectArrayElement(roles, i));
+        if (env->ExceptionCheck()) return nullptr;
         auto cObj = static_cast<jstring>(env->GetObjectArrayElement(contents, i));
+        if (env->ExceptionCheck()) {
+            if (rObj) env->DeleteLocalRef(rObj);
+            return nullptr;
+        }
         roleStrs[i] = text(env, rObj);
         contentStrs[i] = text(env, cObj);
         if (rObj) env->DeleteLocalRef(rObj);
         if (cObj) env->DeleteLocalRef(cObj);
         msgs[i] = {roleStrs[i].c_str(), contentStrs[i].c_str()};
     }
+    constexpr int64_t kMaxFormattedChatBytes = 4 * 1024 * 1024;
     std::vector<char> buf(4096);
     int32_t needed = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), addGenerationPrompt == JNI_TRUE, buf.data(), static_cast<int32_t>(buf.size()));
-    if (needed < 0) return nullptr;
+    if (needed < 0 || static_cast<int64_t>(needed) >= kMaxFormattedChatBytes) return nullptr;
     if (static_cast<size_t>(needed) >= buf.size()) {
         buf.resize(static_cast<size_t>(needed) + 1);
         needed = llama_chat_apply_template(tmpl, msgs.data(), msgs.size(), addGenerationPrompt == JNI_TRUE, buf.data(), static_cast<int32_t>(buf.size()));

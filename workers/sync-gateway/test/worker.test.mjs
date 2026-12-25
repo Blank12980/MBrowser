@@ -5,9 +5,19 @@ import worker from "../src/index.ts";
 function createMemoryKv() {
   const store = new Map();
   return {
-    async getWithMetadata(key) {
+    async getWithMetadata(key, options) {
       const entry = store.get(key);
       if (!entry) return { value: null, metadata: null };
+      if (options?.type === "stream") {
+        const copy = new Uint8Array(entry.value.slice(0));
+        const stream = new ReadableStream({
+          start(controller) {
+            controller.enqueue(copy);
+            controller.close();
+          },
+        });
+        return { value: stream, metadata: entry.metadata };
+      }
       return { value: entry.value.slice(0), metadata: entry.metadata };
     },
     async put(key, value, options) {
@@ -263,4 +273,69 @@ test("rejects empty If-Match header with 412 instead of bypassing precondition",
     env,
   );
   assert.equal(delEmptyIfMatch.status, 412);
+});
+
+test("enforces RFC 9110 weak ETag rejection in If-Match, wildcard preconditions, and multi-ETag If-None-Match", async () => {
+  const env = makeEnv();
+  const headers = { Authorization: `Bearer ${env.SYNC_BEARER_TOKEN}` };
+  const url = "https://sync.example/v1/sync/rfc-etags";
+
+  const missingWildcard = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...headers, "If-Match": "*" },
+      body: makeMbvkBytes("v1"),
+    }),
+    env,
+  );
+  assert.equal(missingWildcard.status, 412);
+
+  const createOnly = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...headers, "If-None-Match": "*" },
+      body: makeMbvkBytes("v1"),
+    }),
+    env,
+  );
+  assert.equal(createOnly.status, 200);
+  const { revision } = await createOnly.json();
+
+  const createAgain = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...headers, "If-None-Match": "*" },
+      body: makeMbvkBytes("v2"),
+    }),
+    env,
+  );
+  assert.equal(createAgain.status, 412);
+
+  const weakIfMatch = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...headers, "If-Match": `W/"${revision}"` },
+      body: makeMbvkBytes("v2"),
+    }),
+    env,
+  );
+  assert.equal(weakIfMatch.status, 412);
+
+  const multiIfNoneMatch = await worker.fetch(
+    new Request(url, {
+      headers: { ...headers, "If-None-Match": `"other", W/"${revision}"` },
+    }),
+    env,
+  );
+  assert.equal(multiIfNoneMatch.status, 304);
+
+  const existingWildcard = await worker.fetch(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...headers, "If-Match": "*" },
+      body: makeMbvkBytes("v3"),
+    }),
+    env,
+  );
+  assert.equal(existingWildcard.status, 200);
 });

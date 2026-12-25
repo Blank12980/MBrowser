@@ -733,7 +733,9 @@ impl DualAdBlockEngine {
     }
 
     pub fn cosmetic_resources_for_url(&self, url: &str) -> CosmeticResourcesDto {
-        let mut selectors: Vec<String> = Vec::new();
+        use std::collections::HashSet;
+
+        let mut exceptions: HashSet<String> = HashSet::new();
         let mut site_selectors: Vec<String> = Vec::new();
         let mut scripts: Vec<String> = Vec::new();
         let mut any_generichide = false;
@@ -741,13 +743,10 @@ impl DualAdBlockEngine {
         if self.adguard_enabled {
             let res = self.adguard.url_cosmetic_resources(url);
             any_generichide |= res.generichide;
-            if !res.generichide {
-                selectors.extend(self.adguard_generic_cosmetic.iter().cloned());
-            }
+            exceptions.extend(res.exceptions);
             for sel in res.hide_selectors {
                 if is_valid_standard_css_selector(&sel) {
-                    site_selectors.push(sel.clone());
-                    selectors.push(sel);
+                    site_selectors.push(sel);
                 }
             }
             if !res.injected_script.trim().is_empty() {
@@ -757,20 +756,29 @@ impl DualAdBlockEngine {
         if self.ublock_enabled {
             let res = self.ublock.url_cosmetic_resources(url);
             any_generichide |= res.generichide;
-            if !res.generichide {
-                selectors.extend(self.ublock_generic_cosmetic.iter().cloned());
-            }
+            exceptions.extend(res.exceptions);
             for sel in res.hide_selectors {
                 if is_valid_standard_css_selector(&sel) {
-                    site_selectors.push(sel.clone());
-                    selectors.push(sel);
+                    site_selectors.push(sel);
                 }
             }
             if !res.injected_script.trim().is_empty() {
                 scripts.push(res.injected_script);
             }
         }
-        selectors.retain(|s| is_valid_standard_css_selector(s));
+
+        let mut selectors: Vec<String> = Vec::new();
+        if !any_generichide {
+            if self.adguard_enabled {
+                selectors.extend(self.adguard_generic_cosmetic.iter().cloned());
+            }
+            if self.ublock_enabled {
+                selectors.extend(self.ublock_generic_cosmetic.iter().cloned());
+            }
+        }
+        site_selectors.retain(|s| !exceptions.contains(s));
+        selectors.extend(site_selectors.iter().cloned());
+        selectors.retain(|s| is_valid_standard_css_selector(s) && !exceptions.contains(s));
         selectors.sort();
         selectors.dedup();
         site_selectors.sort();
@@ -797,12 +805,10 @@ pub fn parse_proxy_uri(uri: &str) -> Option<ParsedProxyConfig> {
     }
     let parsed = Url::parse(trimmed).ok()?;
     let scheme = parsed.scheme().to_ascii_lowercase();
-    let protocol = if scheme.starts_with("socks") {
-        "socks".to_string()
-    } else if scheme == "http" || scheme == "https" {
-        "http".to_string()
-    } else {
-        return None;
+    let protocol = match scheme.as_str() {
+        "socks4" | "socks4a" | "socks5" | "socks5h" => "socks".to_string(),
+        "http" | "https" => "http".to_string(),
+        _ => return None,
     };
     let host = parsed.host_str()?.to_string();
     let port = parsed.port().unwrap_or(if protocol == "socks" { 1080 } else { 8080 });
@@ -1359,5 +1365,30 @@ mod bughunt_regression_tests {
         assert!(domain_matches_pattern("sub.example.com.", "*.example.com."));
         assert!(!domain_matches_pattern("notexample.com.", "example.com"));
         assert!(!domain_matches_pattern("example.com", "*."));
+    }
+
+    #[test]
+    fn cosmetic_resources_respect_exceptions_and_cross_engine_generichide() {
+        let ag = vec![
+            "##.generic-banner".to_string(),
+            "##.keep-me".to_string(),
+            "example.org#@#.keep-me".to_string(),
+        ];
+        let ub = vec![
+            "##.ub-generic".to_string(),
+            "@@||generichide.example^$generichide".to_string(),
+        ];
+        let engine = DualAdBlockEngine::new(&ag, &ub, true, true);
+
+        let normal = engine.cosmetic_resources_for_url("https://example.org/article");
+        assert!(normal.css.contains(".generic-banner"));
+        assert!(normal.css.contains(".ub-generic"));
+        assert!(!normal.css.contains(".keep-me"));
+        assert!(!normal.generichide);
+
+        let gh = engine.cosmetic_resources_for_url("https://generichide.example/page");
+        assert!(gh.generichide);
+        assert!(!gh.css.contains(".generic-banner"));
+        assert!(!gh.css.contains(".ub-generic"));
     }
 }

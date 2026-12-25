@@ -154,7 +154,7 @@ internal class GeckoViewportTouchHelper(
         lastY = event.y
         val isVertical = abs(dyTotal) > touchSlop && abs(dyTotal) > abs(dx) * VERTICAL_AXIS_BIAS
         if (!isVertical) {
-            if (abs(dx) > abs(dyTotal)) disarmPull()
+            handleNonVerticalMove(dx, dyTotal)
             return
         }
         updatePullToRefresh(dyTotal, event.eventTime)
@@ -174,6 +174,15 @@ internal class GeckoViewportTouchHelper(
                 triggeredDir = -1
                 onScrollChanged()(false)
             }
+        }
+    }
+
+    private fun handleNonVerticalMove(dx: Float, dyTotal: Float) {
+        if (abs(dx) > abs(dyTotal)) {
+            disarmPull()
+        } else if (pullDy > 0f && dyTotal <= touchSlop) {
+            pullDy = 0f
+            onPullProgress()(0f)
         }
     }
 
@@ -325,8 +334,23 @@ internal fun GeckoViewport(
         },
         update = { view ->
             val sessionChanged = view.session !== session
+            val isPrivate = session.settings.usePrivateMode
             if (sessionChanged) {
                 if (view.session != null) view.releaseSession()
+                view.setAutofillEnabled(!isPrivate)
+                view.importantForAccessibility = if (coveredByAddressEditor) {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                } else {
+                    View.IMPORTANT_FOR_ACCESSIBILITY_YES
+                }
+                view.importantForAutofill = if (isPrivate) {
+                    View.IMPORTANT_FOR_AUTOFILL_NO_EXCLUDE_DESCENDANTS
+                } else {
+                    View.IMPORTANT_FOR_AUTOFILL_YES
+                }
+                if (isPrivate) {
+                    view.context.getSystemService(android.view.autofill.AutofillManager::class.java)?.cancel()
+                }
                 view.setSession(session)
             }
             val resumeChanged = resumeCounter != lastResumeCounter[0]

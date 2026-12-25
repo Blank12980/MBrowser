@@ -242,11 +242,26 @@ fn validate_reply(batch: &Batch, content: &str) -> Result<Vec<TranslatedBlockRes
     }).collect()
 }
 
+fn strip_trailing_url_punct(token: &str) -> &str {
+    token.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\''])
+}
+
 fn protected_fragments(text: &str) -> Vec<&str> {
-    let mut fragments: Vec<_> = text.split('`').skip(1).step_by(2).collect();
-    fragments.extend(text.split_whitespace().filter(|part| {
-        part.starts_with("https://") || part.starts_with("http://") ||
-            (part.starts_with("{{") && part.ends_with("}}"))
+    let parts: Vec<&str> = text.split('`').collect();
+    let paired_count = if parts.len() % 2 == 1 {
+        parts.len()
+    } else {
+        parts.len().saturating_sub(1)
+    };
+    let mut fragments: Vec<_> = parts[..paired_count].iter().copied().skip(1).step_by(2).collect();
+    fragments.extend(text.split_whitespace().filter_map(|part| {
+        if part.starts_with("https://") || part.starts_with("http://") {
+            Some(strip_trailing_url_punct(part))
+        } else if part.starts_with("{{") && part.ends_with("}}") {
+            Some(part)
+        } else {
+            None
+        }
     }));
     fragments.sort_unstable();
     fragments
@@ -331,5 +346,14 @@ mod tests {
             let raw = json!({"batchId":"example","items":items}).to_string();
             assert!(validate_reply(&batch, &raw).is_err());
         }
+    }
+
+    #[test]
+    fn protected_fragments_handle_unpaired_backticks_and_url_punctuation() {
+        assert_eq!(protected_fragments("Use `code` and a stray `tick"), vec!["code"]);
+        assert_eq!(
+            protected_fragments("Visit https://example.com."),
+            protected_fragments("Посетите https://example.com!")
+        );
     }
 }

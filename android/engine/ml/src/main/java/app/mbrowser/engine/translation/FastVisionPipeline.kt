@@ -247,7 +247,9 @@ private object FastVisionHelpers {
                 bestIdx = i
             }
         }
-        return (bestIdx * scaleY).roundToInt().coerceIn(y + MIN_SLICE_STEP_PX, bitmapH - MIN_TAIL_HEIGHT_PX)
+        val maxCut = (bitmapH - MIN_TAIL_HEIGHT_PX).coerceAtLeast(y + 1)
+        val minCut = (y + MIN_SLICE_STEP_PX).coerceAtMost(maxCut)
+        return (bestIdx * scaleY).roundToInt().coerceIn(minCut, maxCut)
     }
 
     private fun computeRowContrastEnergy(row: IntArray): Float {

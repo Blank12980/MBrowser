@@ -145,6 +145,22 @@ class DataBackupEngineTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun backupCryptoRejectsBlankPassphraseAndDomainSeparatesAad() {
+        assertTrue(runCatching { BackupVaultCrypto.validateNewPassphrase("            ") }.isFailure)
+        assertTrue(runCatching { BackupVaultCrypto.encryptBytes("secret".encodeToByteArray(), "    ") }.isFailure)
+        val enc = BackupVaultCrypto.encryptEntries(mapOf("k" to "v"), "StrongPassphrase1!", "backup:vault")
+        assertTrue(runCatching { BackupVaultCrypto.decryptEntries(enc, "StrongPassphrase1!", "backup:prefs") }.isFailure)
+        assertEquals(mapOf("k" to "v"), BackupVaultCrypto.decryptEntries(enc, "StrongPassphrase1!", "backup:vault"))
+        val untouched = BackupPathRewriter.rewritePackagePaths(
+            "https://openrouter.ai/api",
+            "app.mbrowser",
+            "https://openrouter.ai",
+            "/data/user/0/app.mbrowser.debug/files",
+        )
+        assertEquals("https://openrouter.ai/api", untouched)
+    }
 }
 
 private class LocalFileBackupTree(private val dir: File) : BackupTree {

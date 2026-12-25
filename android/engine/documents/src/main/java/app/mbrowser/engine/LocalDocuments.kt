@@ -245,18 +245,44 @@ private fun matchNoiseTagName(html: String, start: Int): String? {
     return null
 }
 
+private val NON_SELF_CLOSING_NOISE_TAGS = setOf("script", "style", "iframe", "noscript", "head")
+
 private fun skipUntilClosingTag(html: String, afterTagStart: Int, tag: String): Int {
+    val openEnd = findQuoteAwareTagEnd(html, afterTagStart)
+    if (openEnd < 0) return html.length
+    val allowsSelfClose = tag.lowercase(Locale.ROOT) !in NON_SELF_CLOSING_NOISE_TAGS
+    val selfClosed = allowsSelfClose && openEnd > afterTagStart && html[openEnd - 1] == '/'
+    return if (selfClosed) openEnd + 1 else findMatchingCloseTagEnd(html, openEnd + 1, tag)
+}
+
+private fun findQuoteAwareTagEnd(html: String, start: Int): Int {
+    var quote = '\u0000'
+    for (i in start until html.length) {
+        val ch = html[i]
+        if (quote != '\u0000') {
+            if (ch == quote) quote = '\u0000'
+        } else if (ch == '"' || ch == '\'') {
+            quote = ch
+        } else if (ch == '>') {
+            return i
+        }
+    }
+    return -1
+}
+
+private fun findMatchingCloseTagEnd(html: String, start: Int, tag: String): Int {
     val len = html.length
-    val openEnd = html.indexOf('>', startIndex = afterTagStart)
-    if (openEnd < 0) return len
-    if (openEnd > afterTagStart && html[openEnd - 1] == '/') return openEnd + 1
-    var searchPos = openEnd + 1
+    var searchPos = start
     while (searchPos < len) {
         val closeIdx = html.indexOf("</", startIndex = searchPos)
         if (closeIdx < 0) return len
         val nameStart = closeIdx + 2
-        if (html.regionMatches(nameStart, tag, 0, tag.length, ignoreCase = true)) {
-            val gtIdx = html.indexOf('>', startIndex = nameStart + tag.length)
+        val afterName = nameStart + tag.length
+        val nameMatches = html.regionMatches(nameStart, tag, 0, tag.length, ignoreCase = true)
+        val chAfter = if (afterName < len) html[afterName] else '>'
+        val boundaryOk = chAfter.isWhitespace() || chAfter == '>' || chAfter == '/'
+        if (nameMatches && boundaryOk) {
+            val gtIdx = html.indexOf('>', startIndex = afterName)
             return if (gtIdx >= 0) gtIdx + 1 else len
         }
         searchPos = nameStart
@@ -1003,28 +1029,103 @@ private fun readPalmBook(bytes: ByteArray): String {
     check(dataRecords in 1 until records && targetLength in 1..MAX_ENTRY) {
         docStr(R.string.doc_mobi_corrupt, "MOBI book is corrupted or too large")
     }
+    val extraDataFlags = readMobiExtraDataFlags(bytes, header, ::u16, ::u32)
+    val data = decodePalmRecords(bytes, header, records, dataRecords, targetLength, compression, extraDataFlags, ::u16, ::u32)
+    val isCp1252 = header + MOBI_ENCODING_CHECK_LEN <= bytes.size && u32(header + MOBI_ENCODING_OFFSET) == RTF_CP_LATIN1
+    val encoding = if (isCp1252) Charset.forName("windows-1252") else Charsets.UTF_8
+    return readableHtmlText(data.toString(encoding))
+}
+
+private fun decodePalmRecords(
+    bytes: ByteArray,
+    header: Int,
+    records: Int,
+    dataRecords: Int,
+    targetLength: Int,
+    compression: Int,
+    extraDataFlags: Int,
+    u16: (Int) -> Int,
+    u32: (Int) -> Int,
+): ByteArray {
     val output = java.io.ByteArrayOutputStream(targetLength)
-    for (index in 1..dataRecords) {
+    var index = 1
+    while (index <= dataRecords && output.size() < targetLength) {
         val start = u32(MOBI_RECORDS_TABLE_OFFSET + MOBI_RECORD_ENTRY_BYTES * index)
-        val end = if (index + 1 < records) {
+        val rawEnd = if (index + 1 < records) {
             u32(MOBI_RECORDS_TABLE_OFFSET + MOBI_RECORD_ENTRY_BYTES * (index + 1))
         } else {
             bytes.size
         }
-        check(start in header until end && end <= bytes.size)
-        val room = targetLength - output.size()
-        if (room <= 0) break
-        val record = if (compression == MOBI_PLAIN_COMPRESSION) {
-            bytes.copyOfRange(start, minOf(end, start + room))
-        } else {
-            inflatePalmDoc(bytes, start, end, minOf(room, u16(header + MOBI_RECORD_SIZE_OFFSET).coerceAtLeast(MOBI_MIN_RECORD_BUF)))
+        check(start in header until rawEnd && rawEnd <= bytes.size)
+        val end = stripMobiExtraDataEnd(bytes, start, rawEnd, extraDataFlags)
+        if (end > start) {
+            val room = targetLength - output.size()
+            val record = if (compression == MOBI_PLAIN_COMPRESSION) {
+                bytes.copyOfRange(start, minOf(end, start + room))
+            } else {
+                inflatePalmDoc(bytes, start, end, minOf(room, u16(header + MOBI_RECORD_SIZE_OFFSET).coerceAtLeast(MOBI_MIN_RECORD_BUF)))
+            }
+            output.write(record)
         }
-        output.write(record)
+        index++
     }
-    val data = output.toByteArray()
-    val isCp1252 = header + MOBI_ENCODING_CHECK_LEN <= bytes.size && u32(header + MOBI_ENCODING_OFFSET) == RTF_CP_LATIN1
-    val encoding = if (isCp1252) Charset.forName("windows-1252") else Charsets.UTF_8
-    return readableHtmlText(data.toString(encoding))
+    return output.toByteArray()
+}
+
+private const val MOBI_MAGIC_OFFSET = 16
+private const val MOBI_HEADER_LEN_OFFSET = 20
+private const val MOBI_EXTRA_FLAGS_OFFSET = 242
+private const val MOBI_EXTRA_FLAGS_END_OFFSET = 244
+private const val MOBI_EXTRA_FLAGS_MIN_LEN = 228
+private const val MOBI_TRAIL_CONTINUATION_MASK = 0x80
+private const val MOBI_TRAIL_VALUE_MASK = 0x7F
+private const val MOBI_TRAIL_SHIFT = 7
+private const val MOBI_TRAIL_MAX_BYTES = 4
+
+private fun readMobiExtraDataFlags(
+    bytes: ByteArray,
+    header: Int,
+    u16: (Int) -> Int,
+    u32: (Int) -> Int,
+): Int {
+    val hasMagic = header + MOBI_EXTRA_FLAGS_END_OFFSET <= bytes.size &&
+        bytes[header + MOBI_MAGIC_OFFSET] == 'M'.code.toByte() &&
+        bytes[header + MOBI_MAGIC_OFFSET + 1] == 'O'.code.toByte() &&
+        bytes[header + MOBI_MAGIC_OFFSET + 2] == 'B'.code.toByte() &&
+        bytes[header + MOBI_MAGIC_OFFSET + 3] == 'I'.code.toByte()
+    return if (hasMagic && u32(header + MOBI_HEADER_LEN_OFFSET) >= MOBI_EXTRA_FLAGS_MIN_LEN) {
+        u16(header + MOBI_EXTRA_FLAGS_OFFSET)
+    } else 0
+}
+
+private fun stripMobiExtraDataEnd(bytes: ByteArray, start: Int, rawEnd: Int, flags: Int): Int {
+    if (flags == 0) return rawEnd
+    var end = rawEnd
+    var bit = flags ushr 1
+    while (bit != 0 && end > start) {
+        if ((bit and 1) != 0) end = trimTrailingVarIntEntry(bytes, start, end)
+        bit = bit ushr 1
+    }
+    if ((flags and 1) != 0 && end > start) {
+        val overlap = (bytes[end - 1].toInt() and 0x03) + 1
+        end = (end - overlap).coerceAtLeast(start)
+    }
+    return end
+}
+
+private fun trimTrailingVarIntEntry(bytes: ByteArray, start: Int, rawEnd: Int): Int {
+    var size = 0
+    var shift = 0
+    var pos = rawEnd
+    var count = 0
+    while (pos > start && count < MOBI_TRAIL_MAX_BYTES) {
+        val b = bytes[--pos].toInt() and PALM_BYTE_MASK
+        size = size or ((b and MOBI_TRAIL_VALUE_MASK) shl shift)
+        shift += MOBI_TRAIL_SHIFT
+        count++
+        if ((b and MOBI_TRAIL_CONTINUATION_MASK) != 0) break
+    }
+    return if (size in 1..(rawEnd - start)) rawEnd - size else rawEnd
 }
 
 private fun inflatePalmDoc(input: ByteArray, start: Int, end: Int, max: Int): ByteArray {

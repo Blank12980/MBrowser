@@ -39,16 +39,18 @@ fun WebPromptHost(
     onClearPrompt: (String) -> Unit,
 ) {
     val prompt by promptFlow.collectAsStateWithLifecycle()
-    when (val req = prompt) {
-        null -> Unit
-        is WebPromptRequest.Choice -> WebChoicePromptSheet(req, onClearPrompt)
-        is WebPromptRequest.DateTime -> WebDateTimePromptSheet(req, onClearPrompt)
-        is WebPromptRequest.Color -> WebColorPromptSheet(req, onClearPrompt)
-        is WebPromptRequest.Alert -> WebAlertPromptSheet(req, onClearPrompt)
-        is WebPromptRequest.Confirm -> WebConfirmPromptSheet(req, onClearPrompt)
-        is WebPromptRequest.TextInput -> WebTextPromptSheet(req, onClearPrompt)
-        is WebPromptRequest.Auth -> WebAuthPromptSheet(req, onClearPrompt)
-        is WebPromptRequest.AllowOrDenyPrompt -> WebAllowDenyPromptSheet(req, onClearPrompt)
+    val req = prompt ?: return
+    androidx.compose.runtime.key(req.id) {
+        when (req) {
+            is WebPromptRequest.Choice -> WebChoicePromptSheet(req, onClearPrompt)
+            is WebPromptRequest.DateTime -> WebDateTimePromptSheet(req, onClearPrompt)
+            is WebPromptRequest.Color -> WebColorPromptSheet(req, onClearPrompt)
+            is WebPromptRequest.Alert -> WebAlertPromptSheet(req, onClearPrompt)
+            is WebPromptRequest.Confirm -> WebConfirmPromptSheet(req, onClearPrompt)
+            is WebPromptRequest.TextInput -> WebTextPromptSheet(req, onClearPrompt)
+            is WebPromptRequest.Auth -> WebAuthPromptSheet(req, onClearPrompt)
+            is WebPromptRequest.AllowOrDenyPrompt -> WebAllowDenyPromptSheet(req, onClearPrompt)
+        }
     }
 }
 

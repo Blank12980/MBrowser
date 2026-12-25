@@ -4,8 +4,8 @@ export interface SlotMetadata {
   sizeBytes: number;
 }
 
-export interface KVGetWithMetadataResult<TMetadata> {
-  value: ArrayBuffer | null;
+export interface KVGetWithMetadataResult<TMetadata, TValue = ArrayBuffer> {
+  value: TValue | null;
   metadata: TMetadata | null;
 }
 
@@ -13,7 +13,11 @@ export interface KVNamespaceLike {
   getWithMetadata<TMetadata = unknown>(
     key: string,
     options: { type: "arrayBuffer" },
-  ): Promise<KVGetWithMetadataResult<TMetadata>>;
+  ): Promise<KVGetWithMetadataResult<TMetadata, ArrayBuffer>>;
+  getWithMetadata<TMetadata = unknown>(
+    key: string,
+    options: { type: "stream" },
+  ): Promise<KVGetWithMetadataResult<TMetadata, ReadableStream<Uint8Array>>>;
   put(
     key: string,
     value: ArrayBuffer | ArrayBufferView,
@@ -129,9 +133,81 @@ async function authorizeRequest(request: Request, env: SyncEnv): Promise<Respons
   return null;
 }
 
-function normalizeEtagHeader(raw: string | null): string {
-  if (!raw) return "";
-  return raw.trim().replace(/^W\//i, "").replace(/^"+|"+$/g, "");
+function splitEtagList(raw: string): string[] {
+  const tags: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === "\\" && inQuotes) {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    if (ch === "," && !inQuotes) {
+      const trimmed = current.trim();
+      if (trimmed) tags.push(trimmed);
+      current = "";
+      continue;
+    }
+    current += ch;
+  }
+  const tail = current.trim();
+  if (tail) tags.push(tail);
+  return tags;
+}
+
+function unquoteStrongTag(tag: string): string | null {
+  if (/^W\//i.test(tag)) return null;
+  const unquoted = tag.replace(/^"+|"+$/g, "");
+  return unquoted.length > 0 ? unquoted : null;
+}
+
+function unquoteWeakTag(tag: string): string | null {
+  const withoutWeak = tag.replace(/^W\//i, "");
+  const unquoted = withoutWeak.replace(/^"+|"+$/g, "");
+  return unquoted.length > 0 ? unquoted : null;
+}
+
+function matchesIfMatch(raw: string, currentRev: string): boolean {
+  const tags = splitEtagList(raw);
+  if (tags.length === 0 || !currentRev) return false;
+  for (const tag of tags) {
+    if (tag === "*") return true;
+    const strong = unquoteStrongTag(tag);
+    if (strong !== null && strong === currentRev) return true;
+  }
+  return false;
+}
+
+function matchesIfNoneMatch(raw: string, currentRev: string): boolean {
+  const tags = splitEtagList(raw);
+  if (tags.length === 0 || !currentRev) return false;
+  for (const tag of tags) {
+    if (tag === "*") return true;
+    const weak = unquoteWeakTag(tag);
+    if (weak !== null && weak === currentRev) return true;
+  }
+  return false;
+}
+
+async function readSlotRevision(env: SyncEnv, key: string): Promise<string> {
+  const existing = await env.SYNC_VAULT.getWithMetadata<SlotMetadata>(key, { type: "stream" });
+  if (existing.value && typeof existing.value.cancel === "function") {
+    await existing.value.cancel().catch(() => undefined);
+  }
+  return existing.metadata?.revision ?? "";
 }
 
 function hasMbvkMagic(bytes: Uint8Array): boolean {
@@ -149,8 +225,8 @@ async function handleGetSlot(request: Request, env: SyncEnv, key: string): Promi
   }
   const revision = stored.metadata?.revision ?? "";
   const updatedAt = stored.metadata?.updatedAt ?? "";
-  const ifNoneMatch = normalizeEtagHeader(request.headers.get("If-None-Match"));
-  if (revision && ifNoneMatch === revision) {
+  const rawIfNoneMatch = request.headers.get("If-None-Match");
+  if (revision && rawIfNoneMatch !== null && matchesIfNoneMatch(rawIfNoneMatch, revision)) {
     return new Response(null, {
       status: 304,
       headers: {
@@ -180,6 +256,26 @@ async function handlePutSlot(
   slotId: string,
   key: string,
 ): Promise<Response> {
+  const rawIfMatch = request.headers.get("If-Match");
+  const rawIfNoneMatch = request.headers.get("If-None-Match");
+  if (rawIfMatch !== null || rawIfNoneMatch !== null) {
+    const currentRev = await readSlotRevision(env, key);
+    if (rawIfMatch !== null && !matchesIfMatch(rawIfMatch, currentRev)) {
+      return jsonResponse(
+        { error: "Revision conflict", currentRevision: currentRev },
+        412,
+        currentRev ? { "x-sync-revision": currentRev, ETag: `"${currentRev}"` } : {},
+      );
+    }
+    if (rawIfNoneMatch !== null && currentRev && matchesIfNoneMatch(rawIfNoneMatch, currentRev)) {
+      return jsonResponse(
+        { error: "Revision conflict", currentRevision: currentRev },
+        412,
+        { "x-sync-revision": currentRev, ETag: `"${currentRev}"` },
+      );
+    }
+  }
+
   const maxBytes = resolveMaxPayloadBytes(env);
   const contentLengthHeader = request.headers.get("Content-Length");
   if (contentLengthHeader) {
@@ -197,20 +293,6 @@ async function handlePutSlot(
       { error: "Ciphertext must use MBrowser E2EE MBVK envelope" },
       400,
     );
-  }
-
-  const rawIfMatch = request.headers.get("If-Match");
-  if (rawIfMatch !== null) {
-    const ifMatch = normalizeEtagHeader(rawIfMatch);
-    const existing = await env.SYNC_VAULT.getWithMetadata<SlotMetadata>(key, { type: "arrayBuffer" });
-    const currentRev = existing.metadata?.revision ?? "";
-    if (!ifMatch || !currentRev || currentRev !== ifMatch) {
-      return jsonResponse(
-        { error: "Revision conflict", currentRevision: currentRev },
-        412,
-        currentRev ? { "x-sync-revision": currentRev, ETag: `"${currentRev}"` } : {},
-      );
-    }
   }
 
   const revision = crypto.randomUUID();
@@ -238,10 +320,8 @@ async function handlePutSlot(
 async function handleDeleteSlot(request: Request, env: SyncEnv, key: string): Promise<Response> {
   const rawIfMatch = request.headers.get("If-Match");
   if (rawIfMatch !== null) {
-    const ifMatch = normalizeEtagHeader(rawIfMatch);
-    const existing = await env.SYNC_VAULT.getWithMetadata<SlotMetadata>(key, { type: "arrayBuffer" });
-    const currentRev = existing.metadata?.revision ?? "";
-    if (!ifMatch || !currentRev || currentRev !== ifMatch) {
+    const currentRev = await readSlotRevision(env, key);
+    if (!matchesIfMatch(rawIfMatch, currentRev)) {
       return jsonResponse(
         { error: "Revision conflict", currentRevision: currentRev },
         412,

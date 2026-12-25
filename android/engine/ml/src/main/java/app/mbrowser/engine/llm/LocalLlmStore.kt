@@ -9,6 +9,7 @@ import app.mbrowser.data.LocalLlmConfig
 import app.mbrowser.data.LocalLlmEntry
 import app.mbrowser.data.LocalLlmSource
 import app.mbrowser.engine.HttpFileTransfer
+import app.mbrowser.engine.NetworkAddressPolicy
 import app.mbrowser.engine.ml.R
 import app.mbrowser.engine.mlStr
 import app.mbrowser.engine.translation.TranslationModelPackage
@@ -124,15 +125,25 @@ class LocalLlmStore(
         expectedSha256: String? = null,
         proxy: Proxy = Proxy.NO_PROXY,
         transfer: HttpFileTransfer = HttpFileTransfer(),
+        transferOptions: HttpFileTransfer.Options? = null,
         onProgress: (Long, Long) -> Unit = { _, _ -> },
     ): LocalLlmEntry = withContext(Dispatchers.IO) {
-        val parsed = validatePublicHttpsUrl(rawUrl)
+        val baseOptions = transferOptions ?: HttpFileTransfer.Options(proxy = proxy)
+        val effectiveProxy = baseOptions.proxy
+        val parsed = validatePublicHttpsUrl(rawUrl, effectiveProxy)
         val urlFile = parsed.path.substringAfterLast('/').ifBlank { "model.gguf" }
         val cleanName = sanitizeDisplayName(customDisplayName?.trim().takeIf { !it.isNullOrBlank() } ?: urlFile)
         val expectedHex = expectedSha256?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
         require(expectedHex == null || SHA256_REGEX.matches(expectedHex)) {
             mlStr(R.string.ml_llm_bad_sha, "Invalid SHA-256 format")
         }
+        val priorCheck = baseOptions.checkDestination
+        val hardenedOptions = baseOptions.copy(
+            checkDestination = { hopUrl ->
+                validatePublicHttpsUrl(hopUrl, effectiveProxy)
+                priorCheck?.invoke(hopUrl)
+            },
+        )
         mutex.withLock {
             weightsDir.mkdirs()
             val staging = File(weightsDir, ".download-${UUID.randomUUID()}.gguf")
@@ -140,8 +151,13 @@ class LocalLlmStore(
                 transfer.download(
                     source = parsed.toASCIIString(),
                     destination = staging,
-                    options = HttpFileTransfer.Options(proxy = proxy),
-                    onProgress = { progress -> onProgress(progress.bytes, progress.total) },
+                    options = hardenedOptions,
+                    onProgress = { progress ->
+                        check(progress.bytes <= MAX_GGUF_BYTES && (progress.total <= 0L || progress.total <= MAX_GGUF_BYTES)) {
+                            mlStr(R.string.ml_llm_size_limit, "GGUF file exceeds allowed limit")
+                        }
+                        onProgress(progress.bytes, progress.total)
+                    },
                 )
                 val sha256 = computeSha256(staging)
                 if (expectedHex != null) {
@@ -324,27 +340,38 @@ class LocalLlmStore(
         return name to size
     }
 
-    private fun validatePublicHttpsUrl(rawUrl: String): URI {
+    internal fun validatePublicHttpsUrl(rawUrl: String, proxy: Proxy = Proxy.NO_PROXY): URI {
         val parsed = runCatching { URI(rawUrl.trim()).parseServerAuthority() }.getOrNull()
             ?: error(mlStr(R.string.ml_llm_bad_url, "Invalid download URL"))
-        val scheme = parsed.scheme?.lowercase(Locale.ROOT)
-        val host = parsed.host?.trim()?.trimEnd('.')?.lowercase(Locale.ROOT).orEmpty()
-        val blocked = host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
-            host.endsWith(".internal") || host.endsWith(".home.arpa")
-        require(scheme == "https" && parsed.rawUserInfo == null && host.isNotEmpty() && !blocked && '.' in host) {
-            mlStr(R.string.ml_llm_https_only, "Only public HTTPS links are allowed")
+        val host = NetworkAddressPolicy.normalizeHost(parsed.host.orEmpty())
+        requirePublicHttpsShape(parsed, host)
+        val literalAddr = NetworkAddressPolicy.parseIpLiteralOrNull(host)
+        if (literalAddr != null) {
+            require(!NetworkAddressPolicy.isNonPublicAddress(literalAddr)) {
+                mlStr(R.string.ml_llm_private_ip, "Local and private network addresses are not allowed")
+            }
+            return parsed
         }
+        if (proxy != Proxy.NO_PROXY) return parsed
         val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull()
             ?: error(mlStr(R.string.ml_llm_dns_err, "Failed to resolve host %1\$s", host))
-        require(addrs.isNotEmpty() && addrs.none(::isNonPublicAddress)) {
+        require(addrs.isNotEmpty() && addrs.none(NetworkAddressPolicy::isNonPublicAddress)) {
             mlStr(R.string.ml_llm_private_ip, "Local and private network addresses are not allowed")
         }
         return parsed
     }
 
-    private fun isNonPublicAddress(addr: InetAddress): Boolean =
-        addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress ||
-            addr.isSiteLocalAddress || addr.isMulticastAddress
+    private fun requirePublicHttpsShape(parsed: URI, host: String) {
+        val isHttps = parsed.scheme.equals("https", ignoreCase = true)
+        val hasUserInfo = parsed.rawUserInfo != null
+        val isDisallowed = NetworkAddressPolicy.isDisallowedHostName(host)
+        require(isHttps && !hasUserInfo && !isDisallowed) {
+            mlStr(R.string.ml_llm_https_only, "Only public HTTPS links are allowed")
+        }
+    }
+
+    internal fun isNonPublicAddress(addr: InetAddress): Boolean =
+        NetworkAddressPolicy.isNonPublicAddress(addr)
 
     private fun computeSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")

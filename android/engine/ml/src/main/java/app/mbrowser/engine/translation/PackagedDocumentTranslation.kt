@@ -154,8 +154,26 @@ private fun writeEpubMime(output: ZipOutputStream) {
     output.closeEntry()
 }
 
+private const val UTF16_BOM_LEN = 2
+private const val UTF16_PROBE_LEN = 4
+private const val UTF16_PROBE_IDX_3 = 3
+private const val BOM_BYTE_FF: Byte = 0xFF.toByte()
+private const val BOM_BYTE_FE: Byte = 0xFE.toByte()
+
+private fun decodeXmlForSafetyScan(data: ByteArray): String = when {
+    data.size >= UTF16_BOM_LEN && data[0] == BOM_BYTE_FF && data[1] == BOM_BYTE_FE ->
+        String(data, UTF16_BOM_LEN, data.size - UTF16_BOM_LEN, Charsets.UTF_16LE)
+    data.size >= UTF16_BOM_LEN && data[0] == BOM_BYTE_FE && data[1] == BOM_BYTE_FF ->
+        String(data, UTF16_BOM_LEN, data.size - UTF16_BOM_LEN, Charsets.UTF_16BE)
+    data.size >= UTF16_PROBE_LEN && data[1] == 0.toByte() && data[UTF16_PROBE_IDX_3] == 0.toByte() ->
+        String(data, Charsets.UTF_16LE)
+    data.size >= UTF16_PROBE_LEN && data[0] == 0.toByte() && data[UTF16_BOM_LEN] == 0.toByte() ->
+        String(data, Charsets.UTF_16BE)
+    else -> data.decodeToString()
+}
+
 private fun parseXml(data: ByteArray): Document {
-    val xml = data.decodeToString()
+    val xml = decodeXmlForSafetyScan(data)
     val declarations = Regex("<!DOCTYPE[^>]*>", RegexOption.IGNORE_CASE).findAll(xml).toList()
     check(!xml.contains("<!ENTITY", ignoreCase = true) &&
         declarations.all { it.value.matches(Regex("<!DOCTYPE\\s+html\\s*>", RegexOption.IGNORE_CASE)) }) {
@@ -164,6 +182,9 @@ private fun parseXml(data: ByteArray): Document {
     val factory = DocumentBuilderFactory.newInstance().apply {
         isNamespaceAware = true
         isExpandEntityReferences = false
+        runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
+        runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
+        runCatching { setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false) }
     }
     val builder = factory.newDocumentBuilder()
     builder.setEntityResolver { _, _ ->

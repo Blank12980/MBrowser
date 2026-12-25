@@ -364,8 +364,8 @@ class PointTextAudioCoordinator internal constructor(
         val stNow = state.value
         val tab = stNow.activeTab
         val audioState = stNow.audioTranscriptState ?: return
-        val useOffline = stNow.translationSettings.offlineOnly && isOfflineTranscribeReady()
-        val (asr, fallbackAsr) = if (useOffline) null to null else aiResolver.resolveFeatureModels(AiRoutingFeature.ASR, stNow)
+        val offlineOnly = stNow.translationSettings.offlineOnly
+        val (asr, fallbackAsr) = if (offlineOnly) null to null else aiResolver.resolveFeatureModels(AiRoutingFeature.ASR, stNow)
         val offlineReady = offlineTranscribeBytes != null && isOfflineTranscribeReady()
         if (asr == null && !offlineReady) {
             state.setStatus(
@@ -485,6 +485,15 @@ class PointTextAudioCoordinator internal constructor(
         val stNow = state.value
         val tab = stNow.activeTab
         val audioState = stNow.audioTranscriptState ?: return
+        if (stNow.translationSettings.offlineOnly) {
+            state.setStatus(
+                appStr(
+                    R.string.point_install_sensevoice,
+                    "Install SenseVoice model for offline transcription",
+                ),
+            )
+            return
+        }
         val (tts, _) = aiResolver.resolveFeatureModels(AiRoutingFeature.TTS, stNow)
         if (tts == null || audioState.transcript.isBlank()) return
         scope.launch(ioDispatcher) {

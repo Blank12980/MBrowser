@@ -171,6 +171,7 @@ class BookNarrationService : Service() {
             ACTION_NEXT -> BookNarrationServiceBridge.callbacks?.onMediaNextChunk()
             ACTION_STOP -> {
                 BookNarrationServiceBridge.callbacks?.onMediaStop()
+                ensureForegroundBeforeStop()
                 stopGracefully()
                 return START_NOT_STICKY
             }
@@ -179,9 +180,39 @@ class BookNarrationService : Service() {
         if (snapshot != null) {
             applySnapshot(snapshot)
         } else {
+            ensureForegroundBeforeStop()
             stopGracefully()
         }
         return START_NOT_STICKY
+    }
+
+    private fun ensureForegroundBeforeStop() {
+        if (isForeground) return
+        val notification = buildNotification(
+            BookNarrationMediaSnapshot(
+                bookTitle = "MBrowser",
+                chapterTitle = "",
+                statusDetail = "",
+                isPlaying = false,
+                isBuffering = false,
+                positionMs = 0L,
+                durationMs = 0L,
+                speed = 1.0f,
+            ),
+        )
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    NOTIF_ID,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
+                )
+            } else {
+                startForeground(NOTIF_ID, notification)
+            }
+            isForeground = true
+        }
     }
 
     fun applySnapshot(snapshot: BookNarrationMediaSnapshot) {

@@ -70,6 +70,7 @@ internal fun createProfileSwitchHooks(
     pageTranslation: () -> WebPageTranslationCoordinator,
     chrome: () -> BrowserChromeCoordinator,
     engineBinder: () -> GeckoEngineBinder,
+    integrations: () -> BrowserIntegrationCoordinator = { error("integrations not wired") },
 ): ProfileSwitchHooks = object : ProfileSwitchHooks {
     override fun pauseRunningDownloads(downloads: List<DownloadTaskEntry>) {
         pageTranslation().abortTranslation()
@@ -95,6 +96,7 @@ internal fun createProfileSwitchHooks(
     }
     override fun clearOcrCache() = ocrManager.clearCache()
     override fun navigateBack() = chrome().navigateBack()
+    override fun resetBiometricSession() = integrations().lockAllOnBackground()
 }
 
 internal fun createLibraryRefreshPort(

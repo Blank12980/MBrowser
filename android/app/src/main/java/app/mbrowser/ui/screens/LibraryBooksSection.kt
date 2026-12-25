@@ -293,7 +293,14 @@ private fun shareBookFile(context: Context, viewModel: MBrowserViewModel, entry:
         return
     }
     runCatching {
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val shareDir = File(context.cacheDir, "shared")
+        val target = safeChildFile(shareDir, file.name, "book")
+        if (file.canonicalFile != target.canonicalFile) {
+            file.inputStream().use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+        }
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", target)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "*/*"
             putExtra(Intent.EXTRA_STREAM, uri)

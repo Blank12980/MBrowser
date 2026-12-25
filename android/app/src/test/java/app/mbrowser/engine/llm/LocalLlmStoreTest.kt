@@ -201,6 +201,9 @@ class LocalLlmStoreTest {
             "https://10.0.2.2/model.gguf" to null,
             "https://internal.service.local/model.gguf" to null,
             "https://metadata.internal/model.gguf" to null,
+            "https://[fd00::1]/model.gguf" to null,
+            "https://100.64.0.1/model.gguf" to null,
+            "https://127.0.0.1.nip.io/model.gguf" to null,
             "https://93.184.216.34/model.gguf" to "not-a-valid-sha256",
         )
         for ((url, badSha) in blockedInputs) {

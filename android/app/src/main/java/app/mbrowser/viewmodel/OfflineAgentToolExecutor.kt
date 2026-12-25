@@ -275,13 +275,40 @@ internal object OfflineAgentToolExecutor {
                 false,
             )
         val host = validated.host.orEmpty()
-        if (!isPublicNetworkHost(host)) {
-            return OfflineObservation(
-                appStr(R.string.offline_local_url_forbidden, "Navigating to local or internal network addresses is forbidden."),
+        val blockedObs = OfflineObservation(
+            appStr(R.string.offline_local_url_forbidden, "Navigating to local or internal network addresses is forbidden."),
+            true,
+        )
+        val (title, detail) = buildApprovalPrompt(validated, action == OfflineAction.DOWNLOAD_LINK, sensitiveReadOccurred)
+        val outcome: OfflineObservation = when {
+            !isLexicallyPublicHost(host) -> blockedObs
+            !approve(title, detail) -> OfflineObservation(
+                appStr(R.string.offline_network_action_cancelled, "Network action cancelled."),
                 true,
             )
+            !hasConfiguredProxyRoute(curState, origin) && !isDnsPublicNetworkHost(host) -> blockedObs
+            fromDom && domAction("resolve_link")?.optString("href") != url -> changed
+            else -> {
+                val downloading = action == OfflineAction.DOWNLOAD_LINK
+                if (downloading) navHooks.startDownload(url) else navHooks.navigateToUrl(url, origin.isOffline)
+                OfflineObservation(
+                    if (downloading) {
+                        appStr(R.string.offline_download_added, "Download added.")
+                    } else {
+                        appStr(R.string.offline_opening_site_named, "Opening site %1\$s.", host)
+                    },
+                    true,
+                )
+            }
         }
-        val downloading = action == OfflineAction.DOWNLOAD_LINK
+        return outcome
+    }
+
+    private fun buildApprovalPrompt(
+        validated: URI,
+        downloading: Boolean,
+        sensitiveReadOccurred: Boolean,
+    ): Pair<String, String> {
         val title = when {
             sensitiveReadOccurred -> appStr(R.string.offline_confirm_external_nav, "Open external link after reading data?")
             downloading -> appStr(R.string.offline_confirm_download_file, "Download file?")
@@ -296,20 +323,13 @@ internal object OfflineAgentToolExecutor {
         } else {
             validated.toASCIIString()
         }
-        if (!approve(title, detail)) {
-            return OfflineObservation(appStr(R.string.offline_network_action_cancelled, "Network action cancelled."), true)
-        }
-        if (fromDom && domAction("resolve_link")?.optString("href") != url) return changed
-        if (downloading) navHooks.startDownload(url) else navHooks.navigateToUrl(url, origin.isOffline)
-        return OfflineObservation(
-            if (downloading) {
-                appStr(R.string.offline_download_added, "Download added.")
-            } else {
-                appStr(R.string.offline_opening_site_named, "Opening site %1\$s.", host)
-            },
-            true,
-        )
+        return title to detail
     }
+
+    private fun hasConfiguredProxyRoute(curState: MBrowserUiState, origin: BrowserTabState): Boolean =
+        curState.globalProxyId != "direct" ||
+            (origin.incognito && origin.incognitoProxyEnabled && curState.incognitoDefaultProxyId != "direct") ||
+            curState.siteProxyRules.any { it.enabled }
 
     private fun isValidNetworkUri(uri: URI, rawUrl: String): Boolean {
         val schemeOk = uri.scheme?.lowercase(Locale.ROOT) in setOf("http", "https")
@@ -317,20 +337,16 @@ internal object OfflineAgentToolExecutor {
             uri.port in -1..MAX_PORT && rawUrl.length <= MAX_URL_CHARS
     }
 
-    private suspend fun isPublicNetworkHost(rawHost: String): Boolean {
-        val host = rawHost.trim().trimEnd('.').lowercase(Locale.ROOT)
-        val blockedSuffix = host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local") ||
-            host.endsWith(".internal") || host.endsWith(".home.arpa")
-        if (host.isEmpty() || blockedSuffix || '.' !in host) return false
+    internal fun isLexicallyPublicHost(rawHost: String): Boolean =
+        app.mbrowser.engine.NetworkAddressPolicy.isLexicallyPublicHost(rawHost)
+
+    private suspend fun isDnsPublicNetworkHost(rawHost: String): Boolean {
+        val host = app.mbrowser.engine.NetworkAddressPolicy.normalizeHost(rawHost)
         return withContext(Dispatchers.IO) {
             runCatching {
                 val addrs = InetAddress.getAllByName(host)
-                addrs.isNotEmpty() && addrs.none(::isNonPublicAddress)
+                addrs.isNotEmpty() && addrs.none(app.mbrowser.engine.NetworkAddressPolicy::isNonPublicAddress)
             }.getOrDefault(false)
         }
     }
-
-    private fun isNonPublicAddress(addr: InetAddress): Boolean =
-        addr.isLoopbackAddress || addr.isAnyLocalAddress || addr.isLinkLocalAddress ||
-            addr.isSiteLocalAddress || addr.isMulticastAddress
 }

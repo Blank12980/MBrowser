@@ -98,7 +98,7 @@ class LibraryBookmarksCoordinatorTest {
         override fun openLocalFile(path: String, mime: String) = Unit
         override fun shareLocalFile(file: File, mime: String, title: String) = Unit
         override fun shareLink(title: String, text: String) { sharedLink = title to text }
-        override fun sendAutofill(tabId: String, username: String, password: String) {
+        override fun sendAutofill(tabId: String, username: String, password: String, expectedHost: String) {
             autofilled = Triple(tabId, username, password)
         }
         override fun saveActivePdfToFile(tabId: String, outFile: File, onDone: (Result<File>) -> Unit) = Unit
@@ -367,6 +367,35 @@ class LibraryBookmarksCoordinatorTest {
             coord.restoreClosedTabById("tab-c")
             assertNull(state.value.undoBanner)
             assertTrue(state.value.tabs.any { it.id == "tab-c" })
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun autofillPasswordFailsClosedOnMalformedUrlOrBlankEntryDomain() = runTest {
+        val tempRoot = java.nio.file.Files.createTempDirectory("bm-autofill-sec").toFile()
+        try {
+            val gw = FakeGateway(tempRoot)
+            val state = UiStateHolder(
+                MBrowserUiState(
+                    tabs = listOf(
+                        BrowserTabState(
+                            id = "t1",
+                            profileId = "default",
+                            url = "https://evil.com/login?a={1}",
+                            title = "Login",
+                        ),
+                    ),
+                    activeTabId = "t1",
+                ),
+            )
+            val (coord, _, _, _) = build(state, this, gw)
+            coord.autofillPassword(PasswordVaultEntry(id = "pw", domain = "bank.com", username = "u", password = "p"))
+            assertNull(gw.autofilled)
+
+            coord.autofillPassword(PasswordVaultEntry(id = "pw2", domain = "", username = "u", password = "p"))
+            assertNull(gw.autofilled)
         } finally {
             tempRoot.deleteRecursively()
         }

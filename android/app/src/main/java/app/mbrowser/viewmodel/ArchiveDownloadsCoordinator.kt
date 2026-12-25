@@ -249,6 +249,16 @@ class ArchiveDownloadsCoordinator internal constructor(
         applyResolvedSnapshotAssets(snapshot, fetchedResults, extractImagesSeparately)
     }
 
+    private fun isAllowedSnapshotAssetUrl(tab: BrowserTabState, sourceUrl: String, url: String): Boolean {
+        val parsed = runCatching { java.net.URL(url) }.getOrNull() ?: return false
+        if (parsed.protocol !in setOf("http", "https")) return false
+        val route = runCatching {
+            state.value.proxyRouting().resolve(url, tab.incognito, tab.incognitoProxyEnabled, sourceUrl)
+        }.getOrNull() ?: return false
+        if (route.blocked) return false
+        return route.profile != null || app.mbrowser.engine.NetworkAddressPolicy.isLexicallyPublicHost(parsed.host)
+    }
+
     private fun fetchSnapshotAsset(
         tab: BrowserTabState,
         host: String,
@@ -258,6 +268,7 @@ class ArchiveDownloadsCoordinator internal constructor(
         url: String,
         refPolicy: String,
     ): Pair<String, Pair<ByteArray, String>?> {
+        if (!isAllowedSnapshotAssetUrl(tab, sourceUrl, url)) return token to null
         val fromCache = if (!tab.incognito && host.isNotBlank()) {
             runCatching {
                 val raw = RustBridge.cacheGet(host, SiteImageCacheCodec.cacheKey(url), ttlMs)

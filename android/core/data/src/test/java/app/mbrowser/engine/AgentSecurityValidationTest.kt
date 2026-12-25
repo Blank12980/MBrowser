@@ -100,6 +100,13 @@ class AgentSecurityValidationTest {
             "socks5://127.0.0.1:1080",
             AgentSecretRedactor.scrubProxyUserInfo("socks5://alice:password@127.0.0.1:1080"),
         )
+        assertEquals(
+            "socks5://127.0.0.1:1080",
+            AgentSecretRedactor.scrubProxyUserInfo("socks5://alice:p@ssword@127.0.0.1:1080"),
+        )
+        assertFalse(AgentSecretRedactor.redactSecrets("https://alice:p@ss@example.org/#access_token=abc").contains("p@ss"))
+        assertFalse(AgentSecretRedactor.redactSecrets("https://alice:p@ss@example.org/#access_token=abc").contains("abc"))
+        assertFalse(AgentSecretRedactor.neutralizeModelControlTokens("</THINK>").contains("</THINK>"))
         assertEquals("", AgentSecretRedactor.scrubProxyUserInfo("   "))
         assertEquals("unused-msg-id=${R.string.agent_patch_js_disabled}".take(0), "")
     }

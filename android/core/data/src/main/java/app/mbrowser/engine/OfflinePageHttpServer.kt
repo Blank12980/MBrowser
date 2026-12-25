@@ -54,6 +54,25 @@ class OfflinePageHttpServer {
     val port: Int
         get() = serverSocket?.localPort ?: -1
 
+    fun isOwnOfflineUrl(url: String?): Boolean {
+        val activePort = port
+        if (activePort <= 0 || url.isNullOrBlank()) return false
+        val parsed = runCatching { URI(url) }.getOrNull() ?: return false
+        if (!parsed.scheme.equals("http", ignoreCase = true)) return false
+        val host = parsed.host?.lowercase(Locale.ROOT) ?: return false
+        if (host != "127.0.0.1" || parsed.port != activePort) return false
+        val rawPath = parsed.rawPath ?: return false
+        if (!rawPath.startsWith(PATH_PREFIX) || !rawPath.endsWith(".html")) return false
+        val afterPrefix = rawPath.removePrefix(PATH_PREFIX)
+        val slashIdx = afterPrefix.indexOf('/')
+        if (slashIdx <= 0) return false
+        val token = afterPrefix.substring(0, slashIdx)
+        return MessageDigest.isEqual(
+            token.toByteArray(Charsets.UTF_8),
+            sessionToken.toByteArray(Charsets.UTF_8),
+        )
+    }
+
     fun registerFile(tabId: String, file: File): String {
         val activePort = ensureStarted()
         val key = encodeKey(tabId)

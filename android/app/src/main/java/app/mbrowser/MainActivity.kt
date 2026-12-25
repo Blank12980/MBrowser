@@ -98,7 +98,9 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         viewModel.geckoEngine.pageActions.attachActivity(this)
         configureAndroidPermissionCallback()
-        handleIncomingIntent(intent)
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
 
         setContent {
             MainActivityContent()
@@ -265,6 +267,9 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        pendingAndroidPermCallback?.reject()
+        pendingAndroidPermCallback = null
+        viewModel.geckoEngine.onRequestAndroidPermissions = null
         viewModel.geckoEngine.pageActions.attachActivity(null)
         super.onDestroy()
     }
@@ -333,10 +338,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun isUntrustedInternalUri(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT) ?: return true
+        if (scheme == "file") return true
+        return scheme == "content" && uri.authority.equals("$packageName.fileprovider", ignoreCase = true)
+    }
+
     private fun handleShareIntent(intent: Intent) {
         val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
         if (streamUri != null) {
-            viewModel.docs.openDocumentFromUri(streamUri)
+            if (!isUntrustedInternalUri(streamUri)) {
+                viewModel.docs.openDocumentFromUri(streamUri)
+            }
             return
         }
         val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
@@ -345,8 +358,10 @@ class MainActivity : ComponentActivity() {
 
     private fun handleViewIntent(intent: Intent) {
         val data = intent.data ?: return
-        if (data.scheme == "content") {
-            viewModel.docs.openDocumentFromUri(data)
+        if (data.scheme.equals("content", ignoreCase = true)) {
+            if (!isUntrustedInternalUri(data)) {
+                viewModel.docs.openDocumentFromUri(data)
+            }
             return
         }
         val incomingUrl = intent.dataString?.takeIf {

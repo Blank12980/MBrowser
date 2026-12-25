@@ -39,8 +39,12 @@ class GeckoOfflinePageBridge internal constructor(
 
     internal fun urlForTab(tabId: String): String? = offlineTabUrls[tabId]
 
+    internal fun isOwnOfflineUrl(url: String?): Boolean = offlineServer.isOwnOfflineUrl(url)
+
     internal fun hasOfflineTarget(tabId: String): Boolean =
-        offlineTabFiles.containsKey(tabId) || offlineTabUrls.containsKey(tabId)
+        offlineTabFiles.containsKey(tabId) ||
+            offlineTabUrls.containsKey(tabId) ||
+            offlineTabHtml.containsKey(tabId)
 
     internal fun registerOfflineFileUrl(tabId: String, file: File): String =
         runCatching { offlineServer.registerFile(tabId, file) }

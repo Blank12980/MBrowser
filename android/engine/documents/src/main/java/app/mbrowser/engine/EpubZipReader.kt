@@ -12,6 +12,7 @@ import org.xmlpull.v1.XmlPullParser
 private const val MAX_EPUB_FILE_BYTES = 256L * 1024 * 1024
 private const val MAX_EPUB_XML_BYTES = 8 * 1024 * 1024
 private const val MAX_EPUB_CHAPTER_BYTES = 8 * 1024 * 1024
+private const val MAX_EPUB_TOTAL_TEXT_BYTES = 48 * 1024 * 1024
 private const val MAX_EPUB_IMAGE_BYTES = 12 * 1024 * 1024
 private const val MAX_EPUB_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024
 private const val MAX_EPUB_IMAGES = 120
@@ -101,7 +102,10 @@ object EpubZipReader {
         imageTracker: EpubImageBudgetTracker,
     ): DocumentSection? {
         val manifestItem = item ?: return null
-        val bytes = index.readBytes(manifestItem.href, MAX_EPUB_CHAPTER_BYTES) ?: return null
+        val remainingText = MAX_EPUB_TOTAL_TEXT_BYTES - imageTracker.totalTextBytes
+        if (remainingText <= 0) return null
+        val bytes = index.readBytes(manifestItem.href, minOf(MAX_EPUB_CHAPTER_BYTES, remainingText)) ?: return null
+        imageTracker.totalTextBytes += bytes.size
         val html = decodeText(bytes)
         val paragraphs = extractChapterParagraphs(html, manifestItem.href, index, imagesByPath, imageTracker)
         if (paragraphs.isEmpty()) return null
@@ -202,6 +206,7 @@ private data class TocItem(
 private class EpubImageBudgetTracker {
     var totalBytes: Int = 0
     var count: Int = 0
+    var totalTextBytes: Int = 0
 }
 
 private class EpubZipIndex(private val zip: ZipFile) {
@@ -472,6 +477,9 @@ private val epubAltAttrRegex = Regex("""(?is)\balt\s*=\s*["']([^"']*)["']""")
 private fun extractFirstHeading(html: String): String =
     epubHeadingRegex.find(html)?.groupValues?.get(1)?.let(::readableHtmlText)?.trim().orEmpty()
 
+private val epubSvgBlockRegex = Regex("""(?is)<svg\b[^>]*>(.*?)</svg\s*>""")
+private val epubSvgImageRegex = Regex("""(?is)<image\b([^>]*)/?\s*>""")
+
 private fun extractChapterParagraphs(
     html: String,
     chapterPath: String,
@@ -480,8 +488,13 @@ private fun extractChapterParagraphs(
     tracker: EpubImageBudgetTracker,
 ): List<BookParagraph> {
     val body = epubBodyRegex.find(html)?.groupValues?.get(1) ?: html
-    val cleaned = stripNoiseHtmlBlocks(body)
     val result = mutableListOf<BookParagraph>()
+    for (svgMatch in epubSvgBlockRegex.findAll(body)) {
+        for (imgMatch in epubSvgImageRegex.findAll(svgMatch.groupValues[1])) {
+            maybeAppendImageParagraph(imgMatch.groupValues[1], chapterPath, index, imagesByPath, tracker, result)
+        }
+    }
+    val cleaned = stripNoiseHtmlBlocks(body)
     for (match in epubBlockRegex.findAll(cleaned)) {
         val tagName = match.groupValues[1].lowercase(Locale.ROOT)
         if (tagName.isNotEmpty()) {

@@ -3233,10 +3233,11 @@
 
     async function rewriteCss(css, base, ancestors = []) {
       const imports = [];
+      const importNonce = `${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
       css = css.replace(/@import\s+(?:url\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]+))\s*\)|"([^"]*)"|'([^']*)')\s*([^;]*);/gi,
         (_, a, b, c, d, e, conditions) => {
           const url = resolveResource(a || b || c || d || e, base);
-          const token = `/* mbrowser import ${imports.length} */`;
+          const token = `/* mb_imp_${importNonce}_${imports.length} */`;
           imports.push({ url, conditions });
           return token;
         });
@@ -3244,10 +3245,14 @@
         const value = (match[1] || match[2] || match[3] || "").trim();
         if (value.startsWith("#")) return match[0];
         const data = value ? await inlineAsset(value, base) : "";
-        return `url("${data}")`;
+        const safeData = data.replace(/\\/g, "\\\\").replace(/"/g, "%22").replace(/[\r\n]/g, "");
+        return `url("${safeData}")`;
       });
-      return replaceAsync(rewritten, /\/\* mbrowser import (\d+) \*\//g, async (match) => {
-        const { url, conditions } = imports[Number(match[1])];
+      const tokenRe = new RegExp(`/\\* mb_imp_${importNonce}_(\\d+) \\*/`, "g");
+      return replaceAsync(rewritten, tokenRe, async (match) => {
+        const entry = imports[Number(match[1])];
+        if (!entry) return "";
+        const { url, conditions } = entry;
         if (!url || ancestors.length >= 5 || ancestors.includes(url)) return "";
         const loaded = await loadStyle(url);
         if (!loaded) return "";
@@ -3682,7 +3687,7 @@
   }
 
   function tryEmitCapturedCredentials(pwdInput) {
-    if (!pwdInput || !/^https?:$/i.test(location.protocol) || isOfflineSnapshotLocation()) return;
+    if (!topFrame || !pwdInput || !/^https:$/i.test(location.protocol) || isOfflineSnapshotLocation()) return;
     const password = String(pwdInput.value || "");
     if (!password) return;
     const username = findUsernameForPassword(pwdInput);
@@ -4377,16 +4382,21 @@
       const url = s.loopbackUrl + "/cue?session=" + encodeURIComponent(s.id) + "&id=" + encodeURIComponent(item.cueId);
       const resp = await fetch(url, { headers: { "X-MBrowser-Token": s.token } });
       if (!resp.ok) return null;
-      const pcm = new Int16Array(await resp.arrayBuffer());
-      const audio = s.context.createBuffer(1, pcm.length, 16000);
+      const buf = await resp.arrayBuffer();
+      const samples = Math.floor(buf.byteLength / 2);
+      if (samples <= 0) return null;
+      const view = new DataView(buf);
+      const audio = s.context.createBuffer(1, samples, 16000);
       const track = audio.getChannelData(0);
-      for (let i = 0; i < pcm.length; i++) track[i] = pcm[i] / 32768;
+      for (let i = 0; i < samples; i++) track[i] = view.getInt16(i * 2, true) / 32768;
       return audio;
     }
-    const raw = atob(item.data);
-    const audio = s.context.createBuffer(1, raw.length / 2, 16000);
+    const raw = atob(item.data || "");
+    const samples = Math.floor(raw.length / 2);
+    if (samples <= 0) return null;
+    const audio = s.context.createBuffer(1, samples, 16000);
     const track = audio.getChannelData(0);
-    for (let i = 0; i < track.length; i++) {
+    for (let i = 0; i < samples; i++) {
       const value = raw.charCodeAt(i * 2) | raw.charCodeAt(i * 2 + 1) << 8;
       track[i] = (value << 16 >> 16) / 32768;
     }
@@ -4422,11 +4432,13 @@
       s.clips = s.clips.filter(c => c.end >= s.since);
       for (const item of msg.clips) {
         const audio = await decodeDubCueBuffer(s, item);
+        if (dubbing !== s || s.failed) return { error: "expired" };
         if (audio) {
           const at = item.at / 1000;
           s.clips.push({ at, end: at + audio.duration, audio });
         }
       }
+      if (dubbing !== s || s.failed) return { error: "expired" };
       s.until = msg.until / 1000;
       s.eof = msg.eof;
       if (s.resume && (now < s.until || s.eof)) {
@@ -4442,15 +4454,53 @@
   }
 
   async function fetchMediaBase64(url) {
+    const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
     try {
-      const resp = await fetch(url, { credentials: "include" });
+      const parsed = new URL(url, location.href);
+      if (!/^https?:$/i.test(parsed.protocol)) {
+        return { ok: false, error: extTr("Unsupported audio URL scheme", "Неподдерживаемая схема URL аудио") };
+      }
+      const resp = await fetch(parsed.href, { credentials: "include" });
       if (!resp.ok) return { ok: false, error: `HTTP ${resp.status}` };
-      const blob = await resp.blob();
-      if (!blob || !blob.size || blob.size > 25 * 1024 * 1024) {
+      const declaredLen = Number(resp.headers?.get?.("content-length") || "0");
+      if (Number.isFinite(declaredLen) && declaredLen > MAX_MEDIA_BYTES) {
         return {
           ok: false,
           error: extTr("Audio size exceeds the 25 MB limit", "Размер аудио превышает лимит 25 МБ"),
         };
+      }
+      let blob;
+      if (resp.body && typeof resp.body.getReader === "function") {
+        const reader = resp.body.getReader();
+        const chunks = [];
+        let total = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value && value.byteLength) {
+            total += value.byteLength;
+            if (total > MAX_MEDIA_BYTES) {
+              await reader.cancel().catch(() => {});
+              return {
+                ok: false,
+                error: extTr("Audio size exceeds the 25 MB limit", "Размер аудио превышает лимит 25 МБ"),
+              };
+            }
+            chunks.push(value);
+          }
+        }
+        if (total <= 0) {
+          return { ok: false, error: extTr("Failed to read audio", "Не удалось прочитать аудио") };
+        }
+        blob = new Blob(chunks, { type: resp.headers?.get?.("content-type") || "audio/mpeg" });
+      } else {
+        blob = await resp.blob();
+        if (!blob || !blob.size || blob.size > MAX_MEDIA_BYTES) {
+          return {
+            ok: false,
+            error: extTr("Audio size exceeds the 25 MB limit", "Размер аудио превышает лимит 25 МБ"),
+          };
+        }
       }
       const dataUrl = await blobAsDataUrl(blob);
       const comma = dataUrl.indexOf(",");
@@ -4474,7 +4524,12 @@
     el.dispatchEvent(new Event("change", { bubbles: true }));
   }
 
-  function autofillCredentials(username, password) {
+  function autofillCredentials(username, password, expectedHost) {
+    if (!/^https?:$/i.test(location.protocol) || isOfflineSnapshotLocation()) return false;
+    const currentHost = (location.hostname || "").toLowerCase().replace(/\.$/, "");
+    const targetHost = String(expectedHost || "").trim().toLowerCase().replace(/\.$/, "");
+    if (!currentHost || !targetHost) return false;
+    if (currentHost !== targetHost && !currentHost.endsWith("." + targetHost)) return false;
     const pwdInput = document.querySelector('input[type="password"]');
     if (!pwdInput) return false;
     const form = pwdInput.form || document;
@@ -4689,7 +4744,7 @@
       case "setPageZoom":
         return { ok: applyPageZoom(msg.zoomPercent) };
       case "autofill":
-        return { ok: autofillCredentials(msg.username || "", msg.password || "") };
+        return { ok: autofillCredentials(msg.username || "", msg.password || "", msg.expectedHost || "") };
       case "getSelection":
         return { text: String(window.getSelection() || "").trim() };
       case "ensureFocusedInputVisible":

@@ -174,4 +174,41 @@ class LocalHtmlDocumentTest {
         assertEquals(DocumentFormat.HTML, classifyDocumentFormat("mhtml"))
         assertEquals(DocumentFormat.HTML, classifyDocumentFormat("xhtml"))
     }
+
+    @Test
+    fun cspInjectionSkipsCommentsAndAttributesAndBlocksUnsafeSchemes() {
+        val commentSpoof = "<!-- <head> --><html><head></head><body>Hi</body></html>"
+        val prepared = prepareHtmlForViewer(commentSpoof, HtmlRenderOptions(viewMode = HtmlViewMode.PREVIEW))
+        val commentEnd = prepared.indexOf("-->")
+        val cspIdx = prepared.indexOf("Content-Security-Policy")
+        assertTrue("CSP meta must not be inside comment", cspIdx > commentEnd)
+
+        val attrSpoof = """<html data-x="<head>"><body>Hi</body></html>"""
+        val preparedAttr = prepareHtmlForViewer(attrSpoof, HtmlRenderOptions(viewMode = HtmlViewMode.PREVIEW))
+        val cspAttrIdx = preparedAttr.indexOf("Content-Security-Policy")
+        assertTrue("CSP meta must be outside attribute", cspAttrIdx > preparedAttr.indexOf(">"))
+
+        assertEquals(HtmlLinkKind.UNSAFE, classifyHtmlLink("&#106;avascript:alert(1)"))
+        assertEquals(HtmlLinkKind.UNSAFE, classifyHtmlLink("java\tscript:alert(1)"))
+        assertEquals(HtmlLinkKind.UNSAFE, classifyHtmlLink("data:text/html,<h1>x</h1>"))
+        assertEquals(HtmlLinkKind.UNSAFE, classifyHtmlLink("blob:https://example.com/123"))
+        assertEquals(HtmlLinkKind.UNSAFE, classifyHtmlLink("intent://scan/#Intent;end"))
+        assertEquals(HtmlLinkKind.UNSAFE, classifyHtmlLink("content://app.mbrowser/secret"))
+
+        assertEquals("x=-5&y=+1", decodeQuotedPrintable("x=-5&y=+1"))
+
+        val lfMhtml = listOf(
+            "Content-Type: multipart/related; boundary=\"part;1\"",
+            "",
+            "--part;1",
+            "Content-Type: text/html; charset=utf-8",
+            "",
+            "<html><body><p>START</p>\r\n\r\n<p>END</p></body></html>",
+            "--part;1--",
+            "",
+        ).joinToString("\n").toByteArray(Charsets.ISO_8859_1)
+        val extracted = extractMhtmlPrimaryHtml(lfMhtml)
+        assertTrue(extracted.contains("START"))
+        assertTrue(extracted.contains("END"))
+    }
 }

@@ -154,9 +154,14 @@ internal fun saveAnnotatedPdfToDownloads(
     enteredPassword: String?,
     onNotify: (String) -> Unit,
 ) {
-    val base = source.name.removeSuffix(".pdf").ifBlank { "annotated" }
+    val baseRaw = source.name.replace('\\', '/').substringAfterLast('/').removeSuffix(".pdf")
+    val base = sanitizeShareFileName(baseRaw, "annotated")
     val pdfDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
-    val outFile = File(File(pdfDir, "pdf_edited"), "${base}_annotated_${System.currentTimeMillis() % PDF_EDIT_TIME_SUFFIX_MOD}.pdf")
+    val outFile = safeChildFile(
+        File(pdfDir, "pdf_edited"),
+        "${base}_annotated_${System.currentTimeMillis() % PDF_EDIT_TIME_SUFFIX_MOD}.pdf",
+        "annotated.pdf",
+    )
     scope.launch {
         var encryptionRemoved = false
         PdfAnnotator.saveAnnotatedPdf(

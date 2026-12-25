@@ -69,7 +69,7 @@ object BackupVaultCrypto {
     internal const val CIPHER_ALGORITHM = "AES/GCM/NoPadding"
 
     fun validateNewPassphrase(passphrase: String) {
-        require(passphrase.length >= NEW_PASSPHRASE_MIN_CHARS) {
+        require(passphrase.isNotBlank() && passphrase.length >= NEW_PASSPHRASE_MIN_CHARS) {
             dataStr(
                 R.string.backup_err_new_passphrase_min,
                 "Set an encryption passphrase of at least %1\$d characters.",
@@ -78,14 +78,21 @@ object BackupVaultCrypto {
         }
     }
 
-    fun encryptEntries(entries: Map<String, String>, passphrase: String): ByteArray =
-        encryptBytes(Json.encodeToString(entries).encodeToByteArray(), passphrase)
+    fun encryptEntries(
+        entries: Map<String, String>,
+        passphrase: String,
+        aadContext: String = "",
+    ): ByteArray = encryptBytes(Json.encodeToString(entries).encodeToByteArray(), passphrase, aadContext)
 
-    fun decryptEntries(payload: ByteArray, passphrase: String): Map<String, String> =
-        Json.decodeFromString<Map<String, String>>(decryptBytes(payload, passphrase).decodeToString())
+    fun decryptEntries(
+        payload: ByteArray,
+        passphrase: String,
+        aadContext: String = "",
+    ): Map<String, String> =
+        Json.decodeFromString<Map<String, String>>(decryptBytes(payload, passphrase, aadContext).decodeToString())
 
     fun encryptBytes(plaintext: ByteArray, passphrase: String, aadContext: String = ""): ByteArray {
-        require(passphrase.length >= PASSPHRASE_MIN_CHARS) {
+        require(passphrase.isNotBlank() && passphrase.length >= PASSPHRASE_MIN_CHARS) {
             dataStr(
                 R.string.backup_err_passphrase_min,
                 "Backup passphrase must be at least %1\$d characters.",
@@ -185,6 +192,7 @@ object BackupPathRewriter {
         "shader-cache",
     )
     private val jsonRewriteDirPrefixes = listOf("profiles/", "book_state/")
+    private const val MIN_SOURCE_FILES_DIR_LEN = 8
 
     fun rewritePackagePaths(
         text: String,
@@ -194,11 +202,17 @@ object BackupPathRewriter {
     ): String {
         val cleanTarget = targetFilesDir.trimEnd('/', '\\')
         val cleanSource = sourceFilesDir.trimEnd('/', '\\')
-        val candidates = linkedSetOf(
-            cleanSource,
-            "/data/user/0/$sourcePackageName/files",
-            "/data/data/$sourcePackageName/files",
-        ).filter { it.isNotBlank() && it != cleanTarget }
+        val sourceLooksValid = cleanSource.length >= MIN_SOURCE_FILES_DIR_LEN &&
+            !cleanSource.contains("://") &&
+            (cleanSource.endsWith("/files") || cleanSource.endsWith("\\files") ||
+                (sourcePackageName.isNotBlank() && cleanSource.contains(sourcePackageName)))
+        val candidates = linkedSetOf<String>().apply {
+            if (sourceLooksValid) add(cleanSource)
+            if (sourcePackageName.isNotBlank()) {
+                add("/data/user/0/$sourcePackageName/files")
+                add("/data/data/$sourcePackageName/files")
+            }
+        }.filter { it.isNotBlank() && it != cleanTarget }
         if (candidates.isEmpty()) return text
         var result = text
         val escapedTarget = cleanTarget.replace("/", "\\/")

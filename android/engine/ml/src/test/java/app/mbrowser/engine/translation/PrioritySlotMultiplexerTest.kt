@@ -44,4 +44,23 @@ class PrioritySlotMultiplexerTest {
 
         assertEquals(listOf("holder", "high", "low"), order)
     }
+
+    @Test
+    fun cancellingHolderStillReleasesSlotToQueuedWaiter() = runBlocking {
+        val mux = PrioritySlotMultiplexer(maxSlots = 1)
+        val entered = CompletableDeferred<Unit>()
+        val holder = async {
+            mux.withSlot(StreamPriority.P1_CHAPTER) {
+                entered.complete(Unit)
+                delay(10_000L)
+            }
+        }
+        entered.await()
+        val waiter = async {
+            mux.withSlot(StreamPriority.P0_EXPRESS) { "ok" }
+        }
+        delay(20L)
+        holder.cancel()
+        assertEquals("ok", waiter.await())
+    }
 }

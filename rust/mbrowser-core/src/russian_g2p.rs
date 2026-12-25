@@ -1078,24 +1078,63 @@ fn next_unit_is_feminine(chars: &[char], idx: usize) -> bool {
         || rest.starts_with("страниц")
 }
 
+fn is_abbrev_boundary_before(ch: Option<char>) -> bool {
+    match ch {
+        None => true,
+        Some(c) => !c.is_alphabetic(),
+    }
+}
+
+fn is_abbrev_boundary_after(ch: Option<char>) -> bool {
+    match ch {
+        None => true,
+        Some(c) => !c.is_alphabetic() && !c.is_ascii_digit(),
+    }
+}
+
+fn replace_word_boundary(input: &str, needle: &str, replacement: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest_idx = 0usize;
+    while let Some(rel) = input[rest_idx..].find(needle) {
+        let start = rest_idx + rel;
+        let end = start + needle.len();
+        let prev = input[..start].chars().next_back();
+        let next = input[end..].chars().next();
+        out.push_str(&input[rest_idx..start]);
+        if is_abbrev_boundary_before(prev) && is_abbrev_boundary_after(next) {
+            out.push_str(replacement);
+        } else {
+            out.push_str(needle);
+        }
+        rest_idx = end;
+    }
+    out.push_str(&input[rest_idx..]);
+    out
+}
+
 fn expand_common_abbreviations(input: &str) -> String {
-    input
+    let mut s = input
         .replace("и т.д.", "и так далее")
         .replace("и т. д.", "и так далее")
         .replace("и т.п.", "и тому подобное")
-        .replace("и т. п.", "и тому подобное")
-        .replace("руб.", "рублей")
-        .replace("тыс.", "тысяч")
-        .replace("млн", "миллионов")
-        .replace("млрд", "миллиардов")
-        .replace("МБ", "мегабайт")
-        .replace("ГБ", "гигабайт")
-        .replace("КБ", "килобайт")
-        .replace("км/ч", "километров в час")
-        .replace(" км", " километров")
-        .replace(" кг", " килограммов")
-        .replace(" см", " сантиметров")
-        .replace(" мм", " миллиметров")
+        .replace("и т. п.", "и тому подобное");
+    for (needle, repl) in [
+        ("руб.", "рублей"),
+        ("тыс.", "тысяч"),
+        ("млн", "миллионов"),
+        ("млрд", "миллиардов"),
+        ("МБ", "мегабайт"),
+        ("ГБ", "гигабайт"),
+        ("КБ", "килобайт"),
+        ("км/ч", "километров в час"),
+        ("км", "километров"),
+        ("кг", "килограммов"),
+        ("см", "сантиметров"),
+        ("мм", "миллиметров"),
+    ] {
+        s = replace_word_boundary(&s, needle, repl);
+    }
+    s
 }
 
 fn verbalize_decimal(int_part: &str, frac_part: &str) -> String {
@@ -1257,16 +1296,35 @@ fn transliterate_latin_token(token: &str) -> String {
         return hit.to_string();
     }
 
-    // Separate trailing digits (e.g., Qwen3 / v2) if mixed.
-    let letter_end = token
-        .char_indices()
-        .find(|(_, c)| c.is_ascii_digit())
-        .map(|(idx, _)| idx)
-        .unwrap_or(token.len());
-    if letter_end < token.len() && letter_end > 0 {
-        let head = transliterate_latin_token(&token[..letter_end]);
-        let tail = verbalize_integer_str(&token[letter_end..], false);
-        return format!("{head} {tail}");
+    // Separate interleaved alpha and digit runs (e.g., Qwen3, v2, H2O, gpt4o).
+    let has_alpha = token.chars().any(|c| c.is_alphabetic());
+    let has_digit = token.chars().any(|c| c.is_ascii_digit());
+    if has_alpha && has_digit {
+        let mut parts = Vec::new();
+        let mut start = 0usize;
+        let mut cur_is_digit: Option<bool> = None;
+        for (idx, ch) in token.char_indices() {
+            let is_d = ch.is_ascii_digit();
+            if cur_is_digit.is_some_and(|prev| prev != is_d) {
+                let seg = &token[start..idx];
+                parts.push(if !is_d {
+                    verbalize_integer_str(seg, false)
+                } else {
+                    transliterate_latin_token(seg)
+                });
+                start = idx;
+            }
+            cur_is_digit = Some(is_d);
+        }
+        let tail = &token[start..];
+        if !tail.is_empty() {
+            parts.push(if cur_is_digit == Some(true) {
+                verbalize_integer_str(tail, false)
+            } else {
+                transliterate_latin_token(tail)
+            });
+        }
+        return parts.join(" ");
     }
 
     // All-uppercase short consonant-heavy acronyms (PDF, VPN, USB, SDK, etc.) -> letter names.
@@ -1722,5 +1780,23 @@ mod tests {
         assert!(res.contains('!'));
         assert!(res.contains('?'));
         assert!(res.starts_with("prʲivʲˈet"));
+    }
+
+    #[test]
+    fn abbreviations_respect_word_boundaries_and_mixed_tokens_keep_all_letters() {
+        let expanded = expand_common_abbreviations("смотреть смартфон БОМБА 10 см и 5 МБ");
+        assert!(expanded.contains("смотреть"));
+        assert!(expanded.contains("смартфон"));
+        assert!(expanded.contains("БОМБА"));
+        assert!(expanded.contains("10 сантиметров"));
+        assert!(expanded.contains("5 мегабайт"));
+
+        let h2o = transliterate_latin_token("H2O");
+        assert!(h2o.contains("два"), "expected digit 2 in {h2o}");
+        assert!(h2o.contains('о'), "expected trailing O in {h2o}");
+
+        let gpt4o = transliterate_latin_token("gpt4o");
+        assert!(gpt4o.contains("четыре"), "expected digit 4 in {gpt4o}");
+        assert!(gpt4o.ends_with('о'), "expected trailing o in {gpt4o}");
     }
 }

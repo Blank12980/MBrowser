@@ -84,7 +84,23 @@ fun toggleUncompressedUri(current: Set<Uri>, target: Uri): Set<Uri> =
 private fun openPickerUriStream(context: Context, uri: Uri): InputStream? {
     if (uri.scheme.equals("file", ignoreCase = true)) {
         val file = uri.path?.let(::File) ?: return null
-        return if (file.isFile) file.inputStream() else null
+        val canonical = runCatching { file.canonicalFile }.getOrNull() ?: return null
+        val allowedRoots = listOf(
+            File(context.cacheDir, "camera_captures"),
+            File(context.cacheDir, "picker_staged"),
+            File(context.cacheDir, "web_uploads"),
+            File(context.filesDir, "edited_media"),
+        ).mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+        if (allowedRoots.none { root -> canonical.path.startsWith(root.path + File.separator) }) {
+            return null
+        }
+        return if (canonical.isFile) canonical.inputStream() else null
+    }
+    if (uri.scheme.equals("content", ignoreCase = true) &&
+        uri.authority.equals("${context.packageName}.fileprovider", ignoreCase = true)
+    ) {
+        val seg = uri.pathSegments.firstOrNull().orEmpty()
+        if (seg !in setOf("edited_media", "camera_captures", "picker_staged", "web_uploads")) return null
     }
     return context.contentResolver.openInputStream(uri)
 }

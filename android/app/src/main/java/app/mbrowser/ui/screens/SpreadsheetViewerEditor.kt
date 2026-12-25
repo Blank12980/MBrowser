@@ -75,12 +75,13 @@ internal fun SpreadsheetViewerEditor(
     var selectedCol by remember { mutableIntStateOf(0) }
     var editBarText by remember { mutableStateOf("") }
     var sortAscending by remember { mutableStateOf(true) }
+    var sortRevision by remember { mutableIntStateOf(0) }
 
     val safeSheetIdx = activeSheetIdx.coerceIn(0, sheets.lastIndex)
     val (_, activeRows) = sheets[safeSheetIdx]
     val colCount = max(activeRows.maxOfOrNull { it.size } ?: 1, 1)
 
-    LaunchedEffect(safeSheetIdx, selectedRow, selectedCol, activeRows.size) {
+    LaunchedEffect(safeSheetIdx, selectedRow, selectedCol, activeRows.size, sortRevision) {
         val valAt = activeRows.getOrNull(selectedRow)?.getOrNull(selectedCol).orEmpty()
         editBarText = valAt
     }
@@ -198,6 +199,7 @@ internal fun SpreadsheetViewerEditor(
                         next.add((selectedRow + 1).coerceAtMost(next.size), MutableList(colCount) { "" })
                         sheets[safeSheetIdx] = sheets[safeSheetIdx].first to next
                         selectedRow = (selectedRow + 1).coerceAtMost(next.lastIndex)
+                        sortRevision++
                         emitUpdated()
                     }
                     SheetMiniChip(stringResource(R.string.sheet_remove_row)) {
@@ -206,6 +208,7 @@ internal fun SpreadsheetViewerEditor(
                             next.removeAt(selectedRow)
                             sheets[safeSheetIdx] = sheets[safeSheetIdx].first to next
                             selectedRow = selectedRow.coerceIn(0, next.lastIndex)
+                            sortRevision++
                             emitUpdated()
                         }
                     }
@@ -227,6 +230,7 @@ internal fun SpreadsheetViewerEditor(
                             }
                             sheets[safeSheetIdx] = sheets[safeSheetIdx].first to (listOf(header) + body).toMutableList()
                             sortAscending = !sortAscending
+                            sortRevision++
                             emitUpdated()
                         }
                     }

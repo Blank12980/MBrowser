@@ -225,10 +225,12 @@ class DownloadManagerEngineTest {
             Dispatchers.setMain(dispatcher)
             val scope = CoroutineScope(dispatcher)
             val closedCount = AtomicInteger(0)
+            val closedLatch = CountDownLatch(1)
             val trackedStream = object : InputStream() {
                 override fun read(): Int = -1
                 override fun close() {
                     closedCount.incrementAndGet()
+                    closedLatch.countDown()
                 }
             }
             val engine = DownloadManagerEngine(scope, dir, {})
@@ -244,6 +246,7 @@ class DownloadManagerEngineTest {
             )
             engine.cancel("d-pre")
             dispatcher.scheduler.advanceUntilIdle()
+            assertTrue(closedLatch.await(5, TimeUnit.SECONDS))
             assertEquals(1, closedCount.get())
             scope.cancel()
             Dispatchers.setMain(Dispatchers.Unconfined)

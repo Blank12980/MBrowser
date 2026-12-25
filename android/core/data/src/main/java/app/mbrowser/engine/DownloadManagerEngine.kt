@@ -297,7 +297,9 @@ class DownloadManagerEngine(
         DownloadRuntimeRegistry.activeEngine = this
         DownloadRuntimeRegistry.markStarted(initialEntry)
         job.invokeOnCompletion {
-            closeBodyOnce()
+            if (!bodyClosed.get()) {
+                Dispatchers.IO.dispatch(kotlin.coroutines.EmptyCoroutineContext) { closeBodyOnce() }
+            }
             if (activeJobs.remove(entry.id, job)) {
                 latestEntries.remove(entry.id)
                 DownloadRuntimeRegistry.remove(entry.id)
@@ -414,6 +416,7 @@ class DownloadManagerEngine(
             throw CancellationException("Download cancelled")
         }
         if (expectedBytes >= 0L && copied < expectedBytes) {
+            partFile.delete()
             throw EOFException(dataStr(R.string.transfer_err_incomplete, "File download incomplete"))
         }
     }

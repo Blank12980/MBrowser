@@ -100,12 +100,13 @@ internal class PageLoadTracker(
             )
             val wasDefaultHome = tab.isNewTabHome || app.mbrowser.data.NewTabTitleUtil.isDefaultNewTabTitle(tab.title, tab.incognito)
             val samePage = tab.url.substringBefore('#') == url.substringBefore('#')
+            val keepPreviousTls = samePage && tab.isConnectionSecure && !isHttp
             val nextTab = tab.copy(
                 url = url,
                 title = if ((tab.url != url || wasDefaultHome) && host.isNotBlank()) host else tab.title,
                 lastLoadError = null,
                 lastErrorIsProxy = false,
-                isConnectionSecure = !isHttp,
+                isConnectionSecure = keepPreviousTls,
                 insecureConnectionWarning = if (isHttp) {
                     tab.insecureConnectionWarning ?: appStr(R.string.tracker_http_insecure, "HTTP (not secure)")
                 } else {

@@ -82,20 +82,32 @@ internal suspend fun encodeFinalPhotoBytes(
     }
 }
 
+internal suspend fun writeEditedMediaFile(context: Context, title: String, bytes: ByteArray): File =
+    withContext(Dispatchers.IO) {
+        val dir = File(context.filesDir, "edited_media")
+        val baseRaw = title.replace('\\', '/').substringAfterLast('/').substringBeforeLast('.')
+        val base = sanitizeShareFileName(baseRaw, "photo")
+        safeChildFile(dir, "${base}_${System.currentTimeMillis()}.jpg", "photo.jpg").apply { writeBytes(bytes) }
+    }
+
 internal suspend fun shareEncodedPhoto(context: Context, title: String, bytes: ByteArray) {
-    val baseName = title.substringBeforeLast('.').ifBlank { "photo" }
+    val baseRaw = title.replace('\\', '/').substringAfterLast('/').substringBeforeLast('.')
+    val baseName = sanitizeShareFileName(baseRaw, "photo")
     val outFile = withContext(Dispatchers.IO) {
-        File(context.cacheDir, "edited_media").apply { mkdirs() }.let { dir ->
-            File(dir, "${baseName}_share.jpg").apply { writeBytes(bytes) }
+        runCatching {
+            val dir = File(context.cacheDir, "shared")
+            safeChildFile(dir, "${baseName}_share.jpg", "photo_share.jpg").apply { writeBytes(bytes) }
+        }.getOrNull()
+    } ?: return
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "image/jpeg"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
+        context.startActivity(Intent.createChooser(intent, outFile.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", outFile)
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "image/jpeg"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-    }
-    context.startActivity(Intent.createChooser(intent, title).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
 @Composable

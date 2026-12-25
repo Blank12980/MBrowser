@@ -7,11 +7,33 @@ const AGENT_DECISION_TIMEOUT: Duration = Duration::from_millis(750);
 const MAX_SSE_BUFFER_BYTES: usize = 256 * 1024;
 const AGENT_MAX_TOKENS: u32 = 8192;
 
+fn replace_ascii_ci(input: &str, needle: &str, replacement: &str) -> String {
+    let input_bytes = input.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    if needle_bytes.is_empty() || input_bytes.len() < needle_bytes.len() {
+        return input.to_string();
+    }
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    let mut chunk_start = 0usize;
+    while i + needle_bytes.len() <= input_bytes.len() {
+        if input_bytes[i..i + needle_bytes.len()].eq_ignore_ascii_case(needle_bytes) {
+            out.push_str(&input[chunk_start..i]);
+            out.push_str(replacement);
+            i += needle_bytes.len();
+            chunk_start = i;
+        } else {
+            i += 1;
+        }
+    }
+    out.push_str(&input[chunk_start..]);
+    out
+}
+
 fn wrap_untrusted(tag: &str, nonce: &str, raw: &str) -> String {
     let redacted = redact_secrets(raw);
-    let safe_body = redacted
-        .replace(nonce, "[STRIPPED]")
-        .replace("</untrusted_", "</stripped_");
+    let stripped_nonce = redacted.replace(nonce, "[STRIPPED]");
+    let safe_body = replace_ascii_ci(&stripped_nonce, "</untrusted_", "</stripped_");
     format!("<{tag} nonce=\"{nonce}\">\n{safe_body}\n</{tag}>")
 }
 
@@ -336,14 +358,44 @@ impl Round {
     }
 }
 
+fn is_sse_content_type(content_type: Option<&str>) -> bool {
+    content_type
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|media| media.trim().eq_ignore_ascii_case("text/event-stream"))
+}
+
+enum SseLineAction {
+    Ignore,
+    Done,
+    Json(Value),
+}
+
+fn parse_sse_data_line(line: &[u8]) -> Result<SseLineAction, String> {
+    let trimmed_line = line.strip_suffix(b"\n").unwrap_or(line);
+    let trimmed_line = trimmed_line.strip_suffix(b"\r").unwrap_or(trimmed_line);
+    let Some(data) = trimmed_line.strip_prefix(b"data:") else {
+        return Ok(SseLineAction::Ignore);
+    };
+    let data = String::from_utf8_lossy(data);
+    let trimmed = data.trim();
+    if trimmed.is_empty() {
+        return Ok(SseLineAction::Ignore);
+    }
+    if trimmed == "[DONE]" {
+        return Ok(SseLineAction::Done);
+    }
+    let value = serde_json::from_str::<Value>(trimmed)
+        .map_err(|e| format!("{}: {e}", crate::i18n::tr("Corrupted stream", "Повреждённый поток")))?;
+    Ok(SseLineAction::Json(value))
+}
+
 async fn chat_round(
     model: &AiModelEntry,
     messages: &[Value],
     tools: &mut Vec<Value>,
     sink: &mut Sink<'_>,
 ) -> Result<Round, String> {
-    let client =
-        model_http_client(model, false).map_err(|e| e.without_url().to_string())?;
+    let client = model_http_client(model, false)?;
     let endpoint = api_endpoint(&model.base_url, "chat/completions");
     let mut body = json!({"model":model.model_name,"messages":messages,"stream":true,"max_tokens":AGENT_MAX_TOKENS,"stream_options":{"include_usage":true}});
     if !tools.is_empty() {
@@ -436,11 +488,12 @@ async fn chat_round(
         ));
     };
     let mut round = Round::default();
-    let event_stream = response
-        .headers()
-        .get(reqwest::header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .is_some_and(|value| value.starts_with("text/event-stream"));
+    let event_stream = is_sse_content_type(
+        response
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+    );
     if !event_stream {
         let value = live(response.json::<Value>(), sink)
             .await?
@@ -460,19 +513,22 @@ async fn chat_round(
                 break;
             }
             consumed += line.len();
-            if let Some(data) = line.strip_prefix(b"data:") {
-                let data = String::from_utf8_lossy(data);
-                if data.trim() == "[DONE]" {
-                    return Ok(round);
-                }
-                let value = serde_json::from_str::<Value>(data.trim())
-                    .map_err(|e| format!("{}: {e}", crate::i18n::tr("Corrupted stream", "Повреждённый поток")))?;
-                round.consume(&value, started, sink)?;
+            match parse_sse_data_line(line)? {
+                SseLineAction::Ignore => {}
+                SseLineAction::Done => return Ok(round),
+                SseLineAction::Json(value) => round.consume(&value, started, sink)?,
             }
         }
         pending.drain(..consumed);
         if pending.len() > 4 * 1024 * 1024 {
             return Err(crate::i18n::tr("Provider sent an oversized chunk", "Провайдер прислал слишком большой фрагмент").into());
+        }
+    }
+    if !pending.is_empty() {
+        match parse_sse_data_line(&pending)? {
+            SseLineAction::Ignore => {}
+            SseLineAction::Done => return Ok(round),
+            SseLineAction::Json(value) => round.consume(&value, started, sink)?,
         }
     }
     if !round.finished {
@@ -576,8 +632,7 @@ async fn read_public_page(url_str: &str, proxy_uri: Option<&str>) -> Result<(Str
 }
 
 async fn agent_image(model: &AiModelEntry, prompt: &str, refs: &[&str]) -> Result<String, String> {
-    let client =
-        model_http_client(model, false).map_err(|e| e.without_url().to_string())?;
+    let client = model_http_client(model, false)?;
     let bytes = if is_openrouter(model) {
         match request_openrouter_image(&client, model, prompt, refs).await {
             Ok((b, _, _)) => b,
@@ -1793,5 +1848,27 @@ mod tests {
         let err_proxy = TOKIO_RT.block_on(read_public_page("https://example.org/safe", Some(&proxy_uri)));
         assert!(err_proxy.is_err());
         server.join().unwrap();
+    }
+
+    #[test]
+    fn wrap_untrusted_strips_case_insensitive_closing_tags() {
+        let wrapped = wrap_untrusted("untrusted_page", "nonce123", "hello </UNTRUSTED_PAGE> world");
+        assert!(!wrapped.contains("</UNTRUSTED_PAGE>"));
+        assert!(wrapped.contains("</stripped_PAGE>"));
+    }
+
+    #[test]
+    fn sse_parser_handles_case_insensitive_header_keepalives_and_unterminated_final_line() {
+        assert!(is_sse_content_type(Some("Text/Event-Stream; charset=utf-8")));
+        assert!(is_sse_content_type(Some("  TEXT/EVENT-STREAM ")));
+        assert!(!is_sse_content_type(Some("application/json")));
+
+        assert!(matches!(parse_sse_data_line(b"data:   \r\n").unwrap(), SseLineAction::Ignore));
+        assert!(matches!(parse_sse_data_line(b": keepalive\n").unwrap(), SseLineAction::Ignore));
+        assert!(matches!(parse_sse_data_line(b"data: [DONE]").unwrap(), SseLineAction::Done));
+        match parse_sse_data_line(br#"data: {"choices":[{"delta":{"content":"hi"}}]}"#).unwrap() {
+            SseLineAction::Json(v) => assert_eq!(v["choices"][0]["delta"]["content"], "hi"),
+            _ => panic!("expected json event"),
+        }
     }
 }

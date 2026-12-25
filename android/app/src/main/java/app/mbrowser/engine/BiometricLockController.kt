@@ -67,7 +67,15 @@ object BiometricLockController {
     private fun availabilityApi28(context: Context): BiometricAvailability {
         val keyguard = context.getSystemService(KeyguardManager::class.java)
             ?: return BiometricAvailability.TEMPORARILY_UNAVAILABLE
-        return if (keyguard.isDeviceSecure) {
+        if (!keyguard.isDeviceSecure) return BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT
+        val fm = context.getSystemService("fingerprint")
+            ?: return BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT
+        val hasEnrolled = runCatching {
+            val hw = fm.javaClass.getMethod("isHardwareDetected").invoke(fm) as? Boolean ?: false
+            val enrolled = fm.javaClass.getMethod("hasEnrolledFingerprints").invoke(fm) as? Boolean ?: false
+            hw && enrolled
+        }.getOrDefault(false)
+        return if (hasEnrolled) {
             BiometricAvailability.AVAILABLE
         } else {
             BiometricAvailability.UNAVAILABLE_NO_ENROLLMENT

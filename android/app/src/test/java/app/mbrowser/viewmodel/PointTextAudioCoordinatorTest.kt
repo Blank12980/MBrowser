@@ -331,4 +331,32 @@ class PointTextAudioCoordinatorTest {
         assertTrue(state.value.pointTextState!!.cached)
         assertEquals("legacy-ok", state.value.pointTextState?.translatedText)
     }
+
+    @Test
+    fun offlineOnlyDoesNotFallOpenToCloudAsrOrTts() = runTest {
+        val tab = BrowserTabState(id = "t1", profileId = "profile-personal", url = "https://example.com", targetLanguage = "ru")
+        val state = UiStateHolder(
+            MBrowserUiState(
+                activeProfileId = "profile-personal",
+                tabs = listOf(tab),
+                activeTabId = "t1",
+                translationSettings = TranslationSettings(offlineOnly = true),
+                audioTranscriptState = app.mbrowser.data.AudioTranscriptState(
+                    audioUrl = "https://example.com/a.mp3",
+                    title = "Clip",
+                    transcript = "hello world",
+                ),
+            ),
+        )
+        val coord = buildCoordinator(state = state, scope = this, translateSnippetQuick = { _, _, _ -> Result.failure(IllegalStateException()) })
+        coord.transcribeActiveAudio()
+        advanceUntilIdle()
+        assertFalse(state.value.audioTranscriptState!!.loading)
+        assertTrue(state.value.statusBanner.orEmpty().isNotBlank())
+
+        state.update { it.copy(statusBanner = null) }
+        coord.synthesizeTranscriptSpeech()
+        advanceUntilIdle()
+        assertTrue(state.value.statusBanner.orEmpty().isNotBlank())
+    }
 }

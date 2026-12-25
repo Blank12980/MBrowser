@@ -89,3 +89,59 @@ test("onHeadersReceived strips Set-Cookie in incognito tabs only", async () => {
     bg.cleanup();
   }
 });
+
+test("onBeforeSendHeaders implements strict-origin-when-cross-origin and blocks sensitive customHeaders", async () => {
+  const bg = await loadBackground();
+  try {
+    bg.sendNativeConfig({
+      adblock: { adGuardEnabled: false, uBlockEnabled: false, blockedDomains: [] },
+      proxy: { hasIncognitoTabs: true, hasAnyIncognitoTabs: true, siteRules: [] },
+      fingerprint: {
+        sendClientHints: false,
+        referrerPolicy: "strict-origin-when-cross-origin",
+        customHeaders: {
+          Cookie: "leak=1",
+          Referer: "https://leak.example/secret",
+          "Sec-CH-UA": "\"Evil\"",
+          "X-Safe-Header": "ok"
+        }
+      }
+    });
+
+    const onBeforeSendHeaders = bg.browser.webRequest.onBeforeSendHeaders.listeners[0];
+    // Same-origin HTTPS preserves full Referer
+    const same = onBeforeSendHeaders({
+      url: "https://site.example/b",
+      incognito: true,
+      requestHeaders: [
+        { name: "Cookie", value: "s=1" },
+        { name: "Referer", value: "https://site.example/a?x=1" }
+      ]
+    });
+    const sameMap = new Map(same.requestHeaders.map(h => [h.name.toLowerCase(), h.value]));
+    assert.equal(sameMap.has("cookie"), false);
+    assert.equal(sameMap.has("sec-ch-ua"), false);
+    assert.equal(sameMap.get("referer"), "https://site.example/a?x=1");
+    assert.equal(sameMap.get("x-safe-header"), "ok");
+
+    // Cross-origin HTTPS trims to origin + /
+    const cross = onBeforeSendHeaders({
+      url: "https://other.example/c",
+      incognito: false,
+      requestHeaders: [{ name: "Referer", value: "https://site.example/a?secret=1" }]
+    });
+    const crossMap = new Map(cross.requestHeaders.map(h => [h.name.toLowerCase(), h.value]));
+    assert.equal(crossMap.get("referer"), "https://site.example/");
+
+    // HTTPS -> HTTP downgrade strips Referer
+    const downgrade = onBeforeSendHeaders({
+      url: "http://plain.example/d",
+      incognito: false,
+      requestHeaders: [{ name: "Referer", value: "https://site.example/a?secret=1" }]
+    });
+    const downMap = new Map(downgrade.requestHeaders.map(h => [h.name.toLowerCase(), h.value]));
+    assert.equal(downMap.has("referer"), false);
+  } finally {
+    bg.cleanup();
+  }
+});

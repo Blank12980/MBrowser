@@ -28,6 +28,7 @@ private const val MAX_STAGED_NAME_LEN = 64
 private const val MAX_SHORTCUT_LABEL_LEN = 24
 private const val EXTRA_IS_SENSITIVE_KEY = "android.content.extra.IS_SENSITIVE"
 private val SAFE_UPLOAD_NAME_REGEX = Regex("[^a-zA-Z0-9а-яА-Я._-]")
+private val ALLOWED_OWN_PROVIDER_SEGMENTS = setOf("edited_media", "camera_captures", "picker_staged", "web_uploads")
 
 /**
  * Android-platform sharing, clipboard, shortcut, and upload-staging actions.
@@ -219,13 +220,22 @@ class AndroidDeviceActions internal constructor(
         val srcPath = uri.path ?: return null
         val src = File(srcPath)
         if (!src.isFile || src.length() == 0L) return null
-        val srcParentCanonical = runCatching { src.parentFile?.canonicalPath }.getOrNull()
-        if (dirCanonical != null && srcParentCanonical == dirCanonical) {
-            return Uri.fromFile(src)
+        val srcCanonical = runCatching { src.canonicalFile }.getOrNull() ?: return null
+        val allowedRoots = listOf(
+            File(context.cacheDir, "web_uploads"),
+            File(context.cacheDir, "picker_staged"),
+            File(context.cacheDir, "camera_captures"),
+            File(context.filesDir, "edited_media"),
+        ).mapNotNull { runCatching { it.canonicalFile }.getOrNull() }
+        if (allowedRoots.none { root -> srcCanonical.path.startsWith(root.path + File.separator) }) {
+            return null
         }
-        val clean = src.name.replace(SAFE_UPLOAD_NAME_REGEX, "_").take(MAX_STAGED_NAME_LEN).ifBlank { "upload" }
+        if (dirCanonical != null && srcCanonical.parentFile?.path == dirCanonical) {
+            return Uri.fromFile(srcCanonical)
+        }
+        val clean = srcCanonical.name.replace(SAFE_UPLOAD_NAME_REGEX, "_").take(MAX_STAGED_NAME_LEN).ifBlank { "upload" }
         val dest = File(dir, "${System.currentTimeMillis()}_${idx}_$clean")
-        src.inputStream().use { input ->
+        srcCanonical.inputStream().use { input ->
             dest.outputStream().use { output -> input.copyTo(output) }
         }
         return if (dest.isFile && dest.length() > 0L) Uri.fromFile(dest) else null
@@ -237,6 +247,10 @@ class AndroidDeviceActions internal constructor(
         dir: File,
         mimeMap: MimeTypeMap,
     ): Uri? {
+        if (uri.authority.equals("${context.packageName}.fileprovider", ignoreCase = true)) {
+            val firstSegment = uri.pathSegments.firstOrNull().orEmpty()
+            if (firstSegment !in ALLOWED_OWN_PROVIDER_SEGMENTS) return null
+        }
         val mime = context.contentResolver.getType(uri).orEmpty()
         val queriedName = queryDisplayName(uri)
         val ext = mimeMap.getExtensionFromMimeType(mime)?.takeIf { it.isNotBlank() }

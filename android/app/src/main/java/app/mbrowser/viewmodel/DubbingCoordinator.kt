@@ -268,7 +268,14 @@ internal class DubbingCoordinator(
         val tts = ai.resolveFeatureModels(AiRoutingFeature.TTS, snapshot).first
             ?: throw DubbingUserError(appStr(R.string.dub_add_tts_model, "Add a TTS model in AI Models"))
         val voice = resolveEffectiveTtsVoice(tts.model, snapshot.ttsVoices, options.voice)
-        return StsCloud(endpoint(llm), endpoint(tts).copy(voiceId = voice.effectiveVoiceId), tts.model.ttsConfig.skillContent)
+        val skillPath = tts.model.ttsConfig.skillFilePath
+        val skillText = if (skillPath.isNotBlank()) {
+            runCatching { File(skillPath).takeIf(File::isFile)?.readText(Charsets.UTF_8) }.getOrNull()
+                ?: tts.model.ttsConfig.skillContent
+        } else {
+            tts.model.ttsConfig.skillContent
+        }
+        return StsCloud(endpoint(llm), endpoint(tts).copy(voiceId = voice.effectiveVoiceId), skillText)
     }
 
     private fun endpoint(runtime: ResolvedAiModelRuntime): TtsEndpointConfig {

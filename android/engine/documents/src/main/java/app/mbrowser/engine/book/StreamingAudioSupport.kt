@@ -352,18 +352,49 @@ object MpegAudioFrameParser {
         return ID3V2_HEADER_BYTES + tagSize + if (hasFooter) ID3V2_HEADER_BYTES else 0
     }
 
+    private const val EBML_MAGIC_0 = 0x1A
+    private const val EBML_MAGIC_1 = 0x45
+    private const val EBML_MAGIC_2 = 0xDF
+    private const val EBML_MAGIC_3 = 0xA3
+
+    private fun isKnownNonMp3Container(prefix: ByteArray, len: Int): Boolean {
+        if (len < HEADER_FOUR_BYTES) return false
+        val isOgg = matchesAscii4(prefix, 0, 'O', 'g', 'g', 'S')
+        val isRiff = matchesAscii4(prefix, 0, 'R', 'I', 'F', 'F')
+        val isFlac = matchesAscii4(prefix, 0, 'f', 'L', 'a', 'C')
+        val isEbml = (prefix[0].toInt() and BYTE_MASK) == EBML_MAGIC_0 &&
+            (prefix[1].toInt() and BYTE_MASK) == EBML_MAGIC_1 &&
+            (prefix[2].toInt() and BYTE_MASK) == EBML_MAGIC_2 &&
+            (prefix[HEADER_FOUR_BYTES - 1].toInt() and BYTE_MASK) == EBML_MAGIC_3
+        return isOgg || isRiff || isFlac || isEbml
+    }
+
     fun isLikelyMp3Prefix(prefix: ByteArray, length: Int = prefix.size): Boolean {
         val len = minOf(length, prefix.size)
+        if (isKnownNonMp3Container(prefix, len)) return false
         if (len >= HEADER_FOUR_BYTES - 1 && matchesAscii3(prefix, 0, 'I', 'D', '3')) return true
         val scanLimit = minOf(len - HEADER_FOUR_BYTES, MP3_PREFIX_SCAN_LIMIT)
-        return (0..scanLimit).any { i ->
-            parseHeader(
-                prefix[i].toInt(),
-                prefix[i + 1].toInt(),
-                prefix[i + 2].toInt(),
-                prefix[i + HEADER_FOUR_BYTES - 1].toInt(),
-            ) != null
-        }
+        return (0..scanLimit).any { i -> hasConsecutiveMpegFrames(prefix, len, i) }
+    }
+
+    private fun hasConsecutiveMpegFrames(prefix: ByteArray, len: Int, offset: Int): Boolean {
+        val first = parseHeader(
+            prefix[offset].toInt(),
+            prefix[offset + 1].toInt(),
+            prefix[offset + 2].toInt(),
+            prefix[offset + HEADER_FOUR_BYTES - 1].toInt(),
+        ) ?: return false
+        val nextOffset = offset + first.frameSizeBytes
+        if (nextOffset + HEADER_FOUR_BYTES > len) return false
+        val second = parseHeader(
+            prefix[nextOffset].toInt(),
+            prefix[nextOffset + 1].toInt(),
+            prefix[nextOffset + 2].toInt(),
+            prefix[nextOffset + HEADER_FOUR_BYTES - 1].toInt(),
+        ) ?: return false
+        return second.versionId == first.versionId &&
+            second.layer == first.layer &&
+            second.sampleRate == first.sampleRate
     }
 
     fun isVbrMetadataFrame(frameBytes: ByteArray): Boolean {

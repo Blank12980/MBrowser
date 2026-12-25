@@ -119,7 +119,9 @@ private val BODY_CONTENT_REGEX = Regex("""<body\b[^>]*>(.*)</body>""", setOf(Reg
 private val H1_OPEN_REGEX = Regex("""<h1\b""", RegexOption.IGNORE_CASE)
 private val VIEWPORT_META_REGEX = Regex("""<meta\b[^>]*name\s*=\s*["']?viewport["']?[^>]*>""", RegexOption.IGNORE_CASE)
 private val CSP_META_REGEX = Regex("""<meta\b[^>]*http-equiv\s*=\s*["']?content-security-policy["']?[^>]*>""", RegexOption.IGNORE_CASE)
-private val BOUNDARY_REGEX = Regex("""boundary\s*=\s*"?([^"\r\n;]+)"?""", RegexOption.IGNORE_CASE)
+private val BOUNDARY_REGEX = Regex("""boundary\s*=\s*(?:"([^"\r\n]+)"|([^;\s\r\n]+))""", RegexOption.IGNORE_CASE)
+private val NUMERIC_ENTITY_REGEX = Regex("""&#(x[0-9a-fA-F]+|[0-9]+);?""")
+private val RAW_SKIP_TAGS = setOf("script", "style")
 private val MHTML_HTML_PART_REGEX = Regex("""content-type\s*:\s*text/html""", RegexOption.IGNORE_CASE)
 private val MHTML_ENCODING_REGEX = Regex("""content-transfer-encoding\s*:\s*([a-zA-Z0-9_-]+)""", RegexOption.IGNORE_CASE)
 private val BASIC_ENTITY_REGEX = Regex("""&(nbsp|amp|lt|gt|quot|apos|#39);""")
@@ -207,15 +209,42 @@ private fun extractHtmlLinks(rawHtml: String): List<HtmlLinkItem> {
 }
 
 fun classifyHtmlLink(href: String): HtmlLinkKind {
+    val decoded = decodeNumericEntities(decodeBasicEntities(href))
+    val normalized = buildString(decoded.length) {
+        for (ch in decoded) {
+            if (ch.code > 0x20 && ch.code != 0x7F) append(ch.lowercaseChar())
+        }
+    }
     val lower = href.trim().lowercase(Locale.ROOT)
     return when {
         lower.startsWith("#") -> HtmlLinkKind.ANCHOR
         lower.startsWith("http://") || lower.startsWith("https://") -> HtmlLinkKind.EXTERNAL
         lower.startsWith("mailto:") || lower.startsWith("tel:") -> HtmlLinkKind.MAIL_OR_TEL
-        lower.startsWith("javascript:") || lower.startsWith("vbscript:") || lower.startsWith("file:") -> HtmlLinkKind.UNSAFE
+        normalized.startsWith("javascript:") ||
+            normalized.startsWith("vbscript:") ||
+            normalized.startsWith("file:") ||
+            normalized.startsWith("data:") ||
+            normalized.startsWith("blob:") ||
+            normalized.startsWith("intent:") ||
+            normalized.startsWith("content:") -> HtmlLinkKind.UNSAFE
         else -> HtmlLinkKind.RELATIVE
     }
 }
+
+private fun decodeNumericEntities(input: String): String =
+    NUMERIC_ENTITY_REGEX.replace(input) { match ->
+        val raw = match.groupValues[1]
+        val codePoint = if (raw.startsWith("x", ignoreCase = true)) {
+            raw.substring(1).toIntOrNull(HEX_RADIX)
+        } else {
+            raw.toIntOrNull()
+        }
+        if (codePoint != null && codePoint in 0..0x10FFFF) {
+            String(Character.toChars(codePoint))
+        } else {
+            match.value
+        }
+    }
 
 fun prepareHtmlForViewer(rawHtml: String, options: HtmlRenderOptions): String {
     val withAnchors = injectHeadingAnchors(rawHtml)
@@ -232,30 +261,107 @@ fun prepareHtmlForViewer(rawHtml: String, options: HtmlRenderOptions): String {
         |$themeCss
         |</style>
         |""".trimMargin()
-    val headClose = HEAD_CLOSE_REGEX.find(withHead)
+    val headClose = findHtmlTagRange(withHead, "head", closing = true)
     if (headClose != null) {
-        return withHead.substring(0, headClose.range.first) + styleBlock + withHead.substring(headClose.range.first)
+        return withHead.substring(0, headClose.first) + styleBlock + withHead.substring(headClose.first)
     }
-    val bodyClose = BODY_CLOSE_REGEX.find(withHead)
+    val bodyClose = findHtmlTagRange(withHead, "body", closing = true)
     return if (bodyClose != null) {
-        withHead.substring(0, bodyClose.range.first) + styleBlock + withHead.substring(bodyClose.range.first)
+        withHead.substring(0, bodyClose.first) + styleBlock + withHead.substring(bodyClose.first)
     } else {
         withHead + styleBlock
     }
 }
 
 private fun insertIntoHead(cleaned: String, headInjection: String): String {
-    val headMatch = HEAD_OPEN_REGEX.find(cleaned)
-    if (headMatch != null) {
-        return cleaned.substring(0, headMatch.range.last + 1) + "\n" + headInjection + cleaned.substring(headMatch.range.last + 1)
+    val headRange = findHtmlTagRange(cleaned, "head", closing = false)
+    if (headRange != null) {
+        return cleaned.substring(0, headRange.last + 1) + "\n" + headInjection + cleaned.substring(headRange.last + 1)
     }
-    val htmlMatch = HTML_OPEN_REGEX.find(cleaned)
-    if (htmlMatch != null) {
-        return cleaned.substring(0, htmlMatch.range.last + 1) +
+    val htmlRange = findHtmlTagRange(cleaned, "html", closing = false)
+    if (htmlRange != null) {
+        return cleaned.substring(0, htmlRange.last + 1) +
             "\n<head>\n$headInjection\n</head>" +
-            cleaned.substring(htmlMatch.range.last + 1)
+            cleaned.substring(htmlRange.last + 1)
     }
     return "<!DOCTYPE html><html><head>\n$headInjection\n</head><body>$cleaned</body></html>"
+}
+
+private const val HTML_COMMENT_OPEN_LEN = 4
+private const val HTML_COMMENT_CLOSE_LEN = 3
+
+private fun findHtmlTagRange(html: String, targetTag: String, closing: Boolean): IntRange? {
+    val len = html.length
+    var i = 0
+    while (i < len) {
+        if (html[i] != '<') {
+            i++
+        } else if (html.startsWith("<!--", i)) {
+            val end = html.indexOf("-->", i + HTML_COMMENT_OPEN_LEN)
+            i = if (end >= 0) end + HTML_COMMENT_CLOSE_LEN else len
+        } else if (html.startsWith("<!", i) || html.startsWith("<?", i)) {
+            val end = findQuoteAwareTagClose(html, i + 2)
+            i = if (end >= 0) end + 1 else len
+        } else {
+            val isClose = i + 1 < len && html[i + 1] == '/'
+            val nameStart = if (isClose) i + 2 else i + 1
+            val nameEnd = parseHtmlTagNameEnd(html, nameStart)
+            val name = html.substring(nameStart, nameEnd).lowercase(Locale.ROOT)
+            val tagEnd = findQuoteAwareTagClose(html, nameEnd)
+            if (tagEnd < 0) return null
+            if (name == targetTag && isClose == closing) return i..tagEnd
+            i = if (!isClose && name in RAW_SKIP_TAGS) {
+                findRawElementCloseEnd(html, tagEnd + 1, name)
+            } else {
+                tagEnd + 1
+            }
+        }
+    }
+    return null
+}
+
+private fun parseHtmlTagNameEnd(html: String, start: Int): Int {
+    var pos = start
+    while (pos < html.length && (html[pos].isLetterOrDigit() || html[pos] == '-')) pos++
+    return pos
+}
+
+private fun findRawElementCloseEnd(html: String, startAfterOpen: Int, tagName: String): Int {
+    val closeTag = "</$tagName"
+    var scan = startAfterOpen
+    var result: Int? = null
+    while (scan < html.length && result == null) {
+        val idx = html.indexOf(closeTag, scan, ignoreCase = true)
+        if (idx < 0) {
+            result = html.length
+        } else {
+            val after = idx + closeTag.length
+            val next = if (after < html.length) html[after] else '>'
+            val isBoundary = next == '>' || next.isWhitespace() || next == '/'
+            if (isBoundary) {
+                val endGt = html.indexOf('>', after)
+                result = if (endGt >= 0) endGt + 1 else html.length
+            } else {
+                scan = after
+            }
+        }
+    }
+    return result ?: html.length
+}
+
+private fun findQuoteAwareTagClose(html: String, start: Int): Int {
+    var i = start
+    var quote: Char = '\u0000'
+    while (i < html.length) {
+        val ch = html[i]
+        if (quote != '\u0000') {
+            if (ch == quote) quote = '\u0000'
+        } else {
+            if (ch == '"' || ch == '\'') quote = ch else if (ch == '>') return i
+        }
+        i++
+    }
+    return -1
 }
 
 private fun injectHeadingAnchors(html: String): String {
@@ -547,22 +653,34 @@ private fun extractTagName(lowerToken: String): String {
     return lowerToken.substring(start, end)
 }
 
+private fun findEarliestHeaderSeparator(text: String): Pair<Int, Int>? {
+    val crlf = text.indexOf("\r\n\r\n")
+    val lf = text.indexOf("\n\n")
+    return when {
+        crlf >= 0 && lf >= 0 -> if (crlf <= lf) crlf to CRLF_SEP_LEN else lf to LF_SEP_LEN
+        crlf >= 0 -> crlf to CRLF_SEP_LEN
+        lf >= 0 -> lf to LF_SEP_LEN
+        else -> null
+    }
+}
+
 fun extractMhtmlPrimaryHtml(rawBytes: ByteArray): String {
     val raw = rawBytes.toString(Charsets.ISO_8859_1)
-    val headerEndIdx = raw.indexOf("\r\n\r\n").takeIf { it >= 0 } ?: raw.indexOf("\n\n")
-    val outerHeaders = if (headerEndIdx >= 0) raw.substring(0, headerEndIdx) else raw
-    val boundary = BOUNDARY_REGEX.find(outerHeaders)?.groupValues?.get(1)?.trim() ?: return decodeText(rawBytes)
+    val headerSep = findEarliestHeaderSeparator(raw)
+    val outerHeaders = if (headerSep != null) raw.substring(0, headerSep.first) else raw
+    val boundaryMatch = BOUNDARY_REGEX.find(outerHeaders)
+    val boundary = boundaryMatch?.let { it.groupValues[1].ifEmpty { it.groupValues[2] }.trim() }
+        ?.takeIf { it.isNotEmpty() }
+        ?: return decodeText(rawBytes)
     val parts = raw.split("--$boundary").drop(1).takeWhile { !it.startsWith("--") }
     val matchedHtml = parts.firstNotNullOfOrNull(::decodeMhtmlPartIfHtml)
     return matchedHtml ?: decodeText(rawBytes)
 }
 
 private fun decodeMhtmlPartIfHtml(part: String): String? {
-    val sepIdx = part.indexOf("\r\n\r\n").takeIf { it >= 0 } ?: part.indexOf("\n\n")
-    if (sepIdx < 0) return null
+    val (sepIdx, sepLen) = findEarliestHeaderSeparator(part) ?: return null
     val headerBlock = part.substring(0, sepIdx)
     if (!MHTML_HTML_PART_REGEX.containsMatchIn(headerBlock)) return null
-    val sepLen = if (part.startsWith("\r\n\r\n", sepIdx)) CRLF_SEP_LEN else LF_SEP_LEN
     val bodyRaw = part.substring(sepIdx + sepLen).trimEnd('\r', '\n')
     val charsetName = ATTR_CHARSET_REGEX.find(headerBlock)?.groupValues?.get(1).orEmpty()
     val charset = runCatching { Charset.forName(charsetName) }.getOrDefault(Charsets.UTF_8)
@@ -598,8 +716,10 @@ private fun decodeQpEscape(input: String, pos: Int, out: ByteArrayOutputStream):
     if (pos + 1 < len && input[pos + 1] == '\n') return 2
     if (pos + 2 < len && input[pos + 1] == '\r' && input[pos + 2] == '\n') return 3
     if (pos + QP_HEX_LEN < len) {
-        val byteVal = input.substring(pos + 1, pos + 1 + QP_HEX_LEN).toIntOrNull(HEX_RADIX)
-        if (byteVal != null) {
+        val c1 = input[pos + 1]
+        val c2 = input[pos + 2]
+        if (isAsciiHexDigit(c1) && isAsciiHexDigit(c2)) {
+            val byteVal = (c1.digitToInt(HEX_RADIX) shl 4) or c2.digitToInt(HEX_RADIX)
             out.write(byteVal)
             return 1 + QP_HEX_LEN
         }
@@ -607,6 +727,9 @@ private fun decodeQpEscape(input: String, pos: Int, out: ByteArrayOutputStream):
     out.write('='.code)
     return 1
 }
+
+private fun isAsciiHexDigit(ch: Char): Boolean =
+    ch in '0'..'9' || ch in 'a'..'f' || ch in 'A'..'F'
 
 private fun cleanHtmlFragment(fragment: String): String =
     decodeBasicEntities(TAG_STRIP_REGEX.replace(fragment, " "))

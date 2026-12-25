@@ -134,6 +134,31 @@ test("incognito request never leaks direct when hasIncognitoTabs is false and IP
   }
 });
 
+test("incognito request stays fail-closed on real Android empty incognitoTabPolicies payload", async () => {
+  const bg = await loadBackground();
+  try {
+    const endpoint = { protocol: "socks5", host: "10.0.0.9", port: 1080 };
+    bg.sendNativeConfig({
+      adblock: { adGuardEnabled: false, uBlockEnabled: false },
+      proxy: {
+        killSwitch: true,
+        incognitoDefaultProxy: endpoint,
+        incognitoTabPolicies: {},
+        hasAnyIncognitoTabs: false,
+        hasIncognitoTabs: false,
+        incognitoActiveProxyEnabled: false,
+      },
+    });
+    const route = bg.browser.proxy.onRequest.listeners[0];
+    const [info, end] = route({ ...protectedRequest, incognito: true, tabId: 9 });
+    assert.equal(end, null);
+    assert.equal(info.type, "socks");
+    assert.equal(info.host, "10.0.0.9");
+  } finally {
+    bg.cleanup();
+  }
+});
+
 test("proxy gating resolves loopback bypass, per-site isolation, incognito toggle, and global fallback", async () => {
   const bg = await loadBackground();
   try {

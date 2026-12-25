@@ -90,8 +90,11 @@ internal class ProxyRouting(
 
     fun resolve(url: String?, incognito: Boolean, privateEnabled: Boolean, documentUrl: String? = null): ProxyRoute {
         val host = proxySiteHost(url).orEmpty()
-        if (isLoopbackProxyHost(host)) return ProxyRoute()
-        val parent = documentUrl?.let { matchingRule(proxySiteHost(it).orEmpty(), resourcesOnly = true) }
+        val parentHost = documentUrl?.let(::proxySiteHost).orEmpty()
+        if (isLoopbackProxyHost(host) && (documentUrl == null || isLoopbackProxyHost(parentHost))) {
+            return ProxyRoute()
+        }
+        val parent = documentUrl?.let { matchingRule(parentHost, resourcesOnly = true) }
         val target = matchingRule(host, resourcesOnly = documentUrl != null)
         val rule = when {
             parent == null -> target

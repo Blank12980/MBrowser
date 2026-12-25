@@ -562,43 +562,95 @@ class AiAgentCoordinator internal constructor(
         started: Long,
     ) {
         activeAgentJob = scope.launch(ioDispatcher) {
-            val pageContext = if (includePageContext) async {
-                geckoEngine.requestTabCommand("extractAgentContext", tabId = tab.id, timeoutMs = AGENT_CTX_TIMEOUT_MS) {
-                    put("includeDom", explicitMode == "modify_code")
-                }?.takeIf { it.optString("url") == tab.url }
-            } else null
-            val (attachmentImages, attachmentTextContent) = AiAgentCloudHelpers.prepareCloudAttachments(
-                allAttachments, cfg, gateway,
-            )
-            val extractedPage = pageContext?.await()
-            val pageDomSummary = extractedPage?.optString("domSummary").orEmpty().trim()
-            val payload = AiAgentCloudHelpers.buildCloudPayload(
-                llm, fallbackLlm, decision, imgGen, cfg, stNow, tab, userPrompt, explicitMode, quote,
-                allAttachments, attachmentImages, attachmentTextContent,
-                extractedPage?.optString("text").orEmpty().trim(), pageDomSummary, includePageContext, retry,
-            )
             val job = currentCoroutineContext()[Job]!!
-            var live = AgentLiveReply(convId)
-            var lastPublished = 0L
-            var toolDom: String? = pageDomSummary.takeIf(String::isNotEmpty)
-            val resp = gateway.runAgent(payload) { raw ->
-                handleCloudAgentStreamEvent(
-                    raw, job, tab, convId, toolDom, includePageContext, started, { toolDom = it }, { live },
-                ) { nextLive ->
-                    live = nextLive
-                    val now = elapsedRealtimeMs()
-                    val eventJson = JSONObject(raw)
-                    val firstText = eventJson.optString("kind") == "text" &&
-                        eventJson.optString("text").isNotEmpty() &&
-                        live.text == eventJson.optString("text")
-                    if (shouldPublishLiveReply(firstText, eventJson.optString("kind"), now - lastPublished)) {
-                        lastPublished = now
-                        publishLiveReply(state, job, convId, live)
-                    }
+            var finished = false
+            var failureMessage: String? = null
+            try {
+                finished = executeCloudAgentTurn(
+                    job, llm, fallbackLlm, decision, imgGen, cfg, stNow, tab, convId,
+                    userPrompt, explicitMode, quote, allAttachments, includePageContext, retry, started,
+                )
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (err: java.io.IOException) {
+                failureMessage = err.message ?: appStr(R.string.common_error, "Error")
+            } catch (err: IllegalStateException) {
+                failureMessage = err.message ?: appStr(R.string.common_error, "Error")
+            } catch (err: org.json.JSONException) {
+                failureMessage = err.message ?: appStr(R.string.common_error, "Error")
+            } finally {
+                if (!finished) {
+                    resetFailedCloudTurn(tab.profileId, job, failureMessage)
                 }
             }
-            if (!isActive) return@launch
-            finishCloudAgentTurn(resp, live, tab, convId, explicitMode, includePageContext)
+        }
+    }
+
+    private suspend fun executeCloudAgentTurn(
+        job: Job,
+        llm: ResolvedAiModelRuntime,
+        fallbackLlm: ResolvedAiModelRuntime?,
+        decision: ResolvedAiModelRuntime?,
+        imgGen: ResolvedAiModelRuntime?,
+        cfg: ConcurrencyAndCacheSettings,
+        stNow: MBrowserUiState,
+        tab: BrowserTabState,
+        convId: String,
+        userPrompt: String,
+        explicitMode: String,
+        quote: AgentChatQuote?,
+        allAttachments: List<AgentAttachment>,
+        includePageContext: Boolean,
+        retry: AgentChatMessage?,
+        started: Long,
+    ): Boolean = withContext(currentCoroutineContext()) {
+        val pageContext = if (includePageContext) async {
+            geckoEngine.requestTabCommand("extractAgentContext", tabId = tab.id, timeoutMs = AGENT_CTX_TIMEOUT_MS) {
+                put("includeDom", explicitMode == "modify_code")
+            }?.takeIf { it.optString("url") == tab.url }
+        } else null
+        val (attachmentImages, attachmentTextContent) = AiAgentCloudHelpers.prepareCloudAttachments(
+            allAttachments, cfg, gateway,
+        )
+        val extractedPage = pageContext?.await()
+        val pageDomSummary = extractedPage?.optString("domSummary").orEmpty().trim()
+        val payload = AiAgentCloudHelpers.buildCloudPayload(
+            llm, fallbackLlm, decision, imgGen, cfg, stNow, tab, userPrompt, explicitMode, quote,
+            allAttachments, attachmentImages, attachmentTextContent,
+            extractedPage?.optString("text").orEmpty().trim(), pageDomSummary, includePageContext, retry,
+        )
+        var live = AgentLiveReply(convId)
+        var lastPublished = 0L
+        var toolDom: String? = pageDomSummary.takeIf(String::isNotEmpty)
+        val resp = gateway.runAgent(payload) { raw ->
+            handleCloudAgentStreamEvent(
+                raw, job, tab, convId, toolDom, includePageContext, started, { toolDom = it }, { live },
+            ) { nextLive ->
+                live = nextLive
+                val now = elapsedRealtimeMs()
+                val eventJson = JSONObject(raw)
+                val firstText = eventJson.optString("kind") == "text" &&
+                    eventJson.optString("text").isNotEmpty() &&
+                    live.text == eventJson.optString("text")
+                if (shouldPublishLiveReply(firstText, eventJson.optString("kind"), now - lastPublished)) {
+                    lastPublished = now
+                    publishLiveReply(state, job, convId, live)
+                }
+            }
+        }
+        if (!job.isActive) return@withContext false
+        finishCloudAgentTurn(resp, live, tab, convId, explicitMode, includePageContext)
+        true
+    }
+
+    private fun resetFailedCloudTurn(profileId: String, job: Job, failureMessage: String?) {
+        state.update { st ->
+            if (st.activeProfileId != profileId || activeAgentJob !== job) return@update st
+            st.copy(
+                isAgentBusy = false,
+                agentLiveReply = null,
+                agentLastError = failureMessage ?: st.agentLastError,
+            )
         }
     }
 

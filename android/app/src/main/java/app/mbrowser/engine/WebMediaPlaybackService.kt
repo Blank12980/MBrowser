@@ -59,7 +59,7 @@ class WebMediaPlaybackService : Service() {
         collectorJob = serviceScope.launch {
             WebMediaControlRegistry.latestState.collect { snap ->
                 if (!snap.active) {
-                    stopGracefully()
+                    if (isForeground) stopGracefully()
                 } else {
                     applySnapshot(snap)
                 }
@@ -77,17 +77,24 @@ class WebMediaPlaybackService : Service() {
             ACTION_PREV -> WebMediaControlRegistry.bridge?.previousTrack()
             ACTION_STOP -> {
                 WebMediaControlRegistry.bridge?.stop()
+                ensureForegroundBeforeStop()
                 stopGracefully()
                 return START_NOT_STICKY
             }
         }
         val snap = WebMediaControlRegistry.latestState.value
         if (!snap.active) {
+            ensureForegroundBeforeStop()
             stopGracefully()
             return START_NOT_STICKY
         }
         applySnapshot(snap)
         return START_NOT_STICKY
+    }
+
+    private fun ensureForegroundBeforeStop() {
+        if (isForeground) return
+        applySnapshot(WebMediaState(active = true, playing = false, title = "MBrowser"))
     }
 
     override fun onTimeout(startId: Int, fgsType: Int) {

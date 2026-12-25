@@ -479,7 +479,7 @@ class PointMediaActionsCoordinator internal constructor(
                 maxDimPx = maxDimPx,
                 maxNameChars = MAX_NAME_CHARS,
             )
-            recordDownloadedPointImage(navHooks, state, ctx.imageUrl, format, file, rawBytes.size, outBytes.size)
+            recordDownloadedPointImage(navHooks, state, ctx.imageUrl, format, file, rawBytes.size, outBytes.size, tab.incognito)
         }
     }
 
@@ -595,11 +595,12 @@ class PointMediaActionsCoordinator internal constructor(
     }
 
     fun saveQrBitmapToDownloads(bitmap: Bitmap, url: String) {
+        val isIncognito = state.value.activeTab.incognito
         scope.launch(ioDispatcher) {
             val saved = PointMediaExportHelper.saveQrBitmapFile(repo.downloadsDirectory(), url, bitmap, MAX_QR_HOST)
             if (saved != null) {
                 val (filename, dest) = saved
-                recordDownloadedQrBitmap(navHooks, state, url, filename, dest)
+                recordDownloadedQrBitmap(navHooks, state, url, filename, dest, isIncognito)
             } else {
                 state.setStatus(appStr(R.string.point_qr_save_failed, "Could not save QR code"))
             }
@@ -679,6 +680,7 @@ private fun recordDownloadedPointImage(
     file: java.io.File,
     rawSize: Int,
     outSize: Int,
+    isIncognito: Boolean,
 ) {
     navHooks.upsertDownload(
         DownloadTaskEntry(
@@ -691,6 +693,7 @@ private fun recordDownloadedPointImage(
             totalBytes = file.length(),
             resumable = false,
             completed = true,
+            notificationPrivate = isIncognito,
             summary = appStr(
                 R.string.point_compress_ratio_info,
                 "%1\$s · %2\$d KB (was %3\$d KB)",
@@ -720,6 +723,7 @@ private fun recordDownloadedQrBitmap(
     url: String,
     filename: String,
     dest: java.io.File,
+    isIncognito: Boolean,
 ) {
     navHooks.upsertDownload(
         DownloadTaskEntry(
@@ -730,6 +734,7 @@ private fun recordDownloadedQrBitmap(
             totalBytes = dest.length(),
             downloadedBytes = dest.length(),
             completed = true,
+            notificationPrivate = isIncognito,
             kind = "image",
         ),
     )

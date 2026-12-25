@@ -84,9 +84,9 @@ class LocalLlmCoordinator internal constructor(
         val label = customDisplayName?.trim()?.takeIf { it.isNotEmpty() }
             ?: appStr(R.string.local_llm_downloading_label, "Downloading GGUF")
         val profile = state.value
-        val options = proxyPort.modelTransferOptions(rawUrl, profile)
         val transfer = HttpFileTransfer()
         launchTransfer(opId, appStr(R.string.local_llm_download_failed, "Could not download GGUF")) {
+            val options = proxyPort.modelTransferOptions(rawUrl, profile)
             _transfers.update {
                 it + (opId to ModelTransferProgress(
                     packageId = opId,
@@ -101,6 +101,7 @@ class LocalLlmCoordinator internal constructor(
                 expectedSha256 = expectedSha256,
                 proxy = options.proxy,
                 transfer = transfer,
+                transferOptions = options,
             ) { bytes, total ->
                 _transfers.update { cur ->
                     val prev = cur[opId] ?: return@update cur

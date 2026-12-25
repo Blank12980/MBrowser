@@ -122,7 +122,7 @@ class OpdsCatalogCoordinatorTest {
             override fun openLocalFile(path: String, mime: String) = Unit
             override fun shareLocalFile(file: File, mime: String, title: String) = Unit
             override fun shareLink(title: String, text: String) = Unit
-            override fun sendAutofill(tabId: String, username: String, password: String) = Unit
+            override fun sendAutofill(tabId: String, username: String, password: String, expectedHost: String) = Unit
             override fun saveActivePdfToFile(tabId: String, outFile: File, onDone: (Result<File>) -> Unit) = Unit
             override fun saveBytesToPublicGallery(filename: String, mimeType: String, bytes: ByteArray): Uri? = null
         }

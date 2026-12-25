@@ -27,6 +27,9 @@ class PiperLocalTtsSynthesizer(
     private val store: TranslationModelStore,
 ) : LocalTtsSynthesizer {
     private val mutex = Mutex()
+    private val lifecycleLock = Any()
+    private var inFlightCount = 0
+    private var pendingRelease = false
     private var loadedVoiceKey: String? = null
     private var loadedSession: SpeechSession? = null
     private var loadedPiper: Piper? = null
@@ -69,9 +72,7 @@ class PiperLocalTtsSynthesizer(
             val resolvedKey = resolveVoiceKey(voiceKey)
             val wav = mutex.withLock {
                 if (shouldCancel()) throw CancellationException(mlStr(R.string.ml_piper_cancelled, "Narration cancelled"))
-                val piper = ensureLoaded(resolvedKey)
-                val pcm = piper.synthesizeNative(text)
-                pcmBytes(pcm, wav = true, sampleRate = piper.sampleRate)
+                runSynthesize(resolvedKey, text)
             }
             if (shouldCancel()) throw CancellationException(mlStr(R.string.ml_piper_cancelled, "Narration cancelled"))
             onAudioChunk(wav, wav.size)
@@ -104,10 +105,49 @@ class PiperLocalTtsSynthesizer(
             Result.failure(err)
         } catch (err: ai.onnxruntime.OrtException) {
             Result.failure(err)
+        } catch (err: org.json.JSONException) {
+            Result.failure(err)
+        }
+    }
+
+    private fun runSynthesize(resolvedKey: String, text: String): ByteArray {
+        val piper = acquireLoadedPiper(resolvedKey)
+        return try {
+            val pcm = piper.synthesizeNative(text)
+            pcmBytes(pcm, wav = true, sampleRate = piper.sampleRate)
+        } finally {
+            synchronized(lifecycleLock) {
+                inFlightCount--
+                if (pendingRelease && inFlightCount == 0) releaseLocked()
+            }
+        }
+    }
+
+    private fun acquireLoadedPiper(resolvedKey: String): Piper = synchronized(lifecycleLock) {
+        inFlightCount++
+        var acquired = false
+        try {
+            ensureLoadedLocked(resolvedKey).also { acquired = true }
+        } finally {
+            if (!acquired) {
+                inFlightCount--
+                if (pendingRelease && inFlightCount == 0) releaseLocked()
+            }
         }
     }
 
     override fun release() {
+        synchronized(lifecycleLock) {
+            if (inFlightCount > 0) {
+                pendingRelease = true
+            } else {
+                releaseLocked()
+            }
+        }
+    }
+
+    private fun releaseLocked() {
+        pendingRelease = false
         runCatching { loadedSession?.close() }
         loadedSession = null
         loadedPiper = null
@@ -122,10 +162,10 @@ class PiperLocalTtsSynthesizer(
         return voices().firstOrNull { it.installed }?.voiceKey ?: clean.ifBlank { "dmitri" }
     }
 
-    private fun ensureLoaded(voiceKey: String): Piper {
+    private fun ensureLoadedLocked(voiceKey: String): Piper {
         val existing = loadedPiper
         if (existing != null && loadedVoiceKey == voiceKey) return existing
-        release()
+        releaseLocked()
         val pkgId = requireNotNull(packageIdFor(voiceKey)) {
             mlStr(R.string.ml_piper_unknown, "Unknown Piper voice: %1\$s", voiceKey)
         }
@@ -137,11 +177,12 @@ class PiperLocalTtsSynthesizer(
                     voiceKey,
                 ),
             )
+        var session: SpeechSession? = null
         var completed = false
         return try {
             OfflineMlRuntimePool.tryEvictIdle()
             val modelFile = File(dir, "ru_RU-$voiceKey-medium.onnx")
-            val session = SpeechSession(modelFile)
+            session = SpeechSession(modelFile)
             val piper = Piper(session, modelFile)
             loadedVoiceKey = voiceKey
             loadedSession = session
@@ -151,7 +192,8 @@ class PiperLocalTtsSynthesizer(
             piper
         } finally {
             if (!completed) {
-                release()
+                runCatching { session?.close() }
+                releaseLocked()
                 runCatching { leaseRelease() }
             }
         }

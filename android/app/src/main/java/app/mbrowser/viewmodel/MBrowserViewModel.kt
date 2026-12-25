@@ -142,6 +142,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             pageTranslation = { pageTranslation },
             chrome = { chrome },
             engineBinder = { engineBinder },
+            integrations = { integrations },
         ),
         scope = viewModelScope,
     )
@@ -156,6 +157,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         onUpdateCustomization = { block -> profiles.updateCustomization(block) },
         onOpenUrlInBrowser = { url -> tabs.navigateToInput(url) },
         isPasswordsUnlocked = { integrations.isPasswordsAccessAllowed() },
+        isPasswordsSessionUnlocked = { integrations.biometricState.value.passwordsUnlocked },
     )
     val appUpdateState: StateFlow<AppUpdateUiState> = updates.appUpdateState
     val dataBackupState: StateFlow<DataBackupUiState> = updates.dataBackupState

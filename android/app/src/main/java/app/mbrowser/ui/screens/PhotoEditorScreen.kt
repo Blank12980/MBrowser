@@ -143,10 +143,7 @@ internal fun PhotoEditorScreen(
     var showImageTranslation by remember(source) { mutableStateOf(false) }
     var imageTranslationJob by remember(source) { mutableStateOf<Job?>(null) }
 
-    DisposableEffect(translatedImage) {
-        val image = translatedImage
-        onDispose { image?.recycle() }
-    }
+    // Avoid eager recycle() while Compose may still be drawing the previous frame's ImageBitmap.
 
     var selectedAdjustParam by remember { mutableStateOf(AdjustParam.BRIGHTNESS) }
     var markupTool by remember { mutableStateOf(PhotoMarkupTool.BRUSH) }
@@ -182,9 +179,7 @@ internal fun PhotoEditorScreen(
             if (!editState.isModified) base
             else PhotoEditorEngine.renderEditedBitmap(base, editState, maxOutputEdge = MAX_EDITOR_PREVIEW_EDGE)
         }
-        val old = previewBitmap
         previewBitmap = rendered
-        if (old != null && old !== base && old !== rendered) old.recycle()
         ocrLines = emptyList()
         selStartWord = null
         selEndWord = null
@@ -208,10 +203,9 @@ internal fun PhotoEditorScreen(
 
     DisposableEffect(Unit) {
         onDispose {
-            val base = sourceBitmap
-            val prev = previewBitmap
-            if (prev != null && prev !== base) prev.recycle()
-            base?.recycle()
+            sourceBitmap = null
+            previewBitmap = null
+            translatedImage = null
         }
     }
 
@@ -364,9 +358,7 @@ internal fun PhotoEditorScreen(
                                 )
                             }.getOrNull()
                             if (bytes != null) {
-                                val dir = File(context.cacheDir, "edited_media").apply { mkdirs() }
-                                val base = source.title.substringBeforeLast('.').ifBlank { "photo" }
-                                val file = File(dir, "${base}_${System.currentTimeMillis()}.jpg").apply { writeBytes(bytes) }
+                                val file = writeEditedMediaFile(context, source.title, bytes)
                                 applyEdited.invoke(file)
                                 savingNow = false
                                 onClose()

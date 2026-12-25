@@ -349,7 +349,11 @@ internal object JpegExifMetadataCodec {
         return (pos + 1).coerceAtMost(jpegBytes.size)
     }
 
-    private fun scanJpegSegmentsForSanitize(jpegBytes: ByteArray, stripDeviceMetadata: Boolean): JpegSegmentParseResult? {
+    private fun scanJpegSegmentsForSanitize(
+        jpegBytes: ByteArray,
+        stripDeviceMetadata: Boolean,
+        keepExifApp1: Boolean = false,
+    ): JpegSegmentParseResult? {
         var preservedOrientation: Int? = null
         val kept = mutableListOf<ByteArray>()
         var pos = JPEG_SEG_LEN_MIN
@@ -366,7 +370,7 @@ internal object JpegExifMetadataCodec {
                 is JpegSegmentStep.AppSegment -> {
                     preservedOrientation = collectSegmentIfKept(
                         jpegBytes, step.marker, step.segStart, step.payloadStart, step.payloadEnd,
-                        stripDeviceMetadata, preservedOrientation, kept,
+                        stripDeviceMetadata, keepExifApp1, preservedOrientation, kept,
                     )
                     pos = step.payloadEnd
                 }
@@ -408,6 +412,7 @@ internal object JpegExifMetadataCodec {
         payloadStart: Int,
         payloadEnd: Int,
         stripDeviceMetadata: Boolean,
+        keepExifApp1: Boolean,
         preservedOrientation: Int?,
         kept: MutableList<ByteArray>,
     ): Int? {
@@ -416,7 +421,9 @@ internal object JpegExifMetadataCodec {
             marker == JPEG_APP1 -> {
                 val payload = jpegBytes.copyOfRange(payloadStart, payloadEnd)
                 if (nextOrientation == null) nextOrientation = parseOrientationFromExifPayload(payload)
-                if (!stripDeviceMetadata && !isExifApp1Payload(payload) && !hasLocationSensitiveXmpOrIptc(payload)) {
+                val safeXmp = !hasLocationSensitiveXmpOrIptc(payload)
+                val keepExif = keepExifApp1 || !isExifApp1Payload(payload)
+                if (!stripDeviceMetadata && safeXmp && keepExif) {
                     kept.add(jpegBytes.copyOfRange(segmentStart, payloadEnd))
                 }
             }
@@ -520,7 +527,11 @@ internal object JpegExifMetadataCodec {
     private fun stripXmpIptcAndTrailingAfterEoi(file: File): Boolean {
         val jpegBytes = runCatching { file.readBytes() }.getOrNull() ?: return false
         if (!isJpegHeaderStart(jpegBytes)) return false
-        val parsed = scanJpegSegmentsForSanitize(jpegBytes, stripDeviceMetadata = false) ?: return false
+        val parsed = scanJpegSegmentsForSanitize(
+            jpegBytes,
+            stripDeviceMetadata = false,
+            keepExifApp1 = true,
+        ) ?: return false
         val scanEnd = findScanEoiEnd(jpegBytes, parsed.scanOffset)
         val out = ByteArrayOutputStream(scanEnd)
         out.write(JPEG_MARKER_PREFIX)

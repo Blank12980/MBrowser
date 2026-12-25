@@ -18,11 +18,15 @@ import org.robolectric.RobolectricTestRunner
 @RunWith(RobolectricTestRunner::class)
 class LocalHtmlWebViewSandboxTest {
 
-    private fun fakeRequest(url: String): WebResourceRequest = object : WebResourceRequest {
+    private fun fakeRequest(
+        url: String,
+        mainFrame: Boolean = true,
+        gesture: Boolean = true,
+    ): WebResourceRequest = object : WebResourceRequest {
         override fun getUrl(): Uri = Uri.parse(url)
-        override fun isForMainFrame(): Boolean = true
+        override fun isForMainFrame(): Boolean = mainFrame
         override fun isRedirect(): Boolean = false
-        override fun hasGesture(): Boolean = true
+        override fun hasGesture(): Boolean = gesture
         override fun getMethod(): String = "GET"
         override fun getRequestHeaders(): MutableMap<String, String> = mutableMapOf()
     }
@@ -65,6 +69,11 @@ class LocalHtmlWebViewSandboxTest {
             assertFalse(client.shouldOverrideUrlLoading(webView, fakeRequest("about:blank#sec-1")))
 
             assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest("https://example.org/docs")))
+            assertEquals(listOf("https://example.org/docs"), externals)
+
+            // Subframes and non-gesture redirects must not trigger the external link confirmation banner.
+            assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest("https://evil.example/auto", gesture = false)))
+            assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest("https://evil.example/sub", mainFrame = false)))
             assertEquals(listOf("https://example.org/docs"), externals)
 
             assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest("javascript:alert(1)")))

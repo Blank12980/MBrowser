@@ -70,5 +70,7 @@ class ProxyRoutingTest {
         assertEquals("socks-nl", policy.resolve("https://пример.рф/", false, false).profile?.id)
         assertTrue(policy.route("missing").blocked)
         assertNull(policy.resolve("http://127.0.0.1/page", true, true).profile)
+        // A loopback subresource requested from a public proxied document must NOT bypass the proxy.
+        assertEquals("socks-nl", policy.resolve("http://127.0.0.1/probe", false, false, "https://site.example/").profile?.id)
     }
 }

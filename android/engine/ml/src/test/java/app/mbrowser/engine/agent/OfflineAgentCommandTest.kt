@@ -134,4 +134,11 @@ class OfflineAgentCommandTest {
         val askUser = OfflineJsonStreamExtractor()
         assertEquals("Уточните запрос", askUser.feed("""{"action":"ask_user","text":"Уточните запрос"}""".toByteArray()))
     }
+
+    @Test
+    fun directOfflineCommandRejectsWhitespaceOnlyQueryBeforePunctuation() {
+        assertNull(directOfflineCommand("search bookmarks  ?"))
+        assertNull(directOfflineCommand("найди в истории   !"))
+        assertEquals("Kotlin", directOfflineCommand("search bookmarks Kotlin  ?")?.text)
+    }
 }

@@ -446,10 +446,13 @@ object PhotoEditorEngine {
         w: Float,
         h: Float,
     ) {
+        if (result.width < 1 || result.height < 1) return
         val rx = (item.rect.left * w).roundToInt().coerceIn(0, result.width - 1)
         val ry = (item.rect.top * h).roundToInt().coerceIn(0, result.height - 1)
-        val rw = (item.rect.width * w).roundToInt().coerceIn(BLUR_MIN_DIMENSION_PX, result.width - rx)
-        val rh = (item.rect.height * h).roundToInt().coerceIn(BLUR_MIN_DIMENSION_PX, result.height - ry)
+        val maxW = (result.width - rx).coerceAtLeast(1)
+        val maxH = (result.height - ry).coerceAtLeast(1)
+        val rw = (item.rect.width * w).roundToInt().coerceIn(min(BLUR_MIN_DIMENSION_PX, maxW), maxW)
+        val rh = (item.rect.height * h).roundToInt().coerceIn(min(BLUR_MIN_DIMENSION_PX, maxH), maxH)
         val patch = Bitmap.createBitmap(result, rx, ry, rw, rh)
         val smallW = min(rw, max(BLUR_MIN_DOWNSCALE_PX, rw / item.pixelBlocks.coerceAtLeast(BLUR_MIN_DIVISOR)))
         val smallH = min(rh, max(BLUR_MIN_DOWNSCALE_PX, rh / item.pixelBlocks.coerceAtLeast(BLUR_MIN_DIVISOR)))

@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.net.Uri
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
@@ -144,9 +143,8 @@ internal fun navigateToHtmlAnchor(webView: WebView, anchorId: String, allowJavaS
             "document.getElementById($quoted)?.scrollIntoView({behavior:'smooth',block:'start'});",
             null,
         )
-    } else {
-        webView.loadUrl("$SANDBOX_BASE_URL#${Uri.encode(anchorId)}")
     }
+    // Without JS, loading about:blank#<anchor> replaces the loadDataWithBaseURL document with a blank page.
 }
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -210,13 +208,14 @@ internal class SandboxedHtmlWebViewClient(
     }
 
     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
+        if (!request.isForMainFrame) return true
         val uri = request.url ?: return true
         val raw = uri.toString()
         val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
         return when {
             raw == SANDBOX_BASE_URL || raw.startsWith("$SANDBOX_BASE_URL#") -> false
             scheme == "http" || scheme == "https" -> {
-                onExternalLink(raw)
+                if (request.hasGesture()) onExternalLink(raw)
                 true
             }
             else -> {

@@ -127,4 +127,27 @@ class GgufHeaderInspectorTest {
         val truncated = buildSyntheticGguf().copyOfRange(0, 6)
         assertTrue(runCatching { GgufHeaderInspector.inspectStream(truncated.inputStream()) }.exceptionOrNull() is EOFException)
     }
+
+    @Test
+    fun acceptsLargeModernTokenizerArraysWithFastScalarSkip() {
+        val count = 100_000
+        val out = ByteArrayOutputStream()
+        writeGgufString(out, "tokenizer.ggml.scores")
+        writeLeInt(out, 9) // TYPE_ARRAY
+        writeLeInt(out, 6) // TYPE_FLOAT32
+        writeLeLong(out, count.toLong())
+        out.write(ByteArray(count * 4))
+        val bytes = buildSyntheticGguf(
+            version = 3,
+            tensorCount = 200L,
+            kvEntries = listOf(
+                kvString("general.architecture", "qwen3"),
+                { dst -> dst.write(out.toByteArray()) },
+                kvUInt32("qwen3.context_length", 40960),
+            ),
+        )
+        val res = GgufHeaderInspector.inspectStream(bytes.inputStream())
+        assertEquals("qwen3", res.architecture)
+        assertEquals(40960, res.contextLength)
+    }
 }

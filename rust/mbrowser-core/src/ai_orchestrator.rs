@@ -638,23 +638,22 @@ pub fn fetch_model_benchmarks_online(
     let models = match cached_models {
         Some(list) => Some(list),
         None => TOKIO_RT.block_on(async {
-            let trimmed_proxy = proxy_uri
-                .map(str::trim)
-                .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("direct"));
-            let client = if let Some(uri) = trimmed_proxy {
-                let proxy = Proxy::all(uri).ok()?;
-                Client::builder()
-                    .no_proxy()
-                    .timeout(Duration::from_secs(6))
-                    .proxy(proxy)
-                    .build()
-                    .ok()?
-            } else {
-                Client::builder()
+            let client = match normalize_validated_proxy_uri(proxy_uri) {
+                Ok(Some(uri)) => {
+                    let proxy = Proxy::all(&uri).ok()?;
+                    Client::builder()
+                        .no_proxy()
+                        .timeout(Duration::from_secs(6))
+                        .proxy(proxy)
+                        .build()
+                        .ok()?
+                }
+                Ok(None) => Client::builder()
                     .no_proxy()
                     .timeout(Duration::from_secs(6))
                     .build()
-                    .ok()?
+                    .ok()?,
+                Err(_) => return None,
             };
             let resp = client
                 .get("https://openrouter.ai/api/v1/models")
@@ -726,7 +725,7 @@ pub fn chunk_text_for_translation(
     max_chars: u32,
 ) -> Vec<TranslationChunk> {
     let safe_max = (max_chars as usize).max(100);
-    let safe_min = (min_chars as usize).min(safe_max).max(50);
+    let _safe_min = (min_chars as usize).min(safe_max).max(50);
 
     let mut chunks = Vec::new();
     let mut current_ids = Vec::new();
@@ -737,7 +736,7 @@ pub fn chunk_text_for_translation(
         let piece = format!("[{}] {}", block.id, block.text.trim());
         let piece_len = piece.chars().count();
 
-        if current_len > 0 && current_len + piece_len + 2 > safe_max && current_len >= safe_min {
+        if current_len > 0 && current_len + piece_len + 2 > safe_max {
             chunks.push(TranslationChunk {
                 chunk_index: chunks.len(),
                 block_ids: std::mem::take(&mut current_ids),
@@ -792,11 +791,11 @@ pub fn chunk_text_for_translation(
     chunks
 }
 
-fn build_http_client(proxy_uri: Option<&str>) -> Result<Client, reqwest::Error> {
+fn build_http_client(proxy_uri: Option<&str>) -> Result<Client, String> {
     new_http_client(proxy_uri, false)
 }
 
-fn new_http_client(proxy_uri: Option<&str>, translation: bool) -> Result<Client, reqwest::Error> {
+fn new_http_client(proxy_uri: Option<&str>, translation: bool) -> Result<Client, String> {
     let mut builder = Client::builder()
         .timeout(Duration::from_secs(120))
         .pool_idle_timeout(Duration::from_secs(60))
@@ -807,13 +806,11 @@ fn new_http_client(proxy_uri: Option<&str>, translation: bool) -> Result<Client,
             .redirect(reqwest::redirect::Policy::none())
             .retry(reqwest::retry::never());
     }
-    if let Some(uri) = proxy_uri
-        .map(str::trim)
-        .filter(|u| !u.is_empty() && !u.eq_ignore_ascii_case("direct"))
-    {
-        builder = builder.proxy(Proxy::all(uri)?);
+    if let Some(uri) = normalize_validated_proxy_uri(proxy_uri)? {
+        let proxy = Proxy::all(&uri).map_err(|e| e.without_url().to_string())?;
+        builder = builder.proxy(proxy);
     }
-    builder.build()
+    builder.build().map_err(|e| e.without_url().to_string())
 }
 
 #[derive(PartialEq, Eq)]
@@ -831,7 +828,7 @@ static MODEL_HTTP_CLIENTS: Lazy<Mutex<VecDeque<(HttpPoolKey, Client, Instant)>>>
 pub(crate) fn model_http_client(
     model: &AiModelEntry,
     translation: bool,
-) -> Result<Client, reqwest::Error> {
+) -> Result<Client, String> {
     let proxy = model.proxy_uri.as_deref().map(str::trim);
     let raw_scope = model
         .connection_scope
@@ -928,6 +925,45 @@ pub(crate) fn generate_turn_nonce() -> String {
     digest[..16].iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn is_preceded_by_auth_header(chars: &[char], idx: usize) -> bool {
+    let mut end = idx;
+    while end > 0 && matches!(chars[end - 1], ' ' | '\t') {
+        end -= 1;
+    }
+    let header = "authorization:";
+    if end < header.len() {
+        return false;
+    }
+    matches_ascii_ci(chars, end - header.len(), header)
+}
+
+fn looks_like_basic_credential(token: &[char]) -> bool {
+    if token.len() < 12 {
+        return false;
+    }
+    let has_digit = token.iter().any(|c| c.is_ascii_digit());
+    let has_b64_punct = token.iter().any(|c| matches!(c, '+' | '/' | '=' | '_' | '-'));
+    let has_upper = token.iter().any(|c| c.is_ascii_uppercase());
+    let has_lower = token.iter().any(|c| c.is_ascii_lowercase());
+    has_digit || has_b64_punct || (has_upper && has_lower && token[0].is_ascii_lowercase())
+}
+
+fn scan_url_userinfo_end(chars: &[char], start: usize) -> Option<usize> {
+    if !matches_ascii(chars, start, "://") {
+        return None;
+    }
+    let auth_start = start + 3;
+    let mut pos = auth_start;
+    let mut last_at = None;
+    while pos < chars.len() && !matches!(chars[pos], '/' | '?' | '#' | '"' | '\'' | ')') && !chars[pos].is_whitespace() {
+        if chars[pos] == '@' {
+            last_at = Some(pos);
+        }
+        pos += 1;
+    }
+    last_at.filter(|at| *at > auth_start)
+}
+
 pub(crate) fn redact_secrets(input: &str) -> String {
     if input.is_empty() {
         return String::new();
@@ -937,17 +973,42 @@ pub(crate) fn redact_secrets(input: &str) -> String {
     let len = chars.len();
     let mut i = 0usize;
     while i < len {
-        // 1) Bearer / Basic headers
-        if matches_ascii_ci(&chars, i, "bearer ") || matches_ascii_ci(&chars, i, "basic ") {
-            let prefix_len = if matches_ascii_ci(&chars, i, "bearer ") { 7 } else { 6 };
-            let prefix: String = chars[i..i + prefix_len].iter().collect();
-            out.push_str(&prefix);
-            i += prefix_len;
-            while i < len && !chars[i].is_whitespace() && !matches!(chars[i], ',' | ';' | '"' | '\'' | ')') {
-                i += 1;
+        // 0) URL userinfo credentials (scheme://user:pass@host)
+        if chars[i] == ':' {
+            if let Some(at_idx) = scan_url_userinfo_end(&chars, i) {
+                out.push_str("://[REDACTED]@");
+                i = at_idx + 1;
+                continue;
             }
-            out.push_str("[REDACTED]");
-            continue;
+        }
+        // 1) Bearer / Basic headers
+        let at_word_start = i == 0 || !chars[i - 1].is_ascii_alphanumeric();
+        if at_word_start && (matches_ascii_ci(&chars, i, "bearer") || matches_ascii_ci(&chars, i, "basic")) {
+            let is_bearer = matches_ascii_ci(&chars, i, "bearer");
+            let kw_len = if is_bearer { 6 } else { 5 };
+            let mut ws_end = i + kw_len;
+            while ws_end < len && matches!(chars[ws_end], ' ' | '\t') {
+                ws_end += 1;
+            }
+            if ws_end > i + kw_len && ws_end < len {
+                let mut tok_end = ws_end;
+                while tok_end < len
+                    && !chars[tok_end].is_whitespace()
+                    && !matches!(chars[tok_end], ',' | ';' | '"' | '\'' | ')')
+                {
+                    tok_end += 1;
+                }
+                let should_redact = is_bearer
+                    || is_preceded_by_auth_header(&chars, i)
+                    || looks_like_basic_credential(&chars[ws_end..tok_end]);
+                if should_redact && tok_end > ws_end {
+                    let prefix: String = chars[i..ws_end].iter().collect();
+                    out.push_str(&prefix);
+                    out.push_str("[REDACTED]");
+                    i = tok_end;
+                    continue;
+                }
+            }
         }
         // 2) JWT tokens (eyJ... . eyJ... . sig)
         if chars[i] == 'e' && matches_ascii(&chars, i, "eyJ") {
@@ -971,8 +1032,8 @@ pub(crate) fn redact_secrets(input: &str) -> String {
                 continue;
             }
         }
-        // 4) Sensitive query parameters
-        if matches!(chars[i], '?' | '&') {
+        // 4) Sensitive query/fragment parameters
+        if matches!(chars[i], '?' | '&' | '#') {
             if let Some(eq_rel) = find_sensitive_query_param(&chars, i + 1) {
                 let prefix: String = chars[i..=i + 1 + eq_rel].iter().collect();
                 out.push_str(&prefix);
@@ -1135,8 +1196,19 @@ pub(crate) fn normalize_validated_proxy_uri(proxy_uri: Option<&str>) -> Result<O
         )
         .into());
     }
-    if trimmed.len() >= 9 && trimmed[..9].eq_ignore_ascii_case("socks5://") {
+    if trimmed
+        .as_bytes()
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"socks5://"))
+    {
         return Ok(Some(format!("socks5h://{}", &trimmed[9..])));
+    }
+    if trimmed
+        .as_bytes()
+        .get(..9)
+        .is_some_and(|p| p.eq_ignore_ascii_case(b"socks4://"))
+    {
+        return Ok(Some(format!("socks4a://{}", &trimmed[9..])));
     }
     Ok(Some(trimmed.to_string()))
 }
@@ -1674,7 +1746,7 @@ async fn run_decision_gate(
             }
         }
         Err(e) => {
-            err_msg = Some(e.without_url().to_string());
+            err_msg = Some(e);
         }
     }
 
@@ -1763,7 +1835,7 @@ async fn call_chat_completion(
         return Err("API key or Base URL not configured for model".into());
     }
 
-    let client = model_http_client(model, false).map_err(|e| e.without_url().to_string())?;
+    let client = model_http_client(model, false)?;
     let endpoint = api_endpoint(&model.base_url, "chat/completions");
 
     let mut body = json!({
@@ -2239,7 +2311,7 @@ pub fn translate_images_overlay_parallel_with_options(
                 let (tile_inputs, comp_ms) = tokio::task::spawn_blocking(move || {
                     let comp_start = Instant::now();
                     let raw_bytes = B64.decode(&item.data_base64).unwrap_or_default();
-                    let tiles = if let Ok(decoded) = image::load_from_memory(&raw_bytes) {
+                    let tiles = if let Some(decoded) = crate::cache_and_archive::decode_image_bounded(&raw_bytes) {
                         let ratio = decoded.height() as f32 / decoded.width().max(1) as f32;
                         if ratio > 2.2 && decoded.height() > 1600 {
                             slice_tall_image_for_translation(&decoded, max_image_dim, webp_quality, &fmt_clone)
@@ -2787,7 +2859,7 @@ pub fn translate_images_redraw_parallel_with_options(
                 let (tile_inputs, full_w, full_h, first_pre_bytes, first_pre_mime, is_sliced, pre_ms) =
                     tokio::task::spawn_blocking(move || {
                         let pre_start = Instant::now();
-                        let sliced_tiles = if let Ok(decoded) = image::load_from_memory(&raw_bytes) {
+                        let sliced_tiles = if let Some(decoded) = crate::cache_and_archive::decode_image_bounded(&raw_bytes) {
                             let ratio = decoded.height() as f32 / decoded.width().max(1) as f32;
                             if ratio > 2.2 && decoded.height() > 1600 {
                                 slice_tall_image_for_translation(&decoded, max_image_dim, webp_quality, &fmt_pre)
@@ -2840,8 +2912,9 @@ pub fn translate_images_redraw_parallel_with_options(
                     "Redraw this image preserving all artwork, layout, and colors, replacing all embedded text with natural {lang} translation."
                 );
 
+                let expected_tiles = tile_inputs.len();
                 let req_start = Instant::now();
-                let mut tile_jobs = Vec::with_capacity(tile_inputs.len());
+                let mut tile_jobs = Vec::with_capacity(expected_tiles);
                 for (y_start, tile_h, tile_bytes, tile_mime) in tile_inputs {
                     let sem_t = Arc::clone(&sem_c);
                     let m_t = Arc::clone(&m_c);
@@ -2910,7 +2983,7 @@ pub fn translate_images_redraw_parallel_with_options(
                                     }
                                 }
                                 Err(e) => {
-                                    err_msg = e.without_url().to_string();
+                                    err_msg = e;
                                 }
                             }
                         }
@@ -2939,16 +3012,20 @@ pub fn translate_images_redraw_parallel_with_options(
                 let fmt_post = Arc::clone(&fmt_c);
                 let err_for_post = err_msg.clone();
                 let (final_data_url, final_len, status, err_opt) = tokio::task::spawn_blocking(move || {
-                    let combined_raw = if generated_tiles.is_empty() {
+                    let partial_tile_failure = is_sliced && generated_tiles.len() < expected_tiles;
+                    let combined_raw = if generated_tiles.is_empty() || partial_tile_failure {
                         None
                     } else if !is_sliced && generated_tiles.len() == 1 {
                         Some(generated_tiles.remove(0).2)
                     } else if generated_tiles.len() > 1 || is_sliced {
+                        let expected_decoded = generated_tiles.len();
                         let decoded_tiles: Vec<(u32, u32, image::DynamicImage)> = generated_tiles
                             .into_iter()
-                            .filter_map(|(ys, th, b)| image::load_from_memory(&b).ok().map(|img| (ys, th, img)))
+                            .filter_map(|(ys, th, b)| {
+                                crate::cache_and_archive::decode_image_bounded(&b).map(|img| (ys, th, img))
+                            })
                             .collect();
-                        if decoded_tiles.is_empty() {
+                        if decoded_tiles.len() < expected_decoded || decoded_tiles.is_empty() {
                             None
                         } else {
                             let stitched = stitch_vertical_tiles(&decoded_tiles, full_w.max(1), full_h.max(1));
@@ -2983,7 +3060,21 @@ pub fn translate_images_redraw_parallel_with_options(
                             (url, len, "success".to_string(), None)
                         }
                     } else {
-                        (String::new(), 0u64, "error".to_string(), Some(err_for_post))
+                        let fallback_err = if partial_tile_failure {
+                            crate::i18n::tr(
+                                "Failed to redraw one or more image tiles",
+                                "Не удалось перерисовать часть фрагментов изображения",
+                            )
+                            .to_string()
+                        } else {
+                            String::new()
+                        };
+                        let message = if err_for_post.trim().is_empty() {
+                            fallback_err
+                        } else {
+                            err_for_post
+                        };
+                        (String::new(), 0u64, "error".to_string(), Some(message))
                     }
                 })
                 .await
@@ -3164,7 +3255,7 @@ pub fn transcribe_audio_asr(
                             Err(e) => last_err = e.without_url().to_string(),
                         }
                     }
-                    Err(e) => last_err = e.without_url().to_string(),
+                    Err(e) => last_err = e,
                 }
             }
         }
@@ -3641,6 +3732,17 @@ mod tests {
     }
 
     #[test]
+    fn chunk_text_for_translation_never_exceeds_safe_max() {
+        let blocks = vec![
+            TextBlockInput { id: "a".into(), text: "x".repeat(60) },
+            TextBlockInput { id: "b".into(), text: "y".repeat(60) },
+        ];
+        let chunks = chunk_text_for_translation(&blocks, 100, 100);
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().all(|c| c.char_count <= 100));
+    }
+
+    #[test]
     fn asr_tries_primary_before_fallback_even_with_zero_retries() {
         use std::io::Write;
         use std::net::TcpListener;
@@ -3752,5 +3854,36 @@ mod tests {
             normalize_validated_proxy_uri(Some("socks5://127.0.0.1:9050")).unwrap(),
             Some("socks5h://127.0.0.1:9050".to_string())
         );
+        assert_eq!(
+            normalize_validated_proxy_uri(Some("socks4://127.0.0.1:1080")).unwrap(),
+            Some("socks4a://127.0.0.1:1080".to_string())
+        );
+        assert!(normalize_validated_proxy_uri(Some("socks5xyz://127.0.0.1:1080")).is_err());
+        // Multi-byte UTF-8 near byte index 9 must not panic.
+        assert!(normalize_validated_proxy_uri(Some("https://иван:pass@proxy.example:443")).is_ok());
+        assert!(normalize_validated_proxy_uri(Some("https://прокси.рф:443")).is_ok());
+        assert!(normalize_validated_proxy_uri(Some("http://aя.example:8080")).is_ok());
+        // new_http_client must fail closed on kill switch and invalid proxies.
+        assert!(new_http_client(Some("blocked://kill-switch"), false).is_err());
+        assert!(new_http_client(Some("ftp://1.2.3.4:21"), false).is_err());
+        assert!(new_http_client(Some("socks5://127.0.0.1:9050"), false).is_ok());
+    }
+
+    #[test]
+    fn redact_secrets_preserves_plain_english_and_catches_bypasses() {
+        assert_eq!(
+            redact_secrets("Explain basic Rust ownership"),
+            "Explain basic Rust ownership"
+        );
+        assert_eq!(redact_secrets("Basic settings"), "Basic settings");
+        let bearer = redact_secrets("Authorization: Bearer  tok_secret123");
+        assert!(!bearer.contains("tok_secret123"), "bearer leaked: {bearer}");
+        let basic = redact_secrets("Authorization: Basic dXNlcjpwYXNz");
+        assert!(!basic.contains("dXNlcjpwYXNz"), "basic leaked: {basic}");
+        let frag = redact_secrets("https://app.test/cb#access_token=secret123&x=1");
+        assert!(!frag.contains("secret123"), "fragment leaked: {frag}");
+        let userinfo = redact_secrets("https://alice@corp:pass@proxy.test/api");
+        assert!(!userinfo.contains("pass"), "userinfo leaked: {userinfo}");
+        assert!(userinfo.contains("proxy.test/api"), "host dropped: {userinfo}");
     }
 }

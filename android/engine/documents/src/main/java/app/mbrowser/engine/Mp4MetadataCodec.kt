@@ -216,7 +216,7 @@ internal object Mp4MetadataCodec {
         depth: Int = 0,
     ): ByteArray? {
         if (depth > MAX_BOX_DEPTH) return null
-        val children = parseChildBoxes(trakBytes, headerSize, trakBytes.size) ?: return trakBytes
+        val children = parseChildBoxes(trakBytes, headerSize, trakBytes.size) ?: return null
         val out = ByteArrayOutputStream()
         for (child in children) {
             val start = child.offset.toInt()
@@ -365,11 +365,13 @@ internal object Mp4MetadataCodec {
         return if (payload.isEmpty()) null else wrapMp4Box(BOX_ILST, payload)
     }
 
+    private data class MdatShift(val origStart: Long, val origEnd: Long, val delta: Long)
+
     private fun shiftChunkOffsetsInContainer(
         data: ByteArray,
         start: Int,
         end: Int,
-        delta: Long,
+        shifts: List<MdatShift>,
         depth: Int = 0,
     ): Boolean {
         if (depth > MAX_BOX_DEPTH) return false
@@ -379,22 +381,29 @@ internal object Mp4MetadataCodec {
             val bEnd = bStart + box.totalSize.toInt()
             val payloadStart = bStart + box.headerSize
             when (box.type) {
-                "trak", "mdia", "minf", "stbl" -> shiftChunkOffsetsInContainer(data, payloadStart, bEnd, delta, depth + 1)
-                "stco" -> shiftStcoEntries(data, payloadStart, bEnd, delta)
-                "co64" -> shiftCo64Entries(data, payloadStart, bEnd, delta)
+                "trak", "mdia", "minf", "stbl" -> shiftChunkOffsetsInContainer(data, payloadStart, bEnd, shifts, depth + 1)
+                "stco" -> shiftStcoEntries(data, payloadStart, bEnd, shifts)
+                "co64" -> shiftCo64Entries(data, payloadStart, bEnd, shifts)
                 else -> true
             }
         }
     }
 
-    private fun shiftStcoEntries(data: ByteArray, payloadStart: Int, bEnd: Int, delta: Long): Boolean {
+    private fun resolveMdatDelta(offset: Long, shifts: List<MdatShift>): Long? {
+        if (shifts.size == 1) return shifts[0].delta
+        return shifts.firstOrNull { offset in it.origStart until it.origEnd }?.delta
+    }
+
+    private fun shiftStcoEntries(data: ByteArray, payloadStart: Int, bEnd: Int, shifts: List<MdatShift>): Boolean {
         if (payloadStart + STCO_HEADER_BYTES > bEnd) return false
         val countLong = readUInt32(data, payloadStart + INT32_BYTE_COUNT)
         val entriesEnd = payloadStart + STCO_HEADER_BYTES.toLong() + countLong * STCO_ENTRY_BYTES
         if (countLong > Int.MAX_VALUE || entriesEnd > bEnd) return false
         var pos = payloadStart + STCO_HEADER_BYTES
         for (i in 0 until countLong.toInt()) {
-            val updated = readUInt32(data, pos) + delta
+            val orig = readUInt32(data, pos)
+            val delta = resolveMdatDelta(orig, shifts) ?: return false
+            val updated = orig + delta
             if (updated < 0L || updated > UINT32_MAX) return false
             writeUInt32(data, pos, updated)
             pos += STCO_ENTRY_BYTES.toInt()
@@ -402,14 +411,16 @@ internal object Mp4MetadataCodec {
         return true
     }
 
-    private fun shiftCo64Entries(data: ByteArray, payloadStart: Int, bEnd: Int, delta: Long): Boolean {
+    private fun shiftCo64Entries(data: ByteArray, payloadStart: Int, bEnd: Int, shifts: List<MdatShift>): Boolean {
         if (payloadStart + STCO_HEADER_BYTES > bEnd) return false
         val countLong = readUInt32(data, payloadStart + INT32_BYTE_COUNT)
         val entriesEnd = payloadStart + STCO_HEADER_BYTES.toLong() + countLong * CO64_ENTRY_BYTES
         if (countLong > Int.MAX_VALUE || entriesEnd > bEnd) return false
         var pos = payloadStart + STCO_HEADER_BYTES
         for (i in 0 until countLong.toInt()) {
-            val updated = readInt64(data, pos) + delta
+            val orig = readInt64(data, pos)
+            val delta = resolveMdatDelta(orig, shifts) ?: return false
+            val updated = orig + delta
             if (updated < 0L) return false
             writeInt64(data, pos, updated)
             pos += CO64_ENTRY_BYTES.toInt()
@@ -425,27 +436,25 @@ internal object Mp4MetadataCodec {
         else -> raw
     }
 
-    private fun shiftMoovOffsetsIfNeeded(moov: ByteArray?, firstMdat: Mp4BoxSlice?, newMdatOffset: Long): Boolean {
-        val mdatDelta = if (firstMdat != null && newMdatOffset >= 0L) newMdatOffset - firstMdat.offset else 0L
-        if (mdatDelta == 0L) return true
+    private fun shiftMoovOffsetsIfNeeded(moov: ByteArray?, shifts: List<MdatShift>): Boolean {
+        if (shifts.isEmpty() || shifts.all { it.delta == 0L }) return true
         val targetMoov = moov ?: return false
         val headerSize = if (readUInt32(targetMoov, 0) == 1L) EXTENDED_BOX_HEADER_SIZE else BOX_HEADER_SIZE
-        return shiftChunkOffsetsInContainer(targetMoov, headerSize, targetMoov.size, mdatDelta)
+        return shiftChunkOffsetsInContainer(targetMoov, headerSize, targetMoov.size, shifts)
     }
 
     fun sanitizeMp4Bytes(input: ByteArray, config: CameraPrivacyConfig): ByteArray {
         val topBoxes = parseChildBoxes(input, 0, input.size) ?: return input
         val effectiveLoc = CameraMetadataEngine.resolveEffectiveLocation(config)
-        val firstMdat = topBoxes.firstOrNull { it.type == "mdat" }
         val processed = mutableListOf<Pair<String, ByteArray>>()
+        val mdatShifts = mutableListOf<MdatShift>()
         var runningOffset = 0L
-        var newMdatOffset = -1L
 
         for (box in topBoxes) {
             val start = box.offset.toInt()
             val raw = input.copyOfRange(start, start + box.totalSize.toInt())
             val rebuilt = if (box.type == "mdat") {
-                if (newMdatOffset < 0L) newMdatOffset = runningOffset
+                mdatShifts.add(MdatShift(box.offset, box.offset + box.totalSize, runningOffset - box.offset))
                 raw
             } else {
                 val out = rebuildBoxBytes(raw, box, config)
@@ -457,7 +466,7 @@ internal object Mp4MetadataCodec {
         }
 
         val moovBytes = processed.firstOrNull { it.first == "moov" }?.second
-        val shouldAbort = !shiftMoovOffsetsIfNeeded(moovBytes, firstMdat, newMdatOffset) ||
+        val shouldAbort = !shiftMoovOffsetsIfNeeded(moovBytes, mdatShifts) ||
             (moovBytes == null && effectiveLoc != null)
         if (shouldAbort) return input
 
@@ -513,13 +522,13 @@ internal object Mp4MetadataCodec {
         config: CameraPrivacyConfig,
     ): List<Mp4OutPart>? {
         val parts = mutableListOf<Mp4OutPart>()
+        val mdatShifts = mutableListOf<MdatShift>()
         var moovBytes: ByteArray? = null
         var runningOffset = 0L
-        var newMdatOffset = -1L
 
         for (box in topBoxes) {
             if (box.type == "mdat") {
-                if (newMdatOffset < 0L) newMdatOffset = runningOffset
+                mdatShifts.add(MdatShift(box.offset, box.offset + box.totalSize, runningOffset - box.offset))
                 parts.add(Mp4OutPart.StreamSlice(box.offset, box.totalSize))
                 runningOffset += box.totalSize
                 continue
@@ -534,8 +543,7 @@ internal object Mp4MetadataCodec {
                 runningOffset += rebuilt.size
             }
         }
-        val firstMdat = topBoxes.firstOrNull { it.type == "mdat" }
-        return parts.takeIf { shiftMoovOffsetsIfNeeded(moovBytes, firstMdat, newMdatOffset) }
+        return parts.takeIf { shiftMoovOffsetsIfNeeded(moovBytes, mdatShifts) }
     }
 
     /**

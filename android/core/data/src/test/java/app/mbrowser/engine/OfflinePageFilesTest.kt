@@ -123,6 +123,10 @@ class OfflinePageFilesTest {
             }
             val fileUrl = server.registerFile("offline-tab-1", htmlFile)
             assertTrue(OfflinePageHttpServer.isOfflineUrl(fileUrl))
+            assertTrue(server.isOwnOfflineUrl(fileUrl))
+            assertFalse(server.isOwnOfflineUrl(fileUrl.replace("127.0.0.1", "localhost")))
+            assertFalse(server.isOwnOfflineUrl("http://127.0.0.1:${server.port + 1}/mb-offline/token/a.html"))
+            assertFalse(server.isOwnOfflineUrl("http://127.0.0.1:${server.port}/mb-offline/wrong/a.html"))
             assertFalse(OfflinePageHttpServer.isOfflineUrl("https://manhwatop.com/manga/1"))
             assertFalse(OfflinePageHttpServer.isOfflineUrl("http://127.0.0.1:8080/index.html"))
 

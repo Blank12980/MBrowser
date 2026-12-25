@@ -66,42 +66,68 @@ class MediaPickerStagingTest {
     @Test
     fun preparePickedAttachmentsCompressesLargeImagesAndPreservesOriginals() = runBlocking {
         val app = ApplicationProvider.getApplicationContext<Application>()
-        val srcDir = File(app.cacheDir, "picker_test_src").apply { mkdirs() }
+        val srcDir = File(app.cacheDir, "camera_captures").apply { mkdirs() }
         val bigPng = File(srcDir, "large photo.png")
-        val bmp = Bitmap.createBitmap(2000, 1000, Bitmap.Config.ARGB_8888)
-        bigPng.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
-        bmp.recycle()
-
-        val textDoc = File(srcDir, "notes.txt").apply { writeText("hello mbrowser") }
+        val textDoc = File(srcDir, "notes.txt")
         val missing = File(srcDir, "missing.png")
+        try {
+            val bmp = Bitmap.createBitmap(2000, 1000, Bitmap.Config.ARGB_8888)
+            bigPng.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bmp.recycle()
+            textDoc.writeText("hello mbrowser")
 
-        val bigUri = Uri.fromFile(bigPng)
-        val docUri = Uri.fromFile(textDoc)
-        val missingUri = Uri.fromFile(missing)
+            val bigUri = Uri.fromFile(bigPng)
+            val docUri = Uri.fromFile(textDoc)
+            val missingUri = Uri.fromFile(missing)
 
-        val compressedItems = preparePickedAttachments(
-            context = app,
-            uris = listOf(bigUri, docUri, missingUri),
-            uncompressedUris = emptySet(),
-        )
-        assertEquals(2, compressedItems.size)
-        val imgResult = compressedItems[0]
-        assertTrue(imgResult.isImage)
-        assertFalse(imgResult.uncompressed)
-        assertFalse(imgResult.isVideo)
+            val compressedItems = preparePickedAttachments(
+                context = app,
+                uris = listOf(bigUri, docUri, missingUri),
+                uncompressedUris = emptySet(),
+            )
+            assertEquals(2, compressedItems.size)
+            val imgResult = compressedItems[0]
+            assertTrue(imgResult.isImage)
+            assertFalse(imgResult.uncompressed)
+            assertFalse(imgResult.isVideo)
 
-        val docResult = compressedItems[1]
-        assertFalse(docResult.isImage)
-        assertTrue(docResult.uncompressed)
+            val docResult = compressedItems[1]
+            assertFalse(docResult.isImage)
+            assertTrue(docResult.uncompressed)
 
-        val rawItems = preparePickedAttachments(
-            context = app,
-            uris = listOf(bigUri),
-            uncompressedUris = setOf(bigUri),
-        )
-        assertEquals(1, rawItems.size)
-        assertTrue(rawItems.single().isImage)
-        assertTrue(rawItems.single().uncompressed)
+            val rawItems = preparePickedAttachments(
+                context = app,
+                uris = listOf(bigUri),
+                uncompressedUris = setOf(bigUri),
+            )
+            assertEquals(1, rawItems.size)
+            assertTrue(rawItems.single().isImage)
+            assertTrue(rawItems.single().uncompressed)
+        } finally {
+            bigPng.delete()
+            textDoc.delete()
+            missing.delete()
+        }
+    }
+
+    @Test
+    fun preparePickedAttachmentsRejectsUntrustedPrivateFileUris() = runBlocking {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val secretFile = File(app.filesDir, "profile_state.json").apply { writeText("{\"secret\":true}") }
+        val incognitoDir = File(app.cacheDir, "incognito_pdf").apply { mkdirs() }
+        val incognitoPdf = File(incognitoDir, "private.pdf").apply { writeText("%PDF-1.4") }
+        try {
+            val rejected = preparePickedAttachments(
+                context = app,
+                uris = listOf(Uri.fromFile(secretFile), Uri.fromFile(incognitoPdf)),
+                uncompressedUris = emptySet(),
+            )
+            assertTrue(rejected.isEmpty())
+        } finally {
+            secretFile.delete()
+            incognitoPdf.delete()
+            incognitoDir.delete()
+        }
     }
 
     @Test

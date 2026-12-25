@@ -95,6 +95,7 @@ class XiaomiOcrEngine {
             requestMethod = "POST"
             connectTimeout = CONNECT_TIMEOUT_MS
             readTimeout = READ_TIMEOUT_MS
+            instanceFollowRedirects = false
             doOutput = true
             setRequestProperty("Content-Type", "application/json")
             if (endpoint.apiKey.isNotBlank()) {
@@ -104,8 +105,20 @@ class XiaomiOcrEngine {
         return try {
             conn.outputStream.bufferedWriter().use { it.write(payload.toString()) }
             val code = conn.responseCode
-            val body = (if (code in HTTP_SUCCESS_RANGE) conn.inputStream else conn.errorStream)
-                ?.bufferedReader()?.readText().orEmpty()
+            val stream = if (code in HTTP_SUCCESS_RANGE) conn.inputStream else conn.errorStream
+            val body = stream?.use { input ->
+                val out = ByteArrayOutputStream()
+                val buf = ByteArray(STREAM_BUF_BYTES)
+                while (true) {
+                    val read = input.read(buf)
+                    if (read < 0) break
+                    check(out.size() + read <= MAX_RESPONSE_BYTES) {
+                        mlStr(R.string.ml_ocr_xiaomi_url, "Xiaomi-OCR-0 response exceeds 4 MB limit")
+                    }
+                    out.write(buf, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }.orEmpty()
             check(code in HTTP_SUCCESS_RANGE) { "Xiaomi-OCR-0 HTTP $code: ${body.take(ERROR_PREVIEW_CHARS)}" }
             body
         } finally {
@@ -213,6 +226,8 @@ class XiaomiOcrEngine {
     }
 
     companion object {
+        private const val STREAM_BUF_BYTES = 8192
+        private const val MAX_RESPONSE_BYTES = 4 * 1024 * 1024
         private const val MAX_VLM_TOKENS = 4096
         private const val CONNECT_TIMEOUT_MS = 15_000
         private const val READ_TIMEOUT_MS = 90_000

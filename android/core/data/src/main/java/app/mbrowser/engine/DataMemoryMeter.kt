@@ -29,6 +29,7 @@ object DataMemoryMeter {
         "qr_share",
         "share_docs",
         "web_pdfs",
+        "incognito_pdf",
         "archive_jobs",
         "translation-documents",
         "dubbing",

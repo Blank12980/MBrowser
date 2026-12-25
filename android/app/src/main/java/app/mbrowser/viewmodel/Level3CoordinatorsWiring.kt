@@ -34,7 +34,20 @@ internal fun createExtensionsCoordinator(deps: Level3CoordinatorsWiring): Extens
     state = deps.stateHolder,
     addonsController = deps.geckoEngine.addons,
     proxyPort = deps.privacy,
-    openUrlInTab = { url -> deps.tabs().createTab(incognito = false, url = url) },
+    openUrlInTab = { url ->
+        val safe = url.trim()
+        if (safe.startsWith("moz-extension://", ignoreCase = true) || safe.startsWith("https://", ignoreCase = true)) {
+            deps.tabs().createTab(incognito = false, url = safe)
+            val active = deps.stateHolder.value.activeTab
+            deps.geckoEngine.loadUrl(
+                tabId = active.id,
+                url = safe,
+                replaceHistory = false,
+                tabHint = active,
+                fingerprintHint = deps.stateHolder.value.fingerprintConfig,
+            )
+        }
+    },
     scope = deps.scope,
 )
 

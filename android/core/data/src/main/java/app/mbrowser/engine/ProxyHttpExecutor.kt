@@ -8,6 +8,7 @@ import java.io.Closeable
 import java.io.EOFException
 import java.io.IOException
 import java.io.InputStream
+import java.io.PushbackInputStream
 import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -491,6 +492,14 @@ object ProxyHttpExecutor {
     private fun isGzipEncoded(contentEncoding: String?, hasPayload: Boolean): Boolean =
         contentEncoding?.equals("gzip", ignoreCase = true) == true && hasPayload
 
+    private fun wrapGzipIfNonEmpty(rawStream: InputStream): InputStream {
+        val pushback = PushbackInputStream(rawStream, 1)
+        val first = pushback.read()
+        if (first < 0) return ByteArrayInputStream(ByteArray(0))
+        pushback.unread(first)
+        return GZIPInputStream(pushback)
+    }
+
     private fun readAsciiLine(input: InputStream): String? {
         val out = ByteArrayOutputStream(ASCII_LINE_BUF_SIZE)
         var b = input.read()
@@ -607,10 +616,12 @@ object ProxyHttpExecutor {
                 contentLength != null -> FixedLengthInputStream(tunnel.input, contentLength)
                 else -> tunnel.input
             }
-            val hasBody = tunnel.statusCode != HTTP_NO_CONTENT && tunnel.statusCode != HTTP_NOT_MODIFIED
+            val hasBody = tunnel.statusCode != HTTP_NO_CONTENT &&
+                tunnel.statusCode != HTTP_NOT_MODIFIED &&
+                contentLength != 0L
             val finalStream: InputStream =
                 if (isGzipEncoded(tunnel.headers["content-encoding"], hasBody)) {
-                    GZIPInputStream(rawStream)
+                    wrapGzipIfNonEmpty(rawStream)
                 } else {
                     rawStream
                 }
@@ -631,19 +642,20 @@ object ProxyHttpExecutor {
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
     ): ProxyHttpStreamResponse {
-        val authScope = HttpProxyAuthentication.use(proxy, proxyCredentials)
         var opened: HttpURLConnection? = null
         var handedOff = false
         try {
-            val conn = openConfiguredConnection(parsedUrl, headers, proxy, proxyCredentials, connectTimeoutMs, readTimeoutMs)
-            opened = conn
-            writeRequestBody(conn, bodyBytes)
-            val code = conn.responseCode
+            val (conn, code) = HttpProxyAuthentication.use(proxy, proxyCredentials).use {
+                val c = openConfiguredConnection(parsedUrl, headers, proxy, proxyCredentials, connectTimeoutMs, readTimeoutMs)
+                opened = c
+                writeRequestBody(c, bodyBytes)
+                c to c.responseCode
+            }
             val rawStream: InputStream = (if (code in HTTP_OK_MIN..HTTP_OK_MAX) conn.inputStream else conn.errorStream)
                 ?: ByteArrayInputStream(ByteArray(0))
             val finalStream: InputStream =
                 if (isGzipEncoded(conn.contentEncoding, code != HTTP_NO_CONTENT && code != HTTP_NOT_MODIFIED)) {
-                    GZIPInputStream(rawStream)
+                    wrapGzipIfNonEmpty(rawStream)
                 } else {
                     rawStream
                 }
@@ -651,18 +663,12 @@ object ProxyHttpExecutor {
                 statusCode = code,
                 headers = collectConnectionHeaders(conn),
                 bodyStream = finalStream,
-                closeAction = {
-                    runCatching { conn.disconnect() }
-                    runCatching { authScope.close() }
-                },
+                closeAction = { runCatching { conn.disconnect() } },
             )
             handedOff = true
             return response
         } finally {
-            if (!handedOff) {
-                runCatching { opened?.disconnect() }
-                runCatching { authScope.close() }
-            }
+            if (!handedOff) runCatching { opened?.disconnect() }
         }
     }
 
@@ -675,15 +681,18 @@ object ProxyHttpExecutor {
         override fun read(): Int {
             if (remaining <= 0L) return -1
             val b = source.read()
-            if (b >= 0) remaining--
+            if (b < 0) throw EOFException(dataStr(R.string.proxy_err_eof_count, "Unexpected end of stream (%1\$d remaining)", remaining))
+            remaining--
             return b
         }
 
         override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (len <= 0) return 0
             if (remaining <= 0L) return -1
             val toRead = minOf(len.toLong(), remaining).toInt()
             val n = source.read(b, off, toRead)
-            if (n > 0) remaining -= n.toLong()
+            if (n < 0) throw EOFException(dataStr(R.string.proxy_err_eof_count, "Unexpected end of stream (%1\$d remaining)", remaining))
+            remaining -= n.toLong()
             return n
         }
     }

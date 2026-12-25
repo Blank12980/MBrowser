@@ -183,6 +183,7 @@ internal interface ProfileSwitchHooks {
     fun syncEngineAndRefreshStats()
     fun clearOcrCache()
     fun navigateBack()
+    fun resetBiometricSession() = Unit
 }
 
 class ProfileCustomizationCoordinator internal constructor(
@@ -201,6 +202,7 @@ class ProfileCustomizationCoordinator internal constructor(
         }
         persistence.persistActiveProfile(immediate = true)
         hooks.abortActiveWorkAndCloseDocs()
+        hooks.resetBiometricSession()
         hooks.closeAllEngineSessions()
         val loaded = persistence.loadLatestProfileState(profile)
         val profilePasswords = persistence.loadPasswords(profile.id)

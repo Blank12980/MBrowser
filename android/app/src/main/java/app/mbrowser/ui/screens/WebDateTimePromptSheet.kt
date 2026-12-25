@@ -130,8 +130,29 @@ internal fun WebDateTimePromptSheet(
         }
     }
 
+    val yearRange = remember(request.id, initialDateMillis, request.minValue, request.maxValue) {
+        val initYear = Instant.ofEpochMilli(initialDateMillis).atZone(ZoneOffset.UTC).year
+        val minYear = parseIsoDateToUtcMillis(request.minValue)?.let {
+            Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).year
+        }
+        val maxYear = parseIsoDateToUtcMillis(request.maxValue)?.let {
+            Instant.ofEpochMilli(it).atZone(ZoneOffset.UTC).year
+        }
+        val defaultRange = androidx.compose.material3.DatePickerDefaults.YearRange
+        val lo = listOfNotNull(defaultRange.first, initYear, minYear).min().coerceIn(1, 9999)
+        val hi = listOfNotNull(defaultRange.last, initYear, maxYear).max().coerceIn(lo, 9999)
+        lo..hi
+    }
+    val safeInitialDateMillis = remember(initialDateMillis, yearRange) {
+        val zdt = Instant.ofEpochMilli(initialDateMillis).atZone(ZoneOffset.UTC).toLocalDate()
+        val clampedYear = zdt.year.coerceIn(yearRange.first, yearRange.last)
+        if (clampedYear == zdt.year) initialDateMillis
+        else zdt.withYear(clampedYear).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+    }
+
     val dateState = rememberDatePickerState(
-        initialSelectedDateMillis = initialDateMillis,
+        initialSelectedDateMillis = safeInitialDateMillis,
+        yearRange = yearRange,
         selectableDates = selectableDates,
     )
     val timeState = rememberTimePickerState(

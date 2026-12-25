@@ -47,18 +47,18 @@ import java.util.UUID
 @Composable
 internal fun rememberManagedBookNarrationController(
     context: Context,
-    scope: CoroutineScope,
     doc: LocalDocument?,
     sourceName: String,
     bookId: String?,
     bookState: BookReadingState?,
     audioChunkStore: BookAudioChunkStore,
-    bookStore: BookStateStore,
     page: Int,
     viewModel: MBrowserViewModel,
     onUpdatePage: (Int) -> Unit,
-    onUpdateBookState: (BookReadingState) -> Unit,
+    onMutateBookState: ((BookReadingState) -> BookReadingState) -> Unit,
 ): BookNarrationController? {
+    val latestMutate = androidx.compose.runtime.rememberUpdatedState(onMutateBookState)
+    val latestOnUpdatePage = androidx.compose.runtime.rememberUpdatedState(onUpdatePage)
     val narrationController = remember(doc, bookId) {
         val activeDoc = doc
         val id = bookId
@@ -73,18 +73,17 @@ internal fun rememberManagedBookNarrationController(
                     viewModel.aiModels.resolveBookTtsPipeline(explicitModelId, explicitVoiceId)
                 },
                 onTelemetryLogs = { logs -> viewModel.aiModels.recordBookAiTelemetry(logs) },
-                onActiveSectionChanged = onUpdatePage,
+                onActiveSectionChanged = { nextPage -> latestOnUpdatePage.value(nextPage) },
                 onPersistAudioPosition = { secIdx, chkIdx, posMs, speed ->
-                    val cur = bookState ?: return@BookNarrationController
-                    val next = cur.copy(
-                        lastAudioSectionIndex = secIdx,
-                        lastAudioChunkIndex = chkIdx,
-                        lastAudioPositionMs = posMs,
-                        lastAudioSpeed = speed,
-                        hasSavedAudioPosition = true,
-                    )
-                    onUpdateBookState(next)
-                    scope.launch(Dispatchers.IO) { bookStore.save(next) }
+                    latestMutate.value { cur ->
+                        cur.copy(
+                            lastAudioSectionIndex = secIdx,
+                            lastAudioChunkIndex = chkIdx,
+                            lastAudioPositionMs = posMs,
+                            lastAudioSpeed = speed,
+                            hasSavedAudioPosition = true,
+                        )
+                    }
                 },
                 initialSectionIndex = bookState?.lastAudioSectionIndex ?: page,
                 initialChunkIndex = bookState?.lastAudioChunkIndex ?: 0,
@@ -94,10 +93,9 @@ internal fun rememberManagedBookNarrationController(
                 initialTtsModelId = bookState?.lastTtsModelId,
                 initialVoiceEntityId = bookState?.lastVoiceEntityId,
                 onPersistAudioSelection = { mId, vId ->
-                    val cur = bookState ?: return@BookNarrationController
-                    val next = cur.copy(lastTtsModelId = mId, lastVoiceEntityId = vId)
-                    onUpdateBookState(next)
-                    scope.launch(Dispatchers.IO) { bookStore.save(next) }
+                    latestMutate.value { cur ->
+                        cur.copy(lastTtsModelId = mId, lastVoiceEntityId = vId)
+                    }
                 },
                 onPersistBufferAheadMinutes = { mId, mins ->
                     viewModel.aiModels.tts.updateTtsModelBufferAheadMinutes(mId, mins)

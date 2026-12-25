@@ -48,7 +48,7 @@ internal interface LibraryPlatformGateway {
     fun openLocalFile(path: String, mime: String)
     fun shareLocalFile(file: File, mime: String, title: String)
     fun shareLink(title: String, text: String)
-    fun sendAutofill(tabId: String, username: String, password: String)
+    fun sendAutofill(tabId: String, username: String, password: String, expectedHost: String = "")
     fun saveActivePdfToFile(tabId: String, outFile: File, onDone: (Result<File>) -> Unit)
     fun saveBytesToPublicGallery(filename: String, mimeType: String, bytes: ByteArray): Uri?
 }
@@ -121,10 +121,11 @@ internal class AndroidLibraryPlatformGateway(
     override fun shareLocalFile(file: File, mime: String, title: String) = geckoEngine.actions.shareLocalFile(file, mime, title)
     override fun shareLink(title: String, text: String) = geckoEngine.actions.shareLink(title, text)
 
-    override fun sendAutofill(tabId: String, username: String, password: String) {
+    override fun sendAutofill(tabId: String, username: String, password: String, expectedHost: String) {
         geckoEngine.sendTabCommand("autofill", tabId) {
             put("username", username)
             put("password", password)
+            put("expectedHost", expectedHost)
         }
     }
 
@@ -626,23 +627,23 @@ class LibraryBookmarksCoordinator internal constructor(
             state.setStatus(appStr(R.string.pass_autofill_https_only, "Autofill is only allowed on HTTPS pages"))
             return
         }
-        val activeHost = runCatching { URI(activeUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
-        val entryHost = entry.domain.trim().lowercase(Locale.ROOT)
-        val domainMatches = entryHost.isBlank() ||
-            activeHost == entryHost ||
-            (entryHost.contains('.') && activeHost.endsWith(".$entryHost"))
-        if (!forceMismatch && activeHost.isNotBlank() && !domainMatches) {
+        val activeHost = runCatching { java.net.URL(activeUrl).host.orEmpty().trimEnd('.').lowercase(Locale.ROOT) }
+            .getOrDefault("")
+        val entryHost = entry.domain.trim().trimEnd('.').lowercase(Locale.ROOT)
+        val domainMatches = activeHost.isNotBlank() && entryHost.isNotBlank() &&
+            (activeHost == entryHost || (entryHost.contains('.') && activeHost.endsWith(".$entryHost")))
+        if (!forceMismatch && !domainMatches) {
             state.setStatus(
                 appStr(
                     R.string.pass_autofill_domain_mismatch,
                     "Page domain (%1\$s) does not match %2\$s",
-                    activeHost,
+                    activeHost.ifBlank { activeUrl },
                     entry.domain,
                 ),
             )
             return
         }
-        gateway.sendAutofill(state.value.activeTabId, entry.username, entry.password)
+        gateway.sendAutofill(state.value.activeTabId, entry.username, entry.password, activeHost)
         state.setStatus(appStr(R.string.pass_autofill_applied, "Credentials filled for %1\$s", entry.domain))
     }
 

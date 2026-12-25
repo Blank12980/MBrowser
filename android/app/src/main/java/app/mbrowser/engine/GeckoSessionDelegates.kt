@@ -235,7 +235,7 @@ internal class GeckoSessionDelegates(
         }
         engine.onPdfPageDetected?.invoke(tab.id, false)
         state.scrollYReset(tab.id)
-        if (url.startsWith("http", ignoreCase = true) && !OfflinePageHttpServer.isOfflineUrl(url)) {
+        if (url.startsWith("http", ignoreCase = true) && !offlineTargetBridge.isOwnOfflineUrl(url)) {
             state.loadPhases[tab.id] = PageLoadPhaseState(seq = activeSeq, url = url)
             sessionOps.scheduleLoadWatchdog(tab.id, url)
             engine.onPageStarted?.invoke(tab.id, url)
@@ -258,6 +258,10 @@ internal class GeckoSessionDelegates(
                 )
             }
         } else if (startedSeq == curSeq) {
+            val committedUrl = state.lastKnownTabs[tab.id]?.url?.takeIf { it.isNotBlank() }
+            if (committedUrl != null && !offlineTargetBridge.isOwnOfflineUrl(committedUrl)) {
+                engine.onPageNavigated?.invoke(tab.id, committedUrl, null)
+            }
             engine.onPageLoadCancelled?.invoke(tab.id)
             engine.onProgressChanged?.invoke(tab.id, COMPLETE_PROGRESS)
         }

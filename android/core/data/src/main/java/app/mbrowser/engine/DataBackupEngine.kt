@@ -52,6 +52,9 @@ object DataBackupEngine {
     const val READY_MARKER = BackupRestoreStaging.READY_MARKER
 
     private const val FORMAT_VERSION = 1
+    private const val BACKUP_VAULT_AAD = "backup:vault"
+    private const val BACKUP_PREFS_AAD = "backup:prefs"
+    private const val BACKUP_MANIFEST_AAD = "backup:manifest"
     private const val PROGRESS_EMIT_INTERVAL_BYTES = 1_048_576L
     private const val RESTORE_IO_BUF_BYTES = 262_144
     private val backupJson = Json {
@@ -127,9 +130,14 @@ object DataBackupEngine {
         appVersionCode: Int = 0,
         onProgress: (BackupProgress) -> Unit,
     ): BackupSummary {
+        validateExportPassphrase(passphrase)
         val vaultEntries = if (options.includeVault) repository.exportVaultEntries() else emptyMap()
         val hasVault = vaultEntries.isNotEmpty()
-        val encryptedVault = if (hasVault) BackupVaultCrypto.encryptEntries(vaultEntries, passphrase) else null
+        val encryptedVault = if (hasVault) {
+            BackupVaultCrypto.encryptEntries(vaultEntries, passphrase, BACKUP_VAULT_AAD)
+        } else {
+            null
+        }
         val encryptPayload = passphrase.isNotBlank()
         val entries = BackupRestoreStaging.collectExportEntries(context.filesDir, context.noBackupFilesDir, options)
         val totalBytes = entries.sumOf { it.file.length() }
@@ -140,18 +148,7 @@ object DataBackupEngine {
         }
         writeBackupPrefs(context, folderTree, options.includeModels, passphrase, encryptPayload)
         val chunks = writeArchiveEntries(folderTree, entries, totalBytes, passphrase.takeIf { encryptPayload }, onProgress)
-        val sections = buildList {
-            add(dataStr(R.string.backup_sec_profiles, "Profiles, tabs, books, and media"))
-            if (hasVault) {
-                add(dataStr(R.string.backup_sec_vault, "Passwords and API keys (%1\$d)", vaultEntries.size))
-            }
-            if (options.includeGeckoSession) {
-                add(dataStr(R.string.backup_sec_gecko, "GeckoView session and cookies"))
-            }
-            if (options.includeModels) {
-                add(dataStr(R.string.backup_sec_models, "OCR, translation, and AI agent models"))
-            }
-        }
+        val sections = buildBackupSections(options, hasVault, vaultEntries.size)
         val (resolvedVersionName, resolvedVersionCode) = resolveAppVersion(context, appVersionName, appVersionCode)
         val manifest = BackupManifest(
             formatVersion = FORMAT_VERSION,
@@ -169,9 +166,56 @@ object DataBackupEngine {
             payloadChunks = chunks,
             payloadEncrypted = encryptPayload,
         )
-        val manifestBytes = backupJson.encodeToString(manifest).encodeToByteArray()
-        BackupRestoreStaging.writeTreeBytes(folderTree, "manifest.json", "application/json", manifestBytes)
+        writeManifestFiles(folderTree, manifest, passphrase, encryptPayload)
         return BackupSummary(folderTree.displayName, manifest)
+    }
+
+    private fun validateExportPassphrase(passphrase: String) {
+        if (passphrase.isNotEmpty() && passphrase.isBlank()) {
+            throw IllegalArgumentException(
+                dataStr(
+                    R.string.backup_err_passphrase_min,
+                    "Backup passphrase must be at least %1\$d characters.",
+                    BackupVaultCrypto.PASSPHRASE_MIN_CHARS,
+                ),
+            )
+        }
+    }
+
+    private fun buildBackupSections(
+        options: BackupOptions,
+        hasVault: Boolean,
+        vaultCount: Int,
+    ): List<String> = buildList {
+        add(dataStr(R.string.backup_sec_profiles, "Profiles, tabs, books, and media"))
+        if (hasVault) {
+            add(dataStr(R.string.backup_sec_vault, "Passwords and API keys (%1\$d)", vaultCount))
+        }
+        if (options.includeGeckoSession) {
+            add(dataStr(R.string.backup_sec_gecko, "GeckoView session and cookies"))
+        }
+        if (options.includeModels) {
+            add(dataStr(R.string.backup_sec_models, "OCR, translation, and AI agent models"))
+        }
+    }
+
+    private fun writeManifestFiles(
+        folderTree: BackupTree,
+        manifest: BackupManifest,
+        passphrase: String,
+        encryptPayload: Boolean,
+    ) {
+        val manifestBytes = backupJson.encodeToString(manifest).encodeToByteArray()
+        if (encryptPayload) {
+            val encryptedManifest = BackupVaultCrypto.encryptBytes(manifestBytes, passphrase, BACKUP_MANIFEST_AAD)
+            BackupRestoreStaging.writeTreeBytes(
+                folderTree,
+                "manifest.enc",
+                "application/octet-stream",
+                encryptedManifest,
+            )
+        }
+        BackupRestoreStaging.writeTreeBytes(folderTree, "manifest.json", "application/json", manifestBytes)
     }
 
     private fun writeBackupPrefs(
@@ -185,7 +229,7 @@ object DataBackupEngine {
         if (prefs.files.isEmpty()) return
         val prefsBytes = backupJson.encodeToString(prefs).encodeToByteArray()
         if (encryptPayload) {
-            val encryptedPrefs = BackupVaultCrypto.encryptBytes(prefsBytes, passphrase)
+            val encryptedPrefs = BackupVaultCrypto.encryptBytes(prefsBytes, passphrase, BACKUP_PREFS_AAD)
             BackupRestoreStaging.writeTreeBytes(folderTree, "prefs.enc", "application/octet-stream", encryptedPrefs)
         } else {
             BackupRestoreStaging.writeTreeBytes(folderTree, "prefs.json", "application/json", prefsBytes)
@@ -269,34 +313,13 @@ object DataBackupEngine {
                 "manifest.json for an MBrowser backup was not found in the selected folder.",
             )
         }
-        val manifest = backupJson.decodeFromString<BackupManifest>(
-            BackupRestoreStaging.readTreeBytes(backupTree, "manifest.json").decodeToString(),
-        )
-        require(manifest.formatVersion == FORMAT_VERSION) {
-            dataStr(
-                R.string.backup_err_manifest_ver,
-                "Unsupported backup format version: %1\$d.",
-                manifest.formatVersion,
-            )
-        }
-        if (manifest.payloadEncrypted) {
-            require(passphrase.isNotEmpty()) {
-                dataStr(
-                    R.string.backup_err_passphrase_required,
-                    "Enter the passphrase to decrypt the backup.",
-                )
-            }
-        }
+        val (manifest, hasManifestEnc) = loadAndVerifyManifest(backupTree, passphrase)
         val decryptedVault = if (manifest.hasEncryptedVault) {
-            val vaultBytes = BackupRestoreStaging.readTreeBytes(backupTree, "vault.enc")
-            runCatching { BackupVaultCrypto.decryptEntries(vaultBytes, passphrase) }.getOrElse {
-                throw IllegalArgumentException(
-                    dataStr(R.string.backup_err_vault_decrypt, "Incorrect passphrase or corrupted vault.enc."),
-                    it,
-                )
-            }
-        } else null
-        val prefsPayload = readBackupPrefs(backupTree, manifest, passphrase)
+            decryptBackupVault(backupTree, passphrase, allowLegacyAad = !hasManifestEnc)
+        } else {
+            null
+        }
+        val prefsPayload = readBackupPrefs(backupTree, manifest, passphrase, allowLegacyAad = !hasManifestEnc)
         val pendingDir = File(context.filesDir, PENDING_RESTORE_DIR)
         BackupRestoreStaging.cleanStagedTempDirs(context.filesDir, context.noBackupFilesDir)
         pendingDir.mkdirs()
@@ -313,14 +336,88 @@ object DataBackupEngine {
         return manifest
     }
 
+    private fun loadAndVerifyManifest(backupTree: BackupTree, passphrase: String): Pair<BackupManifest, Boolean> {
+        val manifest = backupJson.decodeFromString<BackupManifest>(
+            BackupRestoreStaging.readTreeBytes(backupTree, "manifest.json").decodeToString(),
+        )
+        require(manifest.formatVersion == FORMAT_VERSION) {
+            dataStr(
+                R.string.backup_err_manifest_ver,
+                "Unsupported backup format version: %1\$d.",
+                manifest.formatVersion,
+            )
+        }
+        val hasManifestEnc = backupTree.findFileByExactOrPrefix("manifest.enc") != null
+        if (manifest.payloadEncrypted || hasManifestEnc) {
+            require(passphrase.isNotEmpty()) {
+                dataStr(
+                    R.string.backup_err_passphrase_required,
+                    "Enter the passphrase to decrypt the backup.",
+                )
+            }
+        }
+        require(!manifest.hasEncryptedVault || manifest.payloadEncrypted) {
+            dataStr(R.string.backup_err_corrupt_enc_file, "Corrupted encrypted backup file.")
+        }
+        if (hasManifestEnc) {
+            val encManifest = BackupRestoreStaging.readTreeBytes(backupTree, "manifest.enc")
+            val rawManifest = runCatching {
+                BackupVaultCrypto.decryptBytes(encManifest, passphrase, BACKUP_MANIFEST_AAD)
+            }.getOrElse {
+                throw IllegalArgumentException(
+                    dataStr(R.string.backup_err_corrupt_enc_file, "Corrupted encrypted backup file."),
+                    it,
+                )
+            }
+            val authManifest = backupJson.decodeFromString<BackupManifest>(rawManifest.decodeToString())
+            require(authManifest == manifest) {
+                dataStr(R.string.backup_err_corrupt_enc_file, "Corrupted encrypted backup file.")
+            }
+        }
+        return manifest to hasManifestEnc
+    }
+
+    private fun decryptBackupVault(
+        backupTree: BackupTree,
+        passphrase: String,
+        allowLegacyAad: Boolean,
+    ): Map<String, String> {
+        val vaultBytes = BackupRestoreStaging.readTreeBytes(backupTree, "vault.enc")
+        return runCatching {
+            decryptWithOptionalLegacyAad(vaultBytes, passphrase, BACKUP_VAULT_AAD, allowLegacy = allowLegacyAad) { b, p, aad ->
+                BackupVaultCrypto.decryptEntries(b, p, aad)
+            }
+        }.getOrElse {
+            throw IllegalArgumentException(
+                dataStr(R.string.backup_err_vault_decrypt, "Incorrect passphrase or corrupted vault.enc."),
+                it,
+            )
+        }
+    }
+
+    private fun <T> decryptWithOptionalLegacyAad(
+        payload: ByteArray,
+        passphrase: String,
+        aadContext: String,
+        allowLegacy: Boolean,
+        decrypt: (ByteArray, String, String) -> T,
+    ): T = runCatching { decrypt(payload, passphrase, aadContext) }.getOrElse { primaryErr ->
+        if (allowLegacy) decrypt(payload, passphrase, "") else throw primaryErr
+    }
+
     private fun readBackupPrefs(
         backupTree: BackupTree,
         manifest: BackupManifest,
         passphrase: String,
+        allowLegacyAad: Boolean,
     ): BackupPrefsPayload? {
         if (backupTree.findFileByExactOrPrefix("prefs.enc") != null) {
             val enc = BackupRestoreStaging.readTreeBytes(backupTree, "prefs.enc")
-            val raw = runCatching { BackupVaultCrypto.decryptBytes(enc, passphrase) }.getOrElse {
+            val raw = runCatching {
+                decryptWithOptionalLegacyAad(enc, passphrase, BACKUP_PREFS_AAD, allowLegacyAad) { b, p, aad ->
+                    BackupVaultCrypto.decryptBytes(b, p, aad)
+                }
+            }.getOrElse {
                 throw IllegalArgumentException(
                     dataStr(R.string.backup_err_prefs_decrypt, "Incorrect passphrase or corrupted prefs.enc."),
                     it,

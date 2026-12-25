@@ -71,3 +71,40 @@ def test_merge_sbom_unifies_all_ecosystems_and_deduplicates(tmp_path):
     assert ml_comp["licenses"][0]["license"]["id"] == "Apache-2.0"
     assert ml_comp["hashes"][0]["content"] == "a" * 64
     assert "pkg:pypi/pytest@9.0.3" in comps
+
+
+def test_merge_sbom_dedups_ml_hashes_normalizes_pypi_and_rejects_missing_input(tmp_path):
+    dup_sha = "b" * 64
+    models_json = tmp_path / "models.json"
+    models_json.write_text(json.dumps([
+        {
+            "id": "marian-zh-ru",
+            "runtime": "marian",
+            "repository": "org/marian",
+            "revision": "rev1",
+            "files": [
+                {"name": "source.spm", "sha256": dup_sha},
+                {"name": "target.spm", "sha256": dup_sha.upper()},
+            ],
+        }
+    ]), encoding="utf-8")
+    ml_comps = merge_sbom.parse_ml_catalog(models_json)
+    assert len(ml_comps[0]["hashes"]) == 1
+    assert ml_comps[0]["hashes"][0]["content"] == dup_sha
+
+    req_txt = tmp_path / "reqs.txt"
+    req_txt.write_text(
+        "requests[security]==2.32.0\npytest>=8.0,<9.0\nfoo_bar==1.2.3\n",
+        encoding="utf-8",
+    )
+    py_comps = {c["purl"] for c in merge_sbom.parse_python_requirements(req_txt)}
+    assert "pkg:pypi/requests@2.32.0" in py_comps
+    assert "pkg:pypi/pytest@8.0" in py_comps
+    assert "pkg:pypi/foo-bar@1.2.3" in py_comps
+
+    try:
+        merge_sbom.build_unified_sbom("1.4.3", cargo_lock=tmp_path / "missing-Cargo.lock")
+    except FileNotFoundError:
+        pass
+    else:
+        raise AssertionError("Expected FileNotFoundError for missing --cargo-lock")

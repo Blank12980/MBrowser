@@ -258,4 +258,13 @@ class OfflineAgentCoordinatorTest {
         assertTrue(allowed.text.contains("93.184.216.34"))
         assertEquals(listOf("https://93.184.216.34/report"), navigated)
     }
+
+    @Test
+    fun isLexicallyPublicHostBlocksCgnatUlaMappedIpv6AndReflectionDomains() {
+        assertFalse(OfflineAgentToolExecutor.isLexicallyPublicHost("100.64.0.1"))
+        assertFalse(OfflineAgentToolExecutor.isLexicallyPublicHost("[fd00::1]"))
+        assertFalse(OfflineAgentToolExecutor.isLexicallyPublicHost("[::ffff:192.168.1.1]"))
+        assertFalse(OfflineAgentToolExecutor.isLexicallyPublicHost("127.0.0.1.nip.io"))
+        assertTrue(OfflineAgentToolExecutor.isLexicallyPublicHost("example.com"))
+    }
 }

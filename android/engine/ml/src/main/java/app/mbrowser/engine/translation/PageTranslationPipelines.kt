@@ -934,7 +934,12 @@ private object HybridFinalizeHelper {
         if (lock != null && item.job.imageId !in state.finalizedIds) {
             lock.withLock {
                 if (state.finalizedIds.add(item.job.imageId)) {
-                    writeFinalItemOutput(state, item)
+                    try {
+                        writeFinalItemOutput(state, item)
+                    } catch (ce: CancellationException) {
+                        state.finalizedIds.remove(item.job.imageId)
+                        throw ce
+                    }
                 }
             }
         }

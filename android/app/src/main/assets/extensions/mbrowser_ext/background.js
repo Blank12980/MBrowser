@@ -161,9 +161,9 @@ function syncEarlyFingerprintScript() {
   if (prev && typeof prev.unregister === "function") {
     prev.unregister().catch(() => {});
   }
-  if (!normalJs && !incogJs) return;
   const seq = ++fpScriptRegistrationSeq;
-  const runner = `(function(){try{if(window.__mbFpApplied)return;var isIncog=false;try{isIncog=Boolean(typeof browser!=="undefined"&&browser.extension&&browser.extension.inIncognitoContext);}catch(_){}var js=isIncog?${JSON.stringify(incogJs)}:${JSON.stringify(normalJs)};if(!js)return;window.__mbFpApplied=true;if(window.wrappedJSObject&&typeof window.wrappedJSObject.eval==="function"){window.wrappedJSObject.eval(js);}}catch(_){}})();`;
+  if (!normalJs && !incogJs) return;
+  const runner = `(function(){try{if(window.__mbFpApplied)return;if((location.hostname==="127.0.0.1"||location.hostname==="localhost")&&location.pathname.startsWith("/mb-offline/"))return;var isIncog=false;try{isIncog=Boolean(typeof browser!=="undefined"&&browser.extension&&browser.extension.inIncognitoContext);}catch(_){}var js=isIncog?${JSON.stringify(incogJs)}:${JSON.stringify(normalJs)};if(!js)return;if(window.wrappedJSObject&&typeof window.wrappedJSObject.eval==="function"){window.wrappedJSObject.eval(js);window.__mbFpApplied=true;}}catch(_){}})();`;
   browser.contentScripts.register({
     matches: ["http://*/*", "https://*/*"],
     js: [{ code: runner }],
@@ -456,12 +456,33 @@ function prepareRequestFilters() {
   if (fp.sendGpc) {
     overridePairs.push(["Sec-GPC", "1"]);
   }
-  const blockedCustom = new Set(["host", "content-length", "connection", "transfer-encoding", "proxy-authorization"]);
+  const blockedCustom = new Set([
+    "host",
+    "content-length",
+    "connection",
+    "transfer-encoding",
+    "proxy-authorization",
+    "proxy-connection",
+    "cookie",
+    "referer",
+    "origin",
+    "authorization",
+    "x-mb-archive-token",
+    "x-mb-archive-referer"
+  ]);
   if (fp.customHeaders && typeof fp.customHeaders === "object") {
     for (const [k, v] of Object.entries(fp.customHeaders)) {
       const cleanKey = String(k || "").trim();
       const cleanVal = String(v || "").trim();
-      if (cleanKey && cleanVal && !blockedCustom.has(cleanKey.toLowerCase())) {
+      const lowerKey = cleanKey.toLowerCase();
+      if (
+        cleanKey &&
+        cleanVal &&
+        !/[\r\n]/.test(cleanKey) &&
+        !/[\r\n]/.test(cleanVal) &&
+        !blockedCustom.has(lowerKey) &&
+        !lowerKey.startsWith("sec-ch-ua")
+      ) {
         overridePairs.push([cleanKey, cleanVal]);
       }
     }
@@ -505,9 +526,17 @@ function selectProxy(details, reqHost = getHostname(details.url)) {
   if (details.incognito) {
     const policies = state.proxy.incognitoTabPolicies;
     const policy = policies?.[privateTabIds.get(details.tabId)];
-    // Before a new tab identifies itself, never inherit another tab's opt-out.
-    const fallback = policies ? state.proxy.hasIncognitoTabs : state.proxy.incognitoActiveProxyEnabled;
-    return (policy ?? fallback) === false ? directRoute : privateRoute;
+    if (typeof policy === "boolean") {
+      return policy === false ? directRoute : privateRoute;
+    }
+    const knownPolicies = policies && typeof policies === "object" ? Object.values(policies) : [];
+    if (knownPolicies.length > 0 && knownPolicies.every(v => v === false)) {
+      return directRoute;
+    }
+    if (!policies && (state.proxy.hasAnyIncognitoTabs || state.proxy.hasIncognitoTabs) && state.proxy.incognitoActiveProxyEnabled === false) {
+      return directRoute;
+    }
+    return privateRoute;
   }
   return globalRoute;
 }
@@ -633,6 +662,7 @@ function scheduleBlockedElementCollapse(details) {
 }
 
 function recordBlocked(details, domain, rule, engine) {
+  if (details?.incognito) return;
   pendingBlockedCount++;
   if (blockedSample.length === 80) blockedSample.shift();
   blockedSample.push({ url: details.url, domain, rule, engine, timestampMs: Date.now() });
@@ -845,9 +875,28 @@ function handleBeforeSendHeaders(details) {
       }
       if (fp.referrerPolicy === "same-origin") {
         const refOrigin = parseUrlSafe(header.value)?.origin || "";
-        if (refOrigin && reqOrigin && refOrigin !== reqOrigin) {
+        if (!refOrigin || !reqOrigin || refOrigin !== reqOrigin) {
           changed = true;
           continue;
+        }
+      } else if (fp.referrerPolicy === "strict-origin-when-cross-origin") {
+        const refParsed = parseUrlSafe(header.value);
+        const reqParsed = parseUrlSafe(details.url);
+        if (!refParsed || !reqParsed || (refParsed.protocol === "https:" && reqParsed.protocol !== "https:")) {
+          changed = true;
+          continue;
+        }
+        if (refParsed.origin !== reqParsed.origin) {
+          const refOrigin = refParsed.origin;
+          if (!refOrigin || refOrigin === "null") {
+            changed = true;
+            continue;
+          }
+          if (header.value !== refOrigin + "/") {
+            next.push({ name: header.name, value: refOrigin + "/" });
+            changed = true;
+            continue;
+          }
         }
       } else if (fp.referrerPolicy === "origin" || fp.referrerPolicy === "strict-origin") {
         const refParsed = parseUrlSafe(header.value);
@@ -881,6 +930,9 @@ function handleBeforeSendHeaders(details) {
   }
   for (const [name, header] of requestHeaderOverrides) {
     if (!seenOverrides.has(name)) {
+      if (details.incognito && name === "cookie") continue;
+      if (name === "referer" && (archiveSession || (fp.referrerPolicy && fp.referrerPolicy !== "default"))) continue;
+      if (!fp.sendClientHints && name.startsWith("sec-ch-ua")) continue;
       next.push(header);
       changed = true;
     }

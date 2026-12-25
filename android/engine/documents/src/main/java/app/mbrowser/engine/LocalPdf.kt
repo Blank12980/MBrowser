@@ -68,6 +68,10 @@ class PdfViewerSession(
 
     private val renderMutex = Mutex()
     private val textSessionMutex = Mutex()
+    private val lifecycleLock = Any()
+    private var inFlightRenders = 0
+    private var pendingClose = false
+    private var closed = false
     private var cachedTextSession: PdfTextSession? = null
     private val bitmapCache = object : LruCache<String, Bitmap>(28 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
@@ -99,28 +103,44 @@ class PdfViewerSession(
         val key = "$index@$targetWidthPx"
         if (cache) bitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withContext it }
 
-        renderMutex.withLock {
-            if (cache) bitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withLock it }
-            renderer.openPage(index).use { page ->
-                val aspect = page.width.toFloat() / page.height.coerceAtLeast(1)
-                aspectRatioCache.putIfAbsent(index, aspect.coerceIn(MIN_PAGE_ASPECT_RATIO, MAX_PAGE_ASPECT_RATIO))
-                val maxWidth = targetWidthPx.coerceIn(MIN_BOUND_WIDTH_PX, MAX_BOUND_WIDTH_PX)
-                val maxHeight = (maxWidth / aspect).roundToInt().coerceIn(MIN_BOUND_WIDTH_PX, MAX_BOUND_HEIGHT_PX)
-                val finalW: Int
-                val finalH: Int
-                if (maxHeight > MAX_RENDER_HEIGHT_PX) {
-                    val scale = MAX_RENDER_HEIGHT_PX.toFloat() / maxHeight
-                    finalW = (maxWidth * scale).roundToInt().coerceAtLeast(MIN_RENDER_DIM_PX)
-                    finalH = MAX_RENDER_HEIGHT_PX
-                } else {
-                    finalW = maxWidth
-                    finalH = maxHeight
+        val acquired = synchronized(lifecycleLock) {
+            if (closed || pendingClose) {
+                false
+            } else {
+                inFlightRenders++
+                true
+            }
+        }
+        check(acquired) { docStr(R.string.doc_pdf_open_failed, "PDF session is closed") }
+        try {
+            renderMutex.withLock {
+                if (cache) bitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withLock it }
+                renderer.openPage(index).use { page ->
+                    val aspect = page.width.toFloat() / page.height.coerceAtLeast(1)
+                    aspectRatioCache.putIfAbsent(index, aspect.coerceIn(MIN_PAGE_ASPECT_RATIO, MAX_PAGE_ASPECT_RATIO))
+                    val maxWidth = targetWidthPx.coerceIn(MIN_BOUND_WIDTH_PX, MAX_BOUND_WIDTH_PX)
+                    val maxHeight = (maxWidth / aspect).roundToInt().coerceIn(MIN_BOUND_WIDTH_PX, MAX_BOUND_HEIGHT_PX)
+                    val finalW: Int
+                    val finalH: Int
+                    if (maxHeight > MAX_RENDER_HEIGHT_PX) {
+                        val scale = MAX_RENDER_HEIGHT_PX.toFloat() / maxHeight
+                        finalW = (maxWidth * scale).roundToInt().coerceAtLeast(MIN_RENDER_DIM_PX)
+                        finalH = MAX_RENDER_HEIGHT_PX
+                    } else {
+                        finalW = maxWidth
+                        finalH = maxHeight
+                    }
+                    val bmp = Bitmap.createBitmap(finalW, finalH, Bitmap.Config.ARGB_8888)
+                    Canvas(bmp).drawColor(Color.WHITE)
+                    page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
+                    if (cache) bitmapCache.put(key, bmp)
+                    bmp
                 }
-                val bmp = Bitmap.createBitmap(finalW, finalH, Bitmap.Config.ARGB_8888)
-                Canvas(bmp).drawColor(Color.WHITE)
-                page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                if (cache) bitmapCache.put(key, bmp)
-                bmp
+            }
+        } finally {
+            synchronized(lifecycleLock) {
+                inFlightRenders--
+                if (pendingClose && inFlightRenders == 0) closeLocked()
             }
         }
     }
@@ -129,6 +149,20 @@ class PdfViewerSession(
         renderPage(index, targetWidthPx = widthPx)
 
     override fun close() {
+        synchronized(lifecycleLock) {
+            if (closed) return
+            if (inFlightRenders > 0) {
+                pendingClose = true
+            } else {
+                closeLocked()
+            }
+        }
+    }
+
+    private fun closeLocked() {
+        if (closed) return
+        closed = true
+        pendingClose = false
         bitmapCache.evictAll()
         runCatching { cachedTextSession?.close() }
         cachedTextSession = null

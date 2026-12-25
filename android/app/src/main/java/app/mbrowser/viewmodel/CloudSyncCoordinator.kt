@@ -172,7 +172,7 @@ class CloudSyncCoordinator internal constructor(
             val res = E2eeSyncEngine.push(req, localPayload) { url -> resolveJavaProxy(url, st) }
             when (res.status) {
                 CloudSyncPushResult.PushStatus.UPLOADED -> {
-                    updateSyncStamp(res.revision)
+                    updateSyncStamp(st.activeProfileId, res.revision)
                     SyncOperationResult(
                         statusMessage = appStr(
                             R.string.sync_pushed_slot_bytes,
@@ -316,12 +316,15 @@ class CloudSyncCoordinator internal constructor(
         }
     }
 
-    private fun updateSyncStamp(revision: String) {
+    private fun updateSyncStamp(profileId: String, revision: String) {
         val nowMs = System.currentTimeMillis()
         state.update { st ->
+            if (st.activeProfileId != profileId) return@update st
             st.copy(cloudSyncConfig = st.cloudSyncConfig.copy(lastRevision = revision, lastSyncedAtMs = nowMs))
         }
-        persistence.persistActiveProfile(immediate = true)
+        if (state.value.activeProfileId == profileId) {
+            persistence.persistActiveProfile(immediate = true)
+        }
     }
 
     private fun resolveJavaProxy(
@@ -447,19 +450,29 @@ private fun <T> reconcileTimestampedItems(
     return mergePair(live, filteredMerged)
 }
 
+private fun <T> pickRemoteIfUnchanged(live: T, base: T?, merged: T?): T {
+    val remoteChanged = base != null && merged != null && merged != base
+    return if (remoteChanged && live == base) merged else live
+}
+
 private fun <T> reconcileByKey(
     live: List<T>,
     baseline: List<T>,
     merged: List<T>,
     keyOf: (T) -> String,
 ): List<T> {
+    val baseByKey = baseline.associateBy(keyOf)
+    val mergedByKey = merged.associateBy(keyOf)
     val liveKeys = live.mapTo(HashSet(), keyOf)
-    val baseKeys = baseline.mapTo(HashSet(), keyOf)
+    val updatedLive = live.map { item ->
+        val k = keyOf(item)
+        pickRemoteIfUnchanged(item, baseByKey[k], mergedByKey[k])
+    }
     val remoteAdditions = merged.filter { item ->
         val k = keyOf(item)
-        k !in baseKeys && k !in liveKeys
+        k !in baseByKey && k !in liveKeys
     }
-    return live + remoteAdditions
+    return updatedLive + remoteAdditions
 }
 
 private fun reconcileMap(
@@ -468,7 +481,9 @@ private fun reconcileMap(
     merged: Map<String, Int>,
 ): Map<String, Int> {
     val out = linkedMapOf<String, Int>()
-    out.putAll(live)
+    for ((k, liveVal) in live) {
+        out[k] = pickRemoteIfUnchanged(liveVal, baseline[k], merged[k])
+    }
     for ((k, v) in merged) {
         if (k !in baseline && k !in live) out[k] = v
     }

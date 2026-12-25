@@ -210,6 +210,7 @@ class MBrowserGeckoEngine(
 
     fun dispose() = sharedState.runOnMain {
         sharedState.disposed = true
+        addons.dispose()
         runtimeSupport.disposeNetworkObserver()
         uploadStagingExecutor.shutdownNow()
         extensionBridge.dispose()

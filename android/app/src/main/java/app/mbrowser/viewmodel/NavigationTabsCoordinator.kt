@@ -189,21 +189,38 @@ class NavigationTabsCoordinator internal constructor(
             hooks.queueStartupUrl(url, profileId, incognito)
             return
         }
+        val clean = url.trim()
+        val lower = clean.lowercase(Locale.ROOT)
+        val isBlockedScheme = lower.startsWith("javascript:") || lower.startsWith("file:") ||
+            lower.startsWith("content:") || lower.startsWith("data:")
+        if (clean.isEmpty() || isBlockedScheme) return
         if (!profileId.isNullOrBlank() && profileId != state.value.activeProfileId) {
             hooks.switchProfile(profileId)
         }
+        val targetUrl = normalizeUrl(clean, state.value.activeSearchEngine)
         if (incognito == true && !state.value.activeTab.incognito) {
-            createTab(incognito = true, url = url)
+            createTab(incognito = true, url = targetUrl)
             enginePort.loadUrl(
                 tabId = state.value.activeTabId,
-                url = url,
+                url = targetUrl,
                 replaceHistory = false,
                 tabHint = state.value.activeTab,
                 fingerprintHint = state.value.fingerprintConfig,
             )
             return
         }
-        navigateToInput(url)
+        if (incognito == false && state.value.activeTab.incognito) {
+            createTab(incognito = false, url = targetUrl)
+            enginePort.loadUrl(
+                tabId = state.value.activeTabId,
+                url = targetUrl,
+                replaceHistory = false,
+                tabHint = state.value.activeTab,
+                fingerprintHint = state.value.fingerprintConfig,
+            )
+            return
+        }
+        navigateToUrl(targetUrl, replaceHistory = state.value.activeTab.isOffline)
     }
 
     fun navigateToInput(raw: String = state.value.addressInput, searchEngineOverride: SearchEngineEntry? = null) {

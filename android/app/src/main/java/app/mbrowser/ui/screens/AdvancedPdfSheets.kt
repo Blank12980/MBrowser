@@ -93,25 +93,47 @@ internal suspend fun sharePdfDocument(
     source: LocalDocumentSource,
     onNotify: (String) -> Unit,
 ) {
-    val file = activeSession?.activeFile ?: withContext(Dispatchers.IO) {
-        val dest = File(context.cacheDir, "share_${source.name.ifBlank { "document.pdf" }}")
-        val bytes = source.bytes ?: source.uri?.let { context.contentResolver.openInputStream(it)?.use { s -> s.readBytes() } }
-        if (bytes != null) {
-            dest.writeBytes(bytes)
-            dest
-        } else null
+    val file = withContext(Dispatchers.IO) {
+        runCatching {
+            val shareDir = File(context.cacheDir, "shared")
+            val dest = safeChildFile(shareDir, source.name.ifBlank { "document.pdf" }, "document.pdf")
+            val sessionFile = activeSession?.activeFile
+            when {
+                sessionFile != null && sessionFile.isFile -> {
+                    sessionFile.inputStream().use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    }
+                    dest
+                }
+                source.bytes != null -> {
+                    dest.writeBytes(source.bytes!!)
+                    dest
+                }
+                source.uri != null -> {
+                    context.contentResolver.openInputStream(source.uri!!)?.use { input ->
+                        dest.outputStream().use { output -> input.copyTo(output) }
+                    } ?: return@runCatching null
+                    dest
+                }
+                else -> null
+            }
+        }.getOrNull()
     }
     if (file == null || !file.isFile) {
         onNotify(appStr(R.string.pdf_share_failed, "Failed to prepare PDF for sharing"))
         return
     }
-    val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-    val intent = Intent(Intent.ACTION_SEND).apply {
-        type = "application/pdf"
-        putExtra(Intent.EXTRA_STREAM, uri)
-        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    runCatching {
+        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/pdf"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+    }.onFailure {
+        onNotify(appStr(R.string.pdf_share_failed, "Failed to prepare PDF for sharing"))
     }
-    context.startActivity(Intent.createChooser(intent, source.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
 }
 
 internal fun printPdfDocument(

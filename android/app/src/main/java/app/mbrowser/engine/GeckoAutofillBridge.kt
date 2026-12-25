@@ -25,7 +25,9 @@ internal class GeckoAutofillBridge(
             node: Autofill.Node,
             data: Autofill.NodeData,
         ) {
+            if (session.settings.usePrivateMode) return
             val view = geckoViewProvider() ?: return
+            if (view.session !== session) return
             val afm = autofillManager ?: return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && afm.isEnabled) {
                 runCatching { afm.notifyViewEntered(view, data.id, node.screenRect) }
@@ -37,7 +39,9 @@ internal class GeckoAutofillBridge(
             node: Autofill.Node,
             data: Autofill.NodeData,
         ) {
+            if (session.settings.usePrivateMode) return
             val view = geckoViewProvider() ?: return
+            if (view.session !== session) return
             autofillManager?.let { afm ->
                 runCatching { afm.notifyViewExited(view, data.id) }
             }
@@ -48,7 +52,9 @@ internal class GeckoAutofillBridge(
             node: Autofill.Node,
             data: Autofill.NodeData,
         ) {
+            if (session.settings.usePrivateMode) return
             val view = geckoViewProvider() ?: return
+            if (view.session !== session) return
             autofillManager?.let { afm ->
                 runCatching { afm.notifyViewExited(view, data.id) }
             }
@@ -59,7 +65,9 @@ internal class GeckoAutofillBridge(
             node: Autofill.Node,
             data: Autofill.NodeData,
         ) {
+            if (session.settings.usePrivateMode) return
             val view = geckoViewProvider() ?: return
+            if (view.session !== session) return
             val afm = autofillManager ?: return
             val value = AutofillValue.forText(data.value.orEmpty())
             runCatching { afm.notifyValueChanged(view, data.id, value) }
@@ -70,6 +78,9 @@ internal class GeckoAutofillBridge(
             node: Autofill.Node,
             data: Autofill.NodeData,
         ) {
+            if (session.settings.usePrivateMode) return
+            val view = geckoViewProvider() ?: return
+            if (view.session !== session) return
             autofillManager?.let { afm ->
                 runCatching { afm.commit() }
             }

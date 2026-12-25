@@ -27,7 +27,9 @@ object GgufHeaderInspector {
     private const val MIN_VERSION = 2
     private const val MAX_VERSION = 3
     private const val MAX_KV_PAIRS = 4096L
-    private const val MAX_ARRAY_ITEMS = 65536L
+    private const val MAX_TENSOR_COUNT = 65_536L
+    private const val MAX_ARRAY_ITEMS = 1_048_576L
+    private const val MAX_TOTAL_HEADER_BYTES = 128L * 1024L * 1024L
     private const val MAX_STRING_BYTES = 128 * 1024L
     private const val MAX_SKIP_STRING_BYTES = 2 * 1024 * 1024L
     private const val DEFAULT_CTX = 4096
@@ -84,7 +86,7 @@ object GgufHeaderInspector {
             mlStr(R.string.ml_gguf_version, "Unsupported GGUF version: %1\$d", version)
         }
         val tensorCount = reader.readLong()
-        require(tensorCount in 0..MAX_ARRAY_ITEMS) {
+        require(tensorCount in 0..MAX_TENSOR_COUNT) {
             mlStr(R.string.ml_gguf_tensors, "Invalid GGUF tensor count")
         }
         val kvCount = reader.readLong()
@@ -134,8 +136,18 @@ object GgufHeaderInspector {
 
     private class BoundedLeReader(private val input: InputStream) {
         private val scratch = ByteArray(SCRATCH_BYTES)
+        private val skipBuf = ByteArray(SKIP_BUF_SIZE)
+        private var consumedBytes = 0L
+
+        private fun accountBytes(delta: Long) {
+            consumedBytes += delta
+            require(consumedBytes <= MAX_TOTAL_HEADER_BYTES) {
+                mlStr(R.string.ml_gguf_array, "GGUF array too large")
+            }
+        }
 
         fun readFully(dst: ByteArray, length: Int) {
+            accountBytes(length.toLong())
             var offset = 0
             while (offset < length) {
                 val n = input.read(dst, offset, length - offset)
@@ -145,17 +157,18 @@ object GgufHeaderInspector {
         }
 
         fun skipFully(bytes: Long) {
+            accountBytes(bytes)
             var remaining = bytes
-            val buf = ByteArray(SKIP_BUF_SIZE)
             while (remaining > 0L) {
-                val chunk = minOf(remaining, buf.size.toLong()).toInt()
-                val n = input.read(buf, 0, chunk)
+                val chunk = minOf(remaining, skipBuf.size.toLong()).toInt()
+                val n = input.read(skipBuf, 0, chunk)
                 if (n < 0) throw EOFException(mlStr(R.string.ml_gguf_eof_kv, "Unexpected end of GGUF metadata"))
                 remaining -= n
             }
         }
 
         fun readByte(): Int {
+            accountBytes(1L)
             val b = input.read()
             if (b < 0) throw EOFException(mlStr(R.string.ml_gguf_eof, "Unexpected end of GGUF file"))
             return b
@@ -206,10 +219,23 @@ object GgufHeaderInspector {
                     val elemType = readInt()
                     val count = readLong()
                     require(count in 0..MAX_ARRAY_ITEMS) { mlStr(R.string.ml_gguf_array, "GGUF array too large") }
-                    repeat(count.toInt()) { skipValue(elemType, depth + 1) }
+                    val fixedWidth = scalarWidthOrNull(elemType)
+                    if (fixedWidth != null) {
+                        skipFully(count * fixedWidth)
+                    } else {
+                        repeat(count.toInt()) { skipValue(elemType, depth + 1) }
+                    }
                 }
                 else -> error(mlStr(R.string.ml_gguf_kv_type, "Unknown GGUF metadata type: %1\$d", type))
             }
+        }
+
+        private fun scalarWidthOrNull(type: Int): Long? = when (type) {
+            TYPE_UINT8, TYPE_INT8, TYPE_BOOL -> 1L
+            TYPE_UINT16, TYPE_INT16 -> SHORT_BYTES.toLong()
+            TYPE_UINT32, TYPE_INT32, TYPE_FLOAT32 -> INT_BYTES.toLong()
+            TYPE_UINT64, TYPE_INT64, TYPE_FLOAT64 -> LONG_BYTES.toLong()
+            else -> null
         }
     }
 }

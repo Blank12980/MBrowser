@@ -64,9 +64,11 @@ def run(package, root):
         if token == eos:
             break
         result.append(inverse[token])
-    assert token == eos and result, package["id"]
+    if token != eos or not result:
+        raise ValueError(f"Model {package['id']} failed to emit EOS-terminated translation")
     text = target.decode_pieces(result)
-    assert re.search("[А-Яа-яЁё]{3,}", text), (package["id"], text)
+    if not re.search("[А-Яа-яЁё]{3,}", text):
+        raise ValueError(f"Model {package['id']} produced unexpected output: {text!r}")
     return text
 
 
@@ -74,19 +76,40 @@ def main():
     arg = argparse.ArgumentParser(description=__doc__)
     arg.add_argument("directory", type=Path)
     args = arg.parse_args()
-    for path in sorted(args.directory.glob("marian-*-ru.json")):
+    manifests = sorted(args.directory.glob("marian-*-ru.json"))
+    if not manifests:
+        raise ValueError(f"No marian-*-ru.json manifests found in {args.directory}")
+    for path in manifests:
         pack = json.loads(path.read_text(encoding="utf-8"))
         with tempfile.TemporaryDirectory(prefix=pack["id"]) as stage:
-            root = Path(stage)
+            root = Path(stage).resolve()
             with zipfile.ZipFile(path.with_suffix(".zip")) as archive:
-                assert set(archive.namelist()) == {file["name"] for file in pack["files"]}
+                names = archive.namelist()
+                if len(names) != len(set(names)):
+                    raise ValueError(f"Duplicate entries in archive for {pack['id']}")
+                expected_names = {file["name"] for file in pack["files"]}
+                if set(names) != expected_names:
+                    raise ValueError(f"Archive entries mismatch for {pack['id']}")
                 for file in pack["files"]:
-                    assert "/" not in file["name"] and "\\" not in file["name"]
-                    archive.extract(file["name"], root)
-                    extracted = root / file["name"]
-                    assert extracted.stat().st_size == file["bytes"]
+                    name = file["name"]
+                    if (
+                        "/" in name
+                        or "\\" in name
+                        or ":" in name
+                        or name in {"", ".", ".."}
+                        or Path(name).name != name
+                    ):
+                        raise ValueError(f"Unsafe archive entry name: {name!r}")
+                    extracted = (root / name).resolve()
+                    if not extracted.is_relative_to(root):
+                        raise ValueError(f"Archive entry escapes staging dir: {name!r}")
+                    archive.extract(name, root)
+                    if extracted.stat().st_size != file["bytes"]:
+                        raise ValueError(f"Size mismatch for {pack['id']}/{name}")
                     with extracted.open("rb") as stream:
-                        assert hashlib.file_digest(stream, "sha256").hexdigest() == file["sha256"]
+                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    if digest != file["sha256"]:
+                        raise ValueError(f"SHA-256 mismatch for {pack['id']}/{name}")
             print(f"{pack['id']} · {run(pack, root)}", flush=True)
 
 
