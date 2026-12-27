@@ -1,6 +1,6 @@
 [versions]
 agp = "9.5.3"
-kotlin = "2.4.21"
+kotlin = "2.5.0"
 # Strictly pinned: Detekt 1.x does not support Kotlin 2.4 / AGP 9; isolated in its own CI job until 2.0 stable.
 detekt = "2.0.0-alpha.7"
 kover = "0.9.11"
