@@ -196,34 +196,38 @@ test("proxy gating resolves loopback bypass, per-site isolation, incognito toggl
     assert.equal(loopbackRes.type, "direct");
     assert.equal(loopbackRes.connectionIsolationKey, "mb-direct-7");
 
-    // Per-site rule matches subdomain & subresources via frameAncestors
-    const mainSiteRes = onProxyRequest({ url: "https://sub.example.org/page", type: "main_frame", incognito: false });
+    // Per-site rule matches subdomain & subresources via frameAncestors (killSwitch defaults true)
+    const [mainSiteRes, mainSiteEnd] = onProxyRequest({ url: "https://sub.example.org/page", type: "main_frame", incognito: false });
+    assert.equal(mainSiteEnd, null);
     assert.equal(mainSiteRes.type, "http");
     assert.equal(mainSiteRes.host, "10.0.0.4");
     assert.equal(mainSiteRes.port, 8080);
     assert.ok(mainSiteRes.proxyAuthorizationHeader.startsWith("Basic "));
 
-    const subSiteRes = onProxyRequest({
+    const [subSiteRes, subSiteEnd] = onProxyRequest({
       url: "https://cdn.other.net/app.js",
       type: "script",
       frameAncestors: [{ url: "https://example.org/page" }]
     });
+    assert.equal(subSiteEnd, null);
     assert.equal(subSiteRes.type, "http");
     assert.equal(subSiteRes.host, "10.0.0.4");
 
     // Incognito uses private socks proxy with proxyDNS = true
-    const incogRes = onProxyRequest({ url: "https://news.ycombinator.com/", type: "main_frame", incognito: true });
+    const [incogRes, incogEnd] = onProxyRequest({ url: "https://news.ycombinator.com/", type: "main_frame", incognito: true });
+    assert.equal(incogEnd, null);
     assert.equal(incogRes.type, "socks");
     assert.equal(incogRes.host, "10.0.0.3");
     assert.equal(incogRes.proxyDNS, true);
     assert.equal(incogRes.username, "u");
 
     // Regular tab falls back to global proxy
-    const globalRes = onProxyRequest({ url: "https://news.ycombinator.com/", type: "main_frame", incognito: false });
+    const [globalRes, globalEnd] = onProxyRequest({ url: "https://news.ycombinator.com/", type: "main_frame", incognito: false });
+    assert.equal(globalEnd, null);
     assert.equal(globalRes.type, "socks");
     assert.equal(globalRes.host, "10.0.0.2");
 
-    // Turning off incognito proxy routes incognito direct (unless site rule matches)
+    // Explicitly binding an incognito tab policy to false routes only that tab direct
     bg.sendNativeConfig({
       adblock: { adGuardEnabled: false, uBlockEnabled: false, blockedDomains: [] },
       proxy: {
@@ -232,10 +236,12 @@ test("proxy gating resolves loopback bypass, per-site isolation, incognito toggl
         incognitoDefaultProxy: socksPrivate,
         hasIncognitoTabs: true,
         incognitoActiveProxyEnabled: false,
+        incognitoTabPolicies: { off: false },
         siteRules: []
       }
     }, 43);
-    const incogDirect = onProxyRequest({ url: "https://news.ycombinator.com/", type: "main_frame", incognito: true });
+    await bg.sendRuntimeMessage({ type: "bindPrivateTab", policyId: "off" }, { tab: { id: 55, incognito: true }, frameId: 0 });
+    const incogDirect = onProxyRequest({ url: "https://news.ycombinator.com/", type: "main_frame", incognito: true, tabId: 55 });
     assert.equal(incogDirect.type, "direct");
     assert.equal(incogDirect.connectionIsolationKey, "mb-direct-8");
   } finally {
@@ -292,13 +298,14 @@ test("computeArchiveReferer enforces strict-origin, same-origin, and https downg
   }
 });
 
-test("savedNoProxyConfirmed fast-path skips PROXY_WAIT only for non-incognito direct profiles", async () => {
+test("cold-start always awaits configReadyPromise even if saved storage had hasProxyRoutes=false (B131)", async () => {
   const noProxyBg = await loadBackground({
     savedConfig: { hasProxyRoutes: false, proxy: { killSwitch: true, globalProxy: null, siteRules: [] } }
   });
   try {
     const route = noProxyBg.browser.proxy.onRequest.listeners[0];
-    assert.equal(route(protectedRequest).type, "direct");
+    const normalPending = route(protectedRequest);
+    assert.ok(normalPending && typeof normalPending.then === "function");
     const incog = route({ ...protectedRequest, incognito: true });
     assert.ok(incog && typeof incog.then === "function");
   } finally {

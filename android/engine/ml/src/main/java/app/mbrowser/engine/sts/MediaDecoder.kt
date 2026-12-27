@@ -110,8 +110,9 @@ private suspend fun pump(
         if (!eof) {
             val index = codec.dequeueInputBuffer(WAIT_US)
             if (index >= 0) {
-                eof = feed(extractor, codec, index)
-                last = SystemClock.elapsedRealtime()
+                val (reachedEof, fedBytes) = feed(extractor, codec, index)
+                eof = reachedEof
+                if (eof || fedBytes > 0) last = SystemClock.elapsedRealtime()
             }
         }
         val index = codec.dequeueOutputBuffer(info, if (eof) WAIT_US else 0)
@@ -124,13 +125,15 @@ private suspend fun pump(
                 codec.releaseOutputBuffer(index, false)
             }
             if (complete != null) output(complete)
-            last = SystemClock.elapsedRealtime()
+            if (info.size > 0 || (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
+                last = SystemClock.elapsedRealtime()
+            }
             if ((info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) return
         }
     }
 }
 
-private fun feed(extractor: MediaExtractor, codec: MediaCodec, index: Int): Boolean {
+private fun feed(extractor: MediaExtractor, codec: MediaCodec, index: Int): Pair<Boolean, Int> {
     val input = checkNotNull(codec.getInputBuffer(index))
     val n = extractor.readSampleData(input, 0)
     val eof = n < 0
@@ -140,10 +143,10 @@ private fun feed(extractor: MediaExtractor, codec: MediaCodec, index: Int): Bool
         check(extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0) {
             mlStr(R.string.ml_track_protected, "Protected track")
         }
-        codec.queueInputBuffer(index, 0, n, extractor.sampleTime, 0)
+        codec.queueInputBuffer(index, 0, n, extractor.sampleTime.coerceAtLeast(0L), 0)
         extractor.advance()
     }
-    return eof
+    return eof to n.coerceAtLeast(0)
 }
 
 internal class WindowBuffer(private val seekMs: Long, private val overlapMs: Long = 0L) {
@@ -177,11 +180,12 @@ internal class WindowBuffer(private val seekMs: Long, private val overlapMs: Lon
 
     fun append(data: ByteBuffer, info: MediaCodec.BufferInfo): AudioWindow? {
         check(rate > 0)
-        val start = maxOf(seekMs * US_PER_MS, info.presentationTimeUs)
-        data.position(info.offset)
-        data.limit(info.offset + info.size)
+        val safePtsUs = info.presentationTimeUs.coerceAtLeast(0L)
+        val start = maxOf(seekMs * US_PER_MS, safePtsUs)
+        data.position(info.offset.coerceIn(0, data.capacity()))
+        data.limit((info.offset + info.size).coerceIn(data.position(), data.capacity()))
         val pcm = data.order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
-        val skip = (start - info.presentationTimeUs) * rate / US_PER_SEC * channels
+        val skip = ((start - safePtsUs) * rate / US_PER_SEC * channels).coerceAtLeast(0L)
         if (skip >= pcm.remaining()) return null
         if (baseUs < 0) baseUs = start
         pcm.position(skip.toInt())

@@ -61,9 +61,12 @@ import app.mbrowser.ui.theme.MBrowserTestTags
 import app.mbrowser.ui.theme.navBarBottomUnlessIme
 import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.UUID
@@ -84,7 +87,7 @@ internal fun LocalDocumentScreen(
 
     var document by remember(source) { mutableStateOf<LocalDocument?>(null) }
     var error by remember(source) { mutableStateOf<String?>(null) }
-    var page by rememberSaveable(source.name) { mutableIntStateOf(0) }
+    var page by rememberSaveable(source.path ?: source.uri?.toString() ?: source.name) { mutableIntStateOf(0) }
     var readerFontSizeSp by rememberSaveable { mutableIntStateOf(16) }
     var editMode by remember(source) { mutableStateOf(source.startInEditMode) }
     var draft by remember(source) { mutableStateOf(TextFieldValue()) }
@@ -99,6 +102,7 @@ internal fun LocalDocumentScreen(
     var showFilterSheet by remember { mutableStateOf(false) }
     var saveMessage by remember(source) { mutableStateOf<String?>(null) }
     var confirmClose by remember(source) { mutableStateOf(false) }
+    var confirmLossyOverwrite by remember(source) { mutableStateOf(false) }
     var translatedFile by remember(source) { mutableStateOf<File?>(null) }
     var translatedDocument by remember(source) { mutableStateOf<LocalDocument?>(null) }
     var showTranslation by remember(source) { mutableStateOf(false) }
@@ -106,6 +110,7 @@ internal fun LocalDocumentScreen(
 
     val bookPrefs = remember { context.getSharedPreferences("mbrowser_book_prefs", Context.MODE_PRIVATE) }
     val bookStore = remember { BookStateStore(File(context.filesDir, "book_state")) }
+    val bookSaveMutex = remember(source) { Mutex() }
     val audioChunkStore = remember { BookAudioChunkStore(File(context.filesDir, "book_audio")) }
     var bookId by remember(source) { mutableStateOf<String?>(null) }
     var bookState by remember(source) { mutableStateOf<BookReadingState?>(null) }
@@ -116,16 +121,12 @@ internal fun LocalDocumentScreen(
     var showDocMenuSheet by remember(source) { mutableStateOf(false) }
     var contentsInitialTab by remember(source) { mutableIntStateOf(0) }
     var chromeVisible by remember(source) { mutableStateOf(true) }
-
     var bookReadingMode by remember {
         mutableStateOf(BookReadingMode.fromWire(bookPrefs.getString("reading_mode", BookReadingMode.CONTINUOUS_FEED.wire)))
     }
     var bookReaderTheme by remember {
-        mutableStateOf(
-            runCatching {
-                BookReaderTheme.valueOf(bookPrefs.getString("book_theme", BookReaderTheme.SYSTEM.name).orEmpty())
-            }.getOrDefault(BookReaderTheme.SYSTEM)
-        )
+        val raw = bookPrefs.getString("book_theme", BookReaderTheme.SYSTEM.name).orEmpty()
+        mutableStateOf(runCatching { BookReaderTheme.valueOf(raw) }.getOrDefault(BookReaderTheme.SYSTEM))
     }
     var bookFontSizeSp by remember { mutableIntStateOf(bookPrefs.getInt("font_sp", 18).coerceIn(13, 26)) }
     var bookSerifFont by remember { mutableStateOf(if (bookPrefs.contains("serif")) bookPrefs.getBoolean("serif", true) else true) }
@@ -186,33 +187,40 @@ internal fun LocalDocumentScreen(
         ActivityResultContracts.CreateDocument(mimeForLocalDocumentExtension(source.extension)),
     ) { uri ->
         if (uri != null && document != null) {
+            val snapText = draft.text
+            val snapSections = editableSections
+            val snapDirty = sectionsDirty
             scope.launch {
-                val bytes = buildLocalDocumentSaveBytes(source.extension, editableSections, sectionsDirty, draft.text)
-                val res = writeLocalDocumentToUri(context, uri, bytes)
-                if (res.isSuccess) {
-                    savedText = draft.text
-                    sectionsDirty = false
+                val bytes = buildLocalDocumentSaveBytes(source.extension, snapSections, snapDirty, snapText)
+                if (writeLocalDocumentToUri(context, uri, bytes).isSuccess) {
+                    savedText = snapText
+                    if (editableSections === snapSections) sectionsDirty = false
                     saveMessage = appStr(R.string.doc_copy_saved, "Copy saved")
                 } else saveMessage = appStr(R.string.doc_write_copy_failed, "Failed to write copy")
             }
         }
     }
 
-    fun saveInPlaceOrCopy() {
-        if (document == null) return
-        val localFile = source.path?.let(::File)?.takeIf { it.isFile && it.canWrite() }
-        if (localFile == null) {
-            saveCopyLauncher.launch(source.name)
-            return
-        }
+    fun executeOverwrite(localFile: File) {
+        val snapText = draft.text
+        val snapSections = editableSections
+        val snapDirty = sectionsDirty
         scope.launch {
-            val bytes = buildLocalDocumentSaveBytes(source.extension, editableSections, sectionsDirty, draft.text)
+            val bytes = buildLocalDocumentSaveBytes(source.extension, snapSections, snapDirty, snapText)
             if (overwriteLocalDocumentFile(localFile, bytes).isSuccess) {
-                savedText = draft.text
-                sectionsDirty = false
+                savedText = snapText
+                if (editableSections === snapSections) sectionsDirty = false
                 saveMessage = appStr(R.string.doc_changes_saved_in, "Changes saved to %1\$s", localFile.name)
             } else saveCopyLauncher.launch(source.name)
         }
+    }
+
+    fun saveInPlaceOrCopy() {
+        val doc = document ?: return
+        val localFile = source.path?.let(::File)?.takeIf { it.isFile && it.canWrite() }
+        if (localFile == null) { saveCopyLauncher.launch(source.name); return }
+        if (doc.isTruncated || doc.hasUnsupportedFeatures) { confirmLossyOverwrite = true; return }
+        executeOverwrite(localFile)
     }
 
     fun shareDocument() {
@@ -233,8 +241,9 @@ internal fun LocalDocumentScreen(
     }
 
     val isEditableFormat = remember(document, source) {
-        document?.sourceText != null || source.extension in setOf("docx", "xlsx", "pptx")
+        document?.sourceText != null || source.extension in setOf("docx", "docm", "xlsx", "xlsm", "pptx", "pptm")
     }
+    val isIncognito = state.activeTab.incognito
 
     Dialog(onDismissRequest = close, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
         DialogKeyboardMode(overlayKeyboard)
@@ -251,6 +260,7 @@ internal fun LocalDocumentScreen(
         val narrationController = rememberManagedBookNarrationController(
             context, doc, source.name, bookId, bookState, audioChunkStore,
             page, viewModel, onUpdatePage = { page = it }, onMutateBookState = { fn -> narrationMutator.value(fn) },
+            isIncognito = isIncognito,
         )
         val narrationState by narrationController?.state?.collectAsStateWithLifecycle()
             ?: remember { mutableStateOf(BookNarrationState()) }
@@ -259,17 +269,16 @@ internal fun LocalDocumentScreen(
             val cur = bookState ?: return
             val updated = transform(cur)
             bookState = updated
-            scope.launch(Dispatchers.IO) { bookStore.save(updated) }
+            if (isIncognito) return
+            scope.launch(Dispatchers.IO) { bookSaveMutex.withLock { bookStore.save(updated) } }
+        if (isBookDoc) {
             val secTitle = doc?.sections?.getOrNull(updated.lastSectionIndex)?.title
                 ?.ifBlank { appStr(R.string.nar_chapter_n, "Chapter %1\$d", updated.lastSectionIndex + 1) }.orEmpty()
             viewModel.docs.syncLibraryBookProgress(
-                source = source,
-                bookStateId = updated.bookId,
-                progressFraction = updated.overallProgressFraction,
-                locationLabel = secTitle,
-                notesCount = updated.notes.size,
-                bookmarksCount = updated.bookmarks.size,
+                source, updated.bookId, updated.overallProgressFraction,
+                secTitle, updated.notes.size, updated.bookmarks.size,
             )
+        }
         }
         narrationMutator.value = ::updateBookState
 
@@ -343,6 +352,7 @@ internal fun LocalDocumentScreen(
                 }
 
                 val canShowTranslation = translatable && document != null && !editMode
+    // Keep file concise: helper dialogs live in LocalDocumentFileActions.kt.
                 if (canShowTranslation && !fullscreen) {
                     val usesMlKit = listOf(state.translationSettings.engine(false), state.translationSettings.engine(true))
                         .contains(app.mbrowser.engine.translation.TranslationEngineKind.ML_KIT)
@@ -360,7 +370,7 @@ internal fun LocalDocumentScreen(
                                 showTranslation = !showTranslation
                             } else {
                                 translationJob = scope.launch {
-                                    runCatching {
+                                    try {
                                         viewModel.translation.translatePackagedDocument(source).onSuccess { file ->
                                             translatedFile = file
                                             translatedDocument = withContext(Dispatchers.IO) {
@@ -370,15 +380,19 @@ internal fun LocalDocumentScreen(
                                         }.onFailure { err ->
                                             saveMessage = err.message ?: appStr(R.string.doc_translate_failed, "Failed to translate doc")
                                         }
-                                    }.onFailure { failure ->
-                                        if (failure is kotlinx.coroutines.CancellationException) throw failure
-                                        saveMessage = failure.message ?: appStr(
-                                            R.string.doc_open_translation_failed,
-                                            "Failed to open translation",
-                                        )
+                                    } catch (cancelled: CancellationException) {
+                                        throw cancelled
+                                    } catch (failure: java.io.IOException) {
+                                        val fallback = appStr(R.string.doc_open_translation_failed, "Failed to open translation")
+                                        saveMessage = failure.message ?: fallback
                                         translatedFile = null
+                                    } catch (failure: IllegalStateException) {
+                                        val fallback = appStr(R.string.doc_open_translation_failed, "Failed to open translation")
+                                        saveMessage = failure.message ?: fallback
+                                        translatedFile = null
+                                    } finally {
+                                        translationJob = null
                                     }
-                                    translationJob = null
                                 }
                             }
                         },
@@ -549,41 +563,34 @@ internal fun LocalDocumentScreen(
                 onDismissDocMenu = { showDocMenuSheet = false },
                 onDismissNarrationSheet = { showNarrationSheet = false },
                 onToggleBookmarkAt = ::toggleBookmarkAt,
-                onDeleteBookmark = { bmId ->
-                    updateBookState { cur -> cur.copy(bookmarks = cur.bookmarks.filterNot { it.id == bmId }) }
-                },
-                onDeleteNote = { noteId ->
-                    updateBookState { cur -> cur.copy(notes = cur.notes.filterNot { it.id == noteId }) }
-                },
+                onDeleteBookmark = { bmId -> updateBookState { cur -> cur.copy(bookmarks = cur.bookmarks.filterNot { it.id == bmId }) } },
+                onDeleteNote = { noteId -> updateBookState { cur -> cur.copy(notes = cur.notes.filterNot { it.id == noteId }) } },
                 onChangeReadingMode = { mode ->
-                    val keepSec = index
-                    val keepPara = visibleBookPara
-                    bookReadingMode = mode
-                    bookJumpRequest = BookJumpTarget(keepSec, keepPara)
+                    val keepSec = index; val keepPara = visibleBookPara
+                    bookReadingMode = mode; bookJumpRequest = BookJumpTarget(keepSec, keepPara)
                 },
-                onChangeReaderTheme = { bookReaderTheme = it },
-                onChangeSerifFont = { bookSerifFont = it },
-                onChangeFontSizeSp = { bookFontSizeSp = it },
-                onChangeDictionaryTapMode = { bookDictTapMode = it },
-                onToggleSearch = {
-                    showSearch = !showSearch
-                    if (showSearch) chromeVisible = true
-                },
-                onSaveMessage = { saveMessage = it },
-                onSaveCopy = { saveCopyLauncher.launch(source.name) },
-                onExportPdf = ::exportAsPdf,
-                onShare = ::shareDocument,
+                onChangeReaderTheme = { bookReaderTheme = it }, onChangeSerifFont = { bookSerifFont = it },
+                onChangeFontSizeSp = { bookFontSizeSp = it }, onChangeDictionaryTapMode = { bookDictTapMode = it },
+                onToggleSearch = { showSearch = !showSearch; if (showSearch) chromeVisible = true },
+                onSearchHeading = { heading -> search = heading; showSearch = true; chromeVisible = true },
+                onSaveMessage = { saveMessage = it }, onSaveCopy = { saveCopyLauncher.launch(source.name) },
+                onExportPdf = ::exportAsPdf, onShare = ::shareDocument,
             )
         }
     }
 
     if (confirmClose) {
         AgentActionDialog(
-            title = stringResource(R.string.doc_discard_title),
-            detail = stringResource(R.string.doc_discard_sub),
-            onDismiss = { confirmClose = false },
-            onConfirm = onClose,
-            confirmLabel = stringResource(R.string.common_close),
+            stringResource(R.string.doc_discard_title), stringResource(R.string.doc_discard_sub),
+            { confirmClose = false }, onClose, stringResource(R.string.common_close),
+        )
+    }
+    if (confirmLossyOverwrite) {
+        AgentActionDialog(
+            stringResource(R.string.doc_overwrite_lossy_title), stringResource(R.string.doc_overwrite_lossy_sub),
+            { confirmLossyOverwrite = false },
+            { confirmLossyOverwrite = false; source.path?.let(::File)?.takeIf { it.isFile && it.canWrite() }?.let(::executeOverwrite) },
+            stringResource(R.string.doc_overwrite_anyway),
         )
     }
 }

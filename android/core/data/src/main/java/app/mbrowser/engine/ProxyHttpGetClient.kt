@@ -76,10 +76,15 @@ object ProxyHttpGetClient {
             dataStr(R.string.transfer_err_http_schemes, "Only HTTP and HTTPS links are supported")
         }
         var pinnedRoute: Pair<Proxy, HttpProxyCredentials?>? = null
+        var hasPinnedRoute = false
+        val startedPublicHost = NetworkAddressPolicy.isLexicallyPublicHost(URL(currentUrl).host.orEmpty())
         var activeHeaders = headers
         for (hop in 0..maxRedirects) {
-            val route = pinnedRoute ?: resolveProxy(currentUrl)
-            if (pinFirstProxy && route.first != Proxy.NO_PROXY) pinnedRoute = route
+            val route = if (hasPinnedRoute) pinnedRoute!! else resolveProxy(currentUrl)
+            if (pinFirstProxy && !hasPinnedRoute) {
+                pinnedRoute = route
+                hasPinnedRoute = true
+            }
             val (proxy, proxyCredentials) = route
             val parsedUrl = URL(currentUrl)
             val response = performSingleGet(
@@ -93,7 +98,7 @@ object ProxyHttpGetClient {
             )
             if (response.statusCode in redirectCodes) {
                 val location = response.headers["location"]?.takeIf { it.isNotBlank() } ?: return response
-                val next = resolveSafeRedirect(currentUrl, location) ?: return response
+                val next = resolveSafeRedirect(currentUrl, location, startedPublicHost) ?: return response
                 if (!isSameHttpOrigin(parsedUrl, URL(next))) {
                     activeHeaders = activeHeaders.filterKeys { key ->
                         val lower = key.lowercase(Locale.ROOT)
@@ -160,8 +165,10 @@ object ProxyHttpGetClient {
         proxyCredentials: HttpProxyCredentials?,
     ) {
         headers.forEach { (k, v) ->
-            require('\r' !in k && '\n' !in k && '\r' !in v && '\n' !in v) {
-                dataStr(R.string.proxy_err_header_bad, "Invalid HTTP header")
+            try {
+                ProxyHttpExecutor.validateHeaderPair(k, v)
+            } catch (err: IOException) {
+                throw IllegalArgumentException(err.message, err)
             }
             val cleanKey = k.trim()
             val cleanVal = v.trim()
@@ -185,7 +192,9 @@ object ProxyHttpGetClient {
             val value = conn.getHeaderField(idx) ?: break
             val key = conn.getHeaderFieldKey(idx)
             if (key != null) {
-                put(key.lowercase(Locale.ROOT), value)
+                val lower = key.lowercase(Locale.ROOT)
+                val existing = this[lower]
+                put(lower, if (existing == null) value else "$existing, $value")
             }
             idx++
         }
@@ -206,10 +215,13 @@ object ProxyHttpGetClient {
         }
     }
 
-    private fun resolveSafeRedirect(current: String, location: String): String? = runCatching {
+    private fun resolveSafeRedirect(current: String, location: String, startedPublicHost: Boolean): String? = runCatching {
         val target = URL(URL(current), location)
         val proto = target.protocol.lowercase(Locale.ROOT)
+        val isHttp = proto == "http" || proto == "https"
         val downgrade = current.startsWith("https://", true) && proto == "http"
-        if ((proto == "http" || proto == "https") && !downgrade) target.toString() else null
+        val publicToPrivate = startedPublicHost && !NetworkAddressPolicy.isLexicallyPublicHost(target.host.orEmpty())
+        val allowed = isHttp && !downgrade && !publicToPrivate
+        if (allowed) target.toString() else null
     }.getOrNull()
 }

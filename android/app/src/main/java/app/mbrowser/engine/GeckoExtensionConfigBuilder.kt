@@ -62,6 +62,7 @@ internal class GeckoExtensionConfigBuilder(
     ): JSONObject {
         val policy = ProxyRouting(proxyProfiles, siteRules, globalProxyId, incognitoDefaultProxyId, proxyKillSwitch)
         routing = policy
+        syncPluginNetworkPolicy(policy, globalProxyId)
         return JSONObject().apply {
             put("type", "updateConfig")
             put("config", JSONObject().apply {
@@ -76,8 +77,46 @@ internal class GeckoExtensionConfigBuilder(
                         put(host.trim().lowercase(), pct.coerceIn(MIN_SITE_ZOOM_PCT, MAX_SITE_ZOOM_PCT))
                     }
                 })
+                put("plugins", buildPluginsConfigJson())
             })
         }
+    }
+
+    private fun syncPluginNetworkPolicy(policy: ProxyRouting, globalProxyId: String) {
+        val global = policy.route(globalProxyId)
+        val hasRuleProxy = policy.rules.any { it.enabled && policy.route(it.proxyProfileId).required }
+        val rulesJson = JSONArray().apply {
+            policy.rules.filter { it.enabled }.forEach { rule ->
+                val uri = policy.route(rule.proxyProfileId).profile?.toUri().orEmpty()
+                if (uri.isNotBlank()) {
+                    put(
+                        JSONObject()
+                            .put("domainPattern", normalizedProxyPattern(rule.domainPattern) ?: rule.domainPattern)
+                            .put("proxyUri", uri)
+                            .put("enabled", true)
+                            .put("proxyAllSubresources", rule.proxyAllSubresources),
+                    )
+                }
+            }
+        }
+        val payload = JSONObject()
+            .put("killSwitch", policy.killSwitch)
+            .put("hasProxyRoutes", global.required || hasRuleProxy)
+            .put("globalProxyUri", global.profile?.toUri() ?: JSONObject.NULL)
+            .put("siteRules", rulesJson)
+            .toString()
+        app.mbrowser.rust.RustPluginBridge.setNetworkPolicy(payload)
+    }
+
+    private fun buildPluginsConfigJson(): JSONObject {
+        val mask = app.mbrowser.rust.RustPluginBridge.activeHookMask()
+        val hasNet = (mask and app.mbrowser.rust.PluginHookMask.BEFORE_REQUEST) != 0L
+        val hasResp = (mask and app.mbrowser.rust.PluginHookMask.RESPONSE_HEADERS) != 0L
+        val hasAb = (mask and app.mbrowser.rust.PluginHookMask.ADBLOCK_CHECK) != 0L
+        return JSONObject()
+            .put("hasNetworkIntercept", hasNet)
+            .put("hasResponseHeaders", hasResp)
+            .put("hasAdblockOverride", hasAb)
     }
 
     fun resolveProxy(url: String?, incognito: Boolean, incognitoProxyEnabled: Boolean): ProxyRoute =
@@ -93,10 +132,13 @@ internal class GeckoExtensionConfigBuilder(
         val rawAdGuard = selectActiveBundledRules(adBlock, AdBlockEngineGroup.ADGUARD, subscriptionBundle?.adguardRules)
         val rawUBlock = selectActiveBundledRules(adBlock, AdBlockEngineGroup.UBLOCK, subscriptionBundle?.ublockRules)
 
-        val parsedAdGuard = (rawAdGuard + adBlock.customRules)
+        val rawCustom = adBlock.customRules
+        val parsedAdGuard = (if (adBlock.adGuardEnabled) rawAdGuard + rawCustom else rawAdGuard)
             .mapNotNull(::parseAdBlockRuleForExtension)
             .distinctBy { it.raw }
-        val parsedUBlock = rawUBlock.mapNotNull(::parseAdBlockRuleForExtension).distinctBy { it.raw }
+        val parsedUBlock = (if (!adBlock.adGuardEnabled && adBlock.uBlockEnabled) rawUBlock + rawCustom else rawUBlock)
+            .mapNotNull(::parseAdBlockRuleForExtension)
+            .distinctBy { it.raw }
 
         fastBlockedHosts = buildFastBlockedHosts(adBlock, parsedAdGuard, parsedUBlock)
         hasComplexCustomAdblock = adBlock.customRules.any { rule ->
@@ -145,9 +187,14 @@ internal class GeckoExtensionConfigBuilder(
         parsedAdGuard: List<ParsedAdBlockRule>,
         parsedUBlock: List<ParsedAdBlockRule>,
     ): Set<String> {
-        val exceptionHosts = parsedAdGuard
-            .filter { it.isUnconditionalException() }
-            .mapTo(mutableSetOf()) { it.domain }
+        val exceptionHosts = buildSet {
+            if (adBlock.adGuardEnabled) {
+                parsedAdGuard.filter { it.isUnconditionalException() }.forEach { add(it.domain) }
+            }
+            if (adBlock.uBlockEnabled) {
+                parsedUBlock.filter { it.isUnconditionalException() }.forEach { add(it.domain) }
+            }
+        }
         return buildSet {
             if (adBlock.adGuardEnabled) {
                 parsedAdGuard.filter { it.isUnconditionalBlock() && it.domain !in exceptionHosts }.forEach { add(it.domain) }
@@ -251,22 +298,15 @@ internal class GeckoExtensionConfigBuilder(
         fingerprint: FingerprintConfig,
         tabs: List<BrowserTabState>,
     ): JSONObject {
-        val activeDesktopMode = state.visibleTabId?.let { vid -> tabs.firstOrNull { it.id == vid } }?.desktopMode == true
-        val blockClipboardRead = state.visibleTabId?.let { vid ->
-            val knownTab = state.lastKnownTabs[vid] ?: tabs.firstOrNull { it.id == vid }
-            val permsMap = if (knownTab?.incognito == true) state.incognitoSitePermissions else state.latestSitePermissions
-            lookupSitePermission(permsMap, knownTab?.url)
-        }?.clipboard == false
-        val fpJson = JSONObject(RustBridge.json.encodeToString(FingerprintConfig.serializer(), fingerprint)).apply {
-            put("desktopMode", activeDesktopMode)
-            put("blockClipboardRead", blockClipboardRead)
-        }.toString()
+        val fpJson = RustBridge.json.encodeToString(FingerprintConfig.serializer(), fingerprint)
+        val fpCacheKey = "$fpJson|pv=${app.mbrowser.rust.RustPluginBridge.stateVersion()}"
         state.blockThirdPartyCookiesPref = fingerprint.blockThirdPartyCookies
-        cachedFingerprint?.takeIf { it.first == fpJson }?.let { return it.second }
+        cachedFingerprint?.takeIf { it.first == fpCacheKey }?.let { return it.second }
         val customHeadersObj = runCatching {
             val raw = fingerprint.customHeadersJson.trim()
             if (raw.startsWith("{")) JSONObject(raw) else JSONObject()
         }.getOrElse { JSONObject() }
+        val activeDesktopMode = state.visibleTabId?.let { vid -> tabs.firstOrNull { it.id == vid } }?.desktopMode == true
         return JSONObject().apply {
             put("customUserAgent", fingerprint.customUserAgent)
             put("desktopMode", activeDesktopMode)
@@ -279,7 +319,7 @@ internal class GeckoExtensionConfigBuilder(
             put("customHeaders", customHeadersObj)
             put("antiFingerprintJs", RustBridge.buildAntiFingerprintJs(fpJson, false))
             put("incognitoAntiFingerprintJs", RustBridge.buildAntiFingerprintJs(fpJson, true))
-        }.also { cachedFingerprint = fpJson to it }
+        }.also { cachedFingerprint = fpCacheKey to it }
     }
 
     private fun proxyJson(route: ProxyRoute): Any {

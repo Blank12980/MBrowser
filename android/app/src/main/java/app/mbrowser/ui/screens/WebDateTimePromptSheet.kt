@@ -231,7 +231,7 @@ internal fun WebDateTimePromptSheet(
     MBrowserBottomSheet(
         title = request.title,
         onDismiss = dismiss,
-        scrollableBody = false,
+        scrollableBody = true,
         footer = {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp),
@@ -371,7 +371,7 @@ private fun MonthPickerBody(
                             .weight(1f)
                             .heightIn(min = MBrowserTokens.TouchTarget)
                             .clip(MBrowserTokens.ControlShape)
-                            .clickable(enabled = enabled) { onSelect(m) },
+                            .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(m) },
                         shape = MBrowserTokens.ControlShape,
                         color = if (isSelected) c.accent else c.surfaceQuiet,
                         border = if (isSelected) null else BorderStroke(c.controlBorderWidth, c.divider),

@@ -199,7 +199,7 @@ private fun HomeTopIdentityBar(
         val profileChipBg = if (palette.hasShownPanel) palette.panelInk.copy(alpha = 0.08f) else c.surface
         Row(
             modifier = Modifier
-                .heightIn(min = 44.dp)
+                .heightIn(min = MBrowserTokens.TouchTarget)
                 .clip(profileChipShape)
                 .background(profileChipBg)
                 .let { if (!palette.hasShownPanel) it.border(c.controlBorderWidth, c.divider, profileChipShape) else it }
@@ -274,7 +274,16 @@ private fun HomeTitleHeading(
         if (showClock) {
             Spacer(Modifier.height(9.dp))
             val locale = LocalLocale.current.platformLocale
-            val nowText = remember(locale) { SimpleDateFormat("HH:mm · EEEE, d MMMM", locale).format(Date()) }
+            val nowMs by androidx.compose.runtime.produceState(initialValue = System.currentTimeMillis()) {
+                while (true) {
+                    val waitMs = 60_000L - (System.currentTimeMillis() % 60_000L)
+                    kotlinx.coroutines.delay(waitMs.coerceAtLeast(1_000L))
+                    value = System.currentTimeMillis()
+                }
+            }
+            val nowText = remember(locale, nowMs / 60_000L) {
+                SimpleDateFormat("HH:mm · EEEE, d MMMM", locale).format(Date(nowMs))
+            }
             Text(text = nowText, style = MaterialTheme.typography.bodySmall, color = palette.panelMuted)
         }
     }
@@ -300,6 +309,12 @@ private fun HomeCardsBody(
         homeItemOnOpen = onOpen
         homeItemOnRemove = onRemove
     }
+
+    val pluginsUi by viewModel.plugins.pluginsState.collectAsStateWithLifecycle()
+    PluginStartPageWidgetsSection(
+        widgets = pluginsUi.uiSnapshot.widgets,
+        onAction = viewModel.plugins::dispatchUiAction,
+    )
 
     if (cust.showHomePinnedWidget && pinnedBookmarks.isNotEmpty()) {
         HomePinnedSitesGrid(
@@ -413,7 +428,7 @@ private fun HomeCardsBody(
             color = palette.panelInk,
             modifier = Modifier.padding(top = 18.dp, bottom = 6.dp),
         )
-        val shieldBg = if (palette.customBackground && palette.panelHidden) c.surface.copy(alpha = 0.92f) else c.surface
+        val shieldBg = if (palette.customBackground && palette.panelHidden) c.surface.copy(alpha = 0.96f) else c.surface
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -449,7 +464,7 @@ private fun HomePinnedSitesGrid(
         modifier = Modifier.padding(top = 6.dp, bottom = 6.dp),
     )
     val rows = pinnedBookmarks.take(6).chunked(3)
-    val shortcutBg = if (palette.customBackground && palette.panelHidden) c.surface.copy(alpha = 0.92f) else c.surface
+    val shortcutBg = if (palette.customBackground && palette.panelHidden) c.surface.copy(alpha = 0.96f) else c.surface
     val shortcutCardShape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier

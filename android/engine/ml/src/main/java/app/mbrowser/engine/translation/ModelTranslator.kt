@@ -119,7 +119,7 @@ class ModelTranslator private constructor(
         if (pack.runtime == "marian") checkSource(explicitSourceLanguage)
         for ((index, block) in blocks.withIndex()) {
             currentCoroutineContext().ensureActive()
-            val source = block.sourceLanguage.takeUnless { it == "und" }
+            val source = block.sourceLanguage.takeIf { it.isNotBlank() && it != "und" }
                 ?: identifier?.identifyLanguage(block.text)?.await() ?: pack.source
             val tokens = vocabulary.encode(block.text)
             if (tokens.isEmpty() || source == target) {
@@ -165,6 +165,8 @@ class ModelTranslator private constructor(
             for (segment in group) {
                 val single = runCatching {
                     decoder.generate(listOf(segment.tokens), source, target).firstOrNull()
+                }.onFailure { err ->
+                    if (err is kotlinx.coroutines.CancellationException) throw err
                 }.getOrNull()
                 val text = single?.let { vocabulary.decode(it) }?.takeIf { it.isNotBlank() } ?: segment.rawText
                 outputs[segment.index] += text
@@ -209,7 +211,7 @@ private suspend fun translateSegments(
 ): String {
     val ids = vocabulary.encode(text)
     if (ids.isEmpty()) return text
-    return ids.toList().chunked(inputLimit).map {
+    return ids.toList().chunked(inputLimit.coerceAtLeast(1)).map {
         currentCoroutineContext().ensureActive()
         vocabulary.decode(generate(it.toIntArray()))
     }.joinToString(" ").trim().ifBlank { text }
@@ -285,8 +287,8 @@ private class Vocabulary(directory: File, private val nllb: Boolean) {
 
 private class TinyDecoder(directory: File, private val vocabulary: Vocabulary) : Closeable {
     private val interpreter = Interpreter(File(directory, "model.tflite"), Interpreter.Options().setNumThreads(2))
-    private val steps = interpreter.getInputTensorFromSignature("input_ids", "encode").shape()[1]
-    val inputLimit = steps - 1
+    private val steps = interpreter.getInputTensorFromSignature("input_ids", "encode").shape()[1].coerceAtLeast(2)
+    val inputLimit = (steps - 1).coerceAtLeast(1)
 
     suspend fun generate(ids: IntArray): List<Int> {
         val tokens = IntArray(steps) { i -> ids.getOrNull(i) ?: if (i == ids.size) vocabulary.eos else vocabulary.pad }
@@ -448,7 +450,9 @@ private class OrtDecoder(directory: File, private val vocab: Vocabulary, private
         result: List<MutableList<Int>>,
     ) {
         val logits = (step.get("logits").orElseThrow() as OnnxTensor).floatBuffer
+        if (count <= 0) return
         val width = logits.remaining() / count
+        if (width <= 0) return
         for (row in 0 until count) {
             if (!completed[row]) {
                 val token = if (index == 0 && forced != null) {

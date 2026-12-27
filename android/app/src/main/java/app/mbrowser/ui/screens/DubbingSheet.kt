@@ -49,7 +49,11 @@ internal fun DubbingSheet(
     val coordinator = viewModel.dubbing
     val ui by coordinator.ui.collectAsStateWithLifecycle()
     if (!ui.visible || suppressed) return
-    MBrowserBottomSheet(title = stringResource(R.string.dub_title), onDismiss = coordinator::dismiss) {
+    MBrowserBottomSheet(
+        title = stringResource(R.string.dub_title),
+        onDismiss = coordinator::dismiss,
+        dismissible = !ui.saving,
+    ) {
         DubbingPanelContent(
             state = state,
             viewModel = viewModel,
@@ -101,7 +105,6 @@ internal fun DubbingPanelContent(
             onSaveMd = { markdown.launch(appStr(R.string.dub_file_md, "Transcript.md")) },
             onSummarize = {
                 val snippet = ui.transcriptText.take(SUMMARY_MAX_CHARS)
-                coordinator.stop()
                 if (inlineMode) onDismissHost()
                 viewModel.pointText.openAgentWithSnippet(
                     appStr(R.string.dub_ai_summary_prompt, "Make a concise structured summary of this transcript:\n\n%1\$s", snippet),
@@ -196,7 +199,14 @@ internal fun DubbingForm(
 ) {
     val offlineOnly = state.translationSettings.offlineOnly
     val startingOptions = if (offlineOnly && initialOptions.mode !in setOf(StsMode.OFFLINE, StsMode.TRANSCRIBE_ONLY)) {
-        initialOptions.copy(mode = StsMode.OFFLINE, target = "ru", voice = "dmitri")
+        initialOptions.copy(
+            mode = StsMode.OFFLINE,
+            target = "ru",
+            voice = "dmitri",
+            source = if (initialOptions.source == "auto") "en" else initialOptions.source,
+        )
+    } else if (offlineOnly && initialOptions.mode == StsMode.OFFLINE && initialOptions.source == "auto") {
+        initialOptions.copy(source = "en")
     } else {
         initialOptions
     }

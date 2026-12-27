@@ -505,39 +505,60 @@ class LocalLibraryDocumentsCoordinator internal constructor(
         filename: String,
         bytes: ByteArray,
         mimeType: String,
-    ): Result<String> = withContext(ioDispatcher) {
-        runCatching {
-            val cleanName = filename.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").ifBlank { "photo.jpg" }
-            val destFile = File(gateway.downloadsDir, cleanName)
-            destFile.parentFile?.mkdirs()
-            destFile.writeBytes(bytes)
-            gateway.saveBytesToPublicGallery(cleanName, mimeType, bytes)
-            val entry = DownloadTaskEntry(
-                id = "dl-${UUID.randomUUID()}",
-                filename = cleanName,
-                sourceUrl = "local://photo-editor/$cleanName",
-                localPath = destFile.absolutePath,
-                kind = "image",
-                totalBytes = bytes.size.toLong(),
-                downloadedBytes = bytes.size.toLong(),
-                completed = true,
-                notificationPrivate = state.value.activeTab.incognito,
-            )
-            upsertDownload(entry)
-            appStr(R.string.doc_image_saved_gallery, "Image saved to Gallery & Downloads")
+    ): Result<String> {
+        val profileId = state.value.activeProfileId
+        val incognito = state.value.activeTab.incognito
+        return withContext(ioDispatcher) {
+            runCatching {
+                val cleanName = filename.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").ifBlank { "photo.jpg" }
+                val id = "dl-${UUID.randomUUID()}"
+                val dir = if (incognito) {
+                    File(File(gateway.cacheDir, "incognito_media"), id).apply { mkdirs() }
+                } else {
+                    File(gateway.downloadsDir, id).apply { mkdirs() }
+                }
+                val destFile = File(dir, cleanName)
+                destFile.writeBytes(bytes)
+                if (!incognito) {
+                    gateway.saveBytesToPublicGallery(cleanName, mimeType, bytes)
+                    if (state.value.activeProfileId == profileId) {
+                        val entry = DownloadTaskEntry(
+                            id = id,
+                            filename = cleanName,
+                            sourceUrl = "local://photo-editor/$cleanName",
+                            localPath = destFile.absolutePath,
+                            kind = "image",
+                            totalBytes = bytes.size.toLong(),
+                            downloadedBytes = bytes.size.toLong(),
+                            completed = true,
+                            notificationPrivate = false,
+                        )
+                        upsertDownload(entry)
+                    }
+                    appStr(R.string.doc_image_saved_gallery, "Image saved to Gallery & Downloads")
+                } else {
+                    appStr(R.string.ai_image_saved_downloads, "Saved to Downloads · %1\$s", cleanName)
+                }
+            }
         }
     }
 
     fun openActiveWebPdfInViewer() {
+        val profileId = state.value.activeProfileId
         val tab = state.value.activeTab
         val rawName = Uri.parse(tab.url).lastPathSegment?.takeIf { it.endsWith(".pdf", true) }
             ?: "${tab.title.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").ifBlank { "document" }}.pdf"
         val outFile = File(gateway.cacheDir, "web_pdfs/${tab.id}_${System.currentTimeMillis()}.pdf")
         state.setStatus(appStr(R.string.doc_preparing_pdf, "Preparing PDF for viewing & OCR…"))
         gateway.saveActivePdfToFile(tab.id, outFile) { res ->
+            if (state.value.activeProfileId != profileId) {
+                outFile.delete()
+                return@saveActivePdfToFile
+            }
             res.onSuccess { saved ->
                 state.update {
-                    it.copy(statusBanner = null, localDocument = LocalDocumentSource(name = rawName, path = saved.absolutePath))
+                    if (it.activeProfileId != profileId) it
+                    else it.copy(statusBanner = null, localDocument = LocalDocumentSource(name = rawName, path = saved.absolutePath))
                 }
             }.onFailure {
                 scope.launch(ioDispatcher) {
@@ -546,11 +567,19 @@ class LocalLibraryDocumentsCoordinator internal constructor(
                     } else {
                         null
                     }
+                    if (state.value.activeProfileId != profileId) return@launch
                     if (fetched != null && fetched.isNotEmpty()) {
                         outFile.parentFile?.mkdirs()
                         outFile.writeBytes(fetched)
                         state.update {
-                            it.copy(statusBanner = null, localDocument = LocalDocumentSource(name = rawName, path = outFile.absolutePath))
+                            if (it.activeProfileId != profileId) {
+                                it
+                            } else {
+                                it.copy(
+                                    statusBanner = null,
+                                    localDocument = LocalDocumentSource(name = rawName, path = outFile.absolutePath),
+                                )
+                            }
                         }
                     } else {
                         state.setStatus(

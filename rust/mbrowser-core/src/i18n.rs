@@ -3,7 +3,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 static UI_LANG_IS_RU: AtomicBool = AtomicBool::new(false);
 
 pub fn set_ui_language(lang: &str) {
-    let is_ru = lang.trim().to_ascii_lowercase().starts_with("ru");
+    let lower = lang.trim().to_ascii_lowercase();
+    let is_ru = lower == "ru" || lower.starts_with("ru-") || lower.starts_with("ru_");
     UI_LANG_IS_RU.store(is_ru, Ordering::Relaxed);
 }
 
@@ -44,6 +45,14 @@ mod tests {
         set_ui_language("ru-RU");
         assert!(is_russian_ui());
         assert_eq!(tr("Hello", "Привет"), "Привет");
+
+        set_ui_language("ru_RU");
+        assert!(is_russian_ui());
+
+        set_ui_language("run");
+        assert!(!is_russian_ui());
+        set_ui_language("rup-MK");
+        assert!(!is_russian_ui());
 
         set_ui_language("en");
     }

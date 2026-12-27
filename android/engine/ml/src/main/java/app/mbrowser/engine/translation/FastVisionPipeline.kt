@@ -393,16 +393,17 @@ private object SomAtlasPacker {
     }
 
     private fun computeCellSize(crop: AtlasCrop, maxSide: Int): Pair<Int, Int> {
-        val maxCell = maxSide - 2 * ATLAS_MARGIN_PX
+        val maxCell = (maxSide - 2 * ATLAS_MARGIN_PX).coerceAtLeast(1)
+        val maxCellH = (maxCell - ATLAS_HEADER_H_PX).coerceAtLeast(1)
         val cw = crop.bitmap.width.coerceAtLeast(1)
         val ch = crop.bitmap.height.coerceAtLeast(1)
-        val scale = minOf(1f, maxCell.toFloat() / cw, (maxCell - ATLAS_HEADER_H_PX).toFloat() / ch)
-        var pw = if (scale < 1f) (cw * scale).roundToInt().coerceAtLeast(SOBEL_MIN_DIM) else cw
-        var ph = if (scale < 1f) (ch * scale).roundToInt().coerceAtLeast(SOBEL_MIN_DIM) else ch
+        val scale = minOf(1f, maxCell.toFloat() / cw, maxCellH.toFloat() / ch)
+        var pw = if (scale < 1f) (cw * scale).roundToInt().coerceAtLeast(1) else cw
+        var ph = if (scale < 1f) (ch * scale).roundToInt().coerceAtLeast(1) else ch
         if (ph + ATLAS_HEADER_H_PX > maxCell) {
-            val fit = minOf(maxCell.toFloat() / pw, (maxCell - ATLAS_HEADER_H_PX).toFloat() / ph)
-            pw = (pw * fit).roundToInt().coerceAtLeast(SOBEL_MIN_DIM)
-            ph = (ph * fit).roundToInt().coerceAtLeast(SOBEL_MIN_DIM)
+            val fit = minOf(maxCell.toFloat() / pw, maxCellH.toFloat() / ph)
+            pw = (pw * fit).roundToInt().coerceAtLeast(1)
+            ph = (ph * fit).roundToInt().coerceAtLeast(1)
         }
         return pw to ph
     }

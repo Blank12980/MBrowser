@@ -52,6 +52,7 @@ import java.util.Locale
  * Coordinates 3-mode webpage translation, dynamic scroll text/image discovery,
  * and toggle-original DOM commands.
  */
+
 class WebPageTranslationCoordinator internal constructor(
     private val state: UiStateHolder,
     private val persistence: ProfilePersistencePort,
@@ -85,6 +86,9 @@ class WebPageTranslationCoordinator internal constructor(
         updateTranslationProgress = { tab, transform -> updateTranslationProgress(tab, allowWhenIdle = false, transform = transform) },
         enablePageImageWatch = ::enablePageImageWatch,
         finishPageTranslation = { tab, err, banner, logs, stage -> finishPageTranslation(tab, err, banner, logs, stage) },
+        translateBlocksHook = { phase, lang, url, blocks, incognito ->
+            pluginTranslateBlocksHook?.invoke(phase, lang, url, blocks, incognito) ?: blocks
+        },
     )
 
     private val discoveryTranslator = WebPageDiscoveryTranslator(
@@ -133,6 +137,7 @@ class WebPageTranslationCoordinator internal constructor(
     }
 
     fun toggleActiveTabTranslationOriginal() {
+        val profileId = state.value.activeProfileId
         val tab = state.value.activeTab
         val showOriginal = !tab.translationShowingOriginal
         if (showOriginal && state.value.isTranslating) abortTranslation()
@@ -141,7 +146,10 @@ class WebPageTranslationCoordinator internal constructor(
                 if (showOriginal) "restoreOriginalText" else "showTranslatedText",
                 tab.id,
             )
-            if (state.value.activeTabId != tab.id || state.value.activeTab.url != tab.url) return@launch
+            if (state.value.activeProfileId != profileId ||
+                state.value.activeTabId != tab.id ||
+                state.value.activeTab.url != tab.url
+            ) return@launch
             if (result?.optBoolean("ok") == true) {
                 val settings = state.value.translationSettings
                 val watchText = settings.effectivePipelineMode() != TranslationPipelineMode.CUSTOM ||
@@ -383,61 +391,25 @@ class WebPageTranslationCoordinator internal constructor(
         }
     }
 
-    private fun reportInitialExtractionCounts(tab: BrowserTabState, blocksCount: Int, imagesCount: Int) {
-        updateTranslationProgress(tab) {
-            it.copy(
-                stage = if (blocksCount > 0) TranslationStage.TRANSLATING else TranslationStage.OCR,
-                totalTextBlocks = blocksCount,
-                totalImages = imagesCount,
-                currentDetail = buildString {
-                    if (blocksCount > 0) append(appStr(R.string.web_tr_text_blocks_count, "Text blocks: %1\$d", blocksCount))
-                    if (blocksCount > 0 && imagesCount > 0) append(" · ")
-                    if (imagesCount > 0) append(appStr(R.string.web_tr_images_count, "Images: %1\$d", imagesCount))
-                },
-            )
-        }
-    }
+    private fun reportInitialExtractionCounts(tab: BrowserTabState, blocksCount: Int, imagesCount: Int) =
+        WebPageTranslationDispatchHelpers.reportInitialExtractionCounts(
+            { t, u -> updateTranslationProgress(t, transform = u) }, tab, blocksCount, imagesCount,
+        )
 
-    private fun handleEmptyExtraction(tab: BrowserTabState, mode: TranslationMode, textEngine: TranslationEngineKind, images: JSONArray?) {
-        val settings = state.value.translationSettings
-        val watchText = settings.effectivePipelineMode() != TranslationPipelineMode.CUSTOM ||
-            textEngine != TranslationEngineKind.LEGACY
-        val watchImages = mode != TranslationMode.MODE_A_TEXT_CHUNKS
-        if (watchText || watchImages) {
-            finishPageTranslation(
-                tab,
-                banner = appStr(R.string.web_tr_waiting_content, "Translation active · waiting for page content"),
-                stage = TranslationStage.WAITING,
-            )
-            if (watchText) {
-                geckoEngine.sendTabCommand("watchTextTranslation", tab.id) {
-                    put("enabled", true)
-                    put("initial", JSONArray())
-                }
-            }
-            if (watchImages) enablePageImageWatch(tab.id, images)
-        } else {
-            finishPageTranslation(
-                tab,
-                error = appStr(R.string.web_tr_no_content_found, "No translatable content found on page."),
-            )
-        }
-    }
+    private fun handleEmptyExtraction(tab: BrowserTabState, mode: TranslationMode, textEngine: TranslationEngineKind, images: JSONArray?) =
+        WebPageTranslationDispatchHelpers.handleEmptyExtraction(
+            settings = state.value.translationSettings,
+            geckoEngine = geckoEngine,
+            finishPageTranslation = { t, banner, err, stage ->
+                finishPageTranslation(tab = t, error = err, banner = banner, stage = stage)
+            },
+            enablePageImageWatch = { id, imgs -> enablePageImageWatch(id, imgs) },
+            tab = tab, mode = mode, textEngine = textEngine, images = images,
+        )
 
     private fun registerInitialImageQueue(
-        tab: BrowserTabState,
-        documentId: String,
-        documentUrl: String,
-        images: JSONArray?,
-        totalImagesCount: Int,
-    ) {
-        if (totalImagesCount <= 0 || images == null) {
-            captureHelper.emitImageStatuses(tab, documentId, documentUrl, emptyList(), clearAll = true)
-            return
-        }
-        val initialStatuses = WebPageTranslationHelpers.buildInitialImageStatuses(images, totalImagesCount)
-        captureHelper.emitImageStatuses(tab, documentId, documentUrl, initialStatuses, clearAll = true)
-    }
+        tab: BrowserTabState, documentId: String, documentUrl: String, images: JSONArray?, totalImagesCount: Int,
+    ) = WebPageTranslationDispatchHelpers.registerInitialImageQueue(captureHelper, tab, documentId, documentUrl, images, totalImagesCount)
 
     private suspend fun runUnifiedPipeline(
         tab: BrowserTabState,
@@ -458,9 +430,16 @@ class WebPageTranslationCoordinator internal constructor(
         llm: ResolvedAiModelRuntime?,
         fallbackLlm: ResolvedAiModelRuntime?,
     ) {
+        val preBlocks = pluginTranslateBlocksHook?.invoke(
+            "pre",
+            language,
+            documentUrl,
+            pageBlocks.map { it.id to it.text },
+            tab.incognito,
+        )?.map { (id, text) -> TextBlockInputDto(id, text) } ?: pageBlocks
         val pipeRes = WebPageTranslationHelpers.executeUnifiedPipeline(
             ocrTranslator, geckoEngine, tab, mode, documentId, documentUrl, sourceUrl, language, documentLanguage,
-            settings, pipelineMode, cfg, pageBlocks, blockLanguages, blocksJson, images, totalImagesCount, llm, fallbackLlm,
+            settings, pipelineMode, cfg, preBlocks, blockLanguages, blocksJson, images, totalImagesCount, llm, fallbackLlm,
         )
         if (mode != TranslationMode.MODE_A_TEXT_CHUNKS) enablePageImageWatch(tab.id, images, pipeRes.failedImageIds.toSet())
         val banner = when {
@@ -471,6 +450,9 @@ class WebPageTranslationCoordinator internal constructor(
         finishPageTranslation(tab, pipeRes.error, banner, pipeRes.logs)
         refreshCacheStats()
     }
+
+    internal var pluginTranslateBlocksHook:
+        ((String, String, String, List<Pair<String, String>>, Boolean) -> List<Pair<String, String>>)? = null
 
     private suspend fun runCustomNonLegacyTranslation(
         tab: BrowserTabState,
@@ -553,19 +535,9 @@ class WebPageTranslationCoordinator internal constructor(
         documentUrl: String,
         source: Map<String, String>,
         batch: List<TranslatedBlockResultDto>,
-    ) {
-        currentCoroutineContext().ensureActive()
-        val items = JSONArray(
-            batch.map {
-                JSONObject().put("id", it.id).put("sourceText", source.getValue(it.id)).put("translatedText", it.translatedText)
-            },
-        )
-        geckoEngine.requestTabCommand("applyTextTranslations", tabId, timeoutMs = APPLY_DOM_TIMEOUT_MS) {
-            put("documentId", documentId)
-            put("documentUrl", documentUrl)
-            put("items", items)
-        }
-    }
+    ) = WebPageTranslationDispatchHelpers.applyWebTranslation(
+        geckoEngine, APPLY_DOM_TIMEOUT_MS, tabId, documentId, documentUrl, source, batch,
+    )
 
     internal fun handleDiscoveredTranslationText(
         tabId: String,
@@ -590,42 +562,24 @@ class WebPageTranslationCoordinator internal constructor(
         reportId: String,
         job: Job?,
     ) = discoveryTranslator.acknowledgeTranslationDiscovery(tabId, documentId, documentUrl, reportId, job)
-
     private fun finishPageTranslation(
         tab: BrowserTabState,
         error: String? = null,
         banner: String? = null,
         logs: List<AiRequestTelemetryDto> = emptyList(),
         stage: TranslationStage = TranslationStage.READY,
-    ) {
-        markTranslationActivity()
-        state.update { WebPageTranslationHelpers.applyFinishedTranslationUiState(it, tab, error, banner, logs, stage) }
-        if (logs.isNotEmpty() && state.value.activeProfileId == tab.profileId) persistence.persistActiveProfile()
-    }
+    ) = WebPageTranslationDispatchHelpers.finishPageTranslation(
+        state, persistence, markTranslationActivity, tab, error, banner, logs, stage,
+    )
 
-    private suspend fun setPageTranslationStage(tab: BrowserTabState, stage: TranslationStage) {
-        currentCoroutineContext().ensureActive()
-        state.update { st ->
-            if (st.isTranslating && st.activeTabId == tab.id && st.activeProfileId == tab.profileId) {
-                st.copy(translationStage = stage, translationProgress = st.translationProgress.copy(stage = stage))
-            } else {
-                st
-            }
-        }
-    }
+    private suspend fun setPageTranslationStage(tab: BrowserTabState, stage: TranslationStage) =
+        WebPageTranslationDispatchHelpers.setPageTranslationStage(state, tab, stage)
 
     internal fun updateTranslationProgress(
         tab: BrowserTabState,
         allowWhenIdle: Boolean = false,
         transform: (TranslationProgressState) -> TranslationProgressState,
-    ) {
-        state.update { st ->
-            if (st.activeTabId != tab.id || st.activeProfileId != tab.profileId) return@update st
-            if (!allowWhenIdle && !st.isTranslating && !st.translationProgress.active) return@update st
-            val next = transform(st.translationProgress)
-            st.copy(translationStage = next.stage, translationProgress = next)
-        }
-    }
+    ) = WebPageTranslationDispatchHelpers.updateTranslationProgress(state, tab, allowWhenIdle, transform)
 
     private companion object {
         const val HYBRID_PARALLEL_MIN = 1

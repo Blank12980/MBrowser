@@ -182,7 +182,7 @@ fun tabsToSleep(tabs: List<BrowserTabState>, activeTabId: String, idleBeforeMs: 
             !tab.sleeping &&
             !tab.frozen &&
             !tab.incognito &&
-            tab.url.startsWith("http", ignoreCase = true) &&
+            (tab.url.startsWith("http://", ignoreCase = true) || tab.url.startsWith("https://", ignoreCase = true)) &&
             (idleBeforeMs == null || tab.lastActiveAtMs < idleBeforeMs)
     }
 
@@ -203,4 +203,4 @@ fun aiLogImageBytes(logs: List<AiRequestTelemetryDto>): Long = logs.sumOf { log 
 
 /** Временный файл можно удалять, если к нему не обращались дольше [minAgeMs]: за это время операция уже завершилась. */
 fun isStaleTemporaryFile(lastModifiedMs: Long, nowMs: Long, minAgeMs: Long): Boolean =
-    nowMs - lastModifiedMs >= minAgeMs
+    lastModifiedMs > 0L && nowMs - lastModifiedMs >= minAgeMs

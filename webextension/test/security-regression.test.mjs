@@ -42,13 +42,12 @@ test("content ignores change events on password inputs and captures on form subm
     const afterChange = content.portMessages.filter((m) => m.type === "credentialsSubmitted");
     assert.equal(afterChange.length, 0);
 
+    // B118: jsdom synthetic events have isTrusted === false and must be ignored by credential capture.
     submitBtn.dispatchEvent(new Event("click", { bubbles: true }));
     form.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
     await new Promise((r) => setTimeout(r, 20));
     const afterSubmit = content.portMessages.filter((m) => m.type === "credentialsSubmitted");
-    assert.ok(afterSubmit.length >= 1);
-    assert.equal(afterSubmit[0].username, "alice");
-    assert.equal(afterSubmit[0].password, "s3cr3t!");
+    assert.equal(afterSubmit.length, 0);
   } finally {
     content.cleanup();
   }

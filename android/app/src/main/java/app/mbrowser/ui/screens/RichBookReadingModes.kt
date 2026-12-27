@@ -18,6 +18,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.key
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
@@ -83,15 +84,16 @@ internal fun RichBookContinuousFeed(
     onTapWord: ((String) -> Unit)? = null,
 ) {
     val feedIndex = remember(document) { BookFeedBuilder.build(document) }
-    val initialFeedIdx = remember(docName, bookState?.bookId) {
-        if (bookState != null) feedIndex.feedIndexFor(bookState.lastSectionIndex, bookState.lastParagraphIndex)
-        else feedIndex.feedIndexFor(safeIdx, 0)
-    }
-    val initialOffset = remember(docName, bookState?.bookId) { bookState?.lastScrollOffsetPx?.coerceAtLeast(0) ?: 0 }
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = initialFeedIdx,
-        initialFirstVisibleItemScrollOffset = initialOffset,
-    )
+    key(docName, bookState?.bookId) {
+        val initialFeedIdx = remember {
+            if (bookState != null) feedIndex.feedIndexFor(bookState.lastSectionIndex, bookState.lastParagraphIndex)
+            else feedIndex.feedIndexFor(safeIdx, 0)
+        }
+        val initialOffset = remember { bookState?.lastScrollOffsetPx?.coerceAtLeast(0) ?: 0 }
+        val listState = rememberLazyListState(
+            initialFirstVisibleItemIndex = initialFeedIdx,
+            initialFirstVisibleItemScrollOffset = initialOffset,
+        )
 
     LaunchedEffect(jumpRequest?.token) {
         val req = jumpRequest ?: return@LaunchedEffect
@@ -195,6 +197,7 @@ internal fun RichBookContinuousFeed(
             }
         }
     }
+    }
 }
 
 @OptIn(FlowPreview::class)
@@ -246,19 +249,20 @@ internal fun RichBookChapterSection(
     val hasBookCoverHeader = isBook && safeIdx == 0 && hasCoverMeta
     val hasTitleItem = activeSection.title.isNotBlank()
     val headerItemsCount = (if (hasBookCoverHeader) 1 else 0) + (if (hasTitleItem) 1 else 0)
-    val initialItemIdx = remember(docName, safeIdx, bookState?.bookId, readingMode) {
-        val savedSection = bookState?.lastSectionIndex == safeIdx
-        if (savedSection && (bookState?.lastParagraphIndex ?: 0) > 0) {
-            (headerItemsCount + (bookState?.lastParagraphIndex ?: 0)).coerceAtLeast(0)
-        } else 0
-    }
-    val initialItemOffset = remember(docName, safeIdx, bookState?.bookId, readingMode) {
-        if (bookState != null && bookState.lastSectionIndex == safeIdx) bookState.lastScrollOffsetPx.coerceAtLeast(0) else 0
-    }
-    val listState = rememberLazyListState(
-        initialFirstVisibleItemIndex = initialItemIdx,
-        initialFirstVisibleItemScrollOffset = initialItemOffset,
-    )
+    key(docName, safeIdx, bookState?.bookId, readingMode) {
+        val initialItemIdx = remember {
+            val savedSection = bookState?.lastSectionIndex == safeIdx
+            if (savedSection && (bookState?.lastParagraphIndex ?: 0) > 0) {
+                (headerItemsCount + (bookState?.lastParagraphIndex ?: 0)).coerceAtLeast(0)
+            } else 0
+        }
+        val initialItemOffset = remember {
+            if (bookState != null && bookState.lastSectionIndex == safeIdx) bookState.lastScrollOffsetPx.coerceAtLeast(0) else 0
+        }
+        val listState = rememberLazyListState(
+            initialFirstVisibleItemIndex = initialItemIdx,
+            initialFirstVisibleItemScrollOffset = initialItemOffset,
+        )
 
     LaunchedEffect(jumpRequest?.token, safeIdx) {
         val req = jumpRequest ?: return@LaunchedEffect
@@ -358,4 +362,5 @@ internal fun RichBookChapterSection(
     }
     if (isBook) Box(modifier = Modifier.fillMaxSize()) { listContent() }
     else SelectionContainer(modifier = Modifier.fillMaxSize()) { listContent() }
+    }
 }

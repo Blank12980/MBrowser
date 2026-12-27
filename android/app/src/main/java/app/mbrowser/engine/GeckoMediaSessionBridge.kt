@@ -39,6 +39,7 @@ data class WebMediaState(
  */
 internal class GeckoMediaSessionBridge(
     context: Context,
+    private val isLiveSession: (tabId: String, session: GeckoSession) -> Boolean = { _, _ -> true },
     private val onSuspendPolicyChanged: (tabId: String, allowBackgroundMedia: Boolean) -> Unit,
 ) {
     private data class TabMediaEntry(
@@ -96,23 +97,33 @@ internal class GeckoMediaSessionBridge(
         onFullscreenMedia: (Boolean, Long, Long) -> Unit,
     ): MediaSession.Delegate = object : MediaSession.Delegate {
         override fun onActivated(session: GeckoSession, mediaSession: MediaSession) {
+            if (!isLiveSession(tabId, session)) return
             val title = titleProvider().ifBlank { appStr(R.string.web_media_in_mbrowser, "Media in MBrowser") }
             val next = WebMediaState(tabId = tabId, active = true, playing = false, title = title, incognito = incognito)
-            val snap = synchronized(lock) {
+            val (snap, becameActive) = synchronized(lock) {
                 tabEntries[tabId] = TabMediaEntry(next, WeakReference(mediaSession))
-                activeTabId = tabId
-                publishActiveLocked()
+                val currentPlaying = activeTabId?.let { it != tabId && tabEntries[it]?.state?.playing == true } == true
+                if (!currentPlaying) {
+                    activeTabId = tabId
+                    publishActiveLocked() to true
+                } else {
+                    _mediaState.value to false
+                }
             }
             onSuspendPolicyChanged(tabId, true)
-            WebMediaControlRegistry.bridge = this@GeckoMediaSessionBridge
-            syncForegroundService(snap)
+            if (becameActive) {
+                WebMediaControlRegistry.bridge = this@GeckoMediaSessionBridge
+                syncForegroundService(snap)
+            }
         }
 
         override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
+            if (!isLiveSession(tabId, session)) return
             deactivateTab(tabId, notifyPolicy = true)
         }
 
         override fun onMetadata(session: GeckoSession, mediaSession: MediaSession, meta: MediaSession.Metadata) {
+            if (!isLiveSession(tabId, session)) return
             val fallbackTitle = titleProvider().ifBlank { appStr(R.string.web_media_short, "Media") }
             val (snap, shouldSync) = synchronized(lock) {
                 val base = baseStateLocked(tabId, incognito)
@@ -137,6 +148,7 @@ internal class GeckoMediaSessionBridge(
         }
 
         override fun onFeatures(session: GeckoSession, mediaSession: MediaSession, features: Long) {
+            if (!isLiveSession(tabId, session)) return
             val (snap, shouldSync) = synchronized(lock) {
                 val base = baseStateLocked(tabId, incognito)
                 val sessionRef = tabEntries[tabId]?.sessionRef ?: WeakReference(mediaSession)
@@ -147,6 +159,7 @@ internal class GeckoMediaSessionBridge(
         }
 
         override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+            if (!isLiveSession(tabId, session)) return
             val fallbackTitle = titleProvider().ifBlank { appStr(R.string.web_media_short, "Media") }
             val snap = synchronized(lock) {
                 val base = baseStateLocked(tabId, incognito)
@@ -167,6 +180,7 @@ internal class GeckoMediaSessionBridge(
         }
 
         override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+            if (!isLiveSession(tabId, session)) return
             val (snap, shouldSync) = synchronized(lock) {
                 val entry = tabEntries[tabId] ?: return@synchronized _mediaState.value to false
                 tabEntries[tabId] = entry.copy(state = entry.state.copy(playing = false))
@@ -176,16 +190,18 @@ internal class GeckoMediaSessionBridge(
         }
 
         override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+            if (!isLiveSession(tabId, session)) return
             deactivateTab(tabId, notifyPolicy = true)
         }
 
         override fun onPositionState(session: GeckoSession, mediaSession: MediaSession, positionState: MediaSession.PositionState) {
+            if (!isLiveSession(tabId, session)) return
             val (snap, shouldSync) = synchronized(lock) {
                 val entry = tabEntries[tabId] ?: return@synchronized _mediaState.value to false
                 val updated = entry.state.copy(
-                    durationSec = positionState.duration.coerceAtLeast(0.0),
-                    positionSec = positionState.position.coerceAtLeast(0.0),
-                    playbackRate = positionState.playbackRate.takeIf { it > 0.0 } ?: 1.0,
+                    durationSec = positionState.duration.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                    positionSec = positionState.position.takeIf { it.isFinite() && it >= 0.0 } ?: 0.0,
+                    playbackRate = positionState.playbackRate.takeIf { it.isFinite() && it > 0.0 } ?: 1.0,
                 )
                 tabEntries[tabId] = entry.copy(state = updated)
                 if (activeTabId == tabId) publishActiveLocked() to true else _mediaState.value to false
@@ -199,6 +215,7 @@ internal class GeckoMediaSessionBridge(
             enabled: Boolean,
             meta: MediaSession.ElementMetadata?,
         ) {
+            if (!isLiveSession(tabId, session)) return
             val width = meta?.width ?: 0L
             val height = meta?.height ?: 0L
             val hasDims = width > 0L && height > 0L
@@ -237,14 +254,25 @@ internal class GeckoMediaSessionBridge(
     }
 
     fun stop() {
-        val stopped = synchronized(lock) {
-            val id = activeTabId
-            val ref = id?.let { tabEntries[it]?.sessionRef?.get() }
-            id to ref
+        val entries = synchronized(lock) {
+            val snapshot = tabEntries.entries.map { it.key to it.value.sessionRef?.get() }
+            tabEntries.clear()
+            activeTabId = null
+            publishActiveLocked()
+            snapshot
         }
-        stopped.second?.stop()
-        val id = stopped.first
-        if (!id.isNullOrBlank()) deactivateTab(id, notifyPolicy = true) else stopForegroundService()
+        entries.forEach { (id, session) ->
+            runCatching { session?.stop() }
+            onSuspendPolicyChanged(id, false)
+        }
+        stopForegroundService()
+    }
+
+    fun dispose() {
+        stop()
+        if (WebMediaControlRegistry.bridge === this) {
+            WebMediaControlRegistry.bridge = null
+        }
     }
 
     fun seekTo(positionSec: Double) {

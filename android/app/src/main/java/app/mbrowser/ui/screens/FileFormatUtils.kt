@@ -23,6 +23,7 @@ import app.mbrowser.engine.downloadEta
 import app.mbrowser.engine.formatTransferTime
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
+import app.mbrowser.ui.theme.MBrowserTokens
 import java.util.Locale
 import kotlin.math.roundToLong
 
@@ -165,7 +166,7 @@ internal fun DownloadStatusIndicator(
         item.failedMessage != null -> {
             Box(
                 modifier = Modifier
-                    .size(36.dp)
+                    .size(MBrowserTokens.TouchTarget)
                     .clip(CircleShape)
                     .let { base -> if (onCancelOrResume != null) base.clickable(onClick = onCancelOrResume) else base },
                 contentAlignment = Alignment.Center,
@@ -180,7 +181,7 @@ internal fun DownloadStatusIndicator(
         }
         item.completed -> {
             Box(
-                modifier = Modifier.size(36.dp),
+                modifier = Modifier.size(MBrowserTokens.TouchTarget),
                 contentAlignment = Alignment.Center,
             ) {
                 Icon(
@@ -195,7 +196,7 @@ internal fun DownloadStatusIndicator(
             val pct = downloadProgress(item)
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(MBrowserTokens.TouchTarget)
                     .clip(CircleShape)
                     .let { if (onCancelOrResume != null) it.clickable(onClick = onCancelOrResume) else it },
                 contentAlignment = Alignment.Center,
@@ -222,7 +223,7 @@ internal fun DownloadStatusIndicator(
             val pct = downloadProgress(item)
             Box(
                 modifier = Modifier
-                    .size(40.dp)
+                    .size(MBrowserTokens.TouchTarget)
                     .clip(CircleShape)
                     .let { if (onCancelOrResume != null) it.clickable(onClick = onCancelOrResume) else it },
                 contentAlignment = Alignment.Center,

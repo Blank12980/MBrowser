@@ -88,15 +88,7 @@ internal fun SandboxedHtmlWebView(
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(Unit) {
-        onDispose {
-            currentOnWebViewReady(null)
-            activeWebView?.let { web ->
-                web.stopLoading()
-                web.loadUrl(SANDBOX_BASE_URL)
-                web.destroy()
-            }
-            activeWebView = null
-        }
+        onDispose { currentOnWebViewReady(null) }
     }
 
     AndroidView(
@@ -116,6 +108,7 @@ internal fun SandboxedHtmlWebView(
                     },
                     onExternalLink = { url -> currentOnExternalLinkTapped(url) },
                     onBlockedLink = { currentOnBlockedLinkTapped() },
+                    onAnchorLink = { anchor -> navigateToHtmlAnchor(this, anchor, currentAllowJs) },
                 )
                 activeWebView = this
                 currentOnWebViewReady(this)
@@ -132,6 +125,13 @@ internal fun SandboxedHtmlWebView(
                 navigateToHtmlAnchor(web, pendingAnchorId, allowJavaScript)
                 currentOnAnchorConsumed()
             }
+        },
+        onRelease = { web ->
+            if (activeWebView === web) activeWebView = null
+            currentOnWebViewReady(null)
+            web.stopLoading()
+            web.loadUrl(SANDBOX_BASE_URL)
+            web.destroy()
         },
     )
 }
@@ -185,6 +185,7 @@ internal class SandboxedHtmlWebViewClient(
     private val onNavStateChanged: (WebView) -> Unit = {},
     private val onExternalLink: (String) -> Unit = {},
     private val onBlockedLink: () -> Unit = {},
+    private val onAnchorLink: (String) -> Unit = {},
 ) : WebViewClient() {
 
     override fun onPageFinished(view: WebView, url: String?) {
@@ -213,7 +214,12 @@ internal class SandboxedHtmlWebViewClient(
         val raw = uri.toString()
         val scheme = uri.scheme?.lowercase(Locale.ROOT).orEmpty()
         return when {
-            raw == SANDBOX_BASE_URL || raw.startsWith("$SANDBOX_BASE_URL#") -> false
+            raw.startsWith("$SANDBOX_BASE_URL#") -> {
+                val anchor = raw.substringAfter('#')
+                if (anchor.isNotEmpty()) onAnchorLink(anchor)
+                true
+            }
+            raw == SANDBOX_BASE_URL -> false
             scheme == "http" || scheme == "https" -> {
                 if (request.hasGesture()) onExternalLink(raw)
                 true

@@ -18,6 +18,8 @@ import app.mbrowser.ui.screens.HelpScreen
 import app.mbrowser.ui.screens.HomeSettingsSubScreen
 import app.mbrowser.ui.screens.LibraryScreen
 import app.mbrowser.ui.screens.ModelsScreen
+import app.mbrowser.ui.screens.PluginDetailScreen
+import app.mbrowser.ui.screens.PluginsScreen
 import app.mbrowser.ui.screens.PrivacyProxyScreen
 import app.mbrowser.ui.screens.ProfilesSubScreen
 import app.mbrowser.ui.screens.SearchSettingsSubScreen
@@ -111,6 +113,14 @@ internal fun RootScreenRouter(
             onBack = onBack,
         )
         MBrowserScreen.EXTENSIONS -> ExtensionsScreen(
+            viewModel = viewModel,
+            onBack = onBack,
+        )
+        MBrowserScreen.PLUGINS -> PluginsScreen(
+            viewModel = viewModel,
+            onBack = onBack,
+        )
+        MBrowserScreen.PLUGIN_DETAIL -> PluginDetailScreen(
             viewModel = viewModel,
             onBack = onBack,
         )

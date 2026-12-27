@@ -9,6 +9,7 @@ import com.tom_roush.pdfbox.cos.COSName
 import com.tom_roush.pdfbox.pdmodel.PDPage
 import com.tom_roush.pdfbox.pdmodel.graphics.image.PDImage
 
+private const val FULL_ROTATION = 360
 private const val ROTATE_90 = 90
 private const val ROTATE_180 = 180
 private const val ROTATE_270 = 270
@@ -16,7 +17,7 @@ private const val MAX_RASTER_AREAS_PER_PAGE = 96
 private const val MIN_RASTER_IMAGE_PX = 12
 private const val MIN_RASTER_FRACTION = 0.012f
 
-fun NormalizedRect.toPdfDisplay(rotation: Int): NormalizedRect = when (rotation) {
+fun NormalizedRect.toPdfDisplay(rotation: Int): NormalizedRect = when (((rotation % FULL_ROTATION) + FULL_ROTATION) % FULL_ROTATION) {
     ROTATE_90 -> NormalizedRect(1f - bottom, left, 1f - top, right)
     ROTATE_180 -> NormalizedRect(1f - right, 1f - bottom, 1f - left, 1f - top)
     ROTATE_270 -> NormalizedRect(top, 1f - right, bottom, 1f - left)
@@ -26,7 +27,7 @@ fun NormalizedRect.toPdfDisplay(rotation: Int): NormalizedRect = when (rotation)
 fun rasterAreasOf(page: PDPage): List<NormalizedRect> {
     val collector = PdfImageRegions(page)
     collector.processPage(page)
-    return collector.areas.takeIf { it.size <= MAX_RASTER_AREAS_PER_PAGE }.orEmpty()
+    return collector.areas.toList()
 }
 
 private class PdfImageRegions(page: PDPage) : PDFGraphicsStreamEngine(page) {
@@ -37,7 +38,7 @@ private class PdfImageRegions(page: PDPage) : PDFGraphicsStreamEngine(page) {
     private var pendingClip: Path.FillType? = null
 
     override fun drawImage(image: PDImage) {
-        if (areas.size > MAX_RASTER_AREAS_PER_PAGE ||
+        if (areas.size >= MAX_RASTER_AREAS_PER_PAGE ||
             image.width < MIN_RASTER_IMAGE_PX ||
             image.height < MIN_RASTER_IMAGE_PX
         ) return
@@ -47,7 +48,7 @@ private class PdfImageRegions(page: PDPage) : PDFGraphicsStreamEngine(page) {
         val clip = graphicsState.currentClippingPath.bounds
         val visible = RectF(points.minOf { it.x }, points.minOf { it.y }, points.maxOf { it.x }, points.maxOf { it.y })
         if (!visible.intersect(clip.left.toFloat(), clip.top.toFloat(), clip.right.toFloat(), clip.bottom.toFloat())) return
-        val crop = page.cropBox
+        val crop = page.cropBox ?: page.mediaBox ?: return
         if (crop.width <= 0f || crop.height <= 0f) return
         val mapped = NormalizedRect(
             (visible.left - crop.lowerLeftX) / crop.width,

@@ -242,6 +242,13 @@ object Fb2Parser {
     private fun onStructureStartTag(name: String, attrs: Map<String, String>, state: ParseState) {
         when (name) {
             "body" -> {
+                state.inDescription = false
+                state.inTitleInfo = false
+                state.inAuthor = false
+                state.inCoverpage = false
+                state.inAnnotation = false
+                state.currentSimpleTag = null
+                state.simpleBuffer.clear()
                 val bodyName = attrs["name"].orEmpty().trim().lowercase(Locale.ROOT)
                 state.bodyMode = if (bodyName in noteBodyNames) BodyMode.NOTES else BodyMode.MAIN
                 state.stack.clear()
@@ -518,10 +525,34 @@ object Fb2Parser {
         }
     }
 
+    private fun stripDescriptionBlocks(xml: String): String {
+        val out = StringBuilder(xml.length)
+        var pos = 0
+        while (pos < xml.length) {
+            val open = xml.indexOf("<description", pos, ignoreCase = true)
+            if (open < 0) {
+                out.append(xml, pos, xml.length)
+                pos = xml.length
+            } else {
+                val after = open + "<description".length
+                val next = if (after < xml.length) xml[after] else '>'
+                if (next != '>' && !next.isWhitespace() && next != '/') {
+                    out.append(xml, pos, after)
+                    pos = after
+                } else {
+                    out.append(xml, pos, open).append(' ')
+                    val close = xml.indexOf("</description", after, ignoreCase = true)
+                    val closeEnd = if (close >= 0) xml.indexOf('>', close + "</description".length) else -1
+                    pos = if (closeEnd >= 0) closeEnd + 1 else xml.length
+                }
+            }
+        }
+        return out.toString()
+    }
+
     private fun fallbackSectionsFromRawXml(cleanedXml: String, bookTitle: String): List<DocumentSection> {
         val stripped = decodeXmlAndHtmlEntities(
-            cleanedXml
-                .replace(Regex("""(?is)<description\b[^>]*>.*?</description>"""), " ")
+            stripDescriptionBlocks(cleanedXml)
                 .replace(Regex("""(?is)</?(p|v|title|section|br|empty-line)\b[^>]*>"""), "\n")
                 .replace(Regex("<[^>]+>"), " "),
         )

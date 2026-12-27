@@ -25,7 +25,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.activity.result.contract.ActivityResultContract
+import android.app.Activity
+import android.net.Uri
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -53,6 +58,19 @@ import kotlinx.coroutines.withContext
 import java.io.File
 
 private const val MAX_EDITOR_EXPORT_EDGE = 4096
+private const val FULL_TURN_QUARTERS = 4
+
+internal class DynamicCreateDocumentContract : ActivityResultContract<Pair<String, String>, Uri?>() {
+    override fun createIntent(context: Context, input: Pair<String, String>): Intent =
+        Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = input.second
+            putExtra(Intent.EXTRA_TITLE, input.first)
+        }
+
+    override fun parseResult(resultCode: Int, intent: Intent?): Uri? =
+        if (resultCode == Activity.RESULT_OK) intent?.data else null
+}
 
 internal fun copyPhotoTextToClipboard(context: Context, text: String, onNotify: (String) -> Unit) {
     val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -143,11 +161,16 @@ internal fun BoxScope.PhotoEditorViewportStage(
 ) {
     val c = MBrowserColors
     val imgRatio = bmp.width.toFloat() / bmp.height.coerceAtLeast(1)
+    val latestZoom by rememberUpdatedState(zoom)
+    val latestResetZoom by rememberUpdatedState(onResetZoom)
+    val latestZoomDoubleTap by rememberUpdatedState(onZoomDoubleTap)
     val zoomMod = if (activeTab == PhotoEditorTab.VIEW_OCR) {
         Modifier
-            .transformable(state = transformState, canPan = { zoom > 1.02f }, lockRotationOnZoomPan = true)
+            .transformable(state = transformState, canPan = { latestZoom > 1.02f }, lockRotationOnZoomPan = true)
             .pointerInput(Unit) {
-                detectTapGestures(onDoubleTap = { if (zoom > 1.15f) onResetZoom() else onZoomDoubleTap() })
+                detectTapGestures(
+                    onDoubleTap = { if (latestZoom > 1.15f) latestResetZoom() else latestZoomDoubleTap() },
+                )
             }
             .graphicsLayer {
                 scaleX = zoom
@@ -180,6 +203,7 @@ internal fun BoxScope.PhotoEditorViewportStage(
                 PhotoEditorTab.CROP -> CropOverlayBox(
                     crop = editState.cropRect,
                     aspectRatio = editState.aspectPreset.ratio,
+                    bitmapAspectRatio = imgRatio,
                     onCropChange = onApplyCrop,
                 )
                 PhotoEditorTab.MARKUP -> MarkupDrawingOverlay(
@@ -257,4 +281,43 @@ internal fun BoxScope.PhotoEditorViewportStage(
             )
         }
     }
+}
+
+internal suspend fun renderEditorPreviewTriplet(
+    base: Bitmap,
+    editState: PhotoEditState,
+    maxEdgePx: Int,
+): Triple<Bitmap, Bitmap, Bitmap> = withContext(Dispatchers.Default) {
+    val fullCrop = app.mbrowser.engine.ocr.NormalizedRect(0f, 0f, 1f, 1f)
+    val rendered = if (!editState.isModified) base
+    else PhotoEditorEngine.renderEditedBitmap(base, editState, maxOutputEdge = maxEdgePx)
+    val uncropped = if (editState.cropRect == fullCrop) rendered
+    else PhotoEditorEngine.renderEditedBitmap(base, editState.copy(cropRect = fullCrop), maxOutputEdge = maxEdgePx)
+    val identityTransform = editState.rotationQuarterTurns % FULL_TURN_QUARTERS == 0 &&
+        editState.straightenDegrees == 0f &&
+        !editState.flipHorizontal &&
+        !editState.flipVertical &&
+        editState.cropRect == fullCrop
+    val markup = if (identityTransform) rendered
+    else PhotoEditorEngine.renderEditedBitmap(
+        base,
+        editState.copy(
+            rotationQuarterTurns = 0,
+            straightenDegrees = 0f,
+            flipHorizontal = false,
+            flipVertical = false,
+            cropRect = fullCrop,
+        ),
+        maxOutputEdge = maxEdgePx,
+    )
+    Triple(rendered, uncropped, markup)
+}
+
+private const val MIN_PAN_ZOOM_EPSILON = 1.02f
+
+internal fun clampPhotoPan(pan: Offset, viewportSize: androidx.compose.ui.unit.IntSize, zoom: Float): Offset {
+    if (zoom <= MIN_PAN_ZOOM_EPSILON) return Offset.Zero
+    val maxX = viewportSize.width * (zoom - 1f) * 0.5f
+    val maxY = viewportSize.height * (zoom - 1f) * 0.5f
+    return Offset(pan.x.coerceIn(-maxX, maxX), pan.y.coerceIn(-maxY, maxY))
 }

@@ -1,20 +1,22 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
+fn unix_now_clamped(unit_fn: fn(std::time::Duration) -> i128) -> i64 {
+    let now = SystemTime::now();
+    let val = match now.duration_since(UNIX_EPOCH) {
+        Ok(d) => unit_fn(d),
+        Err(err) => -unit_fn(err.duration()),
+    };
+    val.clamp(i64::MIN as i128, i64::MAX as i128) as i64
+}
+
 pub(crate) fn now_millis() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+    unix_now_clamped(|d| d.as_millis() as i128)
 }
 
 pub(crate) fn now_micros() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_micros() as i64)
-        .unwrap_or(0)
+    unix_now_clamped(|d| d.as_micros() as i128)
 }
 
-#[cfg(test)]
 pub(crate) fn now_nanos() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -23,10 +25,7 @@ pub(crate) fn now_nanos() -> u128 {
 }
 
 pub(crate) fn now_rfc3339() -> String {
-    let secs = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let secs = unix_now_clamped(|d| d.as_secs() as i128);
     format_rfc3339_secs(secs)
 }
 

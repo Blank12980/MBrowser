@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -77,9 +78,10 @@ internal fun PrivacyAdBlockSettingsCard(
                 DateFormat.getDateInstance(DateFormat.SHORT).format(Date(updatedAt)),
             )
         } else stringResource(R.string.adblock_sub_builtin_suffix)
+        val ruleCountText = pluralStringResource(R.plurals.adblock_sub_rule_count, count, count)
         MBrowserToggleRow(
             title = spec.title,
-            subtitle = stringResource(R.string.adblock_sub_detail, spec.description, count, dateText),
+            subtitle = stringResource(R.string.adblock_sub_detail, spec.description, ruleCountText, dateText),
             checked = spec.id.isEnabled(cfg),
             onCheckedChange = { enabled ->
                 viewModel.privacy.updateAdBlock { withListToggle(spec.id, enabled) }

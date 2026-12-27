@@ -10,6 +10,8 @@ import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.SlowScriptResponse
 import org.mozilla.geckoview.WebResponse
+import java.net.URLDecoder
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -18,7 +20,93 @@ private const val CONTEXT_EVENT_DEDUP_WINDOW_MS = 500L
 private const val CONTEXT_IMAGE_DELAY_MS = 180L
 private const val CONTEXT_LINK_DELAY_MS = 160L
 private const val COMPLETE_PROGRESS = 100
-private val CONTENT_DISP_FILENAME_REGEX = Regex("""filename\*?=(?:UTF-8''|"?)([^";\r\n]+)""", RegexOption.IGNORE_CASE)
+private val UNSAFE_DISP_CHARS = Regex("""[\r\n\u0000]""")
+
+internal fun parseContentDispositionFilename(header: String?): String? {
+    if (header.isNullOrBlank()) return null
+    val params = splitContentDispositionParams(header)
+    var fallback: String? = null
+    for (param in params) {
+        val eq = param.indexOf('=')
+        if (eq <= 0) continue
+        val key = param.substring(0, eq).trim().lowercase(Locale.ROOT)
+        val rawVal = param.substring(eq + 1).trim()
+        if (key == "filename*") {
+            decodeRfc5987Value(rawVal)?.let { return it }
+        } else if (key == "filename" && fallback == null) {
+            fallback = unquoteDispositionValue(rawVal)
+        }
+    }
+    return fallback
+}
+
+private fun splitContentDispositionParams(header: String): List<String> {
+    val parts = mutableListOf<String>()
+    val cur = StringBuilder()
+    var inQuotes = false
+    var escaped = false
+    for (ch in header) {
+        when {
+            escaped -> {
+                cur.append(ch)
+                escaped = false
+            }
+            ch == '\\' && inQuotes -> {
+                cur.append(ch)
+                escaped = true
+            }
+            ch == '"' -> {
+                inQuotes = !inQuotes
+                cur.append(ch)
+            }
+            ch == ';' && !inQuotes -> {
+                parts += cur.toString()
+                cur.setLength(0)
+            }
+            else -> cur.append(ch)
+        }
+    }
+    if (cur.isNotEmpty()) parts += cur.toString()
+    return parts
+}
+
+private fun decodeRfc5987Value(raw: String): String? {
+    val value = unquoteDispositionValue(raw) ?: return null
+    val firstQuote = value.indexOf('\'')
+    val secondQuote = if (firstQuote >= 0) value.indexOf('\'', firstQuote + 1) else -1
+    if (firstQuote <= 0 || secondQuote < 0) return null
+    val charsetName = value.substring(0, firstQuote).trim().uppercase(Locale.ROOT)
+    val charset = if (charsetName == "UTF-8" || charsetName == "ISO-8859-1") charsetName else return null
+    val encoded = value.substring(secondQuote + 1)
+    return runCatching { URLDecoder.decode(encoded.replace("+", "%2B"), charset) }
+        .getOrNull()
+        ?.replace(UNSAFE_DISP_CHARS, "")
+        ?.trim()
+        ?.takeIf { it.isNotEmpty() }
+}
+
+private fun unquoteDispositionValue(raw: String): String? {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return null
+    val unquoted = if (trimmed.length >= 2 && trimmed.first() == '"' && trimmed.last() == '"') {
+        buildString {
+            var i = 1
+            while (i < trimmed.length - 1) {
+                val c = trimmed[i]
+                if (c == '\\' && i + 1 < trimmed.length - 1) {
+                    append(trimmed[i + 1])
+                    i += 2
+                } else {
+                    append(c)
+                    i += 1
+                }
+            }
+        }
+    } else {
+        trimmed
+    }
+    return unquoted.replace(UNSAFE_DISP_CHARS, "").trim().takeIf { it.isNotEmpty() }
+}
 
 internal fun headerIgnoreCase(headers: Map<String, String>, name: String): String? =
     headers[name] ?: headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value
@@ -69,6 +157,7 @@ internal class GeckoSessionDelegates(
             }
 
             override fun onProgressChange(session: GeckoSession, progress: Int) {
+                if (state.sessions[tab.id] !== session) return
                 val (nextPhase, action) = onNavigationProgress(state.loadPhases[tab.id], progress)
                 if (nextPhase != null) state.loadPhases[tab.id] = nextPhase
                 when (action) {
@@ -87,11 +176,13 @@ internal class GeckoSessionDelegates(
                 session: GeckoSession,
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation,
             ) {
+                if (state.sessions[tab.id] !== session) return
                 if (offlineTargetBridge.hasOfflineTarget(tab.id)) return
                 engine.onSecurityChanged?.invoke(tab.id, securityInfo.isSecure, securityInfo.isException, securityInfo.host)
             }
 
             override fun onSessionStateChange(session: GeckoSession, sessionState: GeckoSession.SessionState) {
+                if (state.sessions[tab.id] !== session) return
                 // Keep in-memory state for all tabs, but persist to disk ONLY for non-incognito tabs.
                 state.savedSessionStates[tab.id] = sessionState
                 if (!tab.incognito) {
@@ -107,7 +198,10 @@ internal class GeckoSessionDelegates(
         private var slowScriptTracker: SlowScriptTracker? = null
 
         override fun onCloseRequest(session: GeckoSession) {
-            state.mainHandler.post { engine.onCloseTabRequested?.invoke(tab.id) }
+            if (state.sessions[tab.id] !== session) return
+            state.mainHandler.post {
+                if (state.sessions[tab.id] === session) engine.onCloseTabRequested?.invoke(tab.id)
+            }
         }
 
         override fun onKill(session: GeckoSession) = sessionOps.handleSessionDeath(tab, session, "onKill")
@@ -115,6 +209,7 @@ internal class GeckoSessionDelegates(
         override fun onCrash(session: GeckoSession) = sessionOps.handleSessionDeath(tab, session, "onCrash")
 
         override fun onSlowScript(session: GeckoSession, scriptFileName: String): GeckoResult<SlowScriptResponse> {
+            if (state.sessions[tab.id] !== session) return GeckoResult.fromValue(SlowScriptResponse.STOP)
             val (nextTracker, shouldStop) = nextSlowScriptDecision(slowScriptTracker, SystemClock.elapsedRealtime())
             slowScriptTracker = nextTracker
             return if (shouldStop) {
@@ -137,6 +232,7 @@ internal class GeckoSessionDelegates(
         }
 
         override fun onTitleChange(session: GeckoSession, title: String?) {
+            if (state.sessions[tab.id] !== session) return
             if (!title.isNullOrBlank()) {
                 engine.onPageNavigated?.invoke(tab.id, "", title)
             }
@@ -162,10 +258,15 @@ internal class GeckoSessionDelegates(
             screenY: Int,
             element: GeckoSession.ContentDelegate.ContextElement,
         ) {
+            if (state.sessions[tab.id] !== session) return
             dispatchContextMenuElement(tab, element)
         }
 
         override fun onExternalResponse(session: GeckoSession, response: WebResponse) {
+            if (state.sessions[tab.id] !== session) {
+                runCatching { response.body?.close() }
+                return
+            }
             engine.onPageLoadCancelled?.invoke(tab.id)
             val uri = response.uri
             if (uri.isNullOrBlank()) {
@@ -173,7 +274,7 @@ internal class GeckoSessionDelegates(
                 return
             }
             val disp = headerIgnoreCase(response.headers, "Content-Disposition")
-            val filename = disp?.let { CONTENT_DISP_FILENAME_REGEX.find(it)?.groupValues?.getOrNull(1)?.trim()?.trim('"') }
+            val filename = parseContentDispositionFilename(disp)
             val len = resolveExternalContentLength(response.headers)
             val handler = engine.onExternalDownload
             if (handler != null) {
@@ -192,15 +293,20 @@ internal class GeckoSessionDelegates(
         }
     }
 
-    fun buildPermissionDelegate(incognito: Boolean = false): GeckoSession.PermissionDelegate =
+    fun buildPermissionDelegate(tabId: String = "", incognito: Boolean = false): GeckoSession.PermissionDelegate =
         object : GeckoSession.PermissionDelegate {
+            private fun isLiveVisible(session: GeckoSession): Boolean {
+                if (tabId.isEmpty()) return true
+                return state.sessions[tabId] === session && (state.visibleTabId == null || state.visibleTabId == tabId)
+            }
+
             override fun onAndroidPermissionsRequest(
                 session: GeckoSession,
                 permissions: Array<out String>?,
                 callback: GeckoSession.PermissionDelegate.Callback,
             ) {
                 val handler = engine.onRequestAndroidPermissions
-                if (permissions == null || handler == null) {
+                if (permissions == null || handler == null || !isLiveVisible(session)) {
                     callback.reject()
                 } else {
                     handler(permissions.map { it }.toTypedArray(), callback)
@@ -210,7 +316,12 @@ internal class GeckoSessionDelegates(
             override fun onContentPermissionRequest(
                 session: GeckoSession,
                 perm: GeckoSession.PermissionDelegate.ContentPermission,
-            ): GeckoResult<Int> = resolveContentPermission(perm, incognito)
+            ): GeckoResult<Int> {
+                if (!isLiveVisible(session)) {
+                    return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                }
+                return resolveContentPermission(tabId, session, perm, incognito)
+            }
 
             override fun onMediaPermissionRequest(
                 session: GeckoSession,
@@ -218,7 +329,13 @@ internal class GeckoSessionDelegates(
                 video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
                 audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
                 callback: GeckoSession.PermissionDelegate.MediaCallback,
-            ) = resolveMediaPermission(uri, video, audio, callback, incognito)
+            ) {
+                if (!isLiveVisible(session)) {
+                    callback.reject()
+                    return
+                }
+                resolveMediaPermission(tabId, session, uri, video, audio, callback, incognito)
+            }
         }
 
     private fun handlePageStart(tab: BrowserTabState, url: String) {
@@ -232,6 +349,7 @@ internal class GeckoSessionDelegates(
         val previousBase = state.lastPageBaseUrls.put(tab.id, baseUrl)
         if (previousBase != baseUrl) {
             extensionBridge.onPageStartCleanup(tab.id)
+            state.mainHandler.post { engine.onWebPromptDismissedByTab?.invoke(tab.id) }
         }
         engine.onPdfPageDetected?.invoke(tab.id, false)
         state.scrollYReset(tab.id)
@@ -324,6 +442,8 @@ internal class GeckoSessionDelegates(
     }
 
     private fun resolveContentPermission(
+        tabId: String,
+        session: GeckoSession,
         perm: GeckoSession.PermissionDelegate.ContentPermission,
         incognito: Boolean,
     ): GeckoResult<Int> {
@@ -351,6 +471,12 @@ internal class GeckoSessionDelegates(
         val decided = AtomicBoolean(false)
         val (title, detail) = contentPermissionText(perm.permission, originKey.ifBlank { perm.uri })
         state.mainHandler.post {
+            if (tabId.isNotEmpty() && (state.sessions[tabId] !== session || state.visibleTabId != tabId)) {
+                if (decided.compareAndSet(false, true)) {
+                    result.complete(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                }
+                return@post
+            }
             handler(
                 MBrowserGeckoEngine.ContentPermissionRequest(
                     id = "perm-${UUID.randomUUID()}",
@@ -377,6 +503,8 @@ internal class GeckoSessionDelegates(
     }
 
     private fun resolveMediaPermission(
+        tabId: String,
+        session: GeckoSession,
         uri: String,
         video: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
         audio: Array<out GeckoSession.PermissionDelegate.MediaSource>?,
@@ -396,13 +524,14 @@ internal class GeckoSessionDelegates(
         val needsVideo = videoSource != null
         val needsAudio = audioSource != null
         val handler = engine.onMediaPermissionRequest
+        val explicitlyDenied = (needsVideo && policy?.camera == false) || (needsAudio && policy?.microphone == false)
         val alreadyAllowed = (!needsVideo || policy?.camera == true) && (!needsAudio || policy?.microphone == true)
         when {
-            !needsVideo && !needsAudio -> callback.reject()
+            (!needsVideo && !needsAudio) || explicitlyDenied -> callback.reject()
             alreadyAllowed -> callback.grant(videoSource, audioSource)
             handler == null -> callback.reject()
             else -> emitMediaPermissionPrompt(
-                MediaPromptParams(uri, host, originKey, incognito, needsVideo, needsAudio, videoSource, audioSource),
+                MediaPromptParams(tabId, session, uri, host, originKey, incognito, needsVideo, needsAudio, videoSource, audioSource),
                 handler,
                 callback,
             )
@@ -410,6 +539,8 @@ internal class GeckoSessionDelegates(
     }
 
     private data class MediaPromptParams(
+        val tabId: String,
+        val session: GeckoSession,
         val uri: String,
         val host: String,
         val originKey: String,
@@ -427,6 +558,10 @@ internal class GeckoSessionDelegates(
     ) {
         val decided = AtomicBoolean(false)
         state.mainHandler.post {
+            if (params.tabId.isNotEmpty() && (state.sessions[params.tabId] !== params.session || state.visibleTabId != params.tabId)) {
+                if (decided.compareAndSet(false, true)) callback.reject()
+                return@post
+            }
             handler(
                 MBrowserGeckoEngine.MediaPermissionRequest(
                     id = "media-${UUID.randomUUID()}",

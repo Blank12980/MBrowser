@@ -8,12 +8,17 @@ import androidx.core.util.AtomicFile
 import app.mbrowser.core.data.R
 import app.mbrowser.engine.AgentSecretRedactor
 import app.mbrowser.engine.dataStr
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.decodeFromStream
 import kotlinx.serialization.json.encodeToStream
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.IOException
 import java.io.InputStream
+import java.security.GeneralSecurityException
+import java.util.UUID
 
 /**
  * Encrypted local storage for passwords & AI API keys (Android Keystore AES-256-GCM)
@@ -60,14 +65,8 @@ class MBrowserRepository(
     fun saveTabSessionState(profileId: String, tabId: String, serializedState: String) {
         if (profileId.isBlank() || tabId.isBlank() || serializedState.isBlank()) return
         runCatching {
-            val file = AtomicFile(sessionStateFile(profileId, tabId))
-            val stream = file.startWrite()
-            try {
+            writeAtomicFile(sessionStateFile(profileId, tabId)) { stream ->
                 stream.write(serializedState.encodeToByteArray())
-                file.finishWrite(stream)
-            } catch (e: java.io.IOException) {
-                file.failWrite(stream)
-                throw e
             }
         }
     }
@@ -119,35 +118,43 @@ class MBrowserRepository(
 
     fun saveProfiles(profiles: List<BrowserProfile>, activeProfileId: String) {
         runCatching {
-            val atomic = AtomicFile(profilesFile)
-            val stream = atomic.startWrite()
-            try {
+            writeAtomicFile(profilesFile) { stream ->
                 stream.write(json.encodeToString(profiles).encodeToByteArray())
-                atomic.finishWrite(stream)
-            } catch (e: java.io.IOException) {
-                atomic.failWrite(stream)
-                throw e
             }
             vault.put("active_profile_id", activeProfileId)
         }
     }
 
-    fun loadActiveProfileId(): String =
-        vault.get("active_profile_id")
-            ?: DefaultData.defaultProfiles.first().id
+    fun loadActiveProfileId(): String = try {
+        vault.get("active_profile_id") ?: DefaultData.defaultProfiles.first().id
+    } catch (err: GeneralSecurityException) {
+        android.util.Log.w(TAG, "Vault unavailable while loading active_profile_id: ${err.message}")
+        DefaultData.defaultProfiles.first().id
+    } catch (err: IOException) {
+        android.util.Log.w(TAG, "I/O error while loading active_profile_id: ${err.message}")
+        DefaultData.defaultProfiles.first().id
+    } catch (err: IllegalStateException) {
+        android.util.Log.w(TAG, "Vault error while loading active_profile_id: ${err.message}")
+        DefaultData.defaultProfiles.first().id
+    }
 
     @Synchronized
     @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
     fun loadProfileState(profile: BrowserProfile): PersistedProfileState {
         val file = profileStateFile(profile.id)
         if (!file.exists()) return DefaultData.initialProfileState(profile)
-        return runCatching {
-            val loaded = AtomicFile(file).openRead().use { json.decodeFromStream<PersistedProfileState>(it) }
-            sanitizeLoadedProfileState(profile, loaded)
-        }.getOrElse {
+        val loaded = try {
+            AtomicFile(file).openRead().use { json.decodeFromStream<PersistedProfileState>(it) }
+        } catch (_: FileNotFoundException) {
+            return DefaultData.initialProfileState(profile)
+        } catch (_: SerializationException) {
             backupCorruptProfileState(file)
-            DefaultData.initialProfileState(profile)
+            return DefaultData.initialProfileState(profile)
+        } catch (_: IllegalArgumentException) {
+            backupCorruptProfileState(file)
+            return DefaultData.initialProfileState(profile)
         }
+        return sanitizeLoadedProfileState(profile, loaded)
     }
 
     private fun backupCorruptProfileState(file: File) {
@@ -163,24 +170,7 @@ class MBrowserRepository(
         profile: BrowserProfile,
         loaded: PersistedProfileState,
     ): PersistedProfileState {
-        val hydratedKeys = loaded.aiApiKeys.map { k ->
-            val storedSecret = getScopedVaultSecret("api_key_secret_${profile.id}_${k.id}", "api_key_secret_${k.id}")
-            if (storedSecret.isNotEmpty()) k.copy(secretKey = storedSecret) else k
-        }
-        val hydratedProxies = loaded.proxyProfiles.map { p ->
-            val storedUser = getScopedVaultSecret("proxy_user_${profile.id}_${p.id}", "proxy_user_${p.id}")
-            val storedPass = getScopedVaultSecret("proxy_pass_${profile.id}_${p.id}", "proxy_pass_${p.id}")
-            p.copy(
-                username = storedUser.ifEmpty { p.username },
-                password = storedPass.ifEmpty { p.password },
-            )
-        }
-        val storedXiaomiKey = getVaultSecret("ocr_xiaomi_api_key_${profile.id}")
-        val hydratedOcr = if (storedXiaomiKey.isNotEmpty()) {
-            loaded.ocrSettings.copy(xiaomiApiKey = storedXiaomiKey)
-        } else {
-            loaded.ocrSettings
-        }
+        val (hydratedKeys, hydratedProxies, hydratedOcr) = hydrateProfileSecrets(profile.id, loaded)
         val validKeyIds = hydratedKeys.map { it.id }.toSet()
         val rawCleanModels = loaded.aiModels.filter { it.apiKeyId.isNotBlank() && it.apiKeyId in validKeyIds }
         val cleanVoices = pruneTtsVoices(loaded.ttsVoices, rawCleanModels)
@@ -190,16 +180,14 @@ class MBrowserRepository(
         val cleanRouting = loaded.aiFeatureRouting
             .filterKeys { it in validRouteWires }
             .filterValues { it in validModelIds || LocalLlmEntry.isLocalRoutingId(it) }
-        val cleanTabs = migrateLegacyTabSessions(profile.id, loaded.tabs)
         val mergedEngines = (DefaultData.defaultSearchEngines + loaded.customization.searchEngines).distinctBy { it.id }
-        val cleanConversations = migrateLoadedConversations(loaded)
         val migratedFingerprint = if (loaded.fingerprintConfig.customUserAgent == FingerprintConfig.LEGACY_CHROME_UA) {
             loaded.fingerprintConfig.copy(userAgentPreset = "default", customUserAgent = "")
         } else {
             loaded.fingerprintConfig
         }
         return loaded.copy(
-            tabs = cleanTabs.ifEmpty { DefaultData.initialProfileState(profile).tabs },
+            tabs = migrateLegacyTabSessions(profile.id, loaded.tabs).ifEmpty { DefaultData.initialProfileState(profile).tabs },
             proxyProfiles = hydratedProxies,
             ocrSettings = hydratedOcr,
             fingerprintConfig = migratedFingerprint,
@@ -207,69 +195,60 @@ class MBrowserRepository(
             aiModels = cleanModels,
             ttsVoices = cleanVoices,
             aiFeatureRouting = cleanRouting,
-            agentConversations = cleanConversations,
-            aiLogs = hydrateAiLogsMedia(profile.id, loaded.aiLogs),
+            agentConversations = migrateLoadedConversations(loaded),
+            aiLogs = hydrateAiLogsMedia(aiLogMediaDir(profile.id), loaded.aiLogs),
             concurrencySettings = loaded.concurrencySettings.sanitized(),
             customization = loaded.customization.copy(searchEngines = mergedEngines),
         )
     }
 
-    private fun aiLogMediaDir(profileId: String): File =
-        File(context.filesDir, "profiles/$profileId/ai_log_media")
-
-    private fun hydrateAiLogsMedia(
+    private fun hydrateProfileSecrets(
         profileId: String,
-        logs: List<app.mbrowser.rust.AiRequestTelemetryDto>,
-    ): List<app.mbrowser.rust.AiRequestTelemetryDto> {
-        val dir = aiLogMediaDir(profileId)
-        if (!dir.isDirectory) return logs
-        fun resolveRef(img: app.mbrowser.rust.PromptImageRefDto): app.mbrowser.rust.PromptImageRefDto {
-            val hash = img.dataUrl.removePrefix(LOG_IMG_REF_PREFIX).takeIf {
-                img.dataUrl.startsWith(LOG_IMG_REF_PREFIX) && it.matches(HEX_SHA_REGEX)
-            } ?: return img
-            val file = File(dir, "$hash.txt")
-            return if (file.isFile) img.copy(dataUrl = file.readText(Charsets.UTF_8)) else img.copy(dataUrl = "")
+        loaded: PersistedProfileState,
+    ): Triple<List<AiApiKey>, List<ProxyProfile>, OcrSettings> {
+        val legacyMigratedFlag = "legacy_secrets_migrated_$profileId"
+        val allowLegacyFallback = getVaultSecret(legacyMigratedFlag).isEmpty() && !vault.lastReadFailed
+        val hydratedKeys = loaded.aiApiKeys.map { k ->
+            val secret = getScopedVaultSecret("api_key_secret_${profileId}_${k.id}", "api_key_secret_${k.id}", allowLegacyFallback)
+            if (secret.isNotEmpty()) k.copy(secretKey = secret) else k
         }
-        return logs.map { log ->
-            if (log.promptImages.isEmpty() && log.responseImages.isEmpty()) log
-            else log.copy(
-                promptImages = log.promptImages.map(::resolveRef),
-                responseImages = log.responseImages.map(::resolveRef),
-            )
+        val hydratedProxies = loaded.proxyProfiles.map { p ->
+            val user = getScopedVaultSecret("proxy_user_${profileId}_${p.id}", "proxy_user_${p.id}", allowLegacyFallback)
+            val pass = getScopedVaultSecret("proxy_pass_${profileId}_${p.id}", "proxy_pass_${p.id}", allowLegacyFallback)
+            p.copy(username = user.ifEmpty { p.username }, password = pass.ifEmpty { p.password })
+        }
+        if (allowLegacyFallback && !vault.lastReadFailed) {
+            markLegacySecretsMigrated(profileId, hydratedKeys, hydratedProxies, legacyMigratedFlag)
+        }
+        val storedXiaomiKey = getVaultSecret("ocr_xiaomi_api_key_$profileId")
+        val hydratedOcr = if (storedXiaomiKey.isNotEmpty()) loaded.ocrSettings.copy(xiaomiApiKey = storedXiaomiKey) else loaded.ocrSettings
+        return Triple(hydratedKeys, hydratedProxies, hydratedOcr)
+    }
+
+    private fun markLegacySecretsMigrated(
+        profileId: String,
+        keys: List<AiApiKey>,
+        proxies: List<ProxyProfile>,
+        flagKey: String,
+    ) {
+        keys.forEach { k ->
+            if (k.secretKey.isNotBlank()) saveVaultSecret("api_key_secret_${profileId}_${k.id}", k.secretKey)
+        }
+        proxies.forEach { p ->
+            if (p.username.isNotBlank()) saveVaultSecret("proxy_user_${profileId}_${p.id}", p.username)
+            if (p.password.isNotBlank()) saveVaultSecret("proxy_pass_${profileId}_${p.id}", p.password)
+        }
+        if (flagKey !in vaultReadFailedKeys && !vault.lastReadFailed) {
+            runCatching {
+                vault.put(flagKey, "1")
+                vaultSecretCache[flagKey] = "1"
+            }
         }
     }
 
-    private fun externalizeAiLogsMedia(
-        profileId: String,
-        logs: List<app.mbrowser.rust.AiRequestTelemetryDto>,
-    ): List<app.mbrowser.rust.AiRequestTelemetryDto> {
-        val dir = aiLogMediaDir(profileId)
-        val liveFiles = hashSetOf<String>()
-        val md = java.security.MessageDigest.getInstance("SHA-256")
-        fun offload(img: app.mbrowser.rust.PromptImageRefDto): app.mbrowser.rust.PromptImageRefDto {
-            val raw = img.dataUrl
-            if (raw.length < LOG_IMG_EXTERNALIZE_MIN_CHARS || !raw.startsWith("data:")) return img
-            val hash = md.digest(raw.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-            if (!dir.isDirectory) dir.mkdirs()
-            val fileName = "$hash.txt"
-            liveFiles += fileName
-            val out = File(dir, fileName)
-            if (!out.isFile) out.writeText(raw, Charsets.UTF_8)
-            return img.copy(dataUrl = "$LOG_IMG_REF_PREFIX$hash")
-        }
-        val mapped = logs.map { log ->
-            if (log.promptImages.isEmpty() && log.responseImages.isEmpty()) log
-            else log.copy(
-                promptImages = log.promptImages.map(::offload),
-                responseImages = log.responseImages.map(::offload),
-            )
-        }
-        if (dir.isDirectory) {
-            dir.listFiles()?.forEach { f ->
-                if (f.isFile && f.name !in liveFiles) f.delete()
-            }
-        }
-        return mapped
+    private fun aiLogMediaDir(profileId: String): File {
+        val valid = requireValidProfileId(profileId)
+        return File(context.filesDir, "profiles/$valid/ai_log_media")
     }
 
     private fun migrateLegacyTabSessions(profileId: String, tabs: List<BrowserTabState>): List<BrowserTabState> =
@@ -320,7 +299,7 @@ class MBrowserRepository(
             ocrSettings = sanitizedOcr,
             aiApiKeys = sanitizedKeys,
             aiLogs = externalizeAiLogsMedia(
-                profileId,
+                aiLogMediaDir(profileId),
                 state.aiLogs.map { log ->
                     val cleanProxy = AgentSecretRedactor.scrubProxyUserInfo(log.proxyUsed)
                     if (cleanProxy == log.proxyUsed) log else log.copy(proxyUsed = cleanProxy)
@@ -329,28 +308,19 @@ class MBrowserRepository(
             agentConversations = state.agentConversations.filterNot { it.isPrivate },
             agentMessages = emptyList(),
         )
-        val file = AtomicFile(profileStateFile(profileId))
-        val stream = file.startWrite()
-        try {
+        writeAtomicFile(profileStateFile(profileId)) { stream ->
             json.encodeToStream(sanitized, stream)
-            file.finishWrite(stream)
-        } catch (e: java.io.IOException) {
-            file.failWrite(stream)
-            throw e
         }
+        pruneRemovedProfileSecrets(profileId, state)
+    }
+
+    private fun pruneRemovedProfileSecrets(profileId: String, state: PersistedProfileState) {
+        if (vault.lastReadFailed) return
+        pruneRemovedSecretsInVault(vault, profileId, state, vaultSecretCache, vaultReadFailedKeys)
     }
 
     private fun saveVaultSecret(vaultKey: String, secret: String) {
-        val current = getVaultSecret(vaultKey)
-        if (secret.isNotBlank()) {
-            if (secret != current) {
-                vault.put(vaultKey, secret)
-                vaultSecretCache[vaultKey] = secret
-            }
-        } else if (current.isNotEmpty()) {
-            vault.remove(vaultKey)
-            vaultSecretCache[vaultKey] = ""
-        }
+        saveVaultSecretEntry(vault, vaultKey, secret, vaultSecretCache, vaultReadFailedKeys)
     }
 
     /**
@@ -358,33 +328,32 @@ class MBrowserRepository(
      * дорогая, поэтому секрет читается из хранилища один раз за процесс.
      */
     private val vaultSecretCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val vaultReadFailedKeys: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
-    private fun getScopedVaultSecret(scopedKey: String, legacyKey: String): String {
-        val scoped = getVaultSecret(scopedKey)
-        return scoped.ifEmpty { getVaultSecret(legacyKey) }
-    }
+    private fun getScopedVaultSecret(
+        scopedKey: String,
+        legacyKey: String,
+        allowLegacyFallback: Boolean,
+    ): String = getVaultSecret(scopedKey).ifEmpty { if (allowLegacyFallback) getVaultSecret(legacyKey) else "" }
 
-    private fun getVaultSecret(vaultKey: String): String {
-        vaultSecretCache[vaultKey]?.let { return it }
-        val loaded = runCatching { vault.get(vaultKey) }
-        return loaded.fold(
-            onSuccess = { value ->
-                val resolved = value.orEmpty()
-                vaultSecretCache[vaultKey] = resolved
-                resolved
-            },
-            onFailure = { err ->
-                android.util.Log.w("MBrowserRepository", "Vault read failed for $vaultKey: ${err.message}")
-                ""
-            },
-        )
-    }
+    private fun getVaultSecret(vaultKey: String): String =
+        readCachedVaultSecret(vault, vaultKey, vaultSecretCache, vaultReadFailedKeys)
 
-    fun loadPasswords(profileId: String = "profile-personal"): List<PasswordVaultEntry> {
+    fun loadPasswords(profileId: String = "profile-personal"): List<PasswordVaultEntry> = try {
         val raw = vault.get("passwords_vault_json_$profileId") ?: return emptyList()
-        return runCatching {
-            json.decodeFromString<List<PasswordVaultEntry>>(raw)
-        }.getOrDefault(emptyList())
+        json.decodeFromString<List<PasswordVaultEntry>>(raw)
+    } catch (err: GeneralSecurityException) {
+        android.util.Log.w(TAG, "Vault unavailable while loading passwords: ${err.message}")
+        emptyList()
+    } catch (err: IOException) {
+        android.util.Log.w(TAG, "I/O error while loading passwords: ${err.message}")
+        emptyList()
+    } catch (err: IllegalStateException) {
+        android.util.Log.w(TAG, "Vault error while loading passwords: ${err.message}")
+        emptyList()
+    } catch (err: SerializationException) {
+        android.util.Log.w(TAG, "Corrupted passwords payload: ${err.message}")
+        emptyList()
     }
 
     @Synchronized
@@ -406,13 +375,13 @@ class MBrowserRepository(
     fun replaceVaultEntries(entries: Map<String, String>) {
         vault.replaceAllEntries(entries)
         vaultSecretCache.clear()
+        vaultReadFailedKeys.clear()
     }
 
     private fun openUriInputStream(uri: Uri): InputStream? {
         if (uri.scheme.equals("file", ignoreCase = true)) {
-            val path = uri.path ?: return null
-            val file = File(path)
-            return if (file.isFile) file.inputStream() else null
+            android.util.Log.w(TAG, "Rejected file:// URI in openUriInputStream")
+            return null
         }
         return context.contentResolver.openInputStream(uri)
     }
@@ -420,28 +389,27 @@ class MBrowserRepository(
     fun saveAgentAttachmentFromMemory(attachment: AgentAttachment): AgentAttachment {
         val bytes = attachment.memoryBytes ?: return attachment
         val dir = File(context.filesDir, "agent_attachments").apply { mkdirs() }
-        val safeName = attachment.filename.replace(Regex("[^a-zA-Z0-9._-]"), "_").takeLast(80)
-        val file = File(dir, "${java.util.UUID.randomUUID()}_$safeName")
-        val atomic = AtomicFile(file)
-        val stream = atomic.startWrite()
-        try {
-            stream.write(bytes)
-            atomic.finishWrite(stream)
-        } catch (e: java.io.IOException) {
-            atomic.failWrite(stream)
-            throw e
-        }
+        val safeName = sanitizeAttachmentFileName(attachment.filename, "file")
+        val file = File(dir, "${UUID.randomUUID()}_$safeName")
+        writeAtomicFile(file) { stream -> stream.write(bytes) }
         return attachment.copy(localPath = file.absolutePath, memoryBytes = null)
     }
 
     fun saveHomeBackgroundImage(uri: Uri): String? {
         return runCatching {
             val dir = File(context.filesDir, "backgrounds").apply { mkdirs() }
-            val dest = File(dir, "home_bg_${System.currentTimeMillis()}.img")
-            openUriInputStream(uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+            val dest = File(dir, "home_bg_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(SHORT_ID_LEN)}.img")
+            var completed = false
+            try {
+                val input = openUriInputStream(uri) ?: return@runCatching null
+                input.use { stream ->
+                    copyBounded(stream, dest, MAX_HOME_BG_BYTES)
+                }
+                completed = dest.exists() && dest.length() > 0L
+                dest.takeIf { completed }?.absolutePath
+            } finally {
+                if (!completed) dest.delete()
             }
-            dest.takeIf { it.exists() && it.length() > 0 }?.absolutePath
         }.getOrNull()
     }
 
@@ -460,31 +428,25 @@ class MBrowserRepository(
             File(context.cacheDir, "mbrowser_rust_cache/$safeId").deleteRecursively()
         }
         runCatching {
-            val entries = vault.exportAllEntries().toMutableMap()
             val exactKeys = setOf(
                 "passwords_vault_json_$valid",
                 "ocr_xiaomi_api_key_$valid",
                 "sync_token_$valid",
                 "sync_pass_$valid",
+                "legacy_secrets_migrated_$valid",
             )
-            val opdsUserPrefix = "opds_user_${valid}_"
-            val opdsPassPrefix = "opds_pass_${valid}_"
-            val apiKeyPrefix = "api_key_secret_${valid}_"
-            val proxyUserPrefix = "proxy_user_${valid}_"
-            val proxyPassPrefix = "proxy_pass_${valid}_"
-            val keysToRemove = entries.keys.filter { key ->
-                key in exactKeys ||
-                    key.startsWith(opdsUserPrefix) ||
-                    key.startsWith(opdsPassPrefix) ||
-                    key.startsWith(apiKeyPrefix) ||
-                    key.startsWith(proxyUserPrefix) ||
-                    key.startsWith(proxyPassPrefix)
+            val prefixes = listOf(
+                "opds_user_${valid}_",
+                "opds_pass_${valid}_",
+                "api_key_secret_${valid}_",
+                "proxy_user_${valid}_",
+                "proxy_pass_${valid}_",
+            )
+            val removed = vault.removeEntriesMatching { key ->
+                key in exactKeys || prefixes.any { key.startsWith(it) }
             }
-            if (keysToRemove.isNotEmpty()) {
-                keysToRemove.forEach { entries.remove(it) }
-                vault.replaceAllEntries(entries)
-                vaultSecretCache.keys.removeAll(keysToRemove.toSet())
-            }
+            vaultSecretCache.keys.removeAll(removed)
+            vaultReadFailedKeys.removeAll(removed)
         }
     }
 
@@ -509,29 +471,26 @@ class MBrowserRepository(
         val mime = resolveUriMime(uri)
         val rawName = resolveAttachmentDisplayName(uri, isImage, mime)
         val extFromMime = MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)?.takeIf { it.isNotBlank() }
-        val cleanBase = rawName.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").take(ATTACHMENT_NAME_LIMIT)
-            .ifBlank { if (isImage) "image" else "file" }
-        val name = if ('.' !in cleanBase && extFromMime != null) "$cleanBase.$extFromMime" else cleanBase
+        val cleanBase = sanitizeAttachmentFileName(rawName, if (isImage) "image" else "file")
+        val name = if ('.' !in cleanBase && extFromMime != null) {
+            sanitizeAttachmentFileName("$cleanBase.$extFromMime", cleanBase)
+        } else {
+            cleanBase
+        }
         val ext = name.substringAfterLast('.', "").lowercase()
         val detectedIsImage = isImage || mime.startsWith("image/", ignoreCase = true) || ext in IMAGE_EXTENSIONS
-        val dest = File(dir, "${System.currentTimeMillis()}_$name")
-        var copied = 0L
-        openUriInputStream(uri)?.use { input ->
-            dest.outputStream().use { output ->
-                val buf = ByteArray(DEFAULT_BUFFER_SIZE)
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    copied += read
-                    if (copied > MAX_AGENT_ATTACHMENT_BYTES) {
-                        dest.delete()
-                        error("Attachment exceeds 24 MiB limit")
-                    }
-                    output.write(buf, 0, read)
-                }
+        val dest = File(dir, "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(SHORT_ID_LEN)}_$name")
+        var completed = false
+        try {
+            val input = openUriInputStream(uri) ?: return@runCatching null
+            input.use { stream ->
+                copyBounded(stream, dest, MAX_AGENT_ATTACHMENT_BYTES)
             }
+            completed = dest.exists() && dest.length() > 0L
+        } finally {
+            if (!completed) dest.delete()
         }
-        if (!dest.exists() || dest.length() == 0L) return null
+        if (!completed) return@runCatching null
         AgentAttachment(
             filename = name,
             localPath = dest.absolutePath,
@@ -543,8 +502,7 @@ class MBrowserRepository(
 
     private fun resolveUriMime(uri: Uri): String =
         if (uri.scheme.equals("file", ignoreCase = true)) {
-            val ext = uri.path?.substringAfterLast('.', "")?.lowercase().orEmpty()
-            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext).orEmpty()
+            ""
         } else {
             context.contentResolver.getType(uri).orEmpty()
         }
@@ -559,7 +517,7 @@ class MBrowserRepository(
     }
 
     private fun queryUriDisplayName(uri: Uri): String? {
-        if (uri.scheme.equals("file", ignoreCase = true)) return uri.path?.let { File(it).name }
+        if (uri.scheme.equals("file", ignoreCase = true)) return null
         return runCatching {
             context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
                 val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
@@ -572,33 +530,20 @@ class MBrowserRepository(
 
     fun importTtsSkillFromUri(uri: Uri, fallbackName: String = "tts_skill.md"): Pair<String, String>? {
         return runCatching {
-            var queriedName: String? = if (uri.scheme.equals("file", ignoreCase = true)) {
-                uri.path?.let { File(it).name }
-            } else null
-            if (queriedName.isNullOrBlank()) {
-                runCatching {
-                    context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
-                        if (cursor.moveToFirst()) {
-                            val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                            if (idx >= 0) queriedName = cursor.getString(idx)
-                        }
-                    }
-                }
-            }
+            val queriedName = queryUriDisplayName(uri)
             val rawName = queriedName?.takeIf { it.isNotBlank() } ?: fallbackName
             val bytes = openUriInputStream(uri)?.use { input ->
-                val maxBytes = 256 * 1024
-                val buffer = ByteArray(16 * 1024)
+                val buffer = ByteArray(SKILL_READ_BUF_BYTES)
                 val bos = java.io.ByteArrayOutputStream()
-                while (bos.size() < maxBytes) {
-                    val read = input.read(buffer, 0, minOf(buffer.size, maxBytes - bos.size()))
+                while (bos.size() < MAX_TTS_SKILL_BYTES) {
+                    val read = input.read(buffer, 0, minOf(buffer.size, MAX_TTS_SKILL_BYTES - bos.size()))
                     if (read < 0) break
                     bos.write(buffer, 0, read)
                 }
                 bos.toByteArray()
             } ?: return null
             if (bytes.isEmpty()) return null
-            val content = bytes.toString(Charsets.UTF_8).removePrefix("\uFEFF")
+            val content = decodeUtf8SafeBoundary(bytes).removePrefix("\uFEFF")
             val savedPath = saveTtsSkillText(rawName, content)
             val cleanName = rawName.substringAfterLast('/').substringAfterLast('\\')
             cleanName to savedPath
@@ -609,90 +554,19 @@ class MBrowserRepository(
         writeTtsSkillFile(ttsSkillsDirectory(), fileName, content)
 
     private companion object {
+        const val TAG = "MBrowserRepository"
+        const val SHORT_ID_LEN = 8
         const val ATTACHMENT_NAME_LIMIT = 64
         const val MAX_AGENT_ATTACHMENT_BYTES = 24L * 1024L * 1024L
-        const val LOG_IMG_EXTERNALIZE_MIN_CHARS = 4_096
-        const val LOG_IMG_REF_PREFIX = "mb-log-img://"
+        const val MAX_HOME_BG_BYTES = 24L * 1024L * 1024L
+        const val SKILL_READ_BUF_BYTES = 16 * 1024
         val VALID_PROFILE_ID_REGEX = Regex("^[a-zA-Z0-9_-]{1,64}$")
-        val HEX_SHA_REGEX = Regex("^[0-9a-f]{64}$")
         val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "heic", "bmp")
     }
 
     fun readTtsSkillContent(filePath: String, inlineFallback: String = ""): String =
-        readTtsSkillFileOrFallback(filePath, inlineFallback)
+        readTtsSkillFileOrFallback(ttsSkillsDirectory(), filePath, inlineFallback)
 
     fun deleteTtsSkillFile(filePath: String) =
         deleteTtsSkillFileInDir(ttsSkillsDirectory(), filePath)
-}
-
-private const val REPO_MIGRATED_TITLE_LEN = 56
-private const val REPO_TTS_SKILL_NAME_LIMIT = 80
-
-private fun sanitizeTtsModelVoices(
-    models: List<AiModelConfig>,
-    cleanVoices: List<TtsVoice>,
-): List<AiModelConfig> = models.map { m ->
-    val defaultVoiceId = m.ttsConfig.defaultVoiceEntityId
-    if (m.role == AiModelRole.TTS && defaultVoiceId != null &&
-        voicesForTtsModel(cleanVoices, m.id).none { it.id == defaultVoiceId }
-    ) {
-        m.copy(ttsConfig = m.ttsConfig.copy(defaultVoiceEntityId = null))
-    } else {
-        m
-    }
-}
-
-private fun migrateLoadedConversations(loaded: PersistedProfileState): List<AgentConversation> =
-    loaded.agentConversations.filterNot { it.isPrivate }.ifEmpty {
-        if (loaded.agentMessages.isNotEmpty() && loaded.tabs.any { it.id == loaded.activeTabId && !it.incognito }) {
-            listOf(
-                AgentConversation(
-                    id = "conv-migrated",
-                    title = loaded.agentMessages.firstOrNull { it.isUser }?.text?.take(REPO_MIGRATED_TITLE_LEN)
-                        ?: dataStr(R.string.repo_default_chat_title, "Chat"),
-                    messages = loaded.agentMessages,
-                    updatedAtMs = loaded.agentMessages.last().createdAtMs,
-                ),
-            )
-        } else {
-            emptyList()
-        }
-    }
-
-private fun writeTtsSkillFile(dir: File, fileName: String, content: String): String {
-    val safeBase = fileName.replace(Regex("[^a-zA-Z0-9а-яА-Я._-]"), "_").take(REPO_TTS_SKILL_NAME_LIMIT)
-        .ifBlank { "tts_skill.md" }
-    val finalName = if (safeBase.endsWith(".md", true) || safeBase.endsWith(".txt", true)) safeBase else "$safeBase.md"
-    val dest = File(dir, finalName)
-    val atomic = AtomicFile(dest)
-    val stream = atomic.startWrite()
-    try {
-        stream.write(content.toByteArray(Charsets.UTF_8))
-        atomic.finishWrite(stream)
-    } catch (e: java.io.IOException) {
-        atomic.failWrite(stream)
-        throw e
-    }
-    return dest.absolutePath
-}
-
-private fun readTtsSkillFileOrFallback(filePath: String, inlineFallback: String): String {
-    if (filePath.isNotBlank()) {
-        val file = File(filePath)
-        if (file.isFile) {
-            return runCatching { file.readText(Charsets.UTF_8) }.getOrDefault(inlineFallback)
-        }
-    }
-    return inlineFallback
-}
-
-private fun deleteTtsSkillFileInDir(dir: File, filePath: String) {
-    if (filePath.isBlank()) return
-    runCatching {
-        val canonicalDir = dir.canonicalFile
-        val target = File(filePath).canonicalFile
-        if (target.parentFile == canonicalDir && target.isFile) {
-            target.delete()
-        }
-    }
 }

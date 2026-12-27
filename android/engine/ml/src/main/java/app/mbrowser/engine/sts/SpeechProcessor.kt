@@ -40,7 +40,7 @@ class SpeechProcessor(
                             val end = stamp(window.startMs + clip.end / PER_MS)
                             writer.appendLine((++count).toString())
                             writer.appendLine("$start --> $end")
-                            writer.appendLine(clip.text)
+                            writer.appendLine(TranscriptFormatter.sanitizeSrtText(clip.text))
                             writer.newLine()
                         }
                         movie.write(window, clips)
@@ -110,7 +110,7 @@ class SpeechProcessor(
         onProgress: (DubbingProgress) -> Unit,
     ): TranscriptResult = withContext(Dispatchers.IO) {
         val total = probeDurationMs(source)
-        var merged = emptyList<TranscriptCue>()
+        val merged = mutableListOf<TranscriptCue>()
         var detectedLanguage = ""
         SpeechModels(store, options, cloud = null).use { models ->
             val transcriber = models.prepareTranscriber()
@@ -118,7 +118,7 @@ class SpeechProcessor(
                 val rawCues = transcriber.transcribeWindow(window, options.source)
                 for (cue in rawCues) {
                     if (detectedLanguage.isEmpty() && cue.language.isNotEmpty()) detectedLanguage = cue.language
-                    merged = TranscriptDeduplicator.merge(merged, cue)
+                    TranscriptDeduplicator.mergeInto(merged, cue)
                 }
                 onProgress(DubbingProgress(window.startMs + window.durationMs, total, merged.size))
             }
@@ -137,7 +137,7 @@ class SpeechProcessor(
         onCue: suspend (TranscriptCue, Long) -> Unit,
     ): TranscriptResult = withContext(Dispatchers.IO) {
         val overlap = if (source is SpeechMedia.LivePcm) 0L else TRANSCRIPT_OVERLAP_MS
-        var merged = emptyList<TranscriptCue>()
+        val merged = mutableListOf<TranscriptCue>()
         var detectedLanguage = ""
         SpeechModels(store, options, cloud = null).use { models ->
             val transcriber = models.prepareTranscriber()
@@ -146,11 +146,9 @@ class SpeechProcessor(
                 val until = window.startMs + window.durationMs
                 for (cue in rawCues) {
                     if (detectedLanguage.isEmpty() && cue.language.isNotEmpty()) detectedLanguage = cue.language
-                    val next = TranscriptDeduplicator.merge(merged, cue)
-                    if (next.size > merged.size || next.lastOrNull() != merged.lastOrNull()) {
-                        next.lastOrNull()?.let { onCue(it, until) }
+                    if (TranscriptDeduplicator.mergeInto(merged, cue)) {
+                        merged.lastOrNull()?.let { onCue(it, until) }
                     }
-                    merged = next
                 }
             }
         }

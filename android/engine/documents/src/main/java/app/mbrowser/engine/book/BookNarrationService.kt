@@ -29,6 +29,7 @@ data class BookNarrationMediaSnapshot(
     val positionMs: Long,
     val durationMs: Long,
     val speed: Float,
+    val isIncognito: Boolean = false,
 )
 
 interface BookNarrationMediaCallbacks {
@@ -67,6 +68,7 @@ object BookNarrationServiceBridge {
         }
         val intent = Intent(context.applicationContext, BookNarrationService::class.java).apply {
             action = BookNarrationService.ACTION_SYNC
+            putExtra(BookNarrationService.EXTRA_INCOGNITO, snapshot.isIncognito)
         }
         runCatching {
             ContextCompat.startForegroundService(context.applicationContext, intent)
@@ -103,7 +105,9 @@ class BookNarrationService : Service() {
         const val ACTION_FORWARD_15 = "app.mbrowser.book.FORWARD_15"
         const val ACTION_NEXT = "app.mbrowser.book.NEXT"
         const val ACTION_STOP = "app.mbrowser.book.STOP"
+        const val EXTRA_INCOGNITO = "app.mbrowser.book.EXTRA_INCOGNITO"
 
+        private const val REQ_OPEN_APP = 100
         private const val REQ_REWIND_15 = 101
         private const val REQ_TOGGLE_PLAY = 102
         private const val REQ_FORWARD_15 = 103
@@ -114,6 +118,7 @@ class BookNarrationService : Service() {
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var isForeground = false
+    private var everStartedForeground = false
 
     override fun onCreate() {
         super.onCreate()
@@ -164,14 +169,16 @@ class BookNarrationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val intentIncognito = intent?.getBooleanExtra(EXTRA_INCOGNITO, false) == true
         when (intent?.action) {
             ACTION_TOGGLE_PLAY -> BookNarrationServiceBridge.callbacks?.onMediaTogglePlayPause()
             ACTION_REWIND_15 -> BookNarrationServiceBridge.callbacks?.onMediaRewind15()
             ACTION_FORWARD_15 -> BookNarrationServiceBridge.callbacks?.onMediaForward15()
             ACTION_NEXT -> BookNarrationServiceBridge.callbacks?.onMediaNextChunk()
             ACTION_STOP -> {
+                BookNarrationServiceBridge.latestSnapshot = null
                 BookNarrationServiceBridge.callbacks?.onMediaStop()
-                ensureForegroundBeforeStop()
+                if (!everStartedForeground) ensureForegroundBeforeStop(intentIncognito)
                 stopGracefully()
                 return START_NOT_STICKY
             }
@@ -180,17 +187,28 @@ class BookNarrationService : Service() {
         if (snapshot != null) {
             applySnapshot(snapshot)
         } else {
-            ensureForegroundBeforeStop()
+            if (!everStartedForeground) ensureForegroundBeforeStop(intentIncognito)
             stopGracefully()
         }
         return START_NOT_STICKY
     }
 
-    private fun ensureForegroundBeforeStop() {
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        BookNarrationServiceBridge.latestSnapshot = null
+        BookNarrationServiceBridge.callbacks?.onMediaStop()
+        stopGracefully()
+        super.onTaskRemoved(rootIntent)
+    }
+
+    private fun ensureForegroundBeforeStop(isIncognito: Boolean) {
         if (isForeground) return
         val notification = buildNotification(
             BookNarrationMediaSnapshot(
-                bookTitle = "MBrowser",
+                bookTitle = if (isIncognito) {
+                    docStr(R.string.doc_notif_incognito_title, "Incognito narration")
+                } else {
+                    "MBrowser"
+                },
                 chapterTitle = "",
                 statusDetail = "",
                 isPlaying = false,
@@ -198,9 +216,14 @@ class BookNarrationService : Service() {
                 positionMs = 0L,
                 durationMs = 0L,
                 speed = 1.0f,
+                isIncognito = isIncognito,
             ),
         )
-        runCatching {
+        promoteForeground(notification)
+    }
+
+    private fun promoteForeground(notification: Notification): Boolean =
+        try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 ServiceCompat.startForeground(
                     this,
@@ -212,26 +235,21 @@ class BookNarrationService : Service() {
                 startForeground(NOTIF_ID, notification)
             }
             isForeground = true
+            everStartedForeground = true
+            true
+        } catch (_: IllegalStateException) {
+            false
+        } catch (_: SecurityException) {
+            false
         }
-    }
 
     fun applySnapshot(snapshot: BookNarrationMediaSnapshot) {
         updateWakeLock(active = snapshot.isPlaying || snapshot.isBuffering)
         updateMediaSession(snapshot)
         val notification = buildNotification(snapshot)
         if (!isForeground) {
-            runCatching {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    ServiceCompat.startForeground(
-                        this,
-                        NOTIF_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK,
-                    )
-                } else {
-                    startForeground(NOTIF_ID, notification)
-                }
-                isForeground = true
+            if (!promoteForeground(notification)) {
+                stopGracefully()
             }
         } else {
             val nm = getSystemService(NotificationManager::class.java)
@@ -240,6 +258,7 @@ class BookNarrationService : Service() {
     }
 
     fun stopGracefully() {
+        BookNarrationServiceBridge.detachService(this)
         updateWakeLock(active = false)
         if (isForeground) {
             runCatching { ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE) }
@@ -300,11 +319,15 @@ class BookNarrationService : Service() {
                 .setState(stateCode, snapshot.positionMs.coerceAtLeast(0L), if (snapshot.isPlaying) snapshot.speed else 0f)
                 .build()
         )
+        val incognitoTitle = docStr(R.string.doc_notif_incognito_title, "Incognito narration")
+        val metaTitle = if (snapshot.isIncognito) incognitoTitle else snapshot.chapterTitle.ifBlank { snapshot.bookTitle }
+        val metaArtist = if (snapshot.isIncognito) "" else snapshot.bookTitle
+        val metaAlbum = if (snapshot.isIncognito) "" else snapshot.statusDetail
         session.setMetadata(
             MediaMetadata.Builder()
-                .putString(MediaMetadata.METADATA_KEY_TITLE, snapshot.chapterTitle.ifBlank { snapshot.bookTitle })
-                .putString(MediaMetadata.METADATA_KEY_ARTIST, snapshot.bookTitle)
-                .putString(MediaMetadata.METADATA_KEY_ALBUM, snapshot.statusDetail)
+                .putString(MediaMetadata.METADATA_KEY_TITLE, metaTitle)
+                .putString(MediaMetadata.METADATA_KEY_ARTIST, metaArtist)
+                .putString(MediaMetadata.METADATA_KEY_ALBUM, metaAlbum)
                 .putLong(MediaMetadata.METADATA_KEY_DURATION, snapshot.durationMs.coerceAtLeast(0L))
                 .build()
         )
@@ -317,7 +340,7 @@ class BookNarrationService : Service() {
         }
         val openAppIntent = PendingIntent.getActivity(
             this,
-            100,
+            REQ_OPEN_APP,
             launchIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
@@ -332,14 +355,22 @@ class BookNarrationService : Service() {
             .setShowActionsInCompactView(0, 1, 2)
         mediaSession?.sessionToken?.let { mediaStyle.setMediaSession(it) }
 
+        val contentTitle = if (snapshot.isIncognito) {
+            docStr(R.string.doc_notif_incognito_title, "Incognito narration")
+        } else {
+            snapshot.bookTitle.ifBlank { docStr(R.string.doc_notif_title, "Book narration") }
+        }
+        val contentText = if (snapshot.isIncognito) "" else formatNotificationContentText(snapshot)
+        val visibility = if (snapshot.isIncognito) Notification.VISIBILITY_SECRET else Notification.VISIBILITY_PUBLIC
+
         val builder = Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_lock_silent_mode_off)
-            .setContentTitle(snapshot.bookTitle.ifBlank { docStr(R.string.doc_notif_title, "Book narration") })
-            .setContentText(formatNotificationContentText(snapshot))
+            .setContentTitle(contentTitle)
+            .setContentText(contentText)
             .setContentIntent(openAppIntent)
             .setOngoing(snapshot.isPlaying || snapshot.isBuffering)
             .setOnlyAlertOnce(true)
-            .setVisibility(Notification.VISIBILITY_PUBLIC)
+            .setVisibility(visibility)
         return addPlaybackActions(builder, playIcon, playLabel)
             .setStyle(mediaStyle)
             .build()

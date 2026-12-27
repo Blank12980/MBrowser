@@ -59,14 +59,17 @@ class LocalHtmlWebViewSandboxTest {
     fun shouldOverrideUrlLoadingEnforcesBlankAnchorsExternalCallbackAndBlocksUnsafeSchemes() {
         val webView = WebView(ApplicationProvider.getApplicationContext<Application>())
         val externals = mutableListOf<String>()
+        val anchors = mutableListOf<String>()
         var blockedCount = 0
         val client = SandboxedHtmlWebViewClient(
             onExternalLink = { externals += it },
             onBlockedLink = { blockedCount++ },
+            onAnchorLink = { anchors += it },
         )
         try {
             assertFalse(client.shouldOverrideUrlLoading(webView, fakeRequest("about:blank")))
-            assertFalse(client.shouldOverrideUrlLoading(webView, fakeRequest("about:blank#sec-1")))
+            assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest("about:blank#sec-1")))
+            assertEquals(listOf("sec-1"), anchors)
 
             assertTrue(client.shouldOverrideUrlLoading(webView, fakeRequest("https://example.org/docs")))
             assertEquals(listOf("https://example.org/docs"), externals)

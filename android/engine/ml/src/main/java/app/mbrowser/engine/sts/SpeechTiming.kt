@@ -37,26 +37,30 @@ internal object SpeechTiming {
         if (trimmed.isEmpty()) return null
         val speed = (trimmed.size.toDouble() / room).coerceIn(1.0, if (next == null) MAX_SPEED else HARD_SPEED)
         val fitted = if (speed > 1.0) stretch(trimmed, speed) else trimmed
-        val gain = min(GAIN_LIMIT, TARGET / energy(fitted))
+        val rms = energy(fitted)
+        if (!rms.isFinite() || rms <= 0f) return null
+        val gain = min(GAIN_LIMIT, TARGET / rms)
         for (i in fitted.indices) {
             val ramp = minOf(i, fitted.lastIndex - i, FADE).toFloat() / FADE
-            fitted[i] = (fitted[i] * gain * ramp).coerceIn(-1f, 1f)
+            val sample = fitted[i] * gain * ramp
+            fitted[i] = if (sample.isFinite()) sample.coerceIn(-1f, 1f) else 0f
         }
         return Dub(start, fitted, text)
     }
 
     private fun compact(input: FloatArray, target: Int): FloatArray {
-        val first = input.indexOfFirst { abs(it) > QUIET }
+        val first = input.indexOfFirst { it.isFinite() && abs(it) > QUIET }
         if (first < 0) return FloatArray(0)
         val start = max(0, first - FADE)
-        val end = min(input.size, input.indexOfLast { abs(it) > QUIET } + FADE)
+        val end = min(input.size, input.indexOfLast { it.isFinite() && abs(it) > QUIET } + FADE)
         val result = FloatArray(end - start)
         var count = 0
         var quiet = 0
         var remove = result.size - target
         for (i in start until end) {
-            quiet = if (abs(input[i]) < QUIET) quiet + 1 else 0
-            if (remove > 0 && quiet > MAX_PAUSE) remove-- else result[count++] = input[i]
+            val sample = if (input[i].isFinite()) input[i] else 0f
+            quiet = if (abs(sample) < QUIET) quiet + 1 else 0
+            if (remove > 0 && quiet > MAX_PAUSE) remove-- else result[count++] = sample
         }
         return result.copyOf(count)
     }

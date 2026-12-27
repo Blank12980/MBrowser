@@ -1,0 +1,12 @@
+[package]
+name = "privacy-shield"
+version = "1.0.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+mbrowser-plugin-sdk = { path = "../../mbrowser-plugin-sdk" }
+serde_json = "1.0"

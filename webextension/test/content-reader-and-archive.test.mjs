@@ -225,8 +225,9 @@ test("content.js handles agent patches, undo, freeze, cosmetic css, autofill, se
     assert.equal(content.document.getElementById("user").value, "bob@example.org");
     assert.equal(content.document.getElementById("pwd").value, "pw!");
 
+    // B118: script-dispatched (untrusted) submit events must not exfiltrate autofilled passwords.
     content.document.getElementById("login-form").dispatchEvent(new content.window.Event("submit", { bubbles: true }));
-    assert.ok(content.portMessages.some((m) => m.type === "credentialsSubmitted" && m.username === "bob@example.org"));
+    assert.equal(content.portMessages.some((m) => m.type === "credentialsSubmitted"), false);
 
     await content.sendCommand("trackOfflineScroll", { enabled: true });
     await content.sendCommand("restoreScroll", { scrollY: 120 });

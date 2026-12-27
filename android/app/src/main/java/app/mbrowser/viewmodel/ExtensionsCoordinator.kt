@@ -10,11 +10,13 @@ import app.mbrowser.engine.appStr
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.atomic.AtomicLong
 
 private const val HTTP_OK = 200
 
@@ -43,6 +45,9 @@ class ExtensionsCoordinator internal constructor(
 ) {
     private val _extensionsState = MutableStateFlow(ExtensionsUiState())
     val extensionsState: StateFlow<ExtensionsUiState> = _extensionsState.asStateFlow()
+
+    private var searchAmoJob: Job? = null
+    private val searchAmoGen = AtomicLong(0L)
 
     init {
         addonsController.onAddonPermissionRequest = { prompt ->
@@ -90,32 +95,48 @@ class ExtensionsCoordinator internal constructor(
     }
 
     fun searchAmo(query: String) {
+        searchAmoJob?.cancel()
+        val gen = searchAmoGen.incrementAndGet()
         val cleanQuery = query.trim()
         _extensionsState.update { it.copy(searchQuery = cleanQuery, errorMessage = null) }
         if (cleanQuery.isEmpty()) {
             _extensionsState.update { it.copy(catalog = AmoCatalogClient.curatedAddons, isSearchingAmo = false) }
             return
         }
+        val incognito = state.value.activeTab.incognito
         _extensionsState.update { it.copy(isSearchingAmo = true) }
-        scope.launch(ioDispatcher) {
-            val response = runCatching {
-                proxyPort.fetchHttpGetWithProxy(
-                    url = AmoCatalogClient.buildSearchUrl(cleanQuery),
-                    headers = mapOf("Accept" to "application/json"),
-                    incognito = state.value.activeTab.incognito,
-                )
+        val job = scope.launch(ioDispatcher) {
+            try {
+                val response = runCatching {
+                    proxyPort.fetchHttpGetWithProxy(
+                        url = AmoCatalogClient.buildSearchUrl(cleanQuery),
+                        headers = mapOf("Accept" to "application/json"),
+                        incognito = incognito,
+                    )
+                }
+                if (searchAmoGen.get() != gen) return@launch
+                applyAmoSearchResponse(response)
+            } finally {
+                if (searchAmoGen.get() == gen) {
+                    _extensionsState.update { it.copy(isSearchingAmo = false) }
+                }
             }
-            response.fold(
-                onSuccess = { resp ->
-                    if (resp.statusCode != HTTP_OK) {
-                        _extensionsState.update {
-                            it.copy(
-                                isSearchingAmo = false,
-                                errorMessage = appStr(R.string.ext_amo_http_code, "AMO returned HTTP %1\$d", resp.statusCode),
-                            )
-                        }
-                        return@launch
+        }
+        searchAmoJob = job
+        job.invokeOnCompletion { if (searchAmoJob === job) searchAmoJob = null }
+    }
+
+    private fun applyAmoSearchResponse(response: Result<app.mbrowser.engine.ProxyHttpGetResponse>) {
+        response.fold(
+            onSuccess = { resp ->
+                if (resp.statusCode != HTTP_OK) {
+                    _extensionsState.update {
+                        it.copy(
+                            isSearchingAmo = false,
+                            errorMessage = appStr(R.string.ext_amo_http_code, "AMO returned HTTP %1\$d", resp.statusCode),
+                        )
                     }
+                } else {
                     val parsed = AmoCatalogClient.parseSearchResultsJson(resp.bodyBytes.decodeToString())
                     _extensionsState.update {
                         it.copy(
@@ -124,20 +145,20 @@ class ExtensionsCoordinator internal constructor(
                             errorMessage = null,
                         )
                     }
-                },
-                onFailure = { err ->
-                    _extensionsState.update {
-                        it.copy(
-                            isSearchingAmo = false,
-                            errorMessage = err.message ?: appStr(
-                                R.string.ext_amo_search_error,
-                                "Mozilla Add-ons search error",
-                            ),
-                        )
-                    }
-                },
-            )
-        }
+                }
+            },
+            onFailure = { err ->
+                _extensionsState.update {
+                    it.copy(
+                        isSearchingAmo = false,
+                        errorMessage = err.message ?: appStr(
+                            R.string.ext_amo_search_error,
+                            "Mozilla Add-ons search error",
+                        ),
+                    )
+                }
+            },
+        )
     }
 
     fun installFromAmo(entry: AmoAddonEntry, allowPrivate: Boolean = false) {

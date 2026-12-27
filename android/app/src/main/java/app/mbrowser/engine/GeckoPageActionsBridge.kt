@@ -11,6 +11,8 @@ import java.lang.ref.WeakReference
 
 private const val PAGE_SCROLL_TOP_TOLERANCE_PX = 6
 private const val PAGE_SCROLL_SETTLE_MS = 250L
+private const val MAX_EXPORT_PDF_BYTES = 128L * 1024L * 1024L
+private const val PDF_COPY_BUFFER_BYTES = 16_384
 
 /**
  * Exposes page-level host interactions (Find-in-Page, Fullscreen/PiP, Print/Save PDF,
@@ -20,6 +22,8 @@ class GeckoPageActionsBridge internal constructor(
     private val sharedState: GeckoSharedRuntimeState,
     private val sessionController: GeckoSessionController,
     private val printBridge: GeckoPrintBridge,
+    private val actions: AndroidDeviceActions,
+    private val mediaBridge: GeckoMediaSessionBridge,
     private val activitySetter: (WeakReference<Activity>?) -> Unit,
     private val viewSetter: (WeakReference<GeckoView>?) -> Unit,
     private val viewGetter: () -> GeckoView?,
@@ -32,9 +36,27 @@ class GeckoPageActionsBridge internal constructor(
         viewSetter(view?.let(::WeakReference))
     }
 
+    fun isDocumentCommitted(tabId: String): Boolean = sharedState.loadPhases[tabId]?.committed == true
+
+    fun isTabProtectedForMedia(tabId: String): Boolean =
+        mediaBridge.isTabMediaActive(tabId) ||
+            tabId in sharedState.fullscreenTabs ||
+            (sharedState.inPictureInPicture && sharedState.pipTabId == tabId)
+
+    fun clearIncognitoTempArtifacts() {
+        actions.sweepWebUploads(maxAgeMs = 0L)
+        printBridge.sweepTempFiles()
+    }
+
     fun setPipMode(inPip: Boolean) {
+        val previousPipTab = sharedState.pipTabId
+        val nextPipTab = if (inPip) sharedState.visibleTabId else null
         sharedState.inPictureInPicture = inPip
-        sharedState.visibleTabId?.let(sessionController::updateBackgroundMediaPolicy)
+        sharedState.pipTabId = nextPipTab
+        previousPipTab?.let(sessionController::updateBackgroundMediaPolicy)
+        if (nextPipTab != null && nextPipTab != previousPipTab) {
+            sessionController.updateBackgroundMediaPolicy(nextPipTab)
+        }
     }
 
     fun isTabAtScrollTop(tabId: String): Boolean =
@@ -106,35 +128,70 @@ class GeckoPageActionsBridge internal constructor(
             return@runOnMain
         }
         if (isPdfPage) {
-            session.pdfFileSaver.save().accept(
-                { resp ->
-                    val body = resp?.body
-                    if (body == null) {
-                        onComplete(
-                            Result.failure(
-                                IllegalStateException(appStr(R.string.page_action_pdf_failed, "Could not get PDF")),
-                            ),
-                        )
-                        return@accept
-                    }
-                    sharedState.uploadStagingExecutor.execute {
-                        val res = runCatching {
-                            targetFile.parentFile?.mkdirs()
-                            body.use { inp -> targetFile.outputStream().use { out -> inp.copyTo(out) } }
-                            targetFile
-                        }
-                        if (res.isFailure) targetFile.delete()
-                        sharedState.mainHandler.post { onComplete(res) }
-                    }
-                },
-                { err ->
-                    onComplete(
-                        Result.failure(err ?: IllegalStateException(appStr(R.string.page_action_pdf_error, "PDF error"))),
-                    )
-                },
-            )
+            savePdfDocumentToFile(session, targetFile, onComplete)
         } else {
             printBridge.saveSessionPdfToFile(session, targetFile, onComplete)
         }
+    }
+
+    private fun savePdfDocumentToFile(
+        session: GeckoSession,
+        targetFile: File,
+        onComplete: (Result<File>) -> Unit,
+    ) {
+        session.pdfFileSaver.save().accept(
+            { resp ->
+                val body = resp?.body
+                if (body == null) {
+                    onComplete(
+                        Result.failure(
+                            IllegalStateException(appStr(R.string.page_action_pdf_failed, "Could not get PDF")),
+                        ),
+                    )
+                    return@accept
+                }
+                val submitted = runCatching {
+                    sharedState.uploadStagingExecutor.execute {
+                        val res = runCatching { writeBoundedPdfBody(body, targetFile) }
+                        if (res.isFailure) targetFile.delete()
+                        sharedState.mainHandler.post { onComplete(res) }
+                    }
+                }.isSuccess
+                if (!submitted) {
+                    runCatching { body.close() }
+                    sharedState.mainHandler.post {
+                        onComplete(
+                            Result.failure(IllegalStateException(appStr(R.string.page_action_pdf_error, "PDF error"))),
+                        )
+                    }
+                }
+            },
+            { err ->
+                onComplete(
+                    Result.failure(err ?: IllegalStateException(appStr(R.string.page_action_pdf_error, "PDF error"))),
+                )
+            },
+        )
+    }
+
+    private fun writeBoundedPdfBody(body: java.io.InputStream, targetFile: File): File {
+        targetFile.parentFile?.mkdirs()
+        body.use { inp ->
+            targetFile.outputStream().use { out ->
+                val buf = ByteArray(PDF_COPY_BUFFER_BYTES)
+                var total = 0L
+                var read = inp.read(buf)
+                while (read >= 0) {
+                    total += read
+                    check(total <= MAX_EXPORT_PDF_BYTES) {
+                        appStr(R.string.print_pdf_too_large, "PDF exceeds maximum allowed size")
+                    }
+                    out.write(buf, 0, read)
+                    read = inp.read(buf)
+                }
+                out.flush()
+            }
+        }
+        return targetFile
     }
 }

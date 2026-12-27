@@ -35,7 +35,9 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -226,18 +228,21 @@ internal fun AiLogImageFullscreenViewer(
     onEditAndOcr: (PromptImageRefDto) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    if (images.isEmpty()) return
+    val safeIndex = currentIndex.coerceIn(0, images.lastIndex)
     val c = MBrowserColors
     val context = LocalContext.current
-    val imgRef = images[currentIndex]
+    val scope = rememberCoroutineScope()
+    val imgRef = images[safeIndex]
     val decodedState by produceState<Result<DecodedLogBitmap>?>(null, imgRef.dataUrl) {
         value = null
         val decoded = decodeLogBitmap(imgRef.dataUrl, maxShortSide = 2048)
         value = if (decoded != null) Result.success(decoded) else Result.failure(IllegalStateException("decode failed"))
     }
 
-    var scale by remember(currentIndex) { mutableFloatStateOf(1f) }
-    var panOffset by remember(currentIndex) { mutableStateOf(Offset.Zero) }
-    var saveStatus by remember(currentIndex) { mutableStateOf<String?>(null) }
+    var scale by remember(safeIndex) { mutableFloatStateOf(1f) }
+    var panOffset by remember(safeIndex) { mutableStateOf(Offset.Zero) }
+    var saveStatus by remember(safeIndex) { mutableStateOf<String?>(null) }
 
     val decodedInfo = decodedState?.getOrNull()
     val mimeGuess = decodedInfo?.mimeType ?: "image/png"
@@ -246,20 +251,20 @@ internal fun AiLogImageFullscreenViewer(
         mimeGuess.contains("webp", true) -> "webp"
         else -> "png"
     }
-    val saveAsLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(mimeGuess)) { uri ->
+    val saveAsLauncher = rememberLauncherForActivityResult(DynamicCreateDocumentContract()) { uri ->
         if (uri != null) {
-            val pair = onDecodeBytes(imgRef)
-            if (pair != null) {
-                val ok = runCatching {
-                    checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(pair.first) }
-                }.isSuccess
+            scope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    val pair = onDecodeBytes(imgRef) ?: return@withContext false
+                    runCatching {
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { it.write(pair.first) }
+                    }.isSuccess
+                }
                 saveStatus = if (ok) {
                     appStr(R.string.ai_file_saved, "File saved")
                 } else {
                     appStr(R.string.ai_file_save_err, "Error saving file")
                 }
-            } else {
-                saveStatus = appStr(R.string.ai_decode_img_err, "Could not decode image")
             }
         }
     }
@@ -283,11 +288,11 @@ internal fun AiLogImageFullscreenViewer(
                         MBrowserIconButton(
                             icon = MBrowserIcons.Back,
                             contentDescription = stringResource(R.string.ai_prev_image),
-                            enabled = currentIndex > 0,
-                            onClick = { onSelectIndex(currentIndex - 1) },
+                            enabled = safeIndex > 0,
+                            onClick = { onSelectIndex(safeIndex - 1) },
                         )
                         Text(
-                            text = "${currentIndex + 1}/${images.size}",
+                            text = "${safeIndex + 1}/${images.size}",
                             style = MaterialTheme.typography.labelMedium,
                             color = c.inkSecondary,
                             modifier = Modifier.align(Alignment.CenterVertically),
@@ -295,8 +300,8 @@ internal fun AiLogImageFullscreenViewer(
                         MBrowserIconButton(
                             icon = MBrowserIcons.Next,
                             contentDescription = stringResource(R.string.ai_next_image),
-                            enabled = currentIndex + 1 < images.size,
-                            onClick = { onSelectIndex(currentIndex + 1) },
+                            enabled = safeIndex + 1 < images.size,
+                            onClick = { onSelectIndex(safeIndex + 1) },
                         )
                     }
                 },
@@ -329,11 +334,16 @@ internal fun AiLogImageFullscreenViewer(
                             },
                         )
                     }
-                    .pointerInput(currentIndex) {
+                    .pointerInput(safeIndex) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             val nextScale = (scale * zoom).coerceIn(1f, 6f)
+                            val maxPanX = size.width * (nextScale - 1f) * 0.5f
+                            val maxPanY = size.height * (nextScale - 1f) * 0.5f
                             scale = nextScale
-                            panOffset = if (nextScale <= 1.01f) Offset.Zero else panOffset + pan
+                            panOffset = if (nextScale <= 1.01f) Offset.Zero else Offset(
+                                (panOffset.x + pan.x).coerceIn(-maxPanX, maxPanX),
+                                (panOffset.y + pan.y).coerceIn(-maxPanY, maxPanY),
+                            )
                         }
                     },
                 contentAlignment = Alignment.Center,
@@ -440,7 +450,7 @@ internal fun AiLogImageFullscreenViewer(
                     label = stringResource(R.string.ai_save_as),
                     onClick = {
                         val clean = imgRef.label.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").take(32).ifBlank { "ai_image" }
-                        saveAsLauncher.launch("$clean.$extGuess")
+                        saveAsLauncher.launch("$clean.$extGuess" to mimeGuess)
                     },
                 )
                 MBrowserTextButton(label = stringResource(R.string.common_share), onClick = { onShare(imgRef) })

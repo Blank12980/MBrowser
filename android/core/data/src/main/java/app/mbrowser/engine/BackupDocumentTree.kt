@@ -20,6 +20,7 @@ interface BackupTree {
     fun findFileByExactOrPrefix(name: String): String?
     fun openInputStream(actualName: String): InputStream
     fun createFile(name: String, mimeType: String): BackupCreatedFile
+    fun delete(): Boolean = false
 }
 
 /** [BackupTree] backed by Android's Storage Access Framework (`ACTION_OPEN_DOCUMENT_TREE`). */
@@ -86,7 +87,7 @@ class SafBackupTree(
                 val isFile = childName != null && mime != DocumentsContract.Document.MIME_TYPE_DIR
                 if (isFile && childName == name) {
                     exactMatch = childName
-                } else if (isFile && prefixMatch == null && childName!!.startsWith("$name.")) {
+                } else if (isFile && prefixMatch == null && childName.startsWith("$name.")) {
                     prefixMatch = childName
                 }
             }
@@ -146,4 +147,9 @@ class SafBackupTree(
             }
         }
     }
+
+    override fun delete(): Boolean = runCatching {
+        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+        DocumentsContract.deleteDocument(resolver, docUri)
+    }.getOrDefault(false)
 }

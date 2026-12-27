@@ -50,6 +50,7 @@ object PdfAnnotator {
     private const val COLOR_CHANNEL_MAX = 255f
     private const val HIGHLIGHT_ALPHA = 0.36f
     private const val NOTE_COLOR_ARGB = 0xFFFFC107.toInt()
+    private const val FULL_ANGLE = 360
     private const val FULL_ANGLE_HALF = 180
     private const val ROTATE_90 = 90
     private const val ROTATE_180 = 180
@@ -65,19 +66,29 @@ object PdfAnnotator {
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             var removedEncryption = false
-            PdfTextExtractor.openPdDocument(context, source, password).use { doc ->
-                if (doc.isEncrypted) {
-                    doc.setAllSecurityToBeRemoved(true)
-                    removedEncryption = true
-                }
-                val byPage = annotations.groupBy { it.pageIndex }
-                for ((pageIdx, list) in byPage) {
-                    if (pageIdx in 0 until doc.numberOfPages) {
-                        writePageAnnotations(doc, doc.getPage(pageIdx), list)
+            val parent = outFile.parentFile ?: File(".")
+            if (!parent.exists()) parent.mkdirs()
+            val tmpFile = File.createTempFile("mb_pdf_ann_", ".tmp", parent)
+            try {
+                PdfTextExtractor.openPdDocument(context, source, password).use { doc ->
+                    if (doc.isEncrypted) {
+                        doc.setAllSecurityToBeRemoved(true)
+                        removedEncryption = true
                     }
+                    val byPage = annotations.groupBy { it.pageIndex }
+                    for ((pageIdx, list) in byPage) {
+                        if (pageIdx in 0 until doc.numberOfPages) {
+                            writePageAnnotations(doc, doc.getPage(pageIdx), list)
+                        }
+                    }
+                    doc.save(tmpFile)
                 }
-                outFile.parentFile?.mkdirs()
-                doc.save(outFile)
+                java.io.RandomAccessFile(tmpFile, "rw").use { it.fd.sync() }
+                check(moveFileAtomically(tmpFile, outFile)) {
+                    "Failed to atomically save annotated PDF"
+                }
+            } finally {
+                if (tmpFile.exists()) tmpFile.delete()
             }
             if (removedEncryption) {
                 onEncryptionRemoved?.invoke()
@@ -91,20 +102,24 @@ object PdfAnnotator {
         page: com.tom_roush.pdfbox.pdmodel.PDPage,
         annotations: List<PdfAnnotation>,
     ) {
-        val box = page.cropBox ?: page.mediaBox
-        val vpWidth = if (page.rotation % FULL_ANGLE_HALF == 0) box.width else box.height
-        val vpHeight = if (page.rotation % FULL_ANGLE_HALF == 0) box.height else box.width
-        val toPage = viewportToPageMatrix(box, page.rotation)
-        PDPageContentStream(
-            doc,
-            page,
-            PDPageContentStream.AppendMode.APPEND,
-            true,
-            true,
-        ).use { cs ->
-            cs.transform(toPage)
-            for (ann in annotations) {
-                drawAnnotation(cs, vpWidth, vpHeight, ann)
+        val box = page.cropBox ?: page.mediaBox ?: return
+        val rotation = ((page.rotation % FULL_ANGLE) + FULL_ANGLE) % FULL_ANGLE
+        val vpWidth = if (rotation % FULL_ANGLE_HALF == 0) box.width else box.height
+        val vpHeight = if (rotation % FULL_ANGLE_HALF == 0) box.height else box.width
+        val toPage = viewportToPageMatrix(box, rotation)
+        val inkStrokes = annotations.filterIsInstance<PdfAnnotation.InkStroke>()
+        if (inkStrokes.isNotEmpty()) {
+            PDPageContentStream(
+                doc,
+                page,
+                PDPageContentStream.AppendMode.APPEND,
+                true,
+                true,
+            ).use { cs ->
+                cs.transform(toPage)
+                for (ink in inkStrokes) {
+                    drawInkStroke(cs, vpWidth, vpHeight, ink)
+                }
             }
         }
         val pageAnnotations = page.annotations
@@ -150,7 +165,7 @@ object PdfAnnotator {
         }
     }
 
-    private fun viewportToPageMatrix(box: PDRectangle, rotation: Int): Matrix = when (rotation) {
+    private fun viewportToPageMatrix(box: PDRectangle, rotation: Int): Matrix = when (((rotation % FULL_ANGLE) + FULL_ANGLE) % FULL_ANGLE) {
         ROTATE_90 -> Matrix(0f, 1f, -1f, 0f, box.upperRightX, box.lowerLeftY)
         ROTATE_180 -> Matrix(-1f, 0f, 0f, -1f, box.upperRightX, box.upperRightY)
         ROTATE_270 -> Matrix(0f, -1f, 1f, 0f, box.lowerLeftX, box.upperRightY)
@@ -186,50 +201,25 @@ object PdfAnnotator {
         }
     }
 
-    private fun drawAnnotation(
+    private fun drawInkStroke(
         cs: PDPageContentStream,
         pw: Float,
         ph: Float,
-        ann: PdfAnnotation,
+        ann: PdfAnnotation.InkStroke,
     ) {
-        when (ann) {
-            is PdfAnnotation.Highlight -> {
-                cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = HIGHLIGHT_ALPHA })
-                setNonStrokingRgb(cs, ann.argb)
-                cs.addRect(ann.rect.left * pw, (1f - ann.rect.bottom) * ph, ann.rect.width * pw, ann.rect.height * ph)
-                cs.fill()
-                cs.setGraphicsStateParameters(PDExtendedGraphicsState().apply { nonStrokingAlphaConstant = 1.0f })
-            }
-            is PdfAnnotation.InkStroke -> if (ann.points.size >= 2) {
-                cs.setStrokingColor(
-                    Color.red(ann.argb) / COLOR_CHANNEL_MAX,
-                    Color.green(ann.argb) / COLOR_CHANNEL_MAX,
-                    Color.blue(ann.argb) / COLOR_CHANNEL_MAX,
-                )
-                cs.setLineWidth((ann.strokeWidthNorm * pw).coerceAtLeast(MIN_INK_STROKE_WIDTH_PT))
-                val p0 = ann.points.first()
-                cs.moveTo(p0.first * pw, (1f - p0.second) * ph)
-                for (i in 1 until ann.points.size) {
-                    val pt = ann.points[i]
-                    cs.lineTo(pt.first * pw, (1f - pt.second) * ph)
-                }
-                cs.stroke()
-            }
-            is PdfAnnotation.TextNote -> {
-                setNonStrokingRgb(cs, NOTE_COLOR_ARGB)
-                val nx = ann.nx * pw
-                val ny = (1f - ann.ny) * ph
-                cs.addRect(nx - NOTE_MARKER_HALF_PT, ny - NOTE_MARKER_HALF_PT, NOTE_MARKER_SIZE_PT, NOTE_MARKER_SIZE_PT)
-                cs.fill()
-            }
-        }
-    }
-
-    private fun setNonStrokingRgb(cs: PDPageContentStream, argb: Int) {
-        cs.setNonStrokingColor(
-            Color.red(argb) / COLOR_CHANNEL_MAX,
-            Color.green(argb) / COLOR_CHANNEL_MAX,
-            Color.blue(argb) / COLOR_CHANNEL_MAX,
+        if (ann.points.size < 2) return
+        cs.setStrokingColor(
+            Color.red(ann.argb) / COLOR_CHANNEL_MAX,
+            Color.green(ann.argb) / COLOR_CHANNEL_MAX,
+            Color.blue(ann.argb) / COLOR_CHANNEL_MAX,
         )
+        cs.setLineWidth((ann.strokeWidthNorm * pw).coerceAtLeast(MIN_INK_STROKE_WIDTH_PT))
+        val p0 = ann.points.first()
+        cs.moveTo(p0.first * pw, (1f - p0.second) * ph)
+        for (i in 1 until ann.points.size) {
+            val pt = ann.points[i]
+            cs.lineTo(pt.first * pw, (1f - pt.second) * ph)
+        }
+        cs.stroke()
     }
 }

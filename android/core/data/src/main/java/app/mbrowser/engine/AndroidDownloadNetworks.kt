@@ -16,8 +16,7 @@ fun ConnectivityManager.secondaryDownloadNetwork(): HttpFileTransfer.SecondaryNe
     val mobile = allNetworks.firstOrNull { isDirectCellularNetwork(it) } ?: return null
 
     fun isAvailable(): Boolean =
-        isDirectWifiNetwork(wifi) &&
-            getNetworkCapabilities(mobile)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+        isDirectWifiNetwork(wifi) && isDirectCellularNetwork(mobile)
 
     var lastCheck = 0L
     var available = true

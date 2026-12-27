@@ -54,9 +54,10 @@ import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserTextButton
 import app.mbrowser.ui.theme.MBrowserTextField
-import org.json.JSONArray
-import org.json.JSONObject
 import kotlin.math.max
+
+private const val MAX_UNDO_ENTRIES = 50
+private const val MAX_UNDO_TOTAL_CHARS = 2_000_000
 
 @Composable
 internal fun CodeAndTextEditor(
@@ -78,8 +79,11 @@ internal fun CodeAndTextEditor(
 
     fun pushEdit(next: TextFieldValue) {
         if (next.text != value.text) {
-            if (undoStack.size >= 100) undoStack.removeAt(0)
             undoStack.add(value)
+            var totalChars = undoStack.sumOf { it.text.length }
+            while (undoStack.size > MAX_UNDO_ENTRIES || (undoStack.size > 1 && totalChars > MAX_UNDO_TOTAL_CHARS)) {
+                totalChars -= undoStack.removeAt(0).text.length
+            }
             redoStack.clear()
         }
         onValueChange(next)
@@ -132,7 +136,7 @@ internal fun CodeAndTextEditor(
                     onValueChange(prev)
                 }
             }
-            EditorIconPill(MBrowserIcons.Redo, stringResource(R.string.common_retry), enabled = redoStack.isNotEmpty()) {
+            EditorIconPill(MBrowserIcons.Redo, stringResource(R.string.pe_redo), enabled = redoStack.isNotEmpty()) {
                 if (redoStack.isNotEmpty()) {
                     undoStack.add(value)
                     val next = redoStack.removeAt(redoStack.lastIndex)
@@ -165,18 +169,12 @@ internal fun CodeAndTextEditor(
                 }
             } else if (isJson) {
                 EditorActionChip(stringResource(R.string.ed_format_btn)) {
-                    val pretty = runCatching {
-                        val t = value.text.trim()
-                        if (t.startsWith("[")) JSONArray(t).toString(2) else JSONObject(t).toString(2)
-                    }.getOrNull()
+                    val pretty = formatJsonPreservingTokens(value.text, pretty = true)
                     if (pretty != null) pushEdit(TextFieldValue(pretty, TextRange(pretty.length)))
                     else onError(appStr(R.string.ed_invalid_json, "Invalid JSON syntax"))
                 }
                 EditorActionChip(stringResource(R.string.ed_minify_btn)) {
-                    val compact = runCatching {
-                        val t = value.text.trim()
-                        if (t.startsWith("[")) JSONArray(t).toString() else JSONObject(t).toString()
-                    }.getOrNull()
+                    val compact = formatJsonPreservingTokens(value.text, pretty = false)
                     if (compact != null) pushEdit(TextFieldValue(compact, TextRange(compact.length)))
                     else onError(appStr(R.string.ed_invalid_json, "Invalid JSON syntax"))
                 }
@@ -248,17 +246,6 @@ internal fun CodeAndTextEditor(
                 )
             }
             var lastLoadedHtml by remember { mutableStateOf<String?>(null) }
-            var previewWebView by remember { mutableStateOf<WebView?>(null) }
-            DisposableEffect(Unit) {
-                onDispose {
-                    previewWebView?.let { web ->
-                        web.stopLoading()
-                        web.loadUrl(SANDBOX_BASE_URL)
-                        web.destroy()
-                    }
-                    previewWebView = null
-                }
-            }
             AndroidView(
                 modifier = Modifier.weight(1f).fillMaxWidth().background(androidx.compose.ui.graphics.Color.White),
                 factory = { ctx ->
@@ -270,7 +257,6 @@ internal fun CodeAndTextEditor(
                             zoomPercent = 100,
                         )
                         webViewClient = SandboxedHtmlWebViewClient()
-                        previewWebView = this
                     }
                 },
                 update = { web ->
@@ -278,6 +264,11 @@ internal fun CodeAndTextEditor(
                         lastLoadedHtml = preparedPreview
                         web.loadDataWithBaseURL(SANDBOX_BASE_URL, preparedPreview, "text/html", "UTF-8", null)
                     }
+                },
+                onRelease = { web ->
+                    web.stopLoading()
+                    web.loadUrl(SANDBOX_BASE_URL)
+                    web.destroy()
                 },
             )
         } else {
@@ -301,7 +292,7 @@ internal fun CodeAndTextEditor(
                     .background(c.surface)
                     .padding(vertical = 8.dp),
             ) {
-                if (showLineNumbers) {
+                if (showLineNumbers && !wordWrap) {
                     val gutterText = remember(linesCount) { (1..linesCount).joinToString("\n") }
                     Text(
                         text = gutterText,

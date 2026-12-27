@@ -72,7 +72,7 @@ class PiperLocalTtsSynthesizer(
             val resolvedKey = resolveVoiceKey(voiceKey)
             val wav = mutex.withLock {
                 if (shouldCancel()) throw CancellationException(mlStr(R.string.ml_piper_cancelled, "Narration cancelled"))
-                runSynthesize(resolvedKey, text)
+                runSynthesize(resolvedKey, text, shouldCancel)
             }
             if (shouldCancel()) throw CancellationException(mlStr(R.string.ml_piper_cancelled, "Narration cancelled"))
             onAudioChunk(wav, wav.size)
@@ -99,6 +99,8 @@ class PiperLocalTtsSynthesizer(
             )
         } catch (ce: CancellationException) {
             throw ce
+        } catch (err: IllegalArgumentException) {
+            Result.failure(err)
         } catch (err: IllegalStateException) {
             Result.failure(err)
         } catch (err: java.io.IOException) {
@@ -110,10 +112,10 @@ class PiperLocalTtsSynthesizer(
         }
     }
 
-    private fun runSynthesize(resolvedKey: String, text: String): ByteArray {
+    private fun runSynthesize(resolvedKey: String, text: String, shouldCancel: () -> Boolean): ByteArray {
         val piper = acquireLoadedPiper(resolvedKey)
         return try {
-            val pcm = piper.synthesizeNative(text)
+            val pcm = piper.synthesizeNative(text, shouldCancel)
             pcmBytes(pcm, wav = true, sampleRate = piper.sampleRate)
         } finally {
             synchronized(lifecycleLock) {

@@ -296,6 +296,7 @@ internal fun LocalDocumentTocSheet(
     draftText: String,
     currentPage: Int,
     onSelectPage: (Int) -> Unit,
+    onSelectHeading: (String) -> Unit = {},
     onDismiss: () -> Unit,
 ) {
     val c = MBrowserColors
@@ -306,7 +307,13 @@ internal fun LocalDocumentTocSheet(
                 Text(stringResource(R.string.doc_no_md_headings), style = MaterialTheme.typography.bodySmall, color = c.inkSecondary)
             } else {
                 mdHeadings.forEach { h ->
-                    RuleListRow(title = "${"#".repeat(h.level)} ${h.text}", onClick = onDismiss)
+                    RuleListRow(
+                        title = "${"#".repeat(h.level)} ${h.text}",
+                        onClick = {
+                            onSelectHeading(h.text)
+                            onDismiss()
+                        },
+                    )
                 }
             }
         } else {

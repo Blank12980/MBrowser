@@ -2,7 +2,12 @@
 -keepclasseswithmembers class app.mbrowser.rust.RustBridge { native <methods>; }
 -keep class app.mbrowser.rust.RustSpeechBridge { *; }
 -keepclasseswithmembers class app.mbrowser.rust.RustSpeechBridge { native <methods>; }
+-keep class app.mbrowser.rust.RustPluginBridge { *; }
+-keepclasseswithmembers class app.mbrowser.rust.RustPluginBridge { native <methods>; }
+-keep class app.mbrowser.engine.agent.OfflineAgentNative { *; }
+-keep class app.mbrowser.engine.agent.OfflineAgentNative$Cancellation { *; }
 -keep interface app.mbrowser.engine.agent.OfflineAgentNative$TokenSink { *; }
+-keep class app.mbrowser.engine.agent.OfflineAgentNative$StreamRunBridge { *; }
 -keepattributes *Annotation*, InnerClasses
 -keepclassmembers class kotlinx.serialization.json.** {
     *** Companion;

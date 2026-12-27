@@ -1,5 +1,6 @@
 package app.mbrowser.data
 
+import kotlinx.coroutines.CompletableDeferred
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
@@ -17,9 +18,13 @@ class ProfileStateWriter(private val write: (String, PersistedProfileState) -> U
     private val pending = linkedMapOf<String, PersistedProfileState>()
     private val forced = mutableSetOf<String>()
     private val lastWritten = mutableMapOf<String, PersistedProfileState>()
+    private val failedProfiles = mutableSetOf<String>()
     private var inFlight: Pair<String, PersistedProfileState>? = null
     private var scheduled = false
     private var closed = false
+    @Volatile
+    var lastWriteSucceeded: Boolean = true
+        private set
 
     @Synchronized
     fun enqueue(profileId: String, snapshot: PersistedProfileState) {
@@ -47,11 +52,29 @@ class ProfileStateWriter(private val write: (String, PersistedProfileState) -> U
         }
     }
 
+    suspend fun flushNowAndWait(profileId: String? = null, snapshot: PersistedProfileState? = null): Boolean {
+        val done = CompletableDeferred<Boolean>()
+        synchronized(this) {
+            if (closed || executor.isShutdown) return false
+            if (profileId != null && snapshot != null) {
+                pending[profileId] = snapshot
+            }
+            forced += pending.keys
+            executor.execute {
+                val ok = drain()
+                val targetFailed = profileId != null && synchronized(this) { profileId in failedProfiles }
+                done.complete(ok && !targetFailed)
+            }
+        }
+        return done.await()
+    }
+
     @Synchronized
     fun latest(profileId: String): PersistedProfileState? =
         pending[profileId] ?: inFlight?.takeIf { it.first == profileId }?.second
 
-    private fun drain() {
+    private fun drain(): Boolean {
+        var allOk = true
         while (true) {
             var force = false
             var unchanged = false
@@ -59,7 +82,7 @@ class ProfileStateWriter(private val write: (String, PersistedProfileState) -> U
                 val first = pending.entries.firstOrNull()
                 if (first == null) {
                     scheduled = false
-                    return
+                    return allOk
                 }
                 (first.key to first.value).also {
                     pending.remove(it.first)
@@ -72,7 +95,17 @@ class ProfileStateWriter(private val write: (String, PersistedProfileState) -> U
                 if (!unchanged) {
                     // Сбой записи не должен останавливать очередь: снимок не помечается записанным и уйдёт снова.
                     val ok = runCatching { write(next.first, next.second) }.isSuccess
-                    synchronized(this) { if (ok) lastWritten[next.first] = next.second else lastWritten.remove(next.first) }
+                    lastWriteSucceeded = ok
+                    if (!ok) allOk = false
+                    synchronized(this) {
+                        if (ok) {
+                            lastWritten[next.first] = next.second
+                            failedProfiles.remove(next.first)
+                        } else {
+                            lastWritten.remove(next.first)
+                            failedProfiles.add(next.first)
+                        }
+                    }
                 }
             } finally {
                 synchronized(this) { inFlight = null }

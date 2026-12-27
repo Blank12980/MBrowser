@@ -97,13 +97,13 @@ internal fun LocalModelConfigSheet(
             MBrowserTextField(
                 value = topPInput,
                 onValueChange = { topPInput = it },
-                label = "Top-P (0.05..1)",
+                label = stringResource(R.string.llm_top_p_label),
                 modifier = Modifier.weight(1f),
             )
             MBrowserTextField(
                 value = repeatInput,
                 onValueChange = { repeatInput = it },
-                label = "Repeat penalty",
+                label = stringResource(R.string.llm_repeat_penalty_label),
                 modifier = Modifier.weight(1f),
             )
         }

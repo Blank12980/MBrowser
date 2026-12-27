@@ -12,8 +12,7 @@ const result = spawnSync(
     eslintBin,
     "-c",
     "webextension/eslint.config.mjs",
-    "android/app/src/main/assets/extensions/mbrowser_ext/background.js",
-    "android/app/src/main/assets/extensions/mbrowser_ext/content.js",
+    "android/app/src/main/assets/extensions/mbrowser_ext",
     "webextension/lint.mjs",
     "webextension/test"
   ],

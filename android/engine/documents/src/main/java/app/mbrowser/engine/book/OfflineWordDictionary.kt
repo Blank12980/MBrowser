@@ -2,6 +2,9 @@ package app.mbrowser.engine.book
 
 import app.mbrowser.engine.docStr
 import app.mbrowser.engine.documents.R
+import app.mbrowser.engine.writeTextAtomically
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.charset.Charset
@@ -31,7 +34,7 @@ data class DictionaryLookupResult(
  */
 object OfflineWordDictionary {
     private val dslTagRegex = Regex("""\[[^\]]*]""")
-    private val sepLineRegex = Regex("""^\s*([^\t:=-]{1,64})\s*(?:\t|\s+-\s+|:\s+)(.+?)\s*$""")
+    private val sepLineRegex = Regex("""^\s*([^\t:=]{1,64}?)\s*(?:\t|\s+-\s+|:\s+)(.+?)\s*$""")
     private val cacheLock = Any()
 
     @Volatile
@@ -41,6 +44,18 @@ object OfflineWordDictionary {
     fun customDictionaryFile(filesDir: File): File {
         val dir = File(filesDir, "dictionaries").apply { if (!exists()) mkdirs() }
         return File(dir, "custom_dict.tsv")
+    }
+
+    suspend fun preload(filesDir: File) = withContext(Dispatchers.IO) {
+        ensureCustomLoaded(filesDir)
+    }
+
+    suspend fun customEntryCountAsync(filesDir: File): Int = withContext(Dispatchers.IO) {
+        customEntryCount(filesDir)
+    }
+
+    suspend fun lookupAsync(filesDir: File, rawWord: String): DictionaryLookupResult? = withContext(Dispatchers.IO) {
+        lookup(filesDir, rawWord)
     }
 
     fun customEntryCount(filesDir: File): Int {
@@ -87,15 +102,21 @@ object OfflineWordDictionary {
         check(parsed.isNotEmpty()) {
             docStr(R.string.doc_dict_err_empty, "No dictionary entries found (.tsv, .txt, or .dsl)")
         }
-        ensureCustomLoaded(filesDir)
-        parsed.forEach { (k, v) -> customEntries[k] = v }
-        val target = customDictionaryFile(filesDir)
-        target.writeText(
-            customEntries.entries.joinToString("\n") {
+        synchronized(cacheLock) {
+            ensureCustomLoadedLocked(filesDir)
+            val merged = LinkedHashMap(customEntries)
+            parsed.forEach { (k, v) -> merged[k] = v }
+            val serialized = merged.entries.joinToString("\n") {
                 it.key + '\t' + it.value.replace('\t', ' ').replace('\n', ' ')
-            },
-            Charsets.UTF_8,
-        )
+            }
+            check(serialized.toByteArray(Charsets.UTF_8).size <= MAX_CUSTOM_DICT_BYTES) {
+                docStr(R.string.doc_dict_err_size, "Dictionary file exceeds 16 MB")
+            }
+            writeTextAtomically(customDictionaryFile(filesDir), serialized, Charsets.UTF_8)
+            customEntries.clear()
+            customEntries.putAll(merged)
+            cachedCustomDir = filesDir.absolutePath
+        }
         return parsed.size
     }
 
@@ -129,16 +150,21 @@ object OfflineWordDictionary {
         val dirKey = filesDir.absolutePath
         if (cachedCustomDir == dirKey) return
         synchronized(cacheLock) {
-            if (cachedCustomDir == dirKey) return
-            customEntries.clear()
-            val file = customDictionaryFile(filesDir)
-            if (file.isFile) {
-                parseTsvOrTxt(file.readText(Charsets.UTF_8)).forEach { (k, v) ->
-                    customEntries[k] = v
-                }
-            }
-            cachedCustomDir = dirKey
+            ensureCustomLoadedLocked(filesDir)
         }
+    }
+
+    private fun ensureCustomLoadedLocked(filesDir: File) {
+        val dirKey = filesDir.absolutePath
+        if (cachedCustomDir == dirKey) return
+        customEntries.clear()
+        val file = customDictionaryFile(filesDir)
+        if (file.isFile && file.length() <= MAX_CUSTOM_DICT_BYTES.toLong()) {
+            parseTsvOrTxt(file.readText(Charsets.UTF_8)).forEach { (k, v) ->
+                customEntries[k] = v
+            }
+        }
+        cachedCustomDir = dirKey
     }
 
     internal fun parseTsvOrTxt(text: String): Map<String, String> = buildMap {

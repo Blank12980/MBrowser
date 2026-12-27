@@ -6,6 +6,7 @@ import ai.onnxruntime.OrtEnvironment
 import android.graphics.Bitmap
 import android.graphics.Color
 import app.mbrowser.rust.RustBridge
+import kotlinx.coroutines.CancellationException
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.FloatBuffer
@@ -88,7 +89,9 @@ class TranslationRetouching(
     private suspend fun restoreMiganWithFallback(bitmap: Bitmap, mask: TextMask): Bitmap? {
         val dir = miganDir
         if (dir != null) {
-            val restored = runCatching { restoreMigan(bitmap, mask.values, dir) }.getOrNull()
+            val restored = runCatching { restoreMigan(bitmap, mask.values, dir) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
             if (restored != null) return restored
         }
         return restoreLamaWithFallback(bitmap, mask)
@@ -97,7 +100,9 @@ class TranslationRetouching(
     private suspend fun restoreLamaWithFallback(bitmap: Bitmap, mask: TextMask): Bitmap? {
         val dir = directory
         if (dir != null) {
-            val restored = runCatching { restoreLama(bitmap, mask.values, dir) }.getOrNull()
+            val restored = runCatching { restoreLama(bitmap, mask.values, dir) }
+                .onFailure { if (it is CancellationException) throw it }
+                .getOrNull()
             if (restored != null) return restored
         }
         return restoreNativeInpaint(bitmap, mask.values) ?: fill(bitmap, mask)
@@ -182,16 +187,18 @@ class TranslationRetouching(
                     session.run(mapOf(imgName to imgT, maskName to maskT)).use { output ->
                         val outBuf = (output.get(0) as OnnxTensor).byteBuffer
                         val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-                        val outPixels = IntArray(area) { index ->
-                            Color.rgb(
-                                outBuf.get(index).toInt() and CHANNEL_MASK,
-                                outBuf.get(area + index).toInt() and CHANNEL_MASK,
-                                outBuf.get(area * 2 + index).toInt() and CHANNEL_MASK,
-                            )
-                        }
-                        out.setPixels(outPixels, 0, side, 0, 0, side, side)
-                        Bitmap.createScaledBitmap(out, img.width, img.height, true).also {
-                            if (it !== out) out.recycle()
+                        try {
+                            val outPixels = IntArray(area) { index ->
+                                Color.rgb(
+                                    outBuf.get(index).toInt() and CHANNEL_MASK,
+                                    outBuf.get(area + index).toInt() and CHANNEL_MASK,
+                                    outBuf.get(area * 2 + index).toInt() and CHANNEL_MASK,
+                                )
+                            }
+                            out.setPixels(outPixels, 0, side, 0, 0, side, side)
+                            Bitmap.createScaledBitmap(out, img.width, img.height, true)
+                        } finally {
+                            if (!out.isRecycled) out.recycle()
                         }
                     }
                 }
@@ -214,16 +221,18 @@ class TranslationRetouching(
                     session.run(mapOf("image" to input, "mask" to selection)).use { output ->
                         val rgb = (output.get(0) as OnnxTensor).floatBuffer
                         val out = Bitmap.createBitmap(side, side, Bitmap.Config.ARGB_8888)
-                        val values = IntArray(area) { index ->
-                            Color.rgb(
-                                rgb[index].roundToInt().coerceIn(0, 255),
-                                rgb[area + index].roundToInt().coerceIn(0, 255),
-                                rgb[area * 2 + index].roundToInt().coerceIn(0, 255),
-                            )
-                        }
-                        out.setPixels(values, 0, side, 0, 0, side, side)
-                        Bitmap.createScaledBitmap(out, img.width, img.height, true).also {
-                            if (it !== out) out.recycle()
+                        try {
+                            val values = IntArray(area) { index ->
+                                Color.rgb(
+                                    rgb[index].toChannelByte(),
+                                    rgb[area + index].toChannelByte(),
+                                    rgb[area * 2 + index].toChannelByte(),
+                                )
+                            }
+                            out.setPixels(values, 0, side, 0, 0, side, side)
+                            Bitmap.createScaledBitmap(out, img.width, img.height, true)
+                        } finally {
+                            if (!out.isRecycled) out.recycle()
                         }
                     }
                 }
@@ -232,6 +241,8 @@ class TranslationRetouching(
 
     override fun close() = Unit
 }
+
+private fun Float.toChannelByte(): Int = if (isFinite()) roundToInt().coerceIn(0, CHANNEL_MASK) else 0
 
 private data class TextMask(val values: ByteArray, val background: Int, val uniformBackground: Boolean)
 

@@ -67,4 +67,26 @@ class SeriesGlossaryCacheTest {
         assertEquals(0, dir.listFiles()?.size ?: 0)
         assertEquals("Артур", cache.load("https://private.example/ch/2", incognito = true)["Arthur"])
     }
+
+    @Test
+    fun queryAndContentUrisDoNotCollideAndClearIncognitoPreservesDiskEntries() {
+        val dir = temp.newFolder("glossary_keys")
+        val cache = SeriesGlossaryCache(dir)
+
+        val s1c1 = seriesKeyForUrl("https://reader.example/view?series=101&ch=1")
+        val s1c2 = seriesKeyForUrl("https://reader.example/view?ch=2&series=101")
+        val s2c1 = seriesKeyForUrl("https://reader.example/view?series=202&ch=1")
+        assertEquals(s1c1, s1c2)
+        assertFalse(s1c1 == s2c1)
+
+        val c1 = seriesKeyForUrl("content://com.example.docs/book/%D0%90%D0%BB%D1%8C%D1%84%D0%B0")
+        val c2 = seriesKeyForUrl("content://com.example.docs/book/%D0%91%D0%B5%D1%82%D0%B0")
+        assertFalse(c1 == c2)
+
+        cache.update("https://reader.example/view?series=101&ch=1", mapOf("Hero" to "Герой"), incognito = false)
+        cache.update("https://reader.example/view?series=303&ch=1", mapOf("Secret" to "Тайна"), incognito = true)
+        cache.clearIncognito()
+        assertTrue(cache.load("https://reader.example/view?series=303&ch=1", incognito = true).isEmpty())
+        assertEquals("Герой", cache.load("https://reader.example/view?series=101&ch=2", incognito = false)["Hero"])
+    }
 }

@@ -298,24 +298,31 @@ fun StorageConcurrencyScreen(
                         showChevron = false,
                         trailing = {
                             Row {
+                                var confirmSiteClear by remember(site.host) { mutableStateOf<Triple<String, Boolean, Boolean>?>(null) }
                                 MBrowserTextButton(
                                     label = stringResource(R.string.storage_chip_cache),
-                                    onClick = {
-                                        viewModel.diagnostics.clearSiteCacheAndData(site.host, clearSiteData = false, clearCache = true)
-                                    },
+                                    onClick = { confirmSiteClear = Triple(site.host, false, true) },
                                 )
                                 MBrowserTextButton(
                                     label = stringResource(R.string.storage_chip_data),
-                                    onClick = {
-                                        viewModel.diagnostics.clearSiteCacheAndData(site.host, clearSiteData = true, clearCache = false)
-                                    },
+                                    onClick = { confirmSiteClear = Triple(site.host, true, false) },
                                 )
                                 MBrowserDangerButton(
                                     label = stringResource(R.string.common_all),
-                                    onClick = {
-                                        viewModel.diagnostics.clearSiteCacheAndData(site.host, clearSiteData = true, clearCache = true)
-                                    },
+                                    onClick = { confirmSiteClear = Triple(site.host, true, true) },
                                 )
+                                confirmSiteClear?.let { (host, clearData, clearCache) ->
+                                    ConfirmDeleteDialog(
+                                        title = stringResource(R.string.common_delete),
+                                        detail = host,
+                                        onConfirm = {
+                                            viewModel.diagnostics.clearSiteCacheAndData(
+                                                host, clearSiteData = clearData, clearCache = clearCache,
+                                            )
+                                        },
+                                        onDismiss = { confirmSiteClear = null },
+                                    )
+                                }
                             }
                         },
                     )

@@ -133,6 +133,7 @@ internal fun PhotoEditorBottomDeck(
     zoom: Float,
     hasOcrLines: Boolean,
     editState: PhotoEditState,
+    bitmapAspectRatio: Float,
     selectedAdjustParam: AdjustParam,
     markupTool: PhotoMarkupTool,
     markupColor: Color,
@@ -164,6 +165,7 @@ internal fun PhotoEditorBottomDeck(
             }
             PhotoEditorTab.CROP -> PhotoEditorCropControls(
                 editState = editState,
+                bitmapAspectRatio = bitmapAspectRatio,
                 onApplyEdit = onApplyEdit,
                 onStraightenChange = { deg -> onUpdateLiveEditState(editState.copy(straightenDegrees = deg)) },
                 onStraightenCommit = onCommitLiveEditState,
@@ -228,6 +230,7 @@ internal fun PhotoEditorBottomDeck(
 @Composable
 private fun PhotoEditorCropControls(
     editState: PhotoEditState,
+    bitmapAspectRatio: Float,
     onApplyEdit: (PhotoEditState.() -> PhotoEditState) -> Unit,
     onStraightenChange: (Float) -> Unit,
     onStraightenCommit: () -> Unit,
@@ -247,16 +250,11 @@ private fun PhotoEditorCropControls(
             }
             CropAspectPreset.entries.forEach { preset ->
                 DarkToolChip(preset.label, active = editState.aspectPreset == preset) {
-                    val ratio = preset.ratio
-                    val nextCrop = if (ratio == null) editState.cropRect else if (ratio >= 1f) {
-                        val h = (1f / ratio).coerceIn(0.2f, 1f)
-                        val t = (1f - h) * 0.5f
-                        NormalizedRect(0f, t, 1f, t + h)
-                    } else {
-                        val w = ratio.coerceIn(0.2f, 1f)
-                        val l = (1f - w) * 0.5f
-                        NormalizedRect(l, 0f, l + w, 1f)
-                    }
+                    val nextCrop = computeCenteredCropRectForAspect(
+                        targetAspectRatio = preset.ratio,
+                        bitmapAspectRatio = bitmapAspectRatio,
+                        fallback = editState.cropRect,
+                    )
                     onApplyEdit { copy(aspectPreset = preset, cropRect = nextCrop) }
                 }
             }

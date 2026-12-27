@@ -42,27 +42,34 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
+
+internal object AtlasVlmConsts {
+    const val MAX_MUX_SLOTS = 16
+    const val MIN_HEDGE_MS = 150L
+    const val HTTP_OK_MIN = 200
+    const val HTTP_OK_MAX = 299
+    const val NS_PER_MS = 1_000_000L
+    const val MAX_GLOSSARY_ITEMS = 20
+    const val CHARS_PER_TOKEN = 4
+    const val EST_IMAGE_TOKENS = 350
+    const val MIN_EST_OUT_TOKENS = 4
+    const val OUT_CHARS_PER_TOKEN = 3
+    const val MAX_PROMPT_PREVIEW_LEN = 400
+    const val MAX_ERR_PROMPT_LEN = 300
+    const val MAX_RESPONSE_PREVIEW_LEN = 800
+    const val BASE64_TO_KB_FACTOR = 0.75 / 1024.0
+    const val VLM_TEMPERATURE = 0.25
+    const val MAX_VLM_RESPONSE_CHARS = 4 * 1024 * 1024
+    const val MAX_SSE_LINE_CHARS = 512 * 1024
+    const val VLM_READ_CHUNK_CHARS = 8192
+}
+
 enum class StreamPriority { P0_EXPRESS, P1_CHAPTER, P2_SFX }
 
-private const val MAX_MUX_SLOTS = 16
-private const val MIN_HEDGE_MS = 150L
-private const val HTTP_OK_MIN = 200
-private const val HTTP_OK_MAX = 299
-private const val NS_PER_MS = 1_000_000L
-private const val MAX_GLOSSARY_ITEMS = 20
-private const val CHARS_PER_TOKEN = 4
-private const val EST_IMAGE_TOKENS = 350
-private const val MIN_EST_OUT_TOKENS = 4
-private const val OUT_CHARS_PER_TOKEN = 3
-private const val MAX_PROMPT_PREVIEW_LEN = 400
-private const val MAX_ERR_PROMPT_LEN = 300
-private const val MAX_RESPONSE_PREVIEW_LEN = 800
-private const val BASE64_TO_KB_FACTOR = 0.75 / 1024.0
-private const val VLM_TEMPERATURE = 0.25
 
 /** Bounded async connection slot multiplexer (up to 16 parallel requests) with strict stream priority ordering. */
-class PrioritySlotMultiplexer(maxSlots: Int = MAX_MUX_SLOTS) {
-    private val capacity = maxSlots.coerceIn(1, MAX_MUX_SLOTS)
+class PrioritySlotMultiplexer(maxSlots: Int = AtlasVlmConsts.MAX_MUX_SLOTS) {
+    private val capacity = maxSlots.coerceIn(1, AtlasVlmConsts.MAX_MUX_SLOTS)
     private val mutex = Mutex()
     private val seq = AtomicLong(0L)
     private val waiters = PriorityQueue<Waiter>(
@@ -170,14 +177,14 @@ data class AtlasStreamResult(
     val error: String?,
 )
 
-private data class VlmAttemptOutcome(
+internal data class VlmAttemptOutcome(
     val isPrimary: Boolean,
     val translations: Map<String, String>,
     val log: AiRequestTelemetryDto,
     val error: String?,
 )
 
-private data class StreamReadOutcome(
+internal data class StreamReadOutcome(
     val parsed: Map<String, String>,
     val fullText: String,
     val ttftMs: Long,
@@ -223,7 +230,7 @@ suspend fun streamAtlasSomVlm(
     )
 }
 
-private object AtlasVlmHelpers {
+internal object AtlasVlmHelpers {
     fun buildSomPrompts(
         cropIds: List<String>,
         targetLanguage: String,
@@ -235,7 +242,7 @@ private object AtlasVlmHelpers {
             if (hint.isNotEmpty()) "#$cid (ocr hint: $hint)" else "#$cid"
         }
         val glossaryBlock = if (glossary.isNotEmpty()) {
-            val rows = glossary.entries.take(MAX_GLOSSARY_ITEMS).joinToString("\n") { "- ${it.key} -> ${it.value}" }
+            val rows = glossary.entries.take(AtlasVlmConsts.MAX_GLOSSARY_ITEMS).joinToString("\n") { "- ${it.key} -> ${it.value}" }
             "Glossary:\n$rows\n"
         } else ""
         val sysPrompt = buildString {
@@ -262,7 +269,7 @@ private object AtlasVlmHelpers {
         val primaryJob = async(Dispatchers.IO) {
             streamVlmAttempt(true, atlasId, atlasDataUrl, primary, prompts, onLine)
         }
-        val earlyEvent = withTimeoutOrNull(hedgeMs.coerceAtLeast(MIN_HEDGE_MS)) {
+        val earlyEvent = withTimeoutOrNull(hedgeMs.coerceAtLeast(AtlasVlmConsts.MIN_HEDGE_MS)) {
             select<Int> {
                 primaryJob.onAwait { 0 }
                 firstToken.onAwait { 1 }
@@ -318,7 +325,7 @@ private object AtlasVlmHelpers {
         val (sysPrompt, userPrompt) = prompts
         try {
             val outcome = executeStreamingRequest(endpoint, sysPrompt, userPrompt, atlasDataUrl, t0, onLine)
-            val totalMs = ((System.nanoTime() - t0) / NS_PER_MS).coerceAtLeast(1L)
+            val totalMs = ((System.nanoTime() - t0) / AtlasVlmConsts.NS_PER_MS).coerceAtLeast(1L)
             val log = AtlasVlmPayloads.buildSuccessLog(
                 endpoint, sysPrompt, userPrompt, atlasId, atlasDataUrl, outcome, startedAt, totalMs,
             )
@@ -359,7 +366,7 @@ private object AtlasVlmHelpers {
             proxy = endpoint.proxy,
             proxyCredentials = endpoint.proxyCredentials,
         ).use { resp ->
-            check(resp.statusCode in HTTP_OK_MIN..HTTP_OK_MAX) { "HTTP ${resp.statusCode}" }
+            check(resp.statusCode in AtlasVlmConsts.HTTP_OK_MIN..AtlasVlmConsts.HTTP_OK_MAX) { "HTTP ${resp.statusCode}" }
             val ctype = resp.headers["content-type"].orEmpty().lowercase(Locale.ROOT)
             val reader = BufferedReader(InputStreamReader(resp.bodyStream, Charsets.UTF_8))
             return if (ctype.contains("event-stream")) {
@@ -375,8 +382,8 @@ private object AtlasVlmHelpers {
         t0: Long,
         onLine: suspend (String, String) -> Unit,
     ): StreamReadOutcome {
-        val raw = reader.readText()
-        val ttft = (System.nanoTime() - t0) / NS_PER_MS
+        val raw = readBoundedText(reader, AtlasVlmConsts.MAX_VLM_RESPONSE_CHARS)
+        val ttft = (System.nanoTime() - t0) / AtlasVlmConsts.NS_PER_MS
         val root = runCatching { RustBridge.json.parseToJsonElement(raw).jsonObject }.getOrNull()
         val (inTok, cached, outTok) = AtlasVlmPayloads.parseUsage(root?.get("usage") as? JsonObject) ?: Triple(0, 0, 0)
         val text = root?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
@@ -396,13 +403,18 @@ private object AtlasVlmHelpers {
         val parsed = LinkedHashMap<String, String>()
         val fullText = StringBuilder()
         var buf = ""
+        var totalRawChars = 0
         var ttftMs = 0L
         var inTok = 0
         var cachedTok = 0
         var outTok = 0
-        var rawLine: String? = reader.readLine()
+        var rawLine: String? = readBoundedLine(reader, AtlasVlmConsts.MAX_SSE_LINE_CHARS)
         while (rawLine != null) {
             currentCoroutineContext().ensureActive()
+            totalRawChars += rawLine.length
+            if (totalRawChars > AtlasVlmConsts.MAX_VLM_RESPONSE_CHARS) {
+                throw IOException(mlStr(R.string.ml_som_resp_large, "SoM VLM response exceeded size limit"))
+            }
             val s = rawLine.trim()
             val payload = if (s.startsWith("data:")) s.removePrefix("data:").trim() else ""
             if (payload.isNotEmpty() && payload != "[DONE]") {
@@ -411,17 +423,55 @@ private object AtlasVlmHelpers {
                     ?.let { (i, c, o) -> inTok = i; cachedTok = c; outTok = o }
                 val delta = AtlasVlmPayloads.extractDeltaText(ev)
                 if (delta.isNotEmpty()) {
-                    if (ttftMs == 0L) ttftMs = (System.nanoTime() - t0) / NS_PER_MS
+                    if (ttftMs == 0L) ttftMs = (System.nanoTime() - t0) / AtlasVlmConsts.NS_PER_MS
+                    if (fullText.length + delta.length > AtlasVlmConsts.MAX_VLM_RESPONSE_CHARS) {
+                        throw IOException(mlStr(R.string.ml_som_resp_large, "SoM VLM response exceeded size limit"))
+                    }
                     fullText.append(delta)
-                    buf = flushBufferLines(buf + delta, parsed, onLine)
+                    val combined = buf + delta
+                    if (combined.length > AtlasVlmConsts.MAX_SSE_LINE_CHARS && '\n' !in combined) {
+                        throw IOException(mlStr(R.string.ml_som_resp_large, "SoM VLM response exceeded size limit"))
+                    }
+                    buf = flushBufferLines(combined, parsed, onLine)
                 }
             }
-            rawLine = reader.readLine()
+            rawLine = readBoundedLine(reader, AtlasVlmConsts.MAX_SSE_LINE_CHARS)
         }
         if (buf.isNotBlank()) {
             parseTsvStreamLine(buf)?.let { (k, v) -> if (parsed.putIfAbsent(k, v) == null) onLine(k, v) }
         }
         return StreamReadOutcome(parsed, fullText.toString(), ttftMs, inTok, cachedTok, outTok)
+    }
+
+    private suspend fun readBoundedText(reader: BufferedReader, maxChars: Int): String {
+        val chunk = CharArray(AtlasVlmConsts.VLM_READ_CHUNK_CHARS)
+        val out = StringBuilder()
+        while (true) {
+            currentCoroutineContext().ensureActive()
+            val n = reader.read(chunk)
+            if (n < 0) break
+            if (out.length + n > maxChars) {
+                throw IOException(mlStr(R.string.ml_som_resp_large, "SoM VLM response exceeded size limit"))
+            }
+            out.append(chunk, 0, n)
+        }
+        return out.toString()
+    }
+
+    private fun readBoundedLine(reader: BufferedReader, maxChars: Int): String? {
+        val sb = StringBuilder()
+        var ch = reader.read()
+        if (ch < 0) return null
+        while (ch >= 0 && ch != '\n'.code) {
+            if (ch != '\r'.code) {
+                if (sb.length >= maxChars) {
+                    throw IOException(mlStr(R.string.ml_som_resp_large, "SoM VLM response exceeded size limit"))
+                }
+                sb.append(ch.toChar())
+            }
+            ch = reader.read()
+        }
+        return sb.toString()
     }
 
     private suspend fun flushBufferLines(
@@ -442,145 +492,3 @@ private object AtlasVlmHelpers {
     }
 }
 
-private object AtlasVlmPayloads {
-    fun buildSuccessLog(
-        endpoint: AtlasVlmEndpoint,
-        sysPrompt: String,
-        userPrompt: String,
-        atlasId: String,
-        atlasDataUrl: String,
-        outcome: StreamReadOutcome,
-        startedAt: Long,
-        totalMs: Long,
-    ): AiRequestTelemetryDto {
-        val fallbackIn = (sysPrompt.length + userPrompt.length) / CHARS_PER_TOKEN + EST_IMAGE_TOKENS
-        val effIn = if (outcome.inTokens > 0) outcome.inTokens else fallbackIn
-        val effOut = if (outcome.outTokens > 0) {
-            outcome.outTokens
-        } else {
-            (outcome.fullText.length / OUT_CHARS_PER_TOKEN).coerceAtLeast(MIN_EST_OUT_TOKENS)
-        }
-        val sizeKb = atlasDataUrl.length * BASE64_TO_KB_FACTOR
-        return AiRequestTelemetryDto(
-            id = "som-${UUID.randomUUID()}",
-            timestampMs = startedAt,
-            feature = "translate_image",
-            provider = endpoint.providerName,
-            modelName = endpoint.modelName,
-            role = "llm",
-            status = "success",
-            proxyUsed = if (endpoint.proxy == Proxy.NO_PROXY) {
-                mlStr(R.string.ml_proxy_direct, "Direct")
-            } else {
-                endpoint.proxy.toString()
-            },
-            promptTextBlocks = listOf(userPrompt.take(MAX_PROMPT_PREVIEW_LEN)),
-            promptImages = listOf(PromptImageRefDto(atlasId, atlasDataUrl, sizeKb)),
-            responsePreview = outcome.fullText.take(MAX_RESPONSE_PREVIEW_LEN),
-            inputTokens = effIn,
-            cachedTokens = outcome.cachedTokens,
-            outputTokens = effOut,
-            totalTokens = effIn + effOut,
-            ttftMs = outcome.ttftMs.takeIf { it > 0L } ?: totalMs,
-            totalDurationMs = totalMs,
-            stageTimings = listOf(StageTimingDto("SoM Stream VLM", totalMs)),
-        )
-    }
-
-    fun failureOutcome(
-        isPrimary: Boolean,
-        endpoint: AtlasVlmEndpoint,
-        userPrompt: String,
-        startedAt: Long,
-        t0: Long,
-        message: String?,
-    ): VlmAttemptOutcome {
-        val totalMs = ((System.nanoTime() - t0) / NS_PER_MS).coerceAtLeast(1L)
-        val errMsg = message ?: mlStr(R.string.ml_som_vlm_err, "SoM VLM stream error")
-        val log = AiRequestTelemetryDto(
-            id = "som-err-${UUID.randomUUID()}",
-            timestampMs = startedAt,
-            feature = "translate_image",
-            provider = endpoint.providerName,
-            modelName = endpoint.modelName,
-            role = "llm",
-            status = "error",
-            proxyUsed = if (endpoint.proxy == Proxy.NO_PROXY) {
-                mlStr(R.string.ml_proxy_direct, "Direct")
-            } else {
-                endpoint.proxy.toString()
-            },
-            promptTextBlocks = listOf(userPrompt.take(MAX_ERR_PROMPT_LEN)),
-            errorMessage = errMsg,
-            totalDurationMs = totalMs,
-        )
-        return VlmAttemptOutcome(isPrimary, emptyMap(), log, errMsg)
-    }
-
-    fun buildChatCompletionsUrl(baseUrl: String): String {
-        val clean = baseUrl.trim().trimEnd('/')
-        return if (clean.endsWith("/chat/completions")) clean else "$clean/chat/completions"
-    }
-
-    fun buildVlmBody(
-        modelName: String,
-        sysPrompt: String,
-        userPrompt: String,
-        atlasDataUrl: String,
-        reasoningEffort: String?,
-        isOpenRouter: Boolean,
-    ): JsonObject = buildJsonObject {
-        put("model", modelName)
-        put("stream", true)
-        put("temperature", VLM_TEMPERATURE)
-        if (isOpenRouter && !reasoningEffort.isNullOrBlank()) {
-            put("reasoning", buildJsonObject { put("effort", reasoningEffort) })
-        }
-        put(
-            "messages",
-            buildJsonArray {
-                add(buildJsonObject {
-                    put("role", "system")
-                    put("content", sysPrompt)
-                })
-                add(buildJsonObject {
-                    put("role", "user")
-                    put(
-                        "content",
-                        buildJsonArray {
-                            add(buildJsonObject {
-                                put("type", "text")
-                                put("text", userPrompt)
-                            })
-                            add(buildJsonObject {
-                                put("type", "image_url")
-                                put(
-                                    "image_url",
-                                    buildJsonObject {
-                                        put("url", atlasDataUrl)
-                                        put("detail", "auto")
-                                    },
-                                )
-                            })
-                        },
-                    )
-                })
-            },
-        )
-    }
-
-    fun extractDeltaText(ev: JsonObject?): String =
-        ev?.get("choices")?.jsonArray?.firstOrNull()?.jsonObject
-            ?.get("delta")?.jsonObject?.get("content")?.jsonPrimitive?.contentOrNull.orEmpty()
-
-    fun parseUsage(usage: JsonObject?): Triple<Int, Int, Int>? {
-        if (usage == null) return null
-        val inTok = usage["prompt_tokens"]?.jsonPrimitive?.intOrNull
-            ?: usage["input_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-        val outTok = usage["completion_tokens"]?.jsonPrimitive?.intOrNull
-            ?: usage["output_tokens"]?.jsonPrimitive?.intOrNull ?: 0
-        val cached = (usage["prompt_tokens_details"] as? JsonObject)
-            ?.get("cached_tokens")?.jsonPrimitive?.intOrNull ?: 0
-        return Triple(inTok, cached, outTok)
-    }
-}

@@ -116,6 +116,19 @@ class BrowserIntegrationCoordinator internal constructor(
     private var suggestionJob: Job? = null
     private var pendingStartupAction: (() -> Unit)? = null
 
+    @Volatile
+    private var suppressNextBackgroundLockForSystemPicker = false
+
+    fun suppressNextBackgroundLockForSystemPicker() {
+        suppressNextBackgroundLockForSystemPicker = true
+    }
+
+    private fun consumeSystemPickerLockSuppression(): Boolean {
+        val current = suppressNextBackgroundLockForSystemPicker
+        suppressNextBackgroundLockForSystemPicker = false
+        return current
+    }
+
     fun runPendingStartupAction() {
         val action = pendingStartupAction ?: return
         pendingStartupAction = null
@@ -247,10 +260,21 @@ class BrowserIntegrationCoordinator internal constructor(
     }
 
     fun lockAllOnBackground() {
-        _biometricState.value = BiometricSessionState(
-            passwordsUnlocked = false,
-            incognitoUnlocked = false,
-        )
+        BiometricLockController.cancelActivePrompt()
+        val keepPasswordsUnlocked = consumeSystemPickerLockSuppression()
+        _biometricState.update { cur ->
+            BiometricSessionState(
+                passwordsUnlocked = if (keepPasswordsUnlocked) cur.passwordsUnlocked else false,
+                incognitoUnlocked = false,
+            )
+        }
+        val incognitoIds = state.value.tabs.filter { it.incognito }.map { it.id }
+        if (incognitoIds.isNotEmpty()) tabPreviews.clearIncognito(incognitoIds)
+    }
+
+    private fun clearIncognitoPreviews(tabIds: Collection<String>? = null) {
+        val ids = tabIds ?: state.value.tabs.filter { it.incognito }.map { it.id }
+        if (ids.isNotEmpty()) tabPreviews.clearIncognito(ids)
     }
 
     fun zoomForHost(host: String): Int {
@@ -291,6 +315,7 @@ class BrowserIntegrationCoordinator internal constructor(
     }
 
     fun saveActivePageAsPdf() {
+        val profileId = state.value.activeProfileId
         val tab = state.value.activeTab
         val maxTitleChars = 48
         val safeTitle = tab.title.ifBlank { parseHttpHost(tab.url).ifBlank { "page" } }
@@ -301,9 +326,13 @@ class BrowserIntegrationCoordinator internal constructor(
             File(File(appContext.cacheDir, "incognito_pdf").apply { mkdirs() }, "${UUID.randomUUID()}-$filename")
         } else {
             val publicDir = appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: repo.downloadsDirectory()
-            File(File(publicDir, "pdf").apply { mkdirs() }, filename)
+            File(File(publicDir, "pdf/${UUID.randomUUID()}").apply { mkdirs() }, filename)
         }
         geckoEngine.pageActions.saveActivePageAsPdf(tab.id, targetFile, tab.isPdfPage) { res ->
+            if (state.value.activeProfileId != profileId) {
+                if (tab.incognito) targetFile.delete()
+                return@saveActivePageAsPdf
+            }
             res.onSuccess { savedFile ->
                 if (!tab.incognito) {
                     val bytes = savedFile.length()
@@ -394,6 +423,7 @@ class BrowserIntegrationCoordinator internal constructor(
             if (force) state.setStatus(appStr(R.string.adblock_no_active_subs, "No active AdBlock subscriptions to update"))
             return
         }
+        val profileId = state.value.activeProfileId
         val acquiredAutoLock = !force && processAutoUpdatingAdBlock.compareAndSet(false, true)
         if (!force && !acquiredAutoLock) return
         _adBlockUpdating.value = true
@@ -403,7 +433,9 @@ class BrowserIntegrationCoordinator internal constructor(
                 val updatedAt = cfg.subscriptionUpdatedAtMs.toMutableMap()
                 val ts = nowMs()
                 val succeeded = downloadAndSaveSubscriptions(specs, counts, updatedAt, ts)
-                applySubscriptionUpdateResult(force, specs.size, succeeded, ts, counts, updatedAt)
+                if (state.value.activeProfileId == profileId) {
+                    applySubscriptionUpdateResult(force, specs.size, succeeded, ts, counts, updatedAt)
+                }
             } finally {
                 _adBlockUpdating.value = false
                 if (acquiredAutoLock) processAutoUpdatingAdBlock.set(false)

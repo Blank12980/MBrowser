@@ -7,6 +7,7 @@ import java.io.File
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.CancellationException
 
 data class GgufInspectionResult(
     val formatVersion: Int,
@@ -31,6 +32,7 @@ object GgufHeaderInspector {
     private const val MAX_ARRAY_ITEMS = 1_048_576L
     private const val MAX_TOTAL_HEADER_BYTES = 128L * 1024L * 1024L
     private const val MAX_STRING_BYTES = 128 * 1024L
+    private const val MAX_CHAT_TEMPLATE_BYTES = 512 * 1024L
     private const val MAX_SKIP_STRING_BYTES = 2 * 1024 * 1024L
     private const val DEFAULT_CTX = 4096
     private const val MIN_FILE_BYTES = 16L
@@ -70,15 +72,17 @@ object GgufHeaderInspector {
         18 to "Q6_K",
     )
 
-    fun inspect(file: File): Result<GgufInspectionResult> = runCatching {
+    private val AUX_CONTEXT_PREFIXES = setOf("clip", "vision", "mmproj", "audio", "encoder")
+
+    fun inspect(file: File, isCancelled: () -> Boolean = { false }): Result<GgufInspectionResult> = runCatching {
         require(file.isFile && file.length() > MIN_FILE_BYTES) {
             mlStr(R.string.ml_gguf_unavailable, "GGUF model file is unavailable or empty")
         }
-        file.inputStream().buffered().use { inspectStream(it) }
-    }
+        file.inputStream().buffered().use { inspectStream(it, isCancelled) }
+    }.onFailure { if (it is CancellationException) throw it }
 
-    fun inspectStream(input: InputStream): GgufInspectionResult {
-        val reader = BoundedLeReader(input)
+    fun inspectStream(input: InputStream, isCancelled: () -> Boolean = { false }): GgufInspectionResult {
+        val reader = BoundedLeReader(input, isCancelled)
         val magic = reader.readInt()
         require(magic == GGUF_MAGIC) { mlStr(R.string.ml_gguf_invalid, "File is not a valid GGUF model") }
         val version = reader.readInt()
@@ -86,7 +90,7 @@ object GgufHeaderInspector {
             mlStr(R.string.ml_gguf_version, "Unsupported GGUF version: %1\$d", version)
         }
         val tensorCount = reader.readLong()
-        require(tensorCount in 0..MAX_TENSOR_COUNT) {
+        require(tensorCount in 1..MAX_TENSOR_COUNT) {
             mlStr(R.string.ml_gguf_tensors, "Invalid GGUF tensor count")
         }
         val kvCount = reader.readLong()
@@ -96,10 +100,11 @@ object GgufHeaderInspector {
 
         var arch = ""
         var name = ""
-        var ctxLength = DEFAULT_CTX
+        val contextByPrefix = LinkedHashMap<String, Int>()
         var hasChatTemplate = false
         var fileType = -1
         for (i in 0 until kvCount.toInt()) {
+            if (isCancelled()) throw CancellationException("GGUF inspection cancelled")
             val key = reader.readString(MAX_STRING_BYTES)
             val valueType = reader.readInt()
             when {
@@ -110,32 +115,47 @@ object GgufHeaderInspector {
                 key == "general.file_type" && (valueType == TYPE_UINT32 || valueType == TYPE_INT32) ->
                     fileType = reader.readInt()
                 key == "tokenizer.chat_template" && valueType == TYPE_STRING -> {
-                    val tmpl = reader.readString(MAX_STRING_BYTES)
+                    val tmpl = reader.readString(MAX_CHAT_TEMPLATE_BYTES)
                     hasChatTemplate = tmpl.isNotBlank()
                 }
                 key.endsWith(".context_length") && isIntScalar(valueType) -> {
                     val rawCtx = reader.readScalarLong(valueType)
-                    if (rawCtx in MIN_CTX_VAL..MAX_REASONABLE_CTX) ctxLength = rawCtx.toInt()
+                    if (rawCtx in MIN_CTX_VAL..MAX_REASONABLE_CTX) {
+                        contextByPrefix[key.removeSuffix(".context_length")] = rawCtx.toInt()
+                    }
                 }
                 else -> reader.skipValue(valueType, depth = 0)
             }
         }
+        val resolvedCtx = resolveContextLength(arch, contextByPrefix)
         return GgufInspectionResult(
             formatVersion = version,
             tensorCount = tensorCount,
             architecture = arch,
             name = name,
-            contextLength = ctxLength,
+            contextLength = resolvedCtx,
             hasChatTemplate = hasChatTemplate,
             quantizationHint = FILE_TYPE_LABELS[fileType].orEmpty(),
         )
     }
 
+    private fun resolveContextLength(arch: String, contextByPrefix: Map<String, Int>): Int {
+        if (arch.isNotBlank()) contextByPrefix[arch]?.let { return it }
+        return contextByPrefix.entries.firstOrNull { (prefix, _) ->
+            val root = prefix.substringBefore('.').lowercase(java.util.Locale.ROOT)
+            root !in AUX_CONTEXT_PREFIXES
+        }?.value ?: DEFAULT_CTX
+    }
+
     private fun isIntScalar(valueType: Int): Boolean =
         valueType == TYPE_UINT32 || valueType == TYPE_INT32 || valueType == TYPE_UINT64 || valueType == TYPE_INT64
 
-    private class BoundedLeReader(private val input: InputStream) {
+    private class BoundedLeReader(
+        private val input: InputStream,
+        private val isCancelled: () -> Boolean,
+    ) {
         private val scratch = ByteArray(SCRATCH_BYTES)
+        private val scratchBuf = ByteBuffer.wrap(scratch).order(ByteOrder.LITTLE_ENDIAN)
         private val skipBuf = ByteArray(SKIP_BUF_SIZE)
         private var consumedBytes = 0L
 
@@ -150,6 +170,7 @@ object GgufHeaderInspector {
             accountBytes(length.toLong())
             var offset = 0
             while (offset < length) {
+                if (isCancelled()) throw CancellationException("GGUF inspection cancelled")
                 val n = input.read(dst, offset, length - offset)
                 if (n < 0) throw EOFException(mlStr(R.string.ml_gguf_eof_hdr, "Unexpected end of GGUF header"))
                 offset += n
@@ -160,6 +181,7 @@ object GgufHeaderInspector {
             accountBytes(bytes)
             var remaining = bytes
             while (remaining > 0L) {
+                if (isCancelled()) throw CancellationException("GGUF inspection cancelled")
                 val chunk = minOf(remaining, skipBuf.size.toLong()).toInt()
                 val n = input.read(skipBuf, 0, chunk)
                 if (n < 0) throw EOFException(mlStr(R.string.ml_gguf_eof_kv, "Unexpected end of GGUF metadata"))
@@ -176,12 +198,12 @@ object GgufHeaderInspector {
 
         fun readInt(): Int {
             readFully(scratch, INT_BYTES)
-            return ByteBuffer.wrap(scratch, 0, INT_BYTES).order(ByteOrder.LITTLE_ENDIAN).int
+            return scratchBuf.getInt(0)
         }
 
         fun readLong(): Long {
             readFully(scratch, LONG_BYTES)
-            return ByteBuffer.wrap(scratch, 0, LONG_BYTES).order(ByteOrder.LITTLE_ENDIAN).long
+            return scratchBuf.getLong(0)
         }
 
         fun readScalarLong(valueType: Int): Long = when (valueType) {

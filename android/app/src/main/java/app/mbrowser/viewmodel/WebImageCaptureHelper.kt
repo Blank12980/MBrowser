@@ -251,13 +251,31 @@ internal class WebImageCaptureHelper(
                         "For PaddleOCR-VL select Local translation and turn off Offline-only mode",
                     )
                 }
-                val proxy = privacy.resolveOcrJavaProxy(settings.paddleVlEndpoint) ?: throw app.mbrowser.engine.ProxyRouteBlocked()
-                paddleVlOcr(tile, settings.paddleVlEndpoint, proxy)
+                val (proxy, creds) = resolveOcrProxyAndCreds(settings.paddleVlEndpoint)
+                    ?: throw app.mbrowser.engine.ProxyRouteBlocked()
+                paddleVlOcr(tile, settings.paddleVlEndpoint, proxy, creds)
             }
             TranslationOcr.PADDLE, TranslationOcr.PADDLE_TINY, TranslationOcr.TESSERACT ->
                 recognizePaddleOrTesseractTile(tile, group, tab, effectiveOcr, ocr, pack, det, rec, comicRegions, engine)
         }
         return if (comicRegions == null) lines else attachComicLayout(lines, comicRegions)
+    }
+
+    private fun resolveOcrProxyAndCreds(
+        url: String,
+    ): Pair<java.net.Proxy, app.mbrowser.engine.HttpProxyCredentials?>? {
+        val st = state.value
+        val tab = st.activeTab
+        val route = st.proxyRouting().resolve(url, tab.incognito, tab.incognitoProxyEnabled)
+        if (route.blocked) return null
+        val proxy = route.profile ?: return java.net.Proxy.NO_PROXY to null
+        val javaProxy = java.net.Proxy(
+            if (proxy.protocol == app.mbrowser.data.ProxyProtocol.SOCKS5) java.net.Proxy.Type.SOCKS else java.net.Proxy.Type.HTTP,
+            java.net.InetSocketAddress.createUnresolved(app.mbrowser.engine.proxyEndpointHost(proxy.host), proxy.port),
+        )
+        val creds = proxy.takeIf { it.username.isNotBlank() }
+            ?.let { app.mbrowser.engine.HttpProxyCredentials(it.username, it.password) }
+        return javaProxy to creds
     }
 
     private suspend fun recognizeMangaTile(

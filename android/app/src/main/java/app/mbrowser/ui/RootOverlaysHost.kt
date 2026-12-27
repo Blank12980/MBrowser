@@ -45,6 +45,7 @@ import app.mbrowser.ui.screens.LocalDocumentScreen
 import app.mbrowser.ui.screens.MBrowserAttachmentPickerSheet
 import app.mbrowser.ui.screens.OcrSettingsSheet
 import app.mbrowser.ui.screens.PhotoEditorScreen
+import app.mbrowser.ui.screens.rememberOcrDownloadController
 import app.mbrowser.ui.screens.PointImageDialog
 import app.mbrowser.ui.screens.PointLinkDialog
 import app.mbrowser.ui.screens.PointTextDialog
@@ -81,6 +82,10 @@ internal fun RootOverlaysHost(
     showAiLogOptionsSheet: MutableState<Boolean>,
 ) {
     val context = LocalContext.current
+    val ocrDownloadController = rememberOcrDownloadController(
+        ocrManager = viewModel.ocrManager,
+        resolveProxy = viewModel.privacy::resolveOcrJavaProxy,
+    )
 
     BrowserMenuHost(
         visible = showMenuSheet,
@@ -149,6 +154,7 @@ internal fun RootOverlaysHost(
             onOpenOcrSettings = viewModel.profiles::openOcrSettings,
             onNotify = viewModel.diagnostics::notifyStatus,
             onClose = viewModel.docs::closeLocalMedia,
+            isIncognito = state.activeTab.incognito,
         )
     }
 
@@ -156,6 +162,7 @@ internal fun RootOverlaysHost(
         OcrSettingsSheet(
             settings = state.ocrSettings,
             ocrManager = viewModel.ocrManager,
+            downloadController = ocrDownloadController,
             hasVisionFallback = remember(
                 state.aiModels,
                 state.aiProviders,

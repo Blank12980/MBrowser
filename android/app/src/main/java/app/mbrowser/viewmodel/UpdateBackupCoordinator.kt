@@ -35,124 +35,6 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.IOException
 
-internal interface UpdateBackupGateway {
-    val currentVersionName: String
-    val currentVersionCode: Int
-    val supportedAbis: List<String>
-    val updatesDir: File
-
-    suspend fun fetchReleases(
-        options: HttpFileTransfer.Options,
-        abis: List<String>,
-        includePrereleases: Boolean,
-    ): Result<List<AppReleaseInfo>>
-
-    suspend fun fetchTextBounded(url: String, options: HttpFileTransfer.Options): Result<String>
-    suspend fun downloadFile(
-        url: String,
-        dest: File,
-        options: HttpFileTransfer.Options,
-        expectedBytes: Long?,
-        onProgress: (HttpFileTransfer.Progress) -> Unit,
-    )
-
-    fun computeSha256(file: File): String
-    fun verifyApkSignature(context: Context, file: File): Boolean
-    fun canInstallPackages(context: Context): Boolean
-    fun openUnknownSourcesSettings(context: Context)
-    fun launchApkInstall(context: Context, file: File): Result<Unit>
-
-    fun estimateBackupSizes(): BackupSizeEstimate
-    suspend fun exportBackup(
-        treeUri: Uri,
-        options: BackupOptions,
-        passphrase: String,
-        onProgress: (BackupProgress) -> Unit,
-    ): BackupSummary
-
-    fun inspectBackup(treeUri: Uri): Pair<String, BackupManifest>
-    suspend fun importBackup(
-        treeUri: Uri,
-        passphrase: String,
-        onProgress: (BackupProgress) -> Unit,
-    ): BackupManifest
-
-    fun restartApplication(context: Context)
-}
-
-internal class AndroidUpdateBackupGateway(
-    private val appContext: Context,
-    private val repo: MBrowserRepository,
-    private val fileTransfer: HttpFileTransfer,
-) : UpdateBackupGateway {
-    override val currentVersionName: String get() = BuildConfig.VERSION_NAME
-    override val currentVersionCode: Int get() = BuildConfig.VERSION_CODE
-    override val supportedAbis: List<String> get() = Build.SUPPORTED_ABIS.toList()
-    override val updatesDir: File get() = File(appContext.cacheDir, APP_UPDATES_CACHE_DIR)
-
-    override suspend fun fetchReleases(
-        options: HttpFileTransfer.Options,
-        abis: List<String>,
-        includePrereleases: Boolean,
-    ): Result<List<AppReleaseInfo>> = AppUpdateEngine.fetchReleases(options, abis, includePrereleases, currentVersionName)
-
-    override suspend fun fetchTextBounded(url: String, options: HttpFileTransfer.Options): Result<String> =
-        AppUpdateEngine.fetchTextBounded(url, options, currentVersionName)
-
-    override suspend fun downloadFile(
-        url: String,
-        dest: File,
-        options: HttpFileTransfer.Options,
-        expectedBytes: Long?,
-        onProgress: (HttpFileTransfer.Progress) -> Unit,
-    ) {
-        fileTransfer.download(url, dest, options, expectedBytes, onProgress)
-    }
-
-    override fun computeSha256(file: File): String = AppUpdateEngine.computeFileSha256(file)
-    override fun verifyApkSignature(context: Context, file: File): Boolean =
-        AppUpdateInstaller.verifyApkSignatureMatchesInstalled(context, file)
-    override fun canInstallPackages(context: Context): Boolean = AppUpdateInstaller.canInstallPackages(context)
-    override fun openUnknownSourcesSettings(context: Context) = AppUpdateInstaller.openUnknownSourcesSettings(context)
-    override fun launchApkInstall(context: Context, file: File): Result<Unit> = AppUpdateInstaller.launchApkInstall(context, file)
-
-    override fun estimateBackupSizes(): BackupSizeEstimate = DataBackupEngine.estimateSizes(appContext, repo)
-
-    override suspend fun exportBackup(
-        treeUri: Uri,
-        options: BackupOptions,
-        passphrase: String,
-        onProgress: (BackupProgress) -> Unit,
-    ): BackupSummary {
-        val parentTree = SafBackupTree(appContext.contentResolver, treeUri)
-        return DataBackupEngine.exportBackup(
-            context = appContext,
-            repository = repo,
-            parentTree = parentTree,
-            options = options,
-            passphrase = passphrase,
-            appVersionName = BuildConfig.VERSION_NAME,
-            appVersionCode = BuildConfig.VERSION_CODE,
-            onProgress = onProgress,
-        )
-    }
-
-    override fun inspectBackup(treeUri: Uri): Pair<String, BackupManifest> =
-        DataBackupEngine.inspectBackup(SafBackupTree(appContext.contentResolver, treeUri))
-
-    override suspend fun importBackup(
-        treeUri: Uri,
-        passphrase: String,
-        onProgress: (BackupProgress) -> Unit,
-    ): BackupManifest {
-        val tree = SafBackupTree(appContext.contentResolver, treeUri)
-        return DataBackupEngine.importBackup(appContext, repo, tree, passphrase, onProgress)
-    }
-
-    override fun restartApplication(context: Context) {
-        DataBackupEngine.restartApplication(context.applicationContext)
-    }
-}
 
 class UpdateBackupCoordinator internal constructor(
     private val state: UiStateHolder,
@@ -193,6 +75,7 @@ class UpdateBackupCoordinator internal constructor(
         else if (updateCheckJob?.isActive == true) return
         _appUpdateState.update { it.copy(isChecking = true, errorMessage = null) }
         val st = state.value
+        val profileId = st.activeProfileId
         val job = scope.launch {
             val result = try {
                 val options = proxyPort.modelTransferOptions(GITHUB_RELEASES_API_URL, st)
@@ -201,6 +84,10 @@ class UpdateBackupCoordinator internal constructor(
                 Result.failure(error)
             }
             val nowMs = System.currentTimeMillis()
+            if (state.value.activeProfileId != profileId) {
+                _appUpdateState.update { it.copy(isChecking = false) }
+                return@launch
+            }
             result.onSuccess { releases -> applyReleasesResult(releases, nowMs) }
                 .onFailure { err ->
                     val errText = err.message ?: appStr(R.string.updates_check_failed, "Failed to check for updates")
@@ -249,13 +136,11 @@ class UpdateBackupCoordinator internal constructor(
 
     private fun findCachedReleaseApk(release: AppReleaseInfo?): Pair<String, Boolean>? {
         val asset = release?.apkAsset ?: return null
-        val safeName = runCatching { AppUpdateEngine.sanitizeAssetFileName(asset.name) }.getOrNull() ?: return null
-        val file = File(gateway.updatesDir, safeName)
-        val matches = file.isFile && file.length() > 0L && (asset.sizeBytes <= 0L || file.length() == asset.sizeBytes)
-        if (!matches) return null
         val cur = _appUpdateState.value
-        val verified = cur.downloadedApkPath == file.absolutePath && cur.sha256Verified
-        return file.absolutePath to verified
+        val expectedHash = cur.sha256Hash?.takeIf { cur.downloadedApkTag == release.tagName && cur.sha256Verified }.orEmpty()
+        val cacheDir = gateway.updatesDir.parentFile ?: return null
+        val file = AppUpdateEngine.findCachedReleaseApk(cacheDir, asset.name, asset.sizeBytes, expectedHash) ?: return null
+        return file.absolutePath to true
     }
 
     fun downloadReleaseUpdate(release: AppReleaseInfo) {
@@ -304,8 +189,10 @@ class UpdateBackupCoordinator internal constructor(
                 failUpdateDownload(e.message ?: appStr(R.string.updates_apk_download_error, "APK download error"))
             }
         }
+        val failJob = updateDownloadJob
         updateDownloadJob = job
         job.invokeOnCompletion { if (updateDownloadJob === job) updateDownloadJob = null }
+        failJob?.cancel()
     }
 
     private suspend fun finalizeDownloadedUpdate(
@@ -514,7 +401,7 @@ class UpdateBackupCoordinator internal constructor(
         logger.log(catBackup, "INFO", appStr(R.string.backup_export_started_log, "Starting backup export"))
         backupJob = scope.launch {
             runCatching {
-                persistence.persistActiveProfile(immediate = true)
+                persistence.flushActiveProfileAndWait()
                 verifyOtherProfilesUnlockedIfNeeded(options)
                 withContext(ioDispatcher) {
                     gateway.exportBackup(treeUri, options, passphrase) { prog ->
@@ -571,7 +458,8 @@ class UpdateBackupCoordinator internal constructor(
                 lastSuccessMessage = null,
             )
         }
-        scope.launch {
+        backupJob?.cancel()
+        backupJob = scope.launch {
             runCatching {
                 withContext(ioDispatcher) { gateway.inspectBackup(treeUri) }
             }.onSuccess { (folderName, manifest) ->
@@ -618,7 +506,10 @@ class UpdateBackupCoordinator internal constructor(
         }
         val catBackup = appStr(R.string.common_backup, "Backup")
         logger.log(catBackup, "INFO", appStr(R.string.backup_import_started_log, "Starting backup import"))
-        backupJob = scope.launch {
+        val job = scope.launch {
+            val prevSuppress = persistence.suppressPersistenceForPendingRestart
+            persistence.suppressPersistenceForPendingRestart = true
+            persistence.cancelPendingPersist()
             runCatching {
                 withContext(ioDispatcher) {
                     gateway.importBackup(treeUri, passphrase) { prog ->
@@ -626,8 +517,6 @@ class UpdateBackupCoordinator internal constructor(
                     }
                 }
             }.onSuccess { manifest ->
-                persistence.suppressPersistenceForPendingRestart = true
-                persistence.cancelPendingPersist()
                 val msg = appStr(
                     R.string.backup_imported_success,
                     "Imported data from %1\$s (v%2\$s, %3\$d files). Restart browser.",
@@ -646,6 +535,7 @@ class UpdateBackupCoordinator internal constructor(
                     )
                 }
             }.onFailure { err ->
+                persistence.suppressPersistenceForPendingRestart = prevSuppress
                 if (err is CancellationException) throw err
                 val msg = err.message ?: appStr(R.string.backup_import_failed, "Could not import backup")
                 logger.log(catBackup, "ERROR", appStr(R.string.backup_import_error_log, "Import error: %1\$s", msg))
@@ -654,6 +544,7 @@ class UpdateBackupCoordinator internal constructor(
                 }
             }
         }
+        backupJob = job
     }
 
     fun cancelBackupOperation() {

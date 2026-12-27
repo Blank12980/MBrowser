@@ -1,0 +1,98 @@
+[
+  {
+    "id": "app.mbrowser.plugin.privacy-shield",
+    "name": "Privacy Shield",
+    "version": "1.0.0",
+    "author": "MBrowser Team",
+    "description": "Custom domain blocker/allowlist, extra tracking parameter stripper, header sanitizer, proxy override rule, and declarative DoNotTrack policy.",
+    "descriptionRu": "Собственный блок-лист и белый список доменов, очистка лишних трекер-параметров, фильтрация заголовков, правило прокси и политика DoNotTrack.",
+    "assetFile": "plugins/privacy-shield.mbplugin",
+    "packageSha256": "3bd7ca759be37ba19314fc08d18846cb82e2c7758699c1ddbdb73ed6fcd71e34",
+    "wasmSha256": "eb87d03104a4f04112036f8e4bcaaf5923a5e066e03af31b4467c37e4650662c",
+    "sizeBytes": 89514,
+    "capabilities": [
+      "network.intercept",
+      "network.headers",
+      "proxy.override",
+      "adblock.override",
+      "fingerprint.override",
+      "ui.menu",
+      "ui.settings",
+      "storage.kv"
+    ],
+    "hooks": [
+      "before_request",
+      "response_headers",
+      "resolve_proxy",
+      "adblock_check",
+      "clean_url",
+      "fingerprint_policy",
+      "ui_render",
+      "ui_action",
+      "settings_changed"
+    ]
+  },
+  {
+    "id": "app.mbrowser.plugin.page-studio",
+    "name": "Page Studio",
+    "version": "1.0.0",
+    "author": "MBrowser Team",
+    "description": "Omnibox bang shortcuts (!rs, !gh, !w), reading-comfort focus CSS, Start-Page widget, menu actions, and optional accent theme override.",
+    "descriptionRu": "Быстрые команды в адресной строке (!rs, !gh, !w), фокус-CSS для чтения, виджет на стартовой, пункты меню и опциональный акцент темы.",
+    "assetFile": "plugins/page-studio.mbplugin",
+    "packageSha256": "3b1a3bd435b9ff1ca29944f4596163002c8360a9d079864b0d4901ba52fd5d1e",
+    "wasmSha256": "4359c7397ce8f0461cb3cc098b4c5f76d8dbd25b02dd5d413cc6b8272c6b5fe4",
+    "sizeBytes": 86178,
+    "capabilities": [
+      "navigation.intercept",
+      "dom.write",
+      "tabs.read",
+      "tabs.write",
+      "ui.menu",
+      "ui.settings",
+      "ui.theme",
+      "ui.widgets",
+      "settings.write",
+      "storage.kv"
+    ],
+    "hooks": [
+      "before_navigate",
+      "page_event",
+      "tab_event",
+      "ui_render",
+      "ui_action",
+      "settings_changed"
+    ]
+  },
+  {
+    "id": "app.mbrowser.plugin.ai-reader-copilot",
+    "name": "AI & Reader Copilot",
+    "version": "1.0.0",
+    "author": "MBrowser Team",
+    "description": "Adds custom AI system instructions, exposes a text analyzer AI tool, and applies a custom glossary to webpage translations and Reader/Book text.",
+    "descriptionRu": "Добавляет системные инструкции для ИИ, инструмент анализа текста для агента и пользовательский глоссарий для перевода страниц, режима чтения и книг.",
+    "assetFile": "plugins/ai-reader-copilot.mbplugin",
+    "packageSha256": "bf4e9f455d6e811f0392fcb3eccc416321400889c6ae86336e3293b3dfc7a956",
+    "wasmSha256": "bca3b7ccec370b59f20228d3d9cffe82f6e70aece251dbc6e5688c873caa0727",
+    "sizeBytes": 88544,
+    "capabilities": [
+      "ai.hooks",
+      "ai.tools",
+      "translation.hooks",
+      "documents.hooks",
+      "ui.menu",
+      "ui.settings",
+      "storage.kv"
+    ],
+    "hooks": [
+      "ai_prompt",
+      "ai_response",
+      "ai_tool_call",
+      "translate_blocks",
+      "document_text",
+      "ui_render",
+      "ui_action",
+      "settings_changed"
+    ]
+  }
+]

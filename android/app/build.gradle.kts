@@ -120,7 +120,7 @@ kover {
         }
         verify {
             rule("Minimum :app line coverage") {
-                minBound(16)
+                minBound(50)
             }
         }
     }

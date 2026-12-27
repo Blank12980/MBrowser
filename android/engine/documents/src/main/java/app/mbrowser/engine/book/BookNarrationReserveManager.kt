@@ -29,6 +29,7 @@ internal object BookNarrationMediaSync {
         bookTitle: String,
         sections: List<DocumentSection>,
         st: BookNarrationState,
+        isIncognito: Boolean = false,
     ) {
         val active = st.phase == BookNarrationPhase.PLAYING ||
             st.phase == BookNarrationPhase.PAUSED ||
@@ -75,6 +76,7 @@ internal object BookNarrationMediaSync {
                 positionMs = st.positionMs,
                 durationMs = st.durationMs,
                 speed = st.playbackSpeed,
+                isIncognito = isIncognito,
             ),
         )
     }

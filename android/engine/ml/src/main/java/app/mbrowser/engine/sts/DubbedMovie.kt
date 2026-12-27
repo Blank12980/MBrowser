@@ -5,6 +5,7 @@ import android.media.MediaCodecInfo
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
+import android.os.Build
 import android.os.SystemClock
 import app.mbrowser.engine.ml.R
 import app.mbrowser.engine.mlStr
@@ -29,6 +30,7 @@ internal class DubbedMovie(private val output: File, private val options: StsOpt
     private var rate = 0
     private var channels = 0
     private var lastAudioPtsUs = -1L
+    private val lastSourcePtsByTrack = mutableMapOf<Int, Long>()
     private var done = false
 
     fun open(source: SpeechMedia.Document): Long {
@@ -124,37 +126,86 @@ internal class DubbedMovie(private val output: File, private val options: StsOpt
     }
 
     private fun drain(codec: MediaCodec, wait: Long) {
-        val index = codec.dequeueOutputBuffer(info, wait)
-        if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) beginMuxing(codec)
-        if (index < 0) return
-        try {
-            if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
-                val pts = maxOf(lastAudioPtsUs + 1L, info.presentationTimeUs.coerceAtLeast(0L))
-                info.presentationTimeUs = pts
-                lastAudioPtsUs = pts
-                checkNotNull(muxer).writeSampleData(audioTrack, checkNotNull(codec.getOutputBuffer(index)), info)
+        var nextWait = wait
+        while (true) {
+            val index = codec.dequeueOutputBuffer(info, nextWait)
+            nextWait = 0L
+            if (index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                beginMuxing(codec)
+                continue
             }
-            done = info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0
-        } finally {
-            codec.releaseOutputBuffer(index, false)
+            if (index < 0) return
+            try {
+                val hasAudioData = info.size > 0 &&
+                    info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 &&
+                    audioTrack >= 0
+                if (hasAudioData) {
+                    val pts = maxOf(lastAudioPtsUs + 1L, info.presentationTimeUs.coerceAtLeast(0L))
+                    info.presentationTimeUs = pts
+                    lastAudioPtsUs = pts
+                    checkNotNull(muxer).writeSampleData(audioTrack, checkNotNull(codec.getOutputBuffer(index)), info)
+                }
+                if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) {
+                    done = true
+                    return
+                }
+            } finally {
+                codec.releaseOutputBuffer(index, false)
+            }
         }
     }
 
     private suspend fun copyUntil(endUs: Long) {
         while (extractor.sampleTrackIndex >= 0 && extractor.sampleTime < endUs) {
             currentCoroutineContext().ensureActive()
-            val id = sourceTracks.getValue(extractor.sampleTrackIndex)
+            val trackIndex = extractor.sampleTrackIndex
+            val id = sourceTracks[trackIndex] ?: run {
+                extractor.advance()
+                continue
+            }
             check(extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED == 0) {
                 mlStr(R.string.ml_track_protected, "Protected track")
             }
-            packet.clear()
-            val n = extractor.readSampleData(packet, 0)
+            val n = readSampleResizing()
             check(n >= 0) { mlStr(R.string.ml_track_corrupt, "Corrupted track") }
             val sync = extractor.sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC != 0
-            info.set(0, n, extractor.sampleTime, if (sync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
+            val rawPts = extractor.sampleTime.coerceAtLeast(0L)
+            val prevPts = lastSourcePtsByTrack[id] ?: -1L
+            val monoPts = maxOf(prevPts + 1L, rawPts)
+            lastSourcePtsByTrack[id] = monoPts
+            info.set(0, n, monoPts, if (sync) MediaCodec.BUFFER_FLAG_KEY_FRAME else 0)
             checkNotNull(muxer).writeSampleData(id, packet, info)
             extractor.advance()
         }
+    }
+
+    private fun readSampleResizing(): Int {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val sampleSize = extractor.sampleSize
+            if (sampleSize > packet.capacity()) growPacketBuffer(sampleSize)
+        }
+        while (true) {
+            packet.clear()
+            val n = try {
+                extractor.readSampleData(packet, 0)
+            } catch (tooSmall: IllegalArgumentException) {
+                if (packet.capacity() >= MAX_PACKET_BYTES) throw tooSmall
+                growPacketBuffer(packet.capacity().toLong() * 2L)
+                continue
+            }
+            if (n >= packet.capacity() && packet.capacity() < MAX_PACKET_BYTES) {
+                growPacketBuffer(packet.capacity().toLong() * 2L)
+            } else {
+                return n
+            }
+        }
+    }
+
+    private fun growPacketBuffer(requiredBytes: Long) {
+        check(requiredBytes <= MAX_PACKET_BYTES) { mlStr(R.string.ml_track_corrupt, "Corrupted track") }
+        var newCapacity = packet.capacity().toLong()
+        while (newCapacity < requiredBytes) newCapacity *= 2L
+        packet = ByteBuffer.allocateDirect(minOf(newCapacity, MAX_PACKET_BYTES.toLong()).toInt())
     }
 
     suspend fun finish() {
@@ -180,17 +231,15 @@ internal class DubbedMovie(private val output: File, private val options: StsOpt
     }
 
     override fun close() {
-        try {
-            encoder?.release()
-        } finally {
-            extractor.release()
-            muxer?.release()
-        }
+        runCatching { encoder?.release() }
+        runCatching { extractor.release() }
+        runCatching { muxer?.release() }
     }
 
     private companion object {
         const val BIT_RATE = 160_000
         const val BITS_PER_SAMPLE = 4
         const val INITIAL_PACKET = 8 * 1024 * 1024
+        const val MAX_PACKET_BYTES = 64 * 1024 * 1024
     }
 }

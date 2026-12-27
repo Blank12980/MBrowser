@@ -10,6 +10,7 @@ import org.mozilla.geckoview.AllowOrDeny
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.WebRequestError
+import java.util.Locale
 
 internal fun shouldIgnoreSyntheticBlankLocation(
     targetUrl: String,
@@ -87,14 +88,19 @@ internal class GeckoNavigationDelegate(
         }
 
         override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
-            engine.onHistoryStateChanged?.invoke(tab.id, canGoBack, null)
+            if (state.sessions[tab.id] === session) {
+                engine.onHistoryStateChanged?.invoke(tab.id, canGoBack, null)
+            }
         }
 
         override fun onCanGoForward(session: GeckoSession, canGoForward: Boolean) {
-            engine.onHistoryStateChanged?.invoke(tab.id, null, canGoForward)
+            if (state.sessions[tab.id] === session) {
+                engine.onHistoryStateChanged?.invoke(tab.id, null, canGoForward)
+            }
         }
 
         override fun onNewSession(session: GeckoSession, uri: String): GeckoResult<GeckoSession>? {
+            if (state.sessions[tab.id] !== session) return null
             val child = engine.onNewTabSession?.invoke(tab.id, uri, tab.incognito) ?: return null
             return GeckoResult.fromValue(child)
         }
@@ -115,7 +121,9 @@ internal class GeckoNavigationDelegate(
         val isOfflineLoopback = offlineBridge.isOwnOfflineUrl(reqUri)
         val offlineDecision = evaluateOfflineRequest(tab, reqUri, request, isOfflineLoopback)
         if (offlineDecision != null) return offlineDecision
-        if (!isHttpOrHttpsUrl(reqUri)) return GeckoResult.fromValue(AllowOrDeny.ALLOW)
+        if (!isHttpOrHttpsUrl(reqUri)) {
+            return GeckoResult.fromValue(if (isAllowedNonHttpScheme(reqUri)) AllowOrDeny.ALLOW else AllowOrDeny.DENY)
+        }
         val currentTab = state.lastKnownTabs[tab.id] ?: tab
         if (isNavigationAdblocked(reqUri, lastDocumentUrl, currentTab.incognito)) return GeckoResult.fromValue(AllowOrDeny.DENY)
         return extensionBridge.awaitSafeNavigation(
@@ -164,16 +172,18 @@ internal class GeckoNavigationDelegate(
             return true
         }
         if (extensionBridge.hasRustSubscriptions || extensionBridge.hasComplexCustomAdblock) {
-            val decision = RustBridge.checkAdblock(reqUri, lastDocumentUrl, "document")
+            val decision = RustBridge.checkAdblock(reqUri, lastDocumentUrl, "document", incognito)
             if (decision.blocked) {
-                val event = BlockedTrackerEvent(
-                    id = "blk-${SystemClock.elapsedRealtimeNanos()}",
-                    domain = host,
-                    url = reqUri,
-                    rule = decision.matchedRule.orEmpty(),
-                    engine = decision.engine,
-                )
-                engine.onAdsBlocked?.invoke(listOf(event), 1)
+                if (!incognito) {
+                    val event = BlockedTrackerEvent(
+                        id = "blk-${SystemClock.elapsedRealtimeNanos()}",
+                        domain = host,
+                        url = reqUri,
+                        rule = decision.matchedRule.orEmpty(),
+                        engine = decision.engine,
+                    )
+                    engine.onAdsBlocked?.invoke(listOf(event), 1)
+                }
                 return true
             }
         }
@@ -181,7 +191,7 @@ internal class GeckoNavigationDelegate(
     }
 
     private fun findMatchedFastHost(host: String): String? {
-        var candidate = host
+        var candidate = host.trimEnd('.')
         while (candidate.isNotEmpty()) {
             if (candidate in extensionBridge.fastBlockedHosts) return candidate
             val dot = candidate.indexOf('.')
@@ -191,11 +201,11 @@ internal class GeckoNavigationDelegate(
     }
 
     private fun handleLocationCommitted(tab: BrowserTabState, url: String) {
+        val committedSeq = state.sessionLoadSeq[tab.id] ?: 0L
         state.lastKnownTabs[tab.id] = (state.lastKnownTabs[tab.id] ?: tab).copy(url = url)
-        if (state.sessionStartedSeq[tab.id] == (state.sessionLoadSeq[tab.id] ?: 0L)) {
-            val seq = state.sessionLoadSeq[tab.id] ?: 0L
+        if (state.sessionStartedSeq[tab.id] == committedSeq) {
             state.loadPhases[tab.id] = onDocumentCommitted(state.loadPhases[tab.id], url)
-                ?: PageLoadPhaseState(seq = seq, url = url, committed = true)
+                ?: PageLoadPhaseState(seq = committedSeq, url = url, committed = true)
             sessionOps.cancelLoadWatchdog(tab.id)
             // Only a committed web document resets the budget. A recycled session can paint
             // and stop its initial blank document before the last retry reaches the proxy.
@@ -204,13 +214,14 @@ internal class GeckoNavigationDelegate(
         }
         engine.onPageNavigated?.invoke(tab.id, url, null)
         if (extensionBridge.hasRustSubscriptions || extensionBridge.hasComplexCustomAdblock) {
-            state.uploadStagingExecutor.execute {
-                val res = RustBridge.cosmeticResourcesForUrl(url)
+            state.pluginHookExecutor.execute {
+                val res = RustBridge.cosmeticResourcesForUrl(url, tab.incognito)
                 val siteCss = if (res.css.isNotBlank() && res.css != extensionBridge.lastGlobalCosmeticCss) res.css else ""
                 if (siteCss.isNotBlank() || res.injectedScript.isNotBlank() || res.siteSelectors.isNotEmpty()) {
                     extensionBridge.dispatchCosmeticResources(
                         tabId = tab.id,
                         url = url,
+                        loadSeq = committedSeq,
                         css = siteCss,
                         script = res.injectedScript,
                         siteSelectors = res.siteSelectors,
@@ -311,6 +322,14 @@ internal class GeckoNavigationDelegate(
 
     private fun isHttpOrHttpsUrl(url: String): Boolean =
         url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
+    private fun isAllowedNonHttpScheme(url: String): Boolean {
+        val lower = url.trim().lowercase(Locale.ROOT)
+        return lower == "about:blank" ||
+            lower == "about:srcdoc" ||
+            lower.startsWith("blob:") ||
+            lower.startsWith("moz-extension:")
+    }
 
     private fun formatLoadErrorMessage(error: WebRequestError, isProxy: Boolean): String = when {
         isProxy -> appStr(

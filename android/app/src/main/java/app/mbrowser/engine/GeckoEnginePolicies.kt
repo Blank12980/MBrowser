@@ -303,13 +303,13 @@ private const val HTTP_DEFAULT_PORT = 80
 private const val HTTPS_DEFAULT_PORT = 443
 
 internal fun parseHttpHost(url: String?): String =
-    url?.let { runCatching { Uri.parse(it).host.orEmpty().lowercase() }.getOrDefault("") }.orEmpty()
+    url?.let { runCatching { Uri.parse(it).host.orEmpty().lowercase().trimEnd('.') }.getOrDefault("") }.orEmpty()
 
 internal fun parseHttpOriginKey(url: String?): String {
     if (url.isNullOrBlank()) return ""
     val parsed = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return ""
     val scheme = parsed.scheme.orEmpty().lowercase()
-    val host = parsed.host.orEmpty().lowercase()
+    val host = parsed.host.orEmpty().lowercase().trimEnd('.')
     if (host.isEmpty()) return ""
     if (scheme != "http" && scheme != "https") return host
     val port = parsed.port
@@ -335,6 +335,7 @@ internal data class RecentImageContext(val tabId: String, val uri: String, val t
 internal class GeckoSharedRuntimeState(
     val mainHandler: Handler,
     val uploadStagingExecutor: ExecutorService,
+    val pluginHookExecutor: ExecutorService = uploadStagingExecutor,
 ) {
     val sessions = ConcurrentHashMap<String, GeckoSession>()
     val sessionTouchOrder = ConcurrentHashMap<String, Long>()
@@ -360,6 +361,9 @@ internal class GeckoSharedRuntimeState(
 
     @Volatile
     var inPictureInPicture = false
+
+    @Volatile
+    var pipTabId: String? = null
 
     @Volatile
     var lastKnownFingerprint = app.mbrowser.data.FingerprintConfig()

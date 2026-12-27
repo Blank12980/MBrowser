@@ -24,6 +24,9 @@ import app.mbrowser.engine.book.OpdsEntry
 import app.mbrowser.engine.book.OpdsLink
 import app.mbrowser.engine.book.OpdsParser
 import app.mbrowser.ui.theme.HairlineCard
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
@@ -77,6 +80,11 @@ internal fun AddOpdsCatalogSheet(
             label = stringResource(R.string.opds_password_opt),
             placeholder = "password",
             singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+            ),
         )
         MBrowserActionsRow {
             MBrowserSecondaryButton(stringResource(R.string.common_cancel), onClick = onDismiss)
@@ -121,6 +129,11 @@ internal fun OpdsCredentialsSheet(
             label = stringResource(R.string.prompt_password_label),
             placeholder = stringResource(R.string.prompt_password_label),
             singleLine = true,
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+            ),
         )
         MBrowserActionsRow {
             MBrowserSecondaryButton(stringResource(R.string.common_cancel), onClick = onDismiss)

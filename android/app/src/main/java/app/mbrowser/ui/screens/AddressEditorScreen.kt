@@ -158,8 +158,9 @@ fun AddressEditorScreen(
         onBack()
     }
     val matchingDownloads = remember(downloads, queryLower) {
-        if (queryLower.isEmpty()) downloads.take(2)
-        else downloads.asSequence().filter {
+        val visible = downloads.filterNot { it.notificationPrivate }
+        if (queryLower.isEmpty()) visible.take(2)
+        else visible.asSequence().filter {
             it.filename.contains(queryLower, ignoreCase = true) ||
                 it.sourceUrl.contains(queryLower, ignoreCase = true)
         }.take(4).toList()
@@ -216,7 +217,7 @@ fun AddressEditorScreen(
                     color = if (selected) c.accentQuiet else c.surfaceQuiet,
                     border = BorderStroke(1.dp, if (selected) c.accent else c.divider),
                     modifier = Modifier
-                        .heightIn(min = 36.dp)
+                        .heightIn(min = 48.dp)
                         .clip(MBrowserTokens.ControlShape)
                         .clickable {
                             if (selectedEngineId != engine.id) {

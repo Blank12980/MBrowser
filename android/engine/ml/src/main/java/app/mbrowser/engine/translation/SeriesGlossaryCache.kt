@@ -5,8 +5,13 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.io.File
 import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption.ATOMIC_MOVE
+import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 
 @Serializable
@@ -66,17 +71,37 @@ private fun containsCjk(text: String): Boolean = text.any { ch ->
 private fun minTermLengthFor(term: String): Int =
     if (containsCjk(term)) MIN_CJK_TERM_LENGTH else MIN_TERM_LENGTH
 
-/** Computes a stable per-series cache key by stripping chapter/episode path segments. */
+private val EPHEMERAL_QUERY_PARAMS = setOf("ch", "chapter", "ep", "episode", "page", "p", "part", "vol", "volume")
+private val SAFE_HOST_CHARS_REGEX = Regex("[^a-z0-9.-]")
+
+/** Computes a stable per-series cache key by stripping chapter/episode path segments while preserving series identity. */
 fun seriesKeyForUrl(url: String): String {
-    val parsed = runCatching { URI(url.trim().ifBlank { "https://offline.local/default" }) }.getOrNull()
-    val host = (parsed?.host ?: "offline").lowercase(Locale.ROOT)
-    val rawPath = (parsed?.path ?: "/").ifBlank { "/" }
+    val trimmed = url.trim().ifBlank { "https://offline.local/default" }
+    val parsed = runCatching { URI(trimmed) }.getOrNull()
+    val scheme = (parsed?.scheme ?: "offline").lowercase(Locale.ROOT)
+    val rawHost = (parsed?.host ?: parsed?.rawAuthority ?: "offline").lowercase(Locale.ROOT)
+    val hostSlug = rawHost.replace(SAFE_HOST_CHARS_REGEX, "_").ifBlank { "offline" }
+    val rawPath = (parsed?.rawPath ?: trimmed).ifBlank { "/" }
     val stripped = rawPath.replace(CHAPTER_SUFFIX_REGEX, "").replace(TRAILING_NUM_REGEX, "")
+    val canonicalQuery = canonicalSeriesQuery(parsed?.rawQuery)
+    val canonicalKey = "$scheme://$rawHost$stripped$canonicalQuery"
     val digest = MessageDigest.getInstance("SHA-256")
-        .digest("$host$stripped".toByteArray(Charsets.UTF_8))
+        .digest(canonicalKey.toByteArray(Charsets.UTF_8))
         .take(KEY_HASH_BYTES)
         .joinToString("") { "%02x".format(it) }
-    return "${host}_$digest"
+    return "${hostSlug}_$digest"
+}
+
+private fun canonicalSeriesQuery(rawQuery: String?): String {
+    if (rawQuery.isNullOrBlank()) return ""
+    val kept = rawQuery.split('&')
+        .filter { it.isNotBlank() }
+        .filter { part ->
+            val key = part.substringBefore('=').lowercase(Locale.ROOT)
+            key !in EPHEMERAL_QUERY_PARAMS
+        }
+        .sorted()
+    return if (kept.isEmpty()) "" else "?" + kept.joinToString("&")
 }
 
 /**
@@ -95,37 +120,68 @@ class SeriesGlossaryCache(private val rootDir: File) {
 
     fun update(url: String, entries: Map<String, String>, incognito: Boolean = false): Map<String, String> {
         val key = seriesKeyForUrl(url)
-        val base = load(url, incognito).toMutableMap()
-        if (entries.isNotEmpty()) {
-            for ((k, v) in entries) {
-                val ks = k.trim()
-                val vs = v.trim()
-                if (isEligibleTerm(ks, vs)) {
-                    base[ks] = vs
-                }
+        if (incognito) {
+            return synchronized(incognitoMemory) {
+                val base = incognitoMemory[key]?.toMutableMap() ?: mutableMapOf()
+                val capped = mergeAndCapGlossary(base, entries)
+                if (entries.isNotEmpty()) incognitoMemory[key] = capped.toMutableMap()
+                capped
             }
         }
-        val capped = if (base.size > MAX_GLOSSARY_ITEMS) {
+        return synchronized(diskLock) {
+            val base = loadDiskLocked(key).toMutableMap()
+            val capped = mergeAndCapGlossary(base, entries)
+            if (entries.isNotEmpty()) {
+                writeDiskAtomicallyLocked(key, url, capped)
+            }
+            capped
+        }
+    }
+
+    private fun mergeAndCapGlossary(
+        base: MutableMap<String, String>,
+        entries: Map<String, String>,
+    ): Map<String, String> {
+        for ((k, v) in entries) {
+            val ks = k.trim()
+            val vs = v.trim()
+            if (isEligibleTerm(ks, vs)) {
+                base[ks] = vs
+            }
+        }
+        return if (base.size > MAX_GLOSSARY_ITEMS) {
             base.entries.toList().takeLast(MAX_GLOSSARY_ITEMS).associate { it.key to it.value }
         } else {
             base.toMap()
         }
-        if (entries.isNotEmpty()) {
-            if (incognito) {
-                incognitoMemory[key] = capped.toMutableMap()
-            } else {
-                synchronized(diskLock) {
-                    rootDir.mkdirs()
-                    val file = File(rootDir, "$key.json")
-                    file.writeText(RustBridge.json.encodeToString(StoredSeriesGlossary(url, capped)), Charsets.UTF_8)
-                }
+    }
+
+    private fun writeDiskAtomicallyLocked(key: String, url: String, entries: Map<String, String>) {
+        rootDir.mkdirs()
+        val file = File(rootDir, "$key.json")
+        val tmp = File(rootDir, ".$key.${UUID.randomUUID()}.tmp")
+        var moved = false
+        try {
+            tmp.writeText(RustBridge.json.encodeToString(StoredSeriesGlossary(url, entries)), Charsets.UTF_8)
+            try {
+                Files.move(tmp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+            } catch (_: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), REPLACE_EXISTING)
             }
+            moved = true
+        } finally {
+            if (!moved) tmp.delete()
         }
-        return capped
+    }
+
+    fun clearIncognito() {
+        synchronized(incognitoMemory) {
+            incognitoMemory.clear()
+        }
     }
 
     fun clearAll() {
-        incognitoMemory.clear()
+        clearIncognito()
         synchronized(diskLock) {
             rootDir.listFiles()?.forEach { it.delete() }
         }

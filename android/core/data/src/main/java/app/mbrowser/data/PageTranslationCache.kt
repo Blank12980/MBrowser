@@ -8,6 +8,8 @@ import app.mbrowser.engine.translation.CachedImageText
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 class PageTranslationCache(
     private val readDisk: (String, String) -> ByteArray = RustBridge::cacheGet,
@@ -18,6 +20,8 @@ class PageTranslationCache(
         val digest: String,
         val privateTabId: String?,
         val generation: Long,
+        internal val hostGeneration: Long = 0L,
+        internal val globalClearGeneration: Long = 0L,
     )
 
     class TextPlan(
@@ -47,12 +51,13 @@ class PageTranslationCache(
 
     private data class PrivateEntry(val tabId: String, val host: String, val bytes: ByteArray)
 
+    private val privateLock = Any()
     private val privateEntries = LinkedHashMap<String, PrivateEntry>(16, 0.75f, true)
     private var privateBytes = 0
-    private var diskGeneration = 0L
-    private var privateGeneration = 0L
+    private val globalClearGeneration = AtomicLong(0L)
+    private val hostGenerations = ConcurrentHashMap<String, AtomicLong>()
+    private val privateTabGenerations = ConcurrentHashMap<String, AtomicLong>()
 
-    @Synchronized
     fun pageKey(
         profileId: String,
         host: String,
@@ -60,10 +65,12 @@ class PageTranslationCache(
         language: String,
         privateTabId: String? = null,
     ): PageKey = PageKey(
-        host,
-        sha256(profileId, sourceUrl.substringBefore('#'), language, privateTabId.orEmpty()),
-        privateTabId,
-        if (privateTabId != null) privateGeneration else diskGeneration,
+        host = host,
+        digest = sha256(profileId, sourceUrl.substringBefore('#'), language, privateTabId.orEmpty()),
+        privateTabId = privateTabId,
+        generation = if (privateTabId != null) tabGen(privateTabId).get() else 0L,
+        hostGeneration = hostGen(host).get(),
+        globalClearGeneration = globalClearGeneration.get(),
     )
 
     fun lookupText(page: PageKey, blocks: List<TextBlockInputDto>): TextPlan {
@@ -165,51 +172,75 @@ class PageTranslationCache(
         if (dataUrl.startsWith("data:image/")) write(page, "redraw:$key", dataUrl.encodeToByteArray())
     }
 
-    @Synchronized
     fun clear(host: String? = null, clearDisk: () -> Unit) {
-        diskGeneration++
-        privateGeneration++
-        privateEntries.entries.removeAll { (_, entry) ->
-            (host == null || entry.host == host).also { if (it) privateBytes -= entry.bytes.size }
+        if (host == null) {
+            globalClearGeneration.incrementAndGet()
+        } else {
+            hostGen(host).incrementAndGet()
+        }
+        synchronized(privateLock) {
+            privateEntries.entries.removeAll { (_, entry) ->
+                (host == null || entry.host == host).also { if (it) privateBytes -= entry.bytes.size }
+            }
         }
         clearDisk()
     }
 
-    @Synchronized
     fun closePrivateTab(tabId: String) {
-        privateEntries.entries.removeAll { (_, entry) ->
-            (entry.tabId == tabId).also { if (it) privateBytes -= entry.bytes.size }
+        // Bump only this tab's generation so other open private tabs keep their caches and in-flight writes.
+        tabGen(tabId).incrementAndGet()
+        synchronized(privateLock) {
+            privateEntries.entries.removeAll { (_, entry) ->
+                (entry.tabId == tabId).also { if (it) privateBytes -= entry.bytes.size }
+            }
         }
-        // Private work in progress must not recreate this tab's cache on completion,
-        // without invalidating regular on-disk caches across tabs.
-        privateGeneration++
     }
 
-    @Synchronized
+    private fun tabGen(tabId: String): AtomicLong =
+        privateTabGenerations.computeIfAbsent(tabId) { AtomicLong(0L) }
+
+    private fun hostGen(host: String): AtomicLong =
+        hostGenerations.computeIfAbsent(host) { AtomicLong(0L) }
+
+    private fun isKeyCurrent(page: PageKey): Boolean {
+        if (page.globalClearGeneration != globalClearGeneration.get()) return false
+        if (page.hostGeneration != hostGen(page.host).get()) return false
+        val tabId = page.privateTabId
+        return tabId == null || page.generation == tabGen(tabId).get()
+    }
+
     private fun read(page: PageKey, suffix: String): ByteArray? {
-        val expectedGen = if (page.privateTabId != null) privateGeneration else diskGeneration
-        if (page.generation != expectedGen) return null
+        if (!isKeyCurrent(page)) return null
         val key = "translation:v1:${page.digest}:$suffix"
-        val data = if (page.privateTabId != null) privateEntries[key]?.bytes else readDisk(page.host, key)
+        val data = if (page.privateTabId != null) {
+            synchronized(privateLock) {
+                if (!isKeyCurrent(page)) null else privateEntries[key]?.bytes
+            }
+        } else {
+            val diskBytes = readDisk(page.host, key)
+            if (isKeyCurrent(page)) diskBytes else null
+        }
         return data?.takeIf(ByteArray::isNotEmpty)
     }
 
-    @Synchronized
     private fun write(page: PageKey, suffix: String, bytes: ByteArray) {
-        val expectedGen = if (page.privateTabId != null) privateGeneration else diskGeneration
-        if (page.generation != expectedGen || bytes.size > MAX_ENTRY_BYTES) return
+        if (!isKeyCurrent(page) || bytes.size > MAX_ENTRY_BYTES) return
         val key = "translation:v1:${page.digest}:$suffix"
         val tabId = page.privateTabId
         if (tabId == null) {
+            // Run blocking JNI disk I/O outside any lock.
             writeDisk(page.host, key, "page_translation", bytes)
             return
         }
-        privateBytes -= privateEntries.put(key, PrivateEntry(tabId, page.host, bytes))?.bytes?.size ?: 0
-        privateBytes += bytes.size
-        while (privateBytes > MAX_PRIVATE_BYTES || privateEntries.size > MAX_PRIVATE_ENTRIES) {
-            val oldest = privateEntries.entries.iterator()
-            privateBytes -= oldest.next().value.bytes.size
-            oldest.remove()
+        synchronized(privateLock) {
+            if (!isKeyCurrent(page)) return
+            privateBytes -= privateEntries.put(key, PrivateEntry(tabId, page.host, bytes))?.bytes?.size ?: 0
+            privateBytes += bytes.size
+            while (privateBytes > MAX_PRIVATE_BYTES || privateEntries.size > MAX_PRIVATE_ENTRIES) {
+                val oldest = privateEntries.entries.iterator()
+                privateBytes -= oldest.next().value.bytes.size
+                oldest.remove()
+            }
         }
     }
 

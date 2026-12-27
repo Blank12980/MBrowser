@@ -73,9 +73,11 @@ import app.mbrowser.engine.toStored
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.SemanticTone
 import app.mbrowser.ui.theme.StatusBox
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -117,6 +119,7 @@ internal fun AdvancedPdfViewer(
     onPageProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
     onCountsChanged: ((bookmarksCount: Int, annotationsCount: Int) -> Unit)? = null,
     narrationDeps: PdfNarrationDeps? = null,
+    isIncognito: Boolean = false,
 ) {
     val c = MBrowserColors
     val context = LocalContext.current
@@ -140,21 +143,21 @@ internal fun AdvancedPdfViewer(
         loadError = null
         session?.close()
         session = null
-        runCatching { openPdfViewer(context, source, enteredPassword) }
-            .onSuccess { s ->
-                session = s
-                passwordPromptRequired = false
-                loading = false
-            }
-            .onFailure { err ->
-                loading = false
-                if (err is PdfPasswordRequiredException) {
-                    passwordPromptRequired = true
-                    wrongPasswordAttempted = err.wrongPassword
-                } else {
-                    loadError = err.message ?: appStr(R.string.pdf_open_failed, "Failed to open PDF")
-                }
-            }
+        try {
+            val opened = openPdfViewer(context, source, enteredPassword)
+            if (!isActive) { opened.close(); return@LaunchedEffect }
+            session = opened; passwordPromptRequired = false; loading = false
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (err: PdfPasswordRequiredException) {
+            loading = false; passwordPromptRequired = true; wrongPasswordAttempted = err.wrongPassword
+        } catch (err: java.io.IOException) {
+            loading = false; loadError = err.message ?: appStr(R.string.pdf_open_failed, "Failed to open PDF")
+        } catch (err: SecurityException) {
+            loading = false; loadError = err.message ?: appStr(R.string.pdf_open_failed, "Failed to open PDF")
+        } catch (err: IllegalStateException) {
+            loading = false; loadError = err.message ?: appStr(R.string.pdf_open_failed, "Failed to open PDF")
+        }
     }
     DisposableEffect(Unit) { onDispose { session?.close() } }
 
@@ -184,10 +187,6 @@ internal fun AdvancedPdfViewer(
                 }
             }
         }
-    }
-    DisposableEffect(translatedPage) {
-        val rendered = translatedPage?.second
-        onDispose { rendered?.recycle() }
     }
     val ocrBusyPages = remember { mutableStateMapOf<Int, Boolean>() }
     var selectionPageIdx by remember { mutableIntStateOf(-1) }
@@ -255,7 +254,7 @@ internal fun AdvancedPdfViewer(
     LaunchedEffect(activeSession, stateLoaded, currentPageIndex, bookmarks, annotations.size) {
         val s = activeSession ?: return@LaunchedEffect
         val id = pdfId ?: return@LaunchedEffect
-        if (!stateLoaded) return@LaunchedEffect
+        if (!stateLoaded || isIncognito) return@LaunchedEffect
         onCountsChanged?.invoke(bookmarks.size, annotations.size)
         delay(SAVE_STATE_DEBOUNCE_MS)
         val snap = PdfReadingState(
@@ -285,16 +284,26 @@ internal fun AdvancedPdfViewer(
         if (activeSession == null) return@LaunchedEffect
         val q = searchQuery.trim()
         if (q.length < 2) {
+            indexingAllPages = false
             searchHits = emptyList()
             searchHitIdx = 0
             return@LaunchedEffect
         }
         delay(SEARCH_DEBOUNCE_MS)
         indexingAllPages = true
-        val extractedAll = runCatching { activeSession.getOrOpenTextSession(context, source).extractAllPages() }.getOrDefault(emptyMap())
+        val extractedAll = try {
+            activeSession.getOrOpenTextSession(context, source).extractAllPages()
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: java.io.IOException) {
+            emptyMap()
+        } catch (_: IllegalStateException) {
+            emptyMap()
+        } finally {
+            indexingAllPages = false
+        }
         val merged = HashMap(extractedAll)
         textLayers.forEach { (k, v) -> if ((merged[k]?.words?.isEmpty() != false) && v.hasText) merged[k] = v }
-        indexingAllPages = false
         val hits = PdfTextExtractor.searchAcrossLayers(merged, q)
         searchHits = hits
         searchHitIdx = 0
@@ -334,6 +343,7 @@ internal fun AdvancedPdfViewer(
                 markdownSheetBody = body
             },
             onNotify = onNotify,
+            isIncognito = isIncognito,
         )
     }
 
@@ -478,23 +488,14 @@ internal fun AdvancedPdfViewer(
                                         lockRotationOnZoomPan = true,
                                     )
                                     .pointerInput(Unit) {
-                                        detectTapGestures(
-                                            onDoubleTap = {
-                                                if (zoom > DOUBLE_TAP_RESET_THRESHOLD) {
-                                                    zoom = 1f
-                                                    pan = Offset.Zero
-                                                } else zoom = DOUBLE_TAP_PDF_ZOOM
-                                            },
-                                        )
+                                        detectTapGestures(onDoubleTap = {
+                                            if (zoom > DOUBLE_TAP_RESET_THRESHOLD) { zoom = 1f; pan = Offset.Zero }
+                                            else zoom = DOUBLE_TAP_PDF_ZOOM
+                                        })
                                     }
                             } else Modifier
                         )
-                        .graphicsLayer {
-                            scaleX = zoom
-                            scaleY = zoom
-                            translationX = pan.x
-                            translationY = pan.y
-                        }
+                        .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = pan.x; translationY = pan.y }
 
                     LazyColumn(
                         state = listState,
@@ -541,25 +542,12 @@ internal fun AdvancedPdfViewer(
             }
 
             PdfOcrSelectionBarHost(
-                context = context,
-                selLayer = if (selectionPageIdx >= 0) textLayers[selectionPageIdx] else null,
-                selStartWord = selStartWord,
-                selEndWord = selEndWord,
-                onSelectRange = { s, e ->
-                    selStartWord = s
-                    selEndWord = e
-                },
-                onTranslate = ::translateSelectionInline,
-                onAskAi = onAskAi,
-                onSearch = { selText ->
-                    showSearchBar = true
-                    searchQuery = selText
-                },
-                onClear = {
-                    selectionPageIdx = -1
-                    selStartWord = null
-                    selEndWord = null
-                },
+                context = context, selLayer = if (selectionPageIdx >= 0) textLayers[selectionPageIdx] else null,
+                selStartWord = selStartWord, selEndWord = selEndWord,
+                onSelectRange = { s, e -> selStartWord = s; selEndWord = e },
+                onTranslate = ::translateSelectionInline, onAskAi = onAskAi,
+                onSearch = { selText -> showSearchBar = true; searchQuery = selText },
+                onClear = { selectionPageIdx = -1; selStartWord = null; selEndWord = null },
                 onNotify = onNotify,
             )
 
@@ -570,6 +558,7 @@ internal fun AdvancedPdfViewer(
             onJumpToPage = { idx -> scope.launch { listState.animateScrollToItem(idx) } },
             onDismissSheet = { showNarrationSheet = false },
             onNotify = onNotify,
+            isIncognito = isIncognito,
         )
     }
 

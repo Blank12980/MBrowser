@@ -14,13 +14,25 @@ class GeckoSelectionController internal constructor(
     @Volatile
     private var activeSelection: GeckoSession.SelectionActionDelegate.Selection? = null
 
+    @Volatile
+    private var activeSelectionIncognito = false
+
     fun copyActiveSelection() {
         activeSelection?.let { sel ->
             val txt = sel.text?.trim().orEmpty()
-            if (txt.isNotEmpty()) actions.copyToClipboard(appStr(R.string.selection_selected_text, "Selected text"), txt)
-            sel.copy()
+            if (txt.isNotEmpty()) {
+                actions.copyToClipboard(
+                    appStr(R.string.selection_selected_text, "Selected text"),
+                    txt,
+                    sensitive = activeSelectionIncognito,
+                )
+            } else {
+                sel.copy()
+            }
             sel.hide()
         }
+        activeSelection = null
+        activeSelectionIncognito = false
         onSelectionChanged()?.invoke(null)
     }
 
@@ -36,10 +48,11 @@ class GeckoSelectionController internal constructor(
     fun clearActiveSelection() {
         activeSelection?.unselect()
         activeSelection = null
+        activeSelectionIncognito = false
         onSelectionChanged()?.invoke(null)
     }
 
-    internal fun createDelegate(): GeckoSession.SelectionActionDelegate =
+    internal fun createDelegate(incognito: Boolean = false): GeckoSession.SelectionActionDelegate =
         object : GeckoSession.SelectionActionDelegate {
             override fun onShowActionRequest(
                 session: GeckoSession,
@@ -48,6 +61,7 @@ class GeckoSelectionController internal constructor(
                 val txt = selection.text?.trim().orEmpty()
                 if (txt.isNotEmpty()) {
                     activeSelection = selection
+                    activeSelectionIncognito = incognito
                     val rect = selection.screenRect
                     val isEditable =
                         (selection.flags and GeckoSession.SelectionActionDelegate.FLAG_IS_EDITABLE) != 0

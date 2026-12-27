@@ -109,19 +109,27 @@ internal fun RichBookAndOfficeViewer(
     val isBook = document.format == DocumentFormat.BOOK
 
     var wordTheme by remember { mutableStateOf(BookReaderTheme.SYSTEM) }
-    var wordFontSizeSp by remember { mutableIntStateOf(prefs.getInt("font_sp", 16).coerceIn(13, 26)) }
-    var wordSerifFont by remember { mutableStateOf(prefs.getBoolean("serif", false)) }
+    var wordFontSizeSp by remember { mutableIntStateOf(prefs.getInt("office_font_sp", 16).coerceIn(13, 26)) }
+    var wordSerifFont by remember { mutableStateOf(prefs.getBoolean("office_serif", false)) }
     val activeTheme = if (isBook) readerTheme else wordTheme
     val activeFontSizeSp = if (isBook) fontSizeSp else wordFontSizeSp
     val activeSerifFont = if (isBook) serifFont else wordSerifFont
 
     if (bookState == null && !isBook) {
-        LaunchedEffect(docName, document.sections.size) {
-            val savedIdx = prefs.getInt("pos_$docName", -1)
-            if (savedIdx in document.sections.indices && currentSectionIdx == 0) onSectionChange(savedIdx)
+        val officeKey = remember(docName, document.sections.size) {
+            val sig = document.sections.take(3).joinToString("|") { "${it.title}:${it.text.take(64)}" }
+            "office_pos_${(docName + "|" + document.sections.size + "|" + sig).hashCode().toUInt()}"
         }
-        LaunchedEffect(docName, currentSectionIdx) {
-            prefs.edit().putInt("pos_$docName", currentSectionIdx).apply()
+        var posRestored by remember(officeKey) { mutableStateOf(false) }
+        LaunchedEffect(officeKey) {
+            val savedIdx = prefs.getInt(officeKey, -1)
+            if (savedIdx in document.sections.indices && currentSectionIdx == 0) onSectionChange(savedIdx)
+            posRestored = true
+        }
+        LaunchedEffect(officeKey, posRestored, currentSectionIdx) {
+            if (posRestored) {
+                prefs.edit().putInt(officeKey, currentSectionIdx).apply()
+            }
         }
     }
 
@@ -165,16 +173,16 @@ internal fun RichBookAndOfficeViewer(
                     active = wordSerifFont,
                 ) {
                     wordSerifFont = !wordSerifFont
-                    prefs.edit().putBoolean("serif", wordSerifFont).apply()
+                    prefs.edit().putBoolean("office_serif", wordSerifFont).apply()
                 }
                 OfficeChip("A−", active = false) {
                     wordFontSizeSp = (wordFontSizeSp - 1).coerceAtLeast(13)
-                    prefs.edit().putInt("font_sp", wordFontSizeSp).apply()
+                    prefs.edit().putInt("office_font_sp", wordFontSizeSp).apply()
                 }
                 OfficeChip("${wordFontSizeSp}sp", active = false) { }
                 OfficeChip("A+", active = false) {
                     wordFontSizeSp = (wordFontSizeSp + 1).coerceAtMost(26)
-                    prefs.edit().putInt("font_sp", wordFontSizeSp).apply()
+                    prefs.edit().putInt("office_font_sp", wordFontSizeSp).apply()
                 }
             }
         }
@@ -411,8 +419,11 @@ private fun RichWordEditSection(
         OutlinedTextField(
             value = cur.title,
             onValueChange = { newTitle ->
-                val next = editableSections.toMutableList()
-                next[edIdx] = cur.copy(title = newTitle)
+                val next = if (editableSections.isEmpty()) {
+                    listOf(cur.copy(title = newTitle))
+                } else {
+                    editableSections.toMutableList().apply { this[edIdx] = cur.copy(title = newTitle) }
+                }
                 onEditableSectionsChange(next)
             },
             label = { Text(stringResource(if (isPresentation) R.string.office_slide_title else R.string.office_section_title)) },
@@ -422,8 +433,11 @@ private fun RichWordEditSection(
         OutlinedTextField(
             value = cur.text,
             onValueChange = { newText ->
-                val next = editableSections.toMutableList()
-                next[edIdx] = cur.copy(text = newText)
+                val next = if (editableSections.isEmpty()) {
+                    listOf(cur.copy(text = newText))
+                } else {
+                    editableSections.toMutableList().apply { this[edIdx] = cur.copy(text = newText) }
+                }
                 onEditableSectionsChange(next)
             },
             label = { Text(stringResource(if (isPresentation) R.string.office_slide_text else R.string.office_section_body)) },

@@ -5,8 +5,13 @@ import vm from "node:vm";
 import { JSDOM } from "jsdom";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-const CONTENT_PATH = path.resolve(here, "../../../android/app/src/main/assets/extensions/mbrowser_ext/content.js");
-const CONTENT_CODE = fs.readFileSync(CONTENT_PATH, "utf8");
+const EXT_DIR = path.resolve(here, "../../../android/app/src/main/assets/extensions/mbrowser_ext");
+const MANIFEST = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8"));
+const CONTENT_SCRIPTS = (MANIFEST.content_scripts?.[0]?.js || ["content.js"]).map((rel) => {
+  const filePath = path.join(EXT_DIR, rel);
+  const code = fs.readFileSync(filePath, "utf8");
+  return new vm.Script(code, { filename: pathToFileURL(filePath).href });
+});
 
 export async function loadContent({
   url = "https://example.org/article",
@@ -56,7 +61,6 @@ export async function loadContent({
     win.CSS.escape = (val) => String(val).replace(/[^a-zA-Z0-9_-]/g, "\\$&");
   }
 
-  // Ensure text nodes / paragraphs have non-zero client rects when needed in jsdom
   const portMessages = [];
   const runtimeMessages = [];
   let portOnMessage = null;
@@ -110,8 +114,10 @@ export async function loadContent({
     };
   }
 
-  const script = new vm.Script(CONTENT_CODE, { filename: pathToFileURL(CONTENT_PATH).href });
-  script.runInContext(dom.getInternalVMContext());
+  const vmCtx = dom.getInternalVMContext();
+  for (const script of CONTENT_SCRIPTS) {
+    script.runInContext(vmCtx);
+  }
   await Promise.resolve();
   await Promise.resolve();
 

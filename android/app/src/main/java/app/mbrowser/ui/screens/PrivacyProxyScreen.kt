@@ -77,8 +77,7 @@ fun PrivacyProxyScreen(
 
     val activeHost = remember(state.activeTab.url) {
         runCatching { Uri.parse(state.activeTab.url).host.orEmpty() }
-            .getOrDefault("google.com")
-            .ifBlank { "google.com" }
+            .getOrDefault("")
     }
     var selectedPermissionHost by remember(activeHost) { mutableStateOf(activeHost) }
     var customHostDraft by remember { mutableStateOf("") }
@@ -113,7 +112,7 @@ fun PrivacyProxyScreen(
                     }
                     if (state.adBlockConfig.customRules.isNotEmpty()) {
                         item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
-                        items(state.adBlockConfig.customRules) { rule ->
+                        items(state.adBlockConfig.customRules, key = { "rule-$it" }) { rule ->
                             RuleListRow(
                                 title = rule,
                                 detail = stringResource(R.string.priv_added_manually),
@@ -319,32 +318,27 @@ private fun PrivacyProxyDefaultsSection(
         onCheckedChange = viewModel.privacy::setProxyKillSwitch,
     )
     SubheadTitle(stringResource(R.string.priv_default_routes))
-    val allNames = state.proxyProfiles.map { it.name }
     val missingLabel = if (state.proxyKillSwitch) {
         stringResource(R.string.priv_missing_blocked)
     } else stringResource(R.string.proxy_route_direct_label)
-    val currentGlobalName = state.proxyProfiles.firstOrNull { it.id == state.globalProxyId }?.name ?: missingLabel
+    val allProxyIds = state.proxyProfiles.map { it.id }
     MBrowserSelectField(
         label = stringResource(R.string.priv_regular_tabs),
-        options = allNames,
-        selected = currentGlobalName,
-        onSelect = { chosen ->
-            state.proxyProfiles.firstOrNull { it.name == chosen }?.let { viewModel.privacy.setGlobalProxy(it.id) }
-        },
+        options = allProxyIds,
+        selected = state.globalProxyId,
+        optionLabel = { id -> state.proxyProfiles.firstOrNull { it.id == id }?.name ?: missingLabel },
+        onSelect = viewModel.privacy::setGlobalProxy,
     )
     Spacer(Modifier.height(10.dp))
-    val incogProxies = state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }
-    val currentIncogName = incogProxies.firstOrNull { it.id == state.incognitoDefaultProxyId }?.name
-        ?: if (state.incognitoDefaultProxyId == "direct") {
-            stringResource(R.string.proxy_route_direct_label)
-        } else missingLabel
+    val directLabel = stringResource(R.string.proxy_route_direct_label)
+    val incogOptions = listOf("direct" to directLabel) +
+        state.proxyProfiles.filter { it.protocol != ProxyProtocol.DIRECT }.map { it.id to it.name }
     MBrowserSelectField(
         label = stringResource(R.string.priv_incognito_tabs),
-        options = incogProxies.map { it.name },
-        selected = currentIncogName,
-        onSelect = { chosen ->
-            incogProxies.firstOrNull { it.name == chosen }?.let { viewModel.privacy.setIncognitoDefaultProxy(it.id) }
-        },
+        options = incogOptions.map { it.first },
+        selected = state.incognitoDefaultProxyId,
+        optionLabel = { id -> incogOptions.firstOrNull { it.first == id }?.second ?: missingLabel },
+        onSelect = viewModel.privacy::setIncognitoDefaultProxy,
     )
     SubheadTitle(stringResource(R.string.priv_site_rules))
     MBrowserActionsRow(modifier = Modifier.padding(top = 0.dp, bottom = 6.dp)) {

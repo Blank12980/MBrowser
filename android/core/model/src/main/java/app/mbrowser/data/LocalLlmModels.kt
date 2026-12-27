@@ -61,9 +61,12 @@ data class LocalLlmEntry(
         get() = toLocalRoutingId(id)
 
     companion object {
-        fun isLocalRoutingId(modelId: String?): Boolean =
-            !modelId.isNullOrBlank() &&
-                (modelId == OFFLINE_AGENT_MODEL_ID || modelId.startsWith(LOCAL_LLM_PREFIX))
+        fun isLocalRoutingId(modelId: String?): Boolean {
+            if (modelId.isNullOrBlank()) return false
+            if (modelId == OFFLINE_AGENT_MODEL_ID) return true
+            return modelId.startsWith(LOCAL_LLM_PREFIX) &&
+                modelId.substring(LOCAL_LLM_PREFIX.length).isNotBlank()
+        }
 
         fun stripRoutingPrefix(modelId: String): String =
             if (modelId.startsWith(LOCAL_LLM_PREFIX)) modelId.removePrefix(LOCAL_LLM_PREFIX) else modelId

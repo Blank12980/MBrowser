@@ -77,14 +77,14 @@ class WebMediaPlaybackService : Service() {
             ACTION_PREV -> WebMediaControlRegistry.bridge?.previousTrack()
             ACTION_STOP -> {
                 WebMediaControlRegistry.bridge?.stop()
-                ensureForegroundBeforeStop()
+                if (!isForeground) ensureForegroundBeforeStop()
                 stopGracefully()
                 return START_NOT_STICKY
             }
         }
         val snap = WebMediaControlRegistry.latestState.value
         if (!snap.active) {
-            ensureForegroundBeforeStop()
+            if (!isForeground) ensureForegroundBeforeStop()
             stopGracefully()
             return START_NOT_STICKY
         }
@@ -150,11 +150,14 @@ class WebMediaPlaybackService : Service() {
         }
         val displayArtist = if (snap.incognito) appStr(R.string.common_incognito, "Incognito") else snap.artist.ifBlank { "MBrowser" }
         platformSession?.let { session ->
+            val durationMs = safeSecondsToMillis(snap.durationSec)
+            val positionMs = safeSecondsToMillis(snap.positionSec)
+            val rate = snap.playbackRate.takeIf { it.isFinite() && it > 0.0 }?.toFloat() ?: 1.0f
             val metadata = MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, displayTitle)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, displayArtist)
                 .putString(MediaMetadata.METADATA_KEY_ALBUM, if (snap.incognito) "" else snap.album)
-                .putLong(MediaMetadata.METADATA_KEY_DURATION, (snap.durationSec * MILLIS_PER_SECOND).toLong())
+                .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs)
                 .build()
             session.setMetadata(metadata)
 
@@ -168,11 +171,7 @@ class WebMediaPlaybackService : Service() {
                 PlaybackState.ACTION_SKIP_TO_PREVIOUS
             val playback = PlaybackState.Builder()
                 .setActions(actions)
-                .setState(
-                    stateCode,
-                    (snap.positionSec * MILLIS_PER_SECOND).toLong(),
-                    snap.playbackRate.toFloat(),
-                )
+                .setState(stateCode, positionMs, rate)
                 .build()
             session.setPlaybackState(playback)
         }
@@ -227,6 +226,7 @@ class WebMediaPlaybackService : Service() {
             .setContentTitle(displayTitle)
             .setContentText(displayArtist)
             .setContentIntent(openApp)
+            .setDeleteIntent(stopPi)
             .setOngoing(snap.playing)
             .setOnlyAlertOnce(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -273,6 +273,12 @@ class WebMediaPlaybackService : Service() {
                 NotificationManager.IMPORTANCE_LOW,
             ),
         )
+    }
+
+    private fun safeSecondsToMillis(seconds: Double): Long {
+        if (!seconds.isFinite() || seconds <= 0.0) return 0L
+        val maxSeconds = Long.MAX_VALUE.toDouble() / MILLIS_PER_SECOND
+        return if (seconds >= maxSeconds) Long.MAX_VALUE else (seconds * MILLIS_PER_SECOND).toLong()
     }
 
     private fun stopGracefully() {

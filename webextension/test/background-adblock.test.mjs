@@ -231,12 +231,14 @@ test("adblock supports @@ exceptions, $important, $script/$domain, native fallba
     bg.flushTimers();
     assert.deepEqual(await excludedReq, {});
 
-    // @@ exception overrides normal block on free.news.org
-    assert.deepEqual(onBeforeRequest({
+    // @@ exception overrides normal block on free.news.org (still checks Rust for $important rules)
+    const excReq = onBeforeRequest({
       url: "https://ads.example.com/ad.js",
       type: "script",
       documentUrl: "https://free.news.org/story"
-    }), {});
+    });
+    bg.flushTimers();
+    assert.deepEqual(await excReq, {});
 
     // $important beats @@ exception on first-party
     assert.deepEqual(onBeforeRequest({

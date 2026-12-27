@@ -64,6 +64,8 @@ internal class WebPageLegacyTranslator(
     ) -> Unit,
     private val enablePageImageWatch: (String, JSONArray?, Set<String>) -> Unit,
     private val finishPageTranslation: (BrowserTabState, String?, String?, List<AiRequestTelemetryDto>, TranslationStage) -> Unit,
+    private val translateBlocksHook: (String, String, String, List<Pair<String, String>>, Boolean) -> List<Pair<String, String>> =
+        { _, _, _, blocks, _ -> blocks },
 ) {
     private companion object {
         const val FIRST_WAVE_SIZE = 6
@@ -91,11 +93,18 @@ internal class WebPageLegacyTranslator(
     }
 
     suspend fun runLegacyTranslation(ctx: LegacyTranslationContext) {
+        val preBlocks = translateBlocksHook(
+            "pre",
+            ctx.language,
+            ctx.documentUrl,
+            ctx.pageBlocks.map { it.id to it.text },
+            ctx.tab.incognito,
+        ).map { (id, text) -> TextBlockInputDto(id, text) }
         val lookupStart = elapsedRealtimeMs()
-        val plan = pageTranslationCache.lookupText(ctx.page, ctx.pageBlocks)
+        val plan = pageTranslationCache.lookupText(ctx.page, preBlocks)
         val missing = plan.missing
         val lookupMs = elapsedRealtimeMs() - lookupStart
-        val originalById = ctx.pageBlocks.associate { it.id to it.text }
+        val originalById = preBlocks.associate { it.id to it.text }
         if (plan.cached.isNotEmpty()) {
             applyWebTranslation(ctx.tab.id, ctx.documentId, ctx.documentUrl, originalById, plan.cached)
             updateTranslationProgress(ctx.tab) {
@@ -297,33 +306,53 @@ internal class WebPageLegacyTranslator(
                 batch.skippedByDecision = true
                 true
             } else {
-                val valid = resp.blocks.filter { it.id in batch.originalById && it.translatedText.isNotBlank() }.distinctBy { it.id }
-                if (valid.isNotEmpty()) {
-                    batch.collectedFresh.addAll(valid)
-                    applyWebTranslation(tab.id, batch.documentId, batch.documentUrl, batch.originalById, valid)
-                }
-                val nowDoneWaves = batch.doneWaves.incrementAndGet()
-                val nowDoneBlocks = batch.cachedCount + batch.doneMissingBlocks.addAndGet(valid.size)
-                updateTranslationProgress(tab) { cur ->
-                    val detail = appStr(
-                        R.string.web_tr_wave_blocks,
-                        "Text: batch %1\$d/%2\$d · translated %3\$d/%4\$d",
-                        nowDoneWaves,
-                        batch.totalWaves,
-                        nowDoneBlocks,
-                        batch.totalPageBlocks,
-                    )
-                    cur.copy(
-                        completedTextBatches = nowDoneWaves,
-                        completedTextBlocks = nowDoneBlocks.coerceAtMost(batch.totalPageBlocks),
-                        currentDetail = detail,
-                    )
-                }
+                postProcessAndApplyWaveBlocks(tab, batch, resp.blocks)
                 false
             }
         } finally {
             val left = batch.activeWaves.decrementAndGet().coerceAtLeast(0)
             updateTranslationProgress(tab) { cur -> cur.copy(activeTextWorkers = left) }
+        }
+    }
+
+    private suspend fun postProcessAndApplyWaveBlocks(
+        tab: BrowserTabState,
+        batch: WaveBatchState,
+        blocks: List<app.mbrowser.rust.TranslatedBlockResultDto>,
+    ) {
+        val rawValid = blocks.filter { it.id in batch.originalById && it.translatedText.isNotBlank() }.distinctBy { it.id }
+        val postById = if (rawValid.isNotEmpty()) {
+            translateBlocksHook(
+                "post",
+                batch.language,
+                batch.documentUrl,
+                rawValid.map { it.id to it.translatedText },
+                tab.incognito,
+            ).toMap()
+        } else {
+            emptyMap()
+        }
+        val valid = rawValid.map { item -> postById[item.id]?.let { item.copy(translatedText = it) } ?: item }
+        if (valid.isNotEmpty()) {
+            batch.collectedFresh.addAll(valid)
+            applyWebTranslation(tab.id, batch.documentId, batch.documentUrl, batch.originalById, valid)
+        }
+        val nowDoneWaves = batch.doneWaves.incrementAndGet()
+        val nowDoneBlocks = batch.cachedCount + batch.doneMissingBlocks.addAndGet(valid.size)
+        updateTranslationProgress(tab) { cur ->
+            val detail = appStr(
+                R.string.web_tr_wave_blocks,
+                "Text: batch %1\$d/%2\$d · translated %3\$d/%4\$d",
+                nowDoneWaves,
+                batch.totalWaves,
+                nowDoneBlocks,
+                batch.totalPageBlocks,
+            )
+            cur.copy(
+                completedTextBatches = nowDoneWaves,
+                completedTextBlocks = nowDoneBlocks.coerceAtMost(batch.totalPageBlocks),
+                currentDetail = detail,
+            )
         }
     }
 

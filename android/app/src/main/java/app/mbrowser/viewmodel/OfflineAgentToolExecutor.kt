@@ -258,6 +258,7 @@ internal object OfflineAgentToolExecutor {
         domAction: suspend (String) -> JSONObject?,
         approve: suspend (String, String) -> Boolean,
         changed: OfflineObservation,
+        freshState: () -> MBrowserUiState = { curState },
     ): OfflineObservation {
         val fromDom = action == OfflineAction.CLICK_LINK || action == OfflineAction.DOWNLOAD_LINK
         val url = when {
@@ -286,7 +287,7 @@ internal object OfflineAgentToolExecutor {
                 appStr(R.string.offline_network_action_cancelled, "Network action cancelled."),
                 true,
             )
-            !hasConfiguredProxyRoute(curState, origin) && !isDnsPublicNetworkHost(host) -> blockedObs
+            !hasConfiguredProxyRoute(freshState(), origin, url) && !isDnsPublicNetworkHost(host) -> blockedObs
             fromDom && domAction("resolve_link")?.optString("href") != url -> changed
             else -> {
                 val downloading = action == OfflineAction.DOWNLOAD_LINK
@@ -326,10 +327,12 @@ internal object OfflineAgentToolExecutor {
         return title to detail
     }
 
-    private fun hasConfiguredProxyRoute(curState: MBrowserUiState, origin: BrowserTabState): Boolean =
-        curState.globalProxyId != "direct" ||
-            (origin.incognito && origin.incognitoProxyEnabled && curState.incognitoDefaultProxyId != "direct") ||
-            curState.siteProxyRules.any { it.enabled }
+    private fun hasConfiguredProxyRoute(curState: MBrowserUiState, origin: BrowserTabState, url: String): Boolean {
+        val route = runCatching {
+            curState.proxyRouting().resolve(url, origin.incognito, origin.incognitoProxyEnabled)
+        }.getOrNull() ?: return false
+        return route.profile != null || route.blocked
+    }
 
     private fun isValidNetworkUri(uri: URI, rawUrl: String): Boolean {
         val schemeOk = uri.scheme?.lowercase(Locale.ROOT) in setOf("http", "https")

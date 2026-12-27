@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
@@ -303,9 +304,18 @@ internal fun BookCoverThumbnail(
     height: Dp? = null,
 ) {
     val c = MBrowserColors
-    val bmp = remember(entry.coverPath) {
-        entry.coverPath?.takeIf { it.isNotBlank() }?.let { p ->
-            runCatching { if (File(p).isFile) BitmapFactory.decodeFile(p) else null }.getOrNull()
+    val bmp by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(initialValue = null, key1 = entry.coverPath) {
+        val p = entry.coverPath?.takeIf { it.isNotBlank() }
+        value = if (p == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val f = File(p)
+                if (!f.isFile) return@runCatching null
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeFile(p, bounds)
+                var sample = 1
+                while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
+                BitmapFactory.decodeFile(p, BitmapFactory.Options().apply { inSampleSize = sample })
+            }.getOrNull()
         }
     }
     val sizedModifier = if (width != null && height != null) {
@@ -315,9 +325,10 @@ internal fun BookCoverThumbnail(
             .border(1.dp, c.divider, RoundedCornerShape(8.dp))
     } else modifier
 
-    if (bmp != null) {
+    val coverBmp = bmp
+    if (coverBmp != null) {
         Image(
-            bitmap = bmp.asImageBitmap(),
+            bitmap = coverBmp.asImageBitmap(),
             contentDescription = entry.title,
             modifier = sizedModifier,
             contentScale = ContentScale.Crop,
@@ -373,7 +384,10 @@ internal fun LibraryFilterChip(
         shape = MBrowserTokens.ControlShape,
         color = if (active) c.accentQuiet else c.surfaceQuiet,
         border = BorderStroke(1.dp, if (active) c.accent else c.divider),
-        modifier = Modifier.clip(MBrowserTokens.ControlShape).clickable(onClick = onClick),
+        modifier = Modifier
+            .heightIn(min = MBrowserTokens.TouchTarget)
+            .clip(MBrowserTokens.ControlShape)
+            .clickable(onClick = onClick),
     ) {
         Text(
             text = label,

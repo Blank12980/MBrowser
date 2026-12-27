@@ -52,8 +52,6 @@ internal class AgentActionsHandler(
         state.update { it.copy(agentConfirmation = request) }
         try {
             approval.await()
-        } catch (_: CancellationException) {
-            false
         } finally {
             if (state.value.agentConfirmation?.id == request.id) {
                 decideAgentAction(request.id, false)
@@ -207,7 +205,7 @@ internal class AgentActionsHandler(
 
     fun applyOrUndoAgentPatch(message: AgentChatMessage, remove: Boolean) {
         val tab = state.value.activeTab
-        val sameTab = message.patchTabId == null || message.patchTabId == tab.id
+        val sameTab = message.patchTabId != null && message.patchTabId == tab.id
         if (!sameTab || message.patchPageUrl != tab.url || state.value.showNewTabHome) {
             state.update {
                 it.copy(

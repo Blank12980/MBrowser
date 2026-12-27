@@ -60,7 +60,7 @@ internal fun PrivacyFingerprintTabContent(
     var screenHDraft by remember(fp.screenHeightOverride) {
         mutableStateOf(if (fp.screenHeightOverride > 0) fp.screenHeightOverride.toString() else "")
     }
-    var dprDraft by remember(fp.devicePixelRatioOverride) {
+    var dprDraft by remember {
         mutableStateOf(if (fp.devicePixelRatioOverride > 0.0) fp.devicePixelRatioOverride.toString() else "")
     }
 
@@ -123,8 +123,16 @@ internal fun PrivacyFingerprintTabContent(
     )
     Spacer(Modifier.height(10.dp))
     val followSysText = stringResource(R.string.fp_follow_system)
+    val systemLangTag = androidx.compose.ui.platform.LocalLocale.current.platformLocale.toLanguageTag()
+        .ifBlank { "en-US" }
+    val systemLangPrimary = systemLangTag.substringBefore('-').ifBlank { "en" }
+    val systemAcceptHeader = if (systemLangPrimary.equals("en", ignoreCase = true)) {
+        "$systemLangTag,$systemLangPrimary;q=0.9"
+    } else {
+        "$systemLangTag,$systemLangPrimary;q=0.9,en-US;q=0.7"
+    }
     val langOptions = listOf(
-        followSysText to "ru-RU,ru;q=0.9,en-US;q=0.7",
+        followSysText to systemAcceptHeader,
         "Русский" to "ru-RU,ru;q=0.9",
         "English" to "en-US,en;q=0.9",
     )
@@ -425,7 +433,12 @@ internal fun AddProxyProfileSheet(
             onValueChange = { host = it },
             placeholder = "proxy.example",
         )
-        MBrowserTextField(label = stringResource(R.string.proxy_port_label), value = port, onValueChange = { port = it })
+        MBrowserTextField(
+            label = stringResource(R.string.proxy_port_label),
+            value = port,
+            onValueChange = { port = it.filter(Char::isDigit) },
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+        )
         MBrowserTextField(label = stringResource(R.string.opds_username_short), value = user, onValueChange = { user = it })
         MBrowserTextField(
             label = stringResource(R.string.prompt_password_label),

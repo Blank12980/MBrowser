@@ -40,26 +40,6 @@ import java.net.URI
 import java.net.URL
 import java.util.Locale
 
-internal fun MBrowserUiState.proxyRouting() = ProxyRouting(
-    proxyProfiles, siteProxyRules, globalProxyId, incognitoDefaultProxyId, proxyKillSwitch,
-)
-
-internal fun MBrowserUiState.activeProxyRoute() =
-    proxyRouting().resolve(activeTab.url, activeTab.incognito, activeTab.incognitoProxyEnabled)
-
-internal interface PrivacyEnginePort {
-    fun syncEngineConfig()
-    fun syncBrowserTransport(state: MBrowserUiState)
-    fun reloadActivePage()
-    fun bumpNetworkEpoch(reason: String)
-    fun toggleIncognitoProxy(tabId: String)
-    fun copyToClipboard(label: String, text: String)
-    fun updateCacheBudgets(maxCacheBytes: Long, perSiteQuotaBytes: Long)
-    fun testProxy(uri: String): ProxyTestResultDto
-    fun cleanUrl(rawUrl: String): CleanUrlResultDto
-    fun consumePendingContentPermissionCallback(): ((Boolean) -> Unit)?
-    fun setIncognitoSitePermission(originKey: String, update: SitePermissionEntry.() -> SitePermissionEntry) = Unit
-}
 
 class PrivacyProxyCoordinator internal constructor(
     private val state: UiStateHolder,
@@ -119,6 +99,7 @@ class PrivacyProxyCoordinator internal constructor(
                 },
             )
         }
+        val profileId = state.value.activeProfileId
         scope.launch(ioDispatcher) {
             val res = enginePort.testProxy(uri)
             val statusLabel = when {
@@ -127,6 +108,7 @@ class PrivacyProxyCoordinator internal constructor(
                 else -> appStr(R.string.common_error, "Error")
             }
             state.update { st ->
+                if (st.activeProfileId != profileId) return@update st
                 st.copy(
                     proxyProfiles = st.proxyProfiles.map {
                         if (it.id == proxyId) it.copy(reachable = res.reachable, latencyMs = res.latencyMs, testStatus = statusLabel)
@@ -144,7 +126,7 @@ class PrivacyProxyCoordinator internal constructor(
                     },
                 )
             }
-            persistence.persistActiveProfile()
+            if (state.value.activeProfileId == profileId) persistence.persistActiveProfile()
         }
     }
 
@@ -384,8 +366,8 @@ class PrivacyProxyCoordinator internal constructor(
         state.update { st ->
             val next = st.concurrencySettings.update().sanitized()
             enginePort.updateCacheBudgets(
-                next.maxCacheBudgetMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
-                next.perSiteQuotaMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
+                next.maxCacheBudgetMb.coerceAtLeast(1).toLong() * PrivacyProxyHttpHelper.BYTES_PER_MB,
+                next.perSiteQuotaMb.coerceAtLeast(1).toLong() * PrivacyProxyHttpHelper.BYTES_PER_MB,
             )
             st.copy(concurrencySettings = next)
         }
@@ -412,7 +394,7 @@ class PrivacyProxyCoordinator internal constructor(
     }
 
     fun openCleanLinkPreview(url: String, title: String = "") {
-        val clean = enginePort.cleanUrl(url)
+        val clean = enginePort.cleanUrl(url, state.value.activeTab.incognito)
         state.update {
             it.copy(
                 cleanLinkPreview = CleanLinkPreviewState(
@@ -430,7 +412,11 @@ class PrivacyProxyCoordinator internal constructor(
     }
 
     fun copyCleanLink(url: String, stripTracking: Boolean = true) {
-        val target = if (stripTracking) enginePort.cleanUrl(url).cleanUrl.ifBlank { url } else url
+        val target = if (stripTracking) {
+            enginePort.cleanUrl(url, state.value.activeTab.incognito).cleanUrl.ifBlank { url }
+        } else {
+            url
+        }
         enginePort.copyToClipboard(appStr(R.string.common_link, "Link"), target)
         state.update {
             it.copy(
@@ -501,11 +487,13 @@ class PrivacyProxyCoordinator internal constructor(
         bypassCache: Boolean,
     ): Pair<ByteArray, String>? {
         if (url.startsWith("data:", ignoreCase = true)) {
-            return decodeDataUrlBytes(url, maxBytes)
+            return PrivacyProxyHttpHelper.decodeDataUrlBytes(url, maxBytes)
         }
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
         return runCatching {
-            fetchHttpBytesWithRedirects(url, incognito, imageDocumentUrl, imageReferrerPolicy, maxBytes, bypassCache)
+            PrivacyProxyHttpHelper.fetchHttpBytesWithRedirects(
+                state.value, url, incognito, imageDocumentUrl, imageReferrerPolicy, maxBytes, bypassCache, ::resolveEffectiveProxyForUrl,
+            )
         }.onFailure { if (it is ProxyRouteBlocked) state.setStatus(it.message) }.getOrNull()
     }
 
@@ -516,179 +504,20 @@ class PrivacyProxyCoordinator internal constructor(
         maxBytes: Int,
     ): app.mbrowser.engine.ProxyHttpGetResponse {
         val st = state.value
-        val reqHeaders = headers + mapOf("User-Agent" to st.fingerprintConfig.customUserAgent.ifBlank { DEFAULT_USER_AGENT })
+        val userAgent = st.fingerprintConfig.customUserAgent.ifBlank { PrivacyProxyHttpHelper.DEFAULT_USER_AGENT }
+        val reqHeaders = headers + mapOf("User-Agent" to userAgent)
         return app.mbrowser.engine.ProxyHttpGetClient.executeGet(
             url = url,
             headers = reqHeaders,
             maxBytes = maxBytes,
             pinFirstProxy = st.proxyKillSwitch,
         ) { targetUrl ->
-            val profile = resolveEffectiveProxyForUrl(targetUrl, incognito, null, st.activeTab.incognitoProxyEnabled, st)
+            val privateEnabled = st.tabs.firstOrNull { it.incognito == incognito }?.incognitoProxyEnabled
+                ?: st.activeTab.incognitoProxyEnabled
+            val profile = resolveEffectiveProxyForUrl(targetUrl, incognito, null, privateEnabled, st)
             val creds = profile?.takeIf { it.username.isNotBlank() }?.let { HttpProxyCredentials(it.username, it.password) }
-            buildJavaProxy(profile) to creds
+            PrivacyProxyHttpHelper.buildJavaProxy(profile) to creds
         }
     }
 
-    private fun fetchHttpBytesWithRedirects(
-        url: String,
-        incognito: Boolean,
-        imageDocumentUrl: String?,
-        imageReferrerPolicy: String,
-        maxBytes: Int,
-        bypassCache: Boolean,
-    ): Pair<ByteArray, String>? {
-        var current = url
-        val st = state.value
-        val originPrivateProxyEnabled = st.tabs.firstOrNull {
-            it.incognito == incognito && it.url == (imageDocumentUrl ?: url)
-        }?.incognitoProxyEnabled ?: st.activeTab.incognitoProxyEnabled
-        var pinnedProxy: ProxyProfile? = null
-        for (hop in 0..MAX_REDIRECT_HOPS) {
-            val profile = pinnedProxy ?: resolveEffectiveProxyForUrl(
-                url = current,
-                incognito = incognito,
-                documentUrl = imageDocumentUrl,
-                privateProxyEnabled = originPrivateProxyEnabled,
-                state = st,
-            )
-            if (st.proxyKillSwitch) pinnedProxy = profile
-            val proxy = buildJavaProxy(profile)
-            val conn = URL(current).openConnection(proxy) as HttpURLConnection
-            val credentials = profile?.takeIf { it.username.isNotBlank() }?.let { HttpProxyCredentials(it.username, it.password) }
-            val auth = HttpProxyAuthentication.use(proxy, credentials)
-            try {
-                configureProxyConnection(conn, st, proxy, credentials, imageDocumentUrl, current, imageReferrerPolicy, bypassCache)
-                val code = conn.responseCode
-                if (code in REDIRECT_CODES) {
-                    current = resolveSafeRedirectUrl(current, conn.getHeaderField("Location")) ?: return null
-                    continue
-                }
-                if (code !in HTTP_OK_RANGE || conn.contentLengthLong > maxBytes) return null
-                val mime = conn.contentType?.substringBefore(';')?.trim().orEmpty()
-                val bytes = readBoundedResponseBytes(conn, maxBytes) ?: return null
-                return bytes to mime
-            } finally {
-                conn.disconnect()
-                auth.close()
-            }
-        }
-        return null
-    }
-
-    private fun buildJavaProxy(profile: ProxyProfile?): Proxy = if (profile == null) {
-        Proxy.NO_PROXY
-    } else {
-        Proxy(
-            if (profile.protocol == ProxyProtocol.SOCKS5) Proxy.Type.SOCKS else Proxy.Type.HTTP,
-            InetSocketAddress.createUnresolved(proxyEndpointHost(profile.host), profile.port),
-        )
-    }
-
-    private fun resolveSafeRedirectUrl(current: String, location: String?): String? {
-        val loc = location?.takeIf(String::isNotBlank) ?: return null
-        val redirect = URL(URL(current), loc)
-        val targetProto = redirect.protocol.lowercase(Locale.ROOT)
-        val isHttpScheme = targetProto == "http" || targetProto == "https"
-        val isDowngrade = current.startsWith("https://", ignoreCase = true) && targetProto == "http"
-        return if (isHttpScheme && !isDowngrade) redirect.toString() else null
-    }
-
-    private fun configureProxyConnection(
-        conn: HttpURLConnection,
-        st: MBrowserUiState,
-        proxy: Proxy,
-        credentials: HttpProxyCredentials?,
-        imageDocumentUrl: String?,
-        currentUrl: String,
-        imageReferrerPolicy: String,
-        bypassCache: Boolean,
-    ) {
-        conn.connectTimeout = if (imageDocumentUrl != null) IMAGE_CONNECT_TIMEOUT_MS else DEFAULT_CONNECT_TIMEOUT_MS
-        conn.readTimeout = if (imageDocumentUrl != null) IMAGE_READ_TIMEOUT_MS else DEFAULT_READ_TIMEOUT_MS
-        conn.instanceFollowRedirects = false
-        if (bypassCache) {
-            conn.useCaches = false
-            conn.setRequestProperty("Cache-Control", "no-cache, no-store")
-            conn.setRequestProperty("Pragma", "no-cache")
-        }
-        conn.setRequestProperty(
-            "User-Agent",
-            st.fingerprintConfig.customUserAgent.ifBlank { DEFAULT_USER_AGENT },
-        )
-        if (imageDocumentUrl != null) {
-            conn.setRequestProperty("Accept", IMAGE_ACCEPT_HEADER)
-            imageReferer(imageDocumentUrl, currentUrl, imageReferrerPolicy)?.let {
-                conn.setRequestProperty("Referer", it)
-            }
-        }
-        if (conn.url.protocol == "http" && proxy.type() == Proxy.Type.HTTP) {
-            credentials?.let { conn.setRequestProperty("Proxy-Authorization", it.basicHeader()) }
-        }
-    }
-
-    private fun readBoundedResponseBytes(conn: HttpURLConnection, maxBytes: Int): ByteArray? = conn.inputStream.use { input ->
-        val output = ByteArrayOutputStream()
-        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-        while (true) {
-            val count = input.read(buffer)
-            if (count < 0) break
-            if (count > maxBytes - output.size()) return null
-            output.write(buffer, 0, count)
-        }
-        output.toByteArray()
-    }
-
-    private fun decodeDataUrlBytes(url: String, maxBytes: Int): Pair<ByteArray, String>? {
-        val comma = url.indexOf(',')
-        if (comma <= 0) return null
-        val header = url.substring(DATA_SCHEME_LEN, comma)
-        val mime = header.substringBefore(';').ifBlank { "application/octet-stream" }
-        val payload = url.substring(comma + 1)
-        val bytes = if (header.contains(";base64", ignoreCase = true)) {
-            runCatching { Base64.decode(payload, Base64.DEFAULT) }.getOrNull()
-        } else {
-            Uri.decode(payload).toByteArray(Charsets.UTF_8)
-        }
-        return if (bytes != null && bytes.size <= maxBytes) bytes to mime else null
-    }
-
-    private fun imageReferer(documentUrl: String, targetUrl: String, imagePolicy: String): String? {
-        val profilePolicy = state.value.fingerprintConfig.referrerPolicy
-        if (profilePolicy == "no-referrer" || imagePolicy == "no-referrer") return null
-        val source = runCatching { URI(documentUrl) }.getOrNull() ?: return null
-        val target = runCatching { URI(targetUrl) }.getOrNull() ?: return null
-        val validScheme = source.scheme in setOf("http", "https") && !source.host.isNullOrBlank()
-        val downgrade = source.scheme == "https" && target.scheme != "https"
-        val authority = source.rawAuthority?.substringAfterLast('@')?.takeIf { validScheme && !downgrade } ?: return null
-        val sameOrigin = isSameOrigin(source, target)
-        if (imagePolicy == "same-origin" && !sameOrigin) return null
-        val originOnly = !sameOrigin || imagePolicy in setOf("origin", "strict-origin") || profilePolicy == "origin"
-        return if (originOnly) {
-            "${source.scheme}://$authority/"
-        } else {
-            URI(source.scheme, authority, source.rawPath, source.rawQuery, null).toString()
-        }
-    }
-
-    private fun isSameOrigin(source: URI, target: URI): Boolean {
-        val srcPort = source.port.takeIf { it >= 0 } ?: if (source.scheme == "https") HTTPS_PORT else HTTP_PORT
-        val dstPort = target.port.takeIf { it >= 0 } ?: if (target.scheme == "https") HTTPS_PORT else HTTP_PORT
-        return source.scheme == target.scheme && source.host.equals(target.host, true) && srcPort == dstPort
-    }
-
-    private companion object {
-        const val BYTES_PER_MB = 1024L * 1024L
-        const val MAX_REDIRECT_HOPS = 4
-        const val DATA_SCHEME_LEN = 5
-        const val IMAGE_CONNECT_TIMEOUT_MS = 12_000
-        const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000
-        const val IMAGE_READ_TIMEOUT_MS = 20_000
-        const val DEFAULT_READ_TIMEOUT_MS = 16_000
-        const val HTTP_PORT = 80
-        const val HTTPS_PORT = 443
-        val REDIRECT_CODES = setOf(301, 302, 303, 307, 308)
-        val HTTP_OK_RANGE = 200..299
-        const val DEFAULT_USER_AGENT = "Mozilla/5.0 (Android 13; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0"
-        const val IMAGE_ACCEPT_HEADER = "image/avif,image/webp,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
-    }
 }

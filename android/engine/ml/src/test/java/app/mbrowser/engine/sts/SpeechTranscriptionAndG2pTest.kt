@@ -96,4 +96,58 @@ class SpeechTranscriptionAndG2pTest {
         assertFalse(msg.contains("marian", ignoreCase = true))
         assertFalse(msg.contains("dmitri", ignoreCase = true))
     }
+
+    @Test
+    fun audioFormattingTimingAndCtcHandleEdgeInputsSafely() {
+        assertEquals(0.toShort(), Float.NaN.toPcm())
+        assertEquals(Short.MAX_VALUE, Float.POSITIVE_INFINITY.toPcm())
+        assertEquals(Short.MIN_VALUE, Float.NEGATIVE_INFINITY.toPcm())
+
+        val nanPhrase = Phrase(0, FloatArray(100) { Float.NaN })
+        assertTrue(SpeechTiming.fitOrNull(FloatArray(100) { Float.NaN }, nanPhrase, null, 0, "x") == null)
+
+        val wb = WindowBuffer(seekMs = 0L, overlapMs = 0L)
+        val format = MediaFormat.createAudioFormat("audio/raw", 16_000, 1).apply {
+            setInteger(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
+        }
+        wb.configure(format)
+        val raw = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN)
+        repeat(16) { raw.putShort(100) }
+        val negInfo = MediaCodec.BufferInfo().apply { set(0, 32, -5_000L, 0) }
+        wb.append(raw, negInfo)
+        assertTrue(wb.finish() != null)
+
+        val cues = listOf(
+            TranscriptCue(
+                3_900_000L,
+                3_905_000L,
+                """
+                |line1
+                |
+                |2
+                |00:00:00,000 --> 00:00:01,000
+                |fake
+                """.trimMargin(),
+            ),
+        )
+        val srt = TranscriptFormatter.toSrt(cues)
+        assertFalse(srt.contains("00:00:00,000 --> 00:00:01,000"))
+        assertTrue(TranscriptFormatter.formatClockTime(3_900_000L) == "1:05:00")
+
+        val md = TranscriptFormatter.toMarkdown("Title\n# injected", cues, "en\n# bad")
+        assertFalse(md.contains("\n# injected"))
+        assertFalse(md.contains("\n# bad"))
+
+        var merged = emptyList<TranscriptCue>()
+        merged = TranscriptDeduplicator.merge(merged, TranscriptCue(0L, 2_000L, "Привет"))
+        merged = TranscriptDeduplicator.merge(merged, TranscriptCue(1_800L, 3_000L, "— Привет мир"))
+        assertEquals(2, merged.size)
+        assertEquals("мир", merged[1].text)
+
+        val logits = ByteBuffer.allocate(8 * 4).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().apply {
+            put(floatArrayOf(0f, 0f, 0f, 10f, 0f, 10f, 0f, 0f))
+            rewind()
+        }
+        assertEquals("a", decodeCtc(logits, 4, mapOf(1 to "a")))
+    }
 }

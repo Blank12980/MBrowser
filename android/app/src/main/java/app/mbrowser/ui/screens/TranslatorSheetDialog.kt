@@ -97,16 +97,25 @@ fun TranslatorSheetDialog(
         )
     }
     var translationStarted by remember { mutableStateOf(false) }
+    var quickInputText by rememberSaveable { mutableStateOf("") }
+    var quickTranslatedText by rememberSaveable { mutableStateOf<String?>(null) }
+    var quickTranslatedLang by rememberSaveable { mutableStateOf(tab.targetLanguage) }
     val initialResultVersion = remember { state.translationResultVersion }
-    LaunchedEffect(state.isTranslating, state.translationError, state.translationResultVersion, activeTab) {
-        if (activeTab != TAB_PAGE) {
+    val handleSheetDismiss: () -> Unit = {
+        if (!dubbingUi.saving) {
+            if (dubbingUi.done) viewModel.dubbing.dismissInline()
+            onDismiss()
+        }
+    }
+    LaunchedEffect(state.isTranslating, state.translationError, state.translationResultVersion, activeTab, dubbingUi.saving) {
+        if (activeTab != TAB_PAGE || dubbingUi.saving) {
             translationStarted = state.isTranslating
         } else if (state.translationResultVersion != initialResultVersion && state.translationError == null) {
-            onDismiss()
+            handleSheetDismiss()
         } else if (state.isTranslating) {
             translationStarted = true
         } else if (translationStarted && state.translationError == null) {
-            onDismiss()
+            handleSheetDismiss()
         } else {
             translationStarted = false
         }
@@ -122,12 +131,6 @@ fun TranslatorSheetDialog(
     }
     val selectedLangLabel = TranslationLanguagePresets.firstOrNull { it.first.equals(lang, true) }?.second
         ?: stringResource(R.string.tr_other_code_named, lang)
-    val handleSheetDismiss: () -> Unit = {
-        if (!dubbingUi.saving) {
-            if (dubbingUi.done) viewModel.dubbing.dismissInline()
-            onDismiss()
-        }
-    }
 
     TranslatorSheetContainer(
         title = stringResource(
@@ -138,6 +141,7 @@ fun TranslatorSheetDialog(
             },
         ),
         showSettingsAction = !(activeTab == TAB_PAGE && state.isTranslating),
+        dismissible = !dubbingUi.saving,
         activeTab = activeTab,
         onSelectTab = { activeTab = it },
         onOpenTranslationSettings = onOpenTranslationSettings,
@@ -182,7 +186,13 @@ fun TranslatorSheetDialog(
                 viewModel = viewModel,
                 lang = lang,
                 onLangChange = { lang = it },
-                onDismiss = onDismiss,
+                onDismiss = handleSheetDismiss,
+                inputText = quickInputText,
+                onInputTextChange = { quickInputText = it },
+                translatedText = quickTranslatedText,
+                onTranslatedTextChange = { quickTranslatedText = it },
+                translatedLang = quickTranslatedLang,
+                onTranslatedLangChange = { quickTranslatedLang = it },
             )
         }
     }
@@ -196,12 +206,14 @@ internal fun TranslatorSheetContainer(
     onSelectTab: (Int) -> Unit,
     onOpenTranslationSettings: () -> Unit,
     onDismiss: () -> Unit,
+    dismissible: Boolean = true,
     footer: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable () -> Unit,
 ) {
     MBrowserBottomSheet(
         title = title,
         onDismiss = onDismiss,
+        dismissible = dismissible,
         extraHeaderActions = if (showSettingsAction) {
             {
                 MBrowserIconButton(

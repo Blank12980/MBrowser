@@ -81,7 +81,7 @@ private const val BOOK_IMG_INLINE_MAX_DIM_PX = 1080
 private const val BOOK_IMG_THUMB_MAX_DIM_PX = 320
 private const val BOOK_IMG_CACHE_SLOTS = 16
 
-private data class BookImageCacheKey(val id: String, val size: Int, val maxDim: Int)
+private data class BookImageCacheKey(val id: String, val size: Int, val contentHash: Int, val maxDim: Int)
 
 private val BOOK_IMAGE_CACHE = LruCache<BookImageCacheKey, ImageBitmap>(BOOK_IMG_CACHE_SLOTS)
 
@@ -116,7 +116,7 @@ private suspend fun decodeBookImageCached(
 @Composable
 private fun rememberDecodedBookImage(img: DocumentImage, maxDimPx: Int): ImageBitmap? {
     val key = remember(img.id, img.bytes.size, maxDimPx) {
-        BookImageCacheKey(img.id, img.bytes.size, maxDimPx)
+        BookImageCacheKey(img.id, img.bytes.size, img.bytes.contentHashCode(), maxDimPx)
     }
     val state = produceState<ImageBitmap?>(initialValue = BOOK_IMAGE_CACHE.get(key), key1 = key) {
         value = decodeBookImageCached(img, maxDimPx, key)

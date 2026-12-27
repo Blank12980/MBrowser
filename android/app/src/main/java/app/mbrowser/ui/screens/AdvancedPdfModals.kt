@@ -22,13 +22,74 @@ import app.mbrowser.engine.appStr
 import app.mbrowser.engine.ocr.OcrEngineKind
 import app.mbrowser.engine.ocr.OcrEngineManager
 import app.mbrowser.engine.ocr.XiaomiOcrEngine
+import android.os.CancellationSignal
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import java.io.File
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.Proxy
+import java.util.UUID
 
-private const val PDF_EDIT_TIME_SUFFIX_MOD = 10_000L
 private const val OCR_PAGE_WIDTH_PX = 1920
+private const val PRINT_COPY_BUF_BYTES = 16 * 1024
+
+internal fun copyPdfForShare(
+    context: Context,
+    activeSession: PdfViewerSession?,
+    source: LocalDocumentSource,
+): File? {
+    val shareDir = File(context.cacheDir, "shared")
+    val dest = safeChildFile(shareDir, source.name.ifBlank { "document.pdf" }, "document.pdf")
+    val origFile = if (activeSession?.isDecryptedCopy == true) {
+        activeSession.originalSourceFile
+    } else {
+        activeSession?.activeFile
+    }
+    val origUri = if (activeSession?.isDecryptedCopy == true) {
+        activeSession.originalSourceUri ?: source.uri
+    } else {
+        source.uri
+    }
+    val srcBytes = source.bytes
+    return when {
+        origFile != null && origFile.isFile -> {
+            origFile.inputStream().use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            }
+            dest
+        }
+        activeSession?.isDecryptedCopy != true && srcBytes != null -> {
+            dest.writeBytes(srcBytes)
+            dest
+        }
+        origUri != null -> {
+            context.contentResolver.openInputStream(origUri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            } ?: return null
+            dest
+        }
+        srcBytes != null -> {
+            dest.writeBytes(srcBytes)
+            dest
+        }
+        else -> null
+    }
+}
+
+internal fun copyStreamWithCancellation(
+    input: InputStream,
+    output: OutputStream,
+    signal: CancellationSignal?,
+): Boolean {
+    val buffer = ByteArray(PRINT_COPY_BUF_BYTES)
+    while (true) {
+        if (signal?.isCanceled == true) return false
+        val read = input.read(buffer)
+        if (read < 0) return true
+        output.write(buffer, 0, read)
+    }
+}
 
 internal fun launchPdfPageTranslation(
     context: Context,
@@ -71,13 +132,18 @@ internal fun launchPdfOcrOnPage(
     textLayers: MutableMap<Int, PdfPageTextLayer>,
     onMarkdownResult: (title: String, body: String) -> Unit,
     onNotify: (String) -> Unit,
+    isIncognito: Boolean = false,
 ) {
     if (ocrBusyPages[pageIdx] == true) return
     scope.launch {
         ocrBusyPages[pageIdx] = true
+        var bmp: android.graphics.Bitmap? = null
         try {
-            val bmp = activeSession.renderPage(pageIdx, targetWidthPx = OCR_PAGE_WIDTH_PX, cache = false)
-            val cacheKey = "pdf:${source.name}:${source.path ?: source.uri}:${pageIdx}"
+            bmp = activeSession.renderPage(pageIdx, targetWidthPx = OCR_PAGE_WIDTH_PX, cache = false)
+            val sourceKey = source.path ?: source.uri?.toString()
+                ?: source.bytes?.let { "${it.size}:${it.contentHashCode()}" }
+                ?: source.name
+            val cacheKey = "pdf:$sourceKey:$pageIdx"
             ocrManager.recognize(
                 cacheKey = cacheKey,
                 bitmap = bmp,
@@ -86,6 +152,7 @@ internal fun launchPdfOcrOnPage(
                 markdownMode = markdownMode,
                 visionFallbackEndpoint = visionFallback,
                 proxyForUrl = ocrProxy,
+                incognito = isIncognito,
             ).onSuccess { res ->
                 val md = res.markdown
                 if (markdownMode && !md.isNullOrBlank()) {
@@ -108,6 +175,7 @@ internal fun launchPdfOcrOnPage(
                 }
             }.onFailure { err -> onNotify(err.message ?: appStr(R.string.pdf_ocr_failed, "Text recognition failed")) }
         } finally {
+            bmp?.recycle()
             ocrBusyPages[pageIdx] = false
         }
     }
@@ -159,7 +227,7 @@ internal fun saveAnnotatedPdfToDownloads(
     val pdfDir = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
     val outFile = safeChildFile(
         File(pdfDir, "pdf_edited"),
-        "${base}_annotated_${System.currentTimeMillis() % PDF_EDIT_TIME_SUFFIX_MOD}.pdf",
+        "${base}_annotated_${UUID.randomUUID().toString().take(8)}.pdf",
         "annotated.pdf",
     )
     scope.launch {

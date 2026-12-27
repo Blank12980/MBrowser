@@ -17,7 +17,7 @@ const extensionRules = {
 
 export default [
   {
-    files: ["**/mbrowser_ext/background.js"],
+    files: ["**/mbrowser_ext/background.js", "**/mbrowser_ext/bg/**/*.js"],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "script",
@@ -29,7 +29,7 @@ export default [
     rules: extensionRules
   },
   {
-    files: ["**/mbrowser_ext/content.js"],
+    files: ["**/mbrowser_ext/content.js", "**/mbrowser_ext/content/**/*.js"],
     languageOptions: {
       ecmaVersion: 2022,
       sourceType: "script",

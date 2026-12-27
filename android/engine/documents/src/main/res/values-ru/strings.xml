@@ -18,6 +18,7 @@
     <string name="doc_notif_pause">Пауза</string>
     <string name="doc_notif_resume">Продолжить</string>
     <string name="doc_notif_title">Озвучка книги</string>
+    <string name="doc_notif_incognito_title">Озвучка в режиме инкогнито</string>
     <string name="doc_notif_rw_15">-15 с</string>
     <string name="doc_notif_ff_15">+15 с</string>
     <string name="doc_notif_next">След.</string>

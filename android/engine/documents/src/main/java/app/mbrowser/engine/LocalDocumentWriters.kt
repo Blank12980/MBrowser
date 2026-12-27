@@ -14,11 +14,35 @@ import java.util.zip.ZipOutputStream
  * and paged A4 PDF export via Android PdfDocument.
  */
 object LocalDocumentWriters {
+    private const val MAX_SHEET_NAME_CHARS = 31
+    private const val MAX_SAFE_INT_DIGITS = 15
+    private const val PPT_FIRST_SLIDE_ID = 256
+    private const val PDF_LINE_TOP_OFFSET_PT = 16f
+    private const val PDF_TITLE_MAX_CHARS = 80
+    private const val PDF_TITLE_ADVANCE_PT = 24f
+    private const val PDF_LINE_ADVANCE_PT = 15f
+    private const val PDF_MAX_EXPORT_PAGES = 200
+    private const val EXCEL_ALPHABET_SIZE = 26
+    private const val XML_ESCAPE_EXTRA_CAPACITY = 12
+    private const val MIN_XML_CONTROL_CODE = 0x20
+    private const val SURROGATE_START = 0xD800
+    private const val SURROGATE_END = 0xDFFF
+    private val NUMERIC_CELL_REGEX = Regex("""-?\d+(\.\d+)?""")
+    private val FORMULA_INJECTION_PREFIXES = setOf('=', '+', '-', '@', '\t', '\r')
+    private val INVALID_SHEET_NAME_CHARS = Regex("""[\\/?*\[\]:]""")
+
+    private fun neutralizeFormulaInjection(cell: String): String {
+        val trimmed = cell.trimStart(' ')
+        val isDangerous = cell.firstOrNull() in FORMULA_INJECTION_PREFIXES ||
+            trimmed.firstOrNull() in FORMULA_INJECTION_PREFIXES
+        return if (isDangerous) "'$cell" else cell
+    }
 
     fun serializeSeparatedRows(rows: List<List<String>>, tsv: Boolean = false): String {
         val sep = if (tsv) '\t' else ','
         return rows.joinToString("\n") { row ->
-            row.joinToString(sep.toString()) { cell ->
+            row.joinToString(sep.toString()) { rawCell ->
+                val cell = neutralizeFormulaInjection(rawCell)
                 if (!tsv) {
                     val needsQuote = cell.any { it == ',' || it == '"' || it == '\n' || it == '\r' }
                     if (needsQuote) "\"" + cell.replace("\"", "\"\"") + "\"" else cell
@@ -80,16 +104,6 @@ object LocalDocumentWriters {
         return bos.toByteArray()
     }
 
-    private const val MAX_SHEET_NAME_CHARS = 31
-    private const val PPT_FIRST_SLIDE_ID = 256
-    private const val PDF_LINE_TOP_OFFSET_PT = 16f
-    private const val PDF_TITLE_MAX_CHARS = 80
-    private const val PDF_TITLE_ADVANCE_PT = 24f
-    private const val PDF_LINE_ADVANCE_PT = 15f
-    private const val EXCEL_ALPHABET_SIZE = 26
-    private const val XML_ESCAPE_EXTRA_CAPACITY = 12
-    private const val MIN_XML_CONTROL_CODE = 0x20
-
     fun writeXlsxBytes(sheets: List<DocumentSection>): ByteArray {
         val defaultSheetTitle = docStr(R.string.doc_doc_sheet_num, "Sheet %1\$d", 1)
         val safeSheets = sheets.ifEmpty { listOf(DocumentSection(defaultSheetTitle, rows = listOf(listOf("")))) }
@@ -127,12 +141,12 @@ $sheetOverrides
   <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>
 </Relationships>""",
         )
+        val usedNames = mutableSetOf<String>()
         val wbSheets = safeSheets.mapIndexed { idx, s ->
             val fallbackSheet = docStr(R.string.doc_doc_sheet_num, "Sheet %1\$d", idx + 1)
-            val cleanName = xmlEscape(
-                s.title.ifBlank { fallbackSheet }.replace(Regex("""[\\/?*\[\]:]"""), " ").take(MAX_SHEET_NAME_CHARS),
-            )
-            """    <sheet name="$cleanName" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>"""
+            val base = s.title.ifBlank { fallbackSheet }.replace(INVALID_SHEET_NAME_CHARS, " ").trim().ifBlank { fallbackSheet }
+            val unique = uniqueSheetName(base, usedNames)
+            """    <sheet name="${xmlEscape(unique)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>"""
         }.joinToString("\n")
         zip.putTextEntry(
             "xl/workbook.xml",
@@ -156,6 +170,37 @@ $wbRels
         )
     }
 
+    private fun uniqueSheetName(base: String, usedLower: MutableSet<String>): String {
+        var candidate = truncateWithoutSplittingSurrogate(base, MAX_SHEET_NAME_CHARS)
+        if (usedLower.add(candidate.lowercase())) return candidate
+        var suffixNum = 2
+        while (true) {
+            val suffix = " ($suffixNum)"
+            val truncatedBase = truncateWithoutSplittingSurrogate(base, MAX_SHEET_NAME_CHARS - suffix.length)
+            candidate = truncatedBase + suffix
+            if (usedLower.add(candidate.lowercase())) return candidate
+            suffixNum++
+        }
+    }
+
+    private fun truncateWithoutSplittingSurrogate(text: String, maxChars: Int): String {
+        if (text.length <= maxChars) return text
+        var end = maxChars.coerceAtLeast(0)
+        if (end > 0 && end < text.length && Character.isHighSurrogate(text[end - 1])) {
+            end--
+        }
+        return text.substring(0, end)
+    }
+
+    private fun isSafeExcelNumber(raw: String): Boolean {
+        if (!NUMERIC_CELL_REGEX.matches(raw)) return false
+        val unsigned = raw.removePrefix("-")
+        val intPart = unsigned.substringBefore('.')
+        if (intPart.length > 1 && intPart.startsWith('0')) return false
+        val sigDigits = unsigned.replace(".", "").trimStart('0').length
+        return sigDigits <= MAX_SAFE_INT_DIGITS
+    }
+
     private fun writeXlsxWorksheets(zip: ZipOutputStream, safeSheets: List<DocumentSection>) {
         safeSheets.forEachIndexed { idx, sheet ->
             val sheetRowsXml = buildString {
@@ -164,7 +209,8 @@ $wbRels
                     append("""    <row r="$rowNum">""")
                     row.forEachIndexed { cIdx, cellVal ->
                         val ref = "${columnLetters(cIdx)}$rowNum"
-                        val num = cellVal.trim().takeIf { it.matches(Regex("""-?\d+(\.\d+)?""")) }
+                        val trimmed = cellVal.trim()
+                        val num = trimmed.takeIf(::isSafeExcelNumber)
                         if (num != null) {
                             append("""<c r="$ref"><v>$num</v></c>""")
                         } else {
@@ -267,7 +313,7 @@ $presRels
       <p:sp>
         <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
         <p:spPr><a:xfrm><a:off x="609600" y="381000"/><a:ext cx="10972800" cy="914400"/></a:xfrm></p:spPr>
-        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="ru-RU" sz="3200" b="1"/><a:t>${xmlEscape(titleText)}</a:t></a:r></a:p></p:txBody>
+        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="$runLang" sz="3200" b="1"/><a:t>${xmlEscape(titleText)}</a:t></a:r></a:p></p:txBody>
       </p:sp>
       <p:sp>
         <p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
@@ -303,7 +349,7 @@ $presRels
         try {
             var pageNum = 1
             var lineIdx = 0
-            while (lineIdx < wrapped.size || pageNum == 1) {
+            while ((lineIdx < wrapped.size || pageNum == 1) && pageNum <= PDF_MAX_EXPORT_PAGES) {
                 val info = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageNum).create()
                 val page = doc.startPage(info)
                 val canvas = page.canvas
@@ -322,8 +368,7 @@ $presRels
                 pageNum++
                 if (lineIdx >= wrapped.size) break
             }
-            outFile.parentFile?.mkdirs()
-            outFile.outputStream().use { doc.writeTo(it) }
+            writeFileAtomically(outFile) { doc.writeTo(it) }
         } finally {
             doc.close()
         }
@@ -382,6 +427,9 @@ $presRels
         }
     }
 
-    private fun isValidXmlChar(ch: Char): Boolean =
-        ch.code >= MIN_XML_CONTROL_CODE || ch == '\t' || ch == '\n' || ch == '\r'
+    private fun isValidXmlChar(ch: Char): Boolean {
+        val code = ch.code
+        if (code in SURROGATE_START..SURROGATE_END) return false
+        return code >= MIN_XML_CONTROL_CODE || ch == '\t' || ch == '\n' || ch == '\r'
+    }
 }

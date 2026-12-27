@@ -143,7 +143,7 @@ class E2eeSyncEngineTest {
                             exportedAtMs = 999L,
                             bookmarks = listOf(BookmarkEntry("bm-r", "Remote", "https://remote.org", createdAtMs = 999L)),
                         )
-                        val remoteCipher = E2eeSyncEngine.encryptPayload(remotePayload, "vault-pass", "profile_main")
+                        val remoteCipher = E2eeSyncEngine.encryptPayload(remotePayload, "vault-pass-12", "profile_main")
                         storedBytes.set(remoteCipher)
                         revision.set("rev-server-race")
                         ex.responseHeaders.add("x-sync-revision", "rev-server-race")
@@ -175,7 +175,7 @@ class E2eeSyncEngineTest {
                     endpointUrl = baseUrl,
                     slotId = "profile_main",
                     bearerToken = "token-ok",
-                    passphrase = "vault-pass",
+                    passphrase = "vault-pass-12",
                     allowLoopbackHttp = true,
                 ),
                 localPayload = localPayload,
@@ -185,7 +185,7 @@ class E2eeSyncEngineTest {
             assertTrue(outcome.revision.isNotBlank())
 
             val badSlotOutcome = E2eeSyncEngine.syncBidirectional(
-                request = CloudSyncRequest(baseUrl, "../bad", "token-ok", "vault-pass", allowLoopbackHttp = true),
+                request = CloudSyncRequest(baseUrl, "../bad", "token-ok", "vault-pass-12", allowLoopbackHttp = true),
                 localPayload = localPayload,
             )
             assertFalse(badSlotOutcome.success)

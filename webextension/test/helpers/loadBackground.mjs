@@ -5,7 +5,16 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const EXT_DIR = path.resolve(here, "../../../android/app/src/main/assets/extensions/mbrowser_ext");
-const BG_PATH = path.join(EXT_DIR, "background.js");
+const MANIFEST = JSON.parse(fs.readFileSync(path.join(EXT_DIR, "manifest.json"), "utf8"));
+const BG_SCRIPTS = (MANIFEST.background?.scripts || ["background.js"]).map((rel) => {
+  const filePath = path.join(EXT_DIR, rel);
+  return {
+    rel,
+    filePath,
+    code: fs.readFileSync(filePath, "utf8"),
+    url: pathToFileURL(filePath).href
+  };
+});
 
 function normalizeRealmValue(value) {
   if (value && typeof value.then === "function") {
@@ -108,6 +117,7 @@ export async function loadBackground({ savedConfig = null, failNativeConnect = f
       onHeadersReceived: makeEventTarget()
     },
     tabs: {
+      onRemoved: makeEventTarget(),
       async sendMessage(tabId, msg, opts) {
         sentTabMessages.push({ tabId, msg, opts });
       }
@@ -144,15 +154,16 @@ export async function loadBackground({ savedConfig = null, failNativeConnect = f
   };
 
   const ctx = vm.createContext(sandbox);
-  const code = fs.readFileSync(BG_PATH, "utf8");
-  vm.runInContext(code, ctx, { filename: pathToFileURL(BG_PATH).href });
+  for (const part of BG_SCRIPTS) {
+    vm.runInContext(part.code, ctx, { filename: part.url });
+  }
 
   // Flush microtasks so storage.local.get(...) promise settles deterministically
   await Promise.resolve();
   await Promise.resolve();
 
   return {
-    ctx,
+    ctx: ctx.__mbBg,
     browser: browserMock,
     storageData,
     postedNativeMessages,
@@ -182,7 +193,7 @@ export async function loadBackground({ savedConfig = null, failNativeConnect = f
       for (const [, entry] of pending) entry.fn();
     },
     evalInCtx(expr) {
-      return vm.runInContext(expr, ctx);
+      return vm.runInContext(`with (globalThis.__mbBg) { (${expr}) }`, ctx);
     },
     cleanup() {
       timers.clear();

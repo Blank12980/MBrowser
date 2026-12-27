@@ -7,12 +7,14 @@ import app.mbrowser.data.PointLinkContextState
 import kotlinx.coroutines.CompletableDeferred
 import org.json.JSONObject
 import org.mozilla.geckoview.WebExtension
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 private const val MAX_ADBLOCK_BATCH_EVENTS = 80
 private const val MAX_OBSERVED_IMAGES = 40
 private const val MAX_DISCOVERED_ITEMS = 60
 private const val MAX_SCROLL_PCT = 100
+private const val MAX_IMAGE_DOC_PORTS = 128
 
 /**
  * Dispatches inbound messages from `mbrowser_ext` background and content ports.
@@ -49,6 +51,8 @@ internal class GeckoExtensionMessageHandler(
             "configApplied" -> if (isBackground) onConfigAppliedRevision(json.optInt("revision", -1))
             "adBlockedBatch" -> if (isBackground) handleAdBlockedBatch(json)
             "checkAdblock" -> if (isBackground) handleCheckAdblock(json)
+            "pluginBeforeRequest" -> if (isBackground) handlePluginBeforeRequest(json)
+            "pluginResponseHeaders" -> if (isBackground) handlePluginResponseHeaders(json)
             "tabCommandResult" -> handleTabCommandResult(json, contentPort)
             "contextImage", "contextLink", "contextAudio" ->
                 handleContextMessage(type, json, tabId, contentPort)
@@ -64,9 +68,10 @@ internal class GeckoExtensionMessageHandler(
         val url = json.optString("url")
         val sourceUrl = json.optString("sourceUrl")
         val resourceType = json.optString("resourceType", "other")
+        val incognito = json.optBoolean("incognito", false)
         if (requestId.isBlank() || url.isBlank()) return
-        state.uploadStagingExecutor.execute {
-            val decision = app.mbrowser.rust.RustBridge.checkAdblock(url, sourceUrl, resourceType)
+        state.pluginHookExecutor.execute {
+            val decision = app.mbrowser.rust.RustBridge.checkAdblock(url, sourceUrl, resourceType, incognito)
             val reply = JSONObject().apply {
                 put("type", "checkAdblockResult")
                 put("requestId", requestId)
@@ -78,26 +83,92 @@ internal class GeckoExtensionMessageHandler(
         }
     }
 
+    private fun handlePluginBeforeRequest(json: JSONObject) {
+        val requestId = json.optString("requestId")
+        val url = json.optString("url")
+        if (requestId.isBlank() || url.isBlank()) return
+        state.pluginHookExecutor.execute {
+            val payload = JSONObject()
+                .put("url", url)
+                .put("sourceUrl", json.optString("sourceUrl"))
+                .put("method", json.optString("method", "GET"))
+                .put("resourceType", json.optString("resourceType", "other"))
+                .put("tabId", json.optString("tabId"))
+                .put("isIncognito", json.optBoolean("incognito", false))
+                .toString()
+            val raw = app.mbrowser.rust.RustPluginBridge.dispatchHook("before_request", payload)
+            val decision = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+            postNativeMessage(
+                JSONObject()
+                    .put("type", "pluginBeforeRequestResult")
+                    .put("requestId", requestId)
+                    .put("decision", decision),
+            )
+        }
+    }
+
+    private fun handlePluginResponseHeaders(json: JSONObject) {
+        val requestId = json.optString("requestId")
+        val url = json.optString("url")
+        if (requestId.isBlank() || url.isBlank()) return
+        state.pluginHookExecutor.execute {
+            val payload = JSONObject()
+                .put("url", url)
+                .put("statusCode", json.optInt("statusCode", 200))
+                .put("resourceType", json.optString("resourceType", "other"))
+                .put("isIncognito", json.optBoolean("incognito", false))
+                .put("headers", json.optJSONObject("headers") ?: JSONObject())
+                .toString()
+            val raw = app.mbrowser.rust.RustPluginBridge.dispatchHook("response_headers", payload)
+            val decision = runCatching { JSONObject(raw) }.getOrElse { JSONObject() }
+            postNativeMessage(
+                JSONObject()
+                    .put("type", "pluginResponseHeadersResult")
+                    .put("requestId", requestId)
+                    .put("decision", decision),
+            )
+        }
+    }
+
     private fun handleAdBlockedBatch(json: JSONObject) {
+        if (json.optBoolean("incognito", false)) return
+        if (json.has("tabId")) {
+            val batchTab = state.lastKnownTabs[json.optString("tabId")]
+            if (batchTab == null || batchTab.incognito) return
+        }
         val events = json.optJSONArray("events") ?: return
         val salt = SystemClock.elapsedRealtimeNanos()
-        val blocked = buildList {
-            for (index in 0 until minOf(events.length(), MAX_ADBLOCK_BATCH_EVENTS)) {
-                val event = events.optJSONObject(index) ?: continue
-                add(
-                    BlockedTrackerEvent(
-                        id = "blk-$salt-$index",
-                        domain = event.optString("domain"),
-                        url = event.optString("url"),
-                        rule = event.optString("rule"),
-                        engine = event.optString("engine", "AdGuard"),
-                        timestampMs = event.optLong("timestampMs", System.currentTimeMillis()),
-                    ),
+        var droppedIncognito = 0
+        val blocked = (0 until minOf(events.length(), MAX_ADBLOCK_BATCH_EVENTS)).mapNotNull { index ->
+            val event = events.optJSONObject(index)
+            if (event == null) {
+                null
+            } else if (isIncognitoAdEvent(event)) {
+                droppedIncognito++
+                null
+            } else {
+                BlockedTrackerEvent(
+                    id = "blk-$salt-$index",
+                    domain = event.optString("domain"),
+                    url = event.optString("url"),
+                    rule = event.optString("rule"),
+                    engine = event.optString("engine", "AdGuard"),
+                    timestampMs = event.optLong("timestampMs", System.currentTimeMillis()),
                 )
             }
         }
-        engine.onAdsBlocked?.invoke(blocked, json.optInt("count", blocked.size).coerceAtLeast(blocked.size))
+        if (blocked.isEmpty()) return
+        val reportedCount = if (droppedIncognito > 0) {
+            blocked.size
+        } else {
+            json.optInt("count", blocked.size).coerceAtLeast(blocked.size)
+        }
+        engine.onAdsBlocked?.invoke(blocked, reportedCount)
     }
+
+    private fun isIncognitoAdEvent(event: JSONObject): Boolean =
+        event.optBoolean("incognito", false) ||
+            (event.has("tabId") && state.lastKnownTabs[event.optString("tabId")]?.incognito != false)
 
     private fun handleTabCommandResult(json: JSONObject, contentPort: WebExtension.Port?) {
         if (contentPort == null) return
@@ -129,10 +200,10 @@ internal class GeckoExtensionMessageHandler(
             }
             "contextAudio" -> {
                 val audioUrl = json.optString("audioUrl")
-                if (audioUrl.isBlank()) return
+                if (!isAllowedMediaUrl(audioUrl)) return
                 lastContentContextAudio = RecentImageContext(tabId, audioUrl, SystemClock.elapsedRealtime())
                 val documentId = json.optString("documentId")
-                if (documentId.isNotBlank()) imageDocumentPorts[tabId to documentId] = contentPort
+                if (documentId.isNotBlank()) putBoundedImageDocumentPort(tabId, documentId, contentPort)
                 engine.onLongPressAudio?.invoke(audioUrl, json.optString("title", "Audio"), documentId)
             }
         }
@@ -143,11 +214,12 @@ internal class GeckoExtensionMessageHandler(
         val id = json.optString("imageId")
         val url = json.optString("imageUrl")
         val documentId = json.optString("documentId")
-        if (id.isBlank() || url.isBlank() || documentId.isBlank()) return
-        imageDocumentPorts[tabId to documentId] = contentPort
+        if (id.isBlank() || !isAllowedImageUrl(url) || documentId.isBlank()) return
+        val docUrl = json.optString("documentUrl").takeIf(::isHttpOrHttpsUrl)
+        putBoundedImageDocumentPort(tabId, documentId, contentPort)
         lastContentContextImage = RecentImageContext(
             tabId,
-            json.optString("displayedUrl").ifBlank { url },
+            json.optString("displayedUrl").takeIf(::isAllowedImageUrl) ?: url,
             SystemClock.elapsedRealtime(),
         )
         engine.onLongPressImage?.invoke(
@@ -156,12 +228,12 @@ internal class GeckoExtensionMessageHandler(
                 imageId = id,
                 imageUrl = url,
                 documentId = documentId,
-                documentUrl = json.optString("documentUrl").ifBlank { null },
+                documentUrl = docUrl,
                 alt = json.optString("alt"),
                 hasCachedTranslation = json.optBoolean("hasCachedTranslation"),
                 showingTranslated = json.optBoolean("showingTranslated"),
                 isCachedLocally = json.optBoolean("usingCachedImage"),
-                linkUrl = json.optString("linkUrl").ifBlank { null },
+                linkUrl = json.optString("linkUrl").takeIf(::isHttpOrHttpsUrl),
             ),
         )
     }
@@ -170,7 +242,7 @@ internal class GeckoExtensionMessageHandler(
         if (tabId == null) return
         val docId = json.optString("documentId")
         val docUrl = json.optString("documentUrl")
-        if (docId.isBlank() || docUrl.isBlank()) return
+        if (docId.isBlank() || !isHttpOrHttpsUrl(docUrl)) return
         when (type) {
             "pageImagesObserved", "lookupCachedImages" -> dispatchObservedImages(type, json, tabId, docId, docUrl)
             "pageImagesDiscovered", "pageTextDiscovered" -> dispatchDiscoveredBlocks(type, json, tabId, docId, docUrl)
@@ -190,7 +262,7 @@ internal class GeckoExtensionMessageHandler(
                 val item = arr.optJSONObject(i) ?: continue
                 val imgId = item.optString("imageId")
                 val imgUrl = item.optString("url")
-                if (imgId.isNotBlank() && imgUrl.startsWith("http", ignoreCase = true)) add(imgId to imgUrl)
+                if (imgId.isNotBlank() && isHttpOrHttpsUrl(imgUrl)) add(imgId to imgUrl)
             }
         }
         if (list.isEmpty()) return
@@ -248,16 +320,46 @@ internal class GeckoExtensionMessageHandler(
 
     private fun handleCredentialsSubmitted(tabId: String, json: JSONObject) {
         val knownTab = state.lastKnownTabs[tabId]
-        if (knownTab?.incognito == true) return
+        if (knownTab == null || knownTab.incognito) return
         val pageUrl = json.optString("documentUrl").trim()
-            .ifBlank { state.lastPageBaseUrls[tabId] ?: knownTab?.url.orEmpty() }
         if (!pageUrl.startsWith("https://", ignoreCase = true)) return
-        val host = json.optString("host").trim().lowercase()
+        val host = json.optString("host").trim().lowercase(Locale.ROOT).trimEnd('.')
+        val docHost = parseHttpHost(pageUrl)
+        val committedHost = parseHttpHost(state.committedUrls[tabId])
+        val hostValid = host.isNotBlank() && docHost == host && committedHost == host
+        if (!hostValid) return
         val username = json.optString("username").trim()
         val password = json.optString("password")
-        if (host.isNotBlank() && password.isNotEmpty()) {
+        if (password.isNotEmpty()) {
             engine.onCredentialsSubmitted?.invoke(tabId, pageUrl, host, username, password)
         }
+    }
+
+    private fun putBoundedImageDocumentPort(tabId: String, documentId: String, port: WebExtension.Port) {
+        val key = tabId to documentId
+        if (!imageDocumentPorts.containsKey(key) && imageDocumentPorts.size >= MAX_IMAGE_DOC_PORTS) {
+            val evictKey = imageDocumentPorts.keys.firstOrNull { it.first != state.visibleTabId }
+                ?: imageDocumentPorts.keys.firstOrNull()
+            if (evictKey != null) imageDocumentPorts.remove(evictKey)
+        }
+        imageDocumentPorts[key] = port
+    }
+
+    private fun isHttpOrHttpsUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
+    }
+
+    private fun isAllowedImageUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return isHttpOrHttpsUrl(trimmed) ||
+            trimmed.startsWith("data:image/", ignoreCase = true) ||
+            trimmed.startsWith("blob:", ignoreCase = true)
+    }
+
+    private fun isAllowedMediaUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        return isHttpOrHttpsUrl(trimmed) || trimmed.startsWith("blob:", ignoreCase = true)
     }
 
     private fun handlePageContentVisible(tabId: String, json: JSONObject) {

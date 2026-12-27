@@ -33,7 +33,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          banned_pattern='(^dev/|^webextension/node_modules/|^android/config/detekt-baseline\.xml$|(^|/)(AGENTS|CLAUDE|QWEN|GEMINI)(\.local)?\.md$|(^|/)\.mcp\.json$|(^|/)\.(codex|qwen|claude|agents|agent|gemini|cursor|cursorrules|windsurf|windsurfrules|roo|roorules|cline|clinerules|continue|junie|openhands)(/|$)|(^|/)\.aider(\.conf\.yml|ignore|\.input\.history|\.chat\.history\.md)$|^\.github/(copilot-instructions\.md|instructions/|prompts/|agents/))'
+          banned_pattern='(^dev/|^webextension/node_modules/|^workers/sync-gateway/node_modules/|^android/config/detekt-baseline\.xml$|(^|/)(AGENTS|CLAUDE|QWEN|GEMINI)(\.local)?\.md$|(^|/)\.mcp\.json$|(^|/)\.(codex|qwen|claude|agents|agent|gemini|cursor|cursorrules|windsurf|windsurfrules|roo|roorules|cline|clinerules|continue|junie|openhands)(/|$)|(^|/)\.aider(\.conf\.yml|ignore|\.input\.history|\.chat\.history\.md)$|^\.github/(copilot-instructions\.md|instructions/|prompts/|agents/))'
           if matches=$(git ls-files | grep -E "$banned_pattern"); then
             echo "Forbidden local, node_modules, baseline, or /dev/ files are tracked in Git:"
             echo "$matches"
@@ -41,7 +41,7 @@ jobs:
           fi
 
   webextension-check:
-    name: WebExtension lint and unit tests
+    name: WebExtension and sync worker checks
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -68,8 +68,12 @@ jobs:
         working-directory: webextension
         run: npm run test:coverage
 
+      - name: Run sync-gateway Worker tests
+        working-directory: workers/sync-gateway
+        run: node --test test/worker.test.mjs
+
   python-tools-check:
-    name: Python translation tools tests
+    name: Python tools tests
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -85,7 +89,7 @@ jobs:
       - name: Install pytest and run Python tools tests
         run: |
           python -m pip install --upgrade pip -r tools/translation/requirements-dev.txt
-          python -m pytest tools/translation/tests tools/sbom/tests -v
+          python -m pytest tools/translation/tests tools/sbom/tests tools/plugins/tests -v
 
   detekt:
     # Detekt 2.0.0-alpha.7 is strictly pinned for Kotlin 2.4 / AGP 9 compatibility until Detekt 2.0 stable
@@ -111,14 +115,19 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Install minimal Android SDK for Detekt
+        shell: bash
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          rc=${PIPESTATUS[1]}
+          set -o pipefail
+          test "$rc" -eq 0
           "$SDKMANAGER" --install "build-tools;$BUILD_TOOLS_VERSION" "platforms;android-37.2"
 
-      - name: Run UI modularity, localization parity, and Detekt checks across all Gradle modules
+      - name: Run code modularity, UI modularity, localization parity, and Detekt checks across all Gradle modules
         working-directory: android
-        run: ./gradlew verifyUiModularity verifyLocalizationParity detekt -PmbrowserAbis=arm64-v8a --continue
+        run: ./gradlew verifyCodeModularity verifyUiModularity verifyLocalizationParity detekt -PmbrowserAbis=arm64-v8a --continue
 
       - name: Upload Detekt reports
         if: ${{ !cancelled() }}
@@ -150,20 +159,29 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
 
       - name: Install Android SDK components and NDK
+        shell: bash
         run: |
           SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          yes | "$SDKMANAGER" --licenses > /dev/null || true
+          set +o pipefail
+          yes | "$SDKMANAGER" --licenses > /dev/null
+          rc=${PIPESTATUS[1]}
+          set -o pipefail
+          test "$rc" -eq 0
           "$SDKMANAGER" --install "ndk;$NDK_VERSION" "cmake;3.22.1" "build-tools;$BUILD_TOOLS_VERSION" "platforms;android-37.2"
 
       - name: Set up Rust & Android Targets
         uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android,x86_64-linux-android
+          components: clippy
 
       - name: Cache Cargo registry and build output
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust/mbrowser-core
+          workspaces: |
+            rust/mbrowser-core
+            rust/mbrowser-plugin-sdk
+            rust/plugins
 
       - name: Cache cargo-ndk binary
         id: cargo-ndk-cache
@@ -175,6 +193,13 @@ jobs:
       - name: Install cargo-ndk
         if: steps.cargo-ndk-cache.outputs.cache-hit != 'true'
         run: cargo install cargo-ndk --version "$CARGO_NDK_VERSION" --locked
+
+      - name: Test and lint Rust plugin SDK and reference plugins
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd rust/mbrowser-plugin-sdk && cargo test --locked && cargo clippy --all-targets -- -D warnings)
+          (cd rust/plugins && cargo test --locked && cargo clippy --all-targets -- -D warnings)
 
       - name: Test and cross-compile Rust core
         working-directory: rust/mbrowser-core

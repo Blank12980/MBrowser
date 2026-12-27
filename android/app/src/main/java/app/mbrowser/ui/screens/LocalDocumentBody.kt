@@ -56,10 +56,11 @@ internal fun rememberManagedBookNarrationController(
     viewModel: MBrowserViewModel,
     onUpdatePage: (Int) -> Unit,
     onMutateBookState: ((BookReadingState) -> BookReadingState) -> Unit,
+    isIncognito: Boolean = false,
 ): BookNarrationController? {
     val latestMutate = androidx.compose.runtime.rememberUpdatedState(onMutateBookState)
     val latestOnUpdatePage = androidx.compose.runtime.rememberUpdatedState(onUpdatePage)
-    val narrationController = remember(doc, bookId) {
+    val narrationController = remember(doc, bookId, isIncognito) {
         val activeDoc = doc
         val id = bookId
         if (activeDoc != null && activeDoc.format == DocumentFormat.BOOK && id != null) {
@@ -100,6 +101,7 @@ internal fun rememberManagedBookNarrationController(
                 onPersistBufferAheadMinutes = { mId, mins ->
                     viewModel.aiModels.tts.updateTtsModelBufferAheadMinutes(mId, mins)
                 },
+                isIncognito = isIncognito,
             )
         } else null
     }
@@ -175,13 +177,6 @@ internal fun LocalDocumentBodySwitch(
                     searchQuery = search.takeIf { showSearch }.orEmpty(),
                     onSheetsChanged = { updated ->
                         onEditableSectionsChanged(updated, true)
-                        if (source.extension in setOf("csv", "tsv", "tab")) {
-                            val nextCsv = LocalDocumentWriters.serializeSeparatedRows(
-                                updated.firstOrNull()?.rows.orEmpty(),
-                                tsv = source.extension != "csv",
-                            )
-                            onDraftChange(TextFieldValue(nextCsv, TextRange(nextCsv.length)))
-                        }
                         onSaveMessage(null)
                     },
                     modifier = modifier,

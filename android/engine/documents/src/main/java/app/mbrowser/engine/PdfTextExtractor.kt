@@ -6,6 +6,7 @@ import app.mbrowser.engine.ocr.NormalizedRect
 import app.mbrowser.engine.ocr.OcrLine
 import app.mbrowser.engine.ocr.OcrWord
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.interactive.documentnavigation.outline.PDOutlineItem
 import com.tom_roush.pdfbox.text.PDFTextStripper
@@ -14,9 +15,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import java.io.ByteArrayOutputStream
+import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.util.Collections
 import java.util.IdentityHashMap
 import kotlin.math.max
@@ -25,6 +28,8 @@ import kotlin.math.min
 private const val MAX_PDF_BYTES = 150 * 1024 * 1024
 private const val PDF_READ_BUF_BYTES = 32 * 1024
 private const val MAX_OUTLINE_DEPTH = 32
+private const val MAX_CACHED_TEXT_PAGES = 24
+private const val PAGE_CACHE_LOAD_FACTOR = 0.75f
 
 data class PdfOutlineEntry(
     val title: String,
@@ -57,10 +62,14 @@ data class PdfPageTextLayer(
  */
 class PdfTextSession internal constructor(
     private val doc: PDDocument,
+    private val tempFileToDelete: File? = null,
 ) : Closeable {
     private val docMutex = Mutex()
     private val lifecycleLock = Any()
-    private val pageCache = HashMap<Int, PdfPageTextLayer>()
+    private val pageCache = object : LinkedHashMap<Int, PdfPageTextLayer>(MAX_CACHED_TEXT_PAGES, PAGE_CACHE_LOAD_FACTOR, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<Int, PdfPageTextLayer>?): Boolean =
+            size > MAX_CACHED_TEXT_PAGES
+    }
     private var outlineCache: List<PdfOutlineEntry>? = null
     private var inFlight = 0
     private var pendingClose = false
@@ -68,7 +77,8 @@ class PdfTextSession internal constructor(
     @Volatile
     private var closed = false
 
-    val pageCount: Int get() = doc.numberOfPages
+    val pageCount: Int
+        get() = synchronized(lifecycleLock) { if (closed) 0 else doc.numberOfPages }
 
     private suspend fun <T> withOpenDoc(fallback: T, block: () -> T): T = withContext(Dispatchers.IO) {
         val entered = synchronized(lifecycleLock) {
@@ -127,6 +137,7 @@ class PdfTextSession internal constructor(
         pageCache.clear()
         outlineCache = null
         runCatching { doc.close() }
+        runCatching { tempFileToDelete?.delete() }
     }
 }
 
@@ -150,33 +161,64 @@ object PdfTextExtractor {
     }
 
     fun openPdDocument(context: Context, source: LocalDocumentSource, password: String?): PDDocument {
+        val (doc, _) = openPdDocumentTracked(context, source, password)
+        return doc
+    }
+
+    private fun openPdDocumentTracked(
+        context: Context,
+        source: LocalDocumentSource,
+        password: String?,
+    ): Pair<PDDocument, File?> {
         ensureInit(context)
         val file = source.path?.let(::File)?.takeIf { it.isFile }
         if (file != null) {
-            return openPdDocumentFromFile(context, file, password)
+            return openPdDocumentFromFile(context, file, password) to null
         }
-        val bytes = when {
-            source.bytes != null -> {
-                check(source.bytes.size <= MAX_PDF_BYTES) {
-                    docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
-                }
-                source.bytes
+        val memSetting = MemoryUsageSetting.setupTempFileOnly()
+        val rawBytes = source.bytes
+        if (rawBytes != null) {
+            check(rawBytes.size <= MAX_PDF_BYTES) {
+                docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
             }
-            source.uri != null -> context.contentResolver.openInputStream(source.uri)?.use { input ->
-                readBoundedPdfStream(input)
+            val doc = ByteArrayInputStream(rawBytes).use { stream ->
+                if (password != null) PDDocument.load(stream, password, memSetting) else PDDocument.load(stream, memSetting)
             }
-            else -> null
-        } ?: error(docStr(R.string.doc_pdf_open_failed, "Failed to open PDF"))
-        return if (password != null) PDDocument.load(bytes, password) else PDDocument.load(bytes)
+            return doc to null
+        }
+        val uri = source.uri ?: error(docStr(R.string.doc_pdf_open_failed, "Failed to open PDF"))
+        val tmpFile = copyBoundedPdfUriToTempFile(context, uri)
+        var loaded: PDDocument? = null
+        return try {
+            loaded = if (password != null) PDDocument.load(tmpFile, password, memSetting) else PDDocument.load(tmpFile, memSetting)
+            loaded to tmpFile
+        } finally {
+            if (loaded == null) tmpFile.delete()
+        }
     }
 
-    private fun readBoundedPdfStream(input: java.io.InputStream): ByteArray {
-        val out = ByteArrayOutputStream()
+    private fun copyBoundedPdfUriToTempFile(context: Context, uri: android.net.Uri): File {
+        val stream = context.contentResolver.openInputStream(uri)
+            ?: error(docStr(R.string.doc_pdf_open_failed, "Failed to open PDF"))
+        val tmpFile = File.createTempFile("mb_pdf_text_", ".pdf", context.cacheDir)
+        var ok = false
+        try {
+            stream.use { input -> FileOutputStream(tmpFile).use { out -> copyPdfStreamBounded(input, out) } }
+            ok = true
+            return tmpFile
+        } finally {
+            if (!ok) tmpFile.delete()
+        }
+    }
+
+    private fun copyPdfStreamBounded(input: InputStream, out: FileOutputStream) {
+        var totalBytes = 0L
         val buf = ByteArray(PDF_READ_BUF_BYTES)
         while (true) {
             val read = input.read(buf)
-            if (read < 0) return out.toByteArray()
-            check(read <= MAX_PDF_BYTES - out.size()) {
+            if (read < 0) break
+            totalBytes += read
+            check(totalBytes <= MAX_PDF_BYTES.toLong()) {
                 docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
             }
             out.write(buf, 0, read)
@@ -188,7 +230,8 @@ object PdfTextExtractor {
         check(file.length() <= MAX_PDF_BYTES.toLong()) {
             docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
         }
-        return if (password != null) PDDocument.load(file, password) else PDDocument.load(file)
+        val memSetting = MemoryUsageSetting.setupTempFileOnly()
+        return if (password != null) PDDocument.load(file, password, memSetting) else PDDocument.load(file, memSetting)
     }
 
     suspend fun openSession(
@@ -196,7 +239,8 @@ object PdfTextExtractor {
         source: LocalDocumentSource,
         password: String? = null,
     ): PdfTextSession = withContext(Dispatchers.IO) {
-        PdfTextSession(openPdDocument(context, source, password))
+        val (doc, tempFile) = openPdDocumentTracked(context, source, password)
+        PdfTextSession(doc, tempFile)
     }
 
     suspend fun openSessionFromFile(
@@ -207,13 +251,27 @@ object PdfTextExtractor {
         PdfTextSession(openPdDocumentFromFile(context, file, password))
     }
 
+    private inline fun <T> withTrackedDocument(
+        context: Context,
+        source: LocalDocumentSource,
+        password: String?,
+        block: (PDDocument) -> T,
+    ): T {
+        val (doc, tempFile) = openPdDocumentTracked(context, source, password)
+        return try {
+            doc.use(block)
+        } finally {
+            runCatching { tempFile?.delete() }
+        }
+    }
+
     suspend fun extractPageTextLayer(
         context: Context,
         source: LocalDocumentSource,
         pageIndex: Int,
         password: String? = null,
     ): PdfPageTextLayer = withContext(Dispatchers.IO) {
-        openPdDocument(context, source, password).use { doc ->
+        withTrackedDocument(context, source, password) { doc ->
             extractPageFromDoc(doc, pageIndex)
         }
     }
@@ -223,7 +281,7 @@ object PdfTextExtractor {
         source: LocalDocumentSource,
         password: String? = null,
     ): Map<Int, PdfPageTextLayer> = withContext(Dispatchers.IO) {
-        openPdDocument(context, source, password).use { doc ->
+        withTrackedDocument(context, source, password) { doc ->
             val result = LinkedHashMap<Int, PdfPageTextLayer>(doc.numberOfPages)
             for (idx in 0 until doc.numberOfPages) {
                 result[idx] = extractPageFromDoc(doc, idx)
@@ -237,7 +295,7 @@ object PdfTextExtractor {
         source: LocalDocumentSource,
         password: String? = null,
     ): List<PdfOutlineEntry> = withContext(Dispatchers.IO) {
-        openPdDocument(context, source, password).use(::extractOutlineFromDoc)
+        withTrackedDocument(context, source, password, ::extractOutlineFromDoc)
     }
 
     internal fun extractOutlineFromDoc(doc: PDDocument): List<PdfOutlineEntry> {
@@ -274,7 +332,7 @@ object PdfTextExtractor {
         password: String? = null,
     ): String = withContext(Dispatchers.IO) {
         runCatching {
-            openPdDocument(context, source, password).use { doc ->
+            withTrackedDocument(context, source, password) { doc ->
                 val stripper = PDFTextStripper().apply {
                     sortByPosition = true
                     val maxPages = min(doc.numberOfPages, 40)

@@ -49,108 +49,6 @@ import java.net.URI
 import java.util.Locale
 import java.util.UUID
 
-internal interface AgentPlatformGateway {
-    fun saveAgentAttachmentFromMemory(attachment: AgentAttachment): AgentAttachment
-    fun saveAgentAttachmentFromUri(uri: Uri, isImage: Boolean, uncompressed: Boolean): AgentAttachment?
-    fun readMemoryAttachment(uri: Uri, isImage: Boolean, uncompressed: Boolean, maxBytes: Int): Result<AgentAttachment>
-    suspend fun extractAttachmentText(attachment: AgentAttachment, maxChars: Int): String?
-    fun compressImageToDataUrl(rawBytes: ByteArray, maxDim: Int, quality: Int): Triple<String, String, Double>
-    fun runAgent(payloadJson: String, onEvent: (String) -> String?): AgentTurnResponseDto
-}
-
-internal class AndroidAgentPlatformGateway(
-    private val appContext: Context,
-    private val repo: MBrowserRepository,
-) : AgentPlatformGateway {
-    override fun saveAgentAttachmentFromMemory(attachment: AgentAttachment): AgentAttachment =
-        repo.saveAgentAttachmentFromMemory(attachment)
-
-    override fun saveAgentAttachmentFromUri(uri: Uri, isImage: Boolean, uncompressed: Boolean): AgentAttachment? =
-        repo.saveAgentAttachmentFromUri(uri, isImage, uncompressed)
-
-    override fun readMemoryAttachment(
-        uri: Uri,
-        isImage: Boolean,
-        uncompressed: Boolean,
-        maxBytes: Int,
-    ): Result<AgentAttachment> = runCatching {
-        val stream = if (uri.scheme == "file") uri.path?.let { File(it).inputStream() }
-        else appContext.contentResolver.openInputStream(uri)
-        val bytes = stream?.use { input ->
-            val out = ByteArrayOutputStream()
-            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-            var count = input.read(buffer)
-            while (count >= 0) {
-                check(out.size() + count <= maxBytes) {
-                    appStr(R.string.agent_file_limit_24mb, "Size exceeds 24 MiB limit")
-                }
-                out.write(buffer, 0, count)
-                count = input.read(buffer)
-            }
-            out.toByteArray()
-        } ?: error(appStr(R.string.agent_file_open_failed, "Could not open file"))
-        check(bytes.isNotEmpty()) { appStr(R.string.agent_file_empty_attachment, "Empty attachment") }
-        val name = if (uri.scheme == "content") runCatching {
-            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
-                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-        }.getOrNull() else uri.lastPathSegment
-        AgentAttachment(
-            filename = name ?: if (isImage) "photo.jpg" else "file",
-            localPath = "memory:${UUID.randomUUID()}",
-            sizeBytes = bytes.size.toLong(),
-            isImage = isImage,
-            uncompressed = uncompressed,
-            memoryBytes = bytes,
-        )
-    }
-
-    override suspend fun extractAttachmentText(attachment: AgentAttachment, maxChars: Int): String? {
-        val file = File(attachment.localPath)
-        val path = file.absolutePath.takeIf { attachment.memoryBytes == null }
-        return when {
-            attachment.filename.endsWith(".pdf", true) -> runCatching {
-                val src = LocalDocumentSource(name = attachment.filename, path = path, bytes = attachment.memoryBytes)
-                PdfTextExtractor.extractPlainText(appContext, src, maxChars = maxChars).ifBlank { null }
-            }.getOrNull()
-            supportsLocalDocument(attachment.filename) -> runCatching {
-                readLocalDocument(appContext, LocalDocumentSource(attachment.filename, path = path, bytes = attachment.memoryBytes))
-                    .plainText(maxChars)
-            }.getOrNull()
-            attachment.sizeBytes <= MAX_PLAIN_TEXT_ATT_BYTES -> {
-                val ext = attachment.filename.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                val bytes = attachment.memoryBytes ?: runCatching { file.readBytes() }.getOrNull()
-                bytes?.takeIf { ext in PLAIN_TEXT_EXTS || it.none { byte -> byte == 0.toByte() } }
-                    ?.toString(Charsets.UTF_8)?.take(maxChars)
-            }
-            else -> null
-        }
-    }
-
-    override fun compressImageToDataUrl(rawBytes: ByteArray, maxDim: Int, quality: Int): Triple<String, String, Double> {
-        val comp = RustBridge.compressImage(rawBytes, maxDim, quality)
-        val compB64 = if (comp.dataBase64.isNotBlank()) comp.dataBase64 else Base64.encodeToString(rawBytes, Base64.NO_WRAP)
-        val compMime = if (comp.dataBase64.isNotBlank()) comp.mimeType else "image/jpeg"
-        val compKb = (if (comp.compressedBytes > 0) comp.compressedBytes else rawBytes.size.toLong()).toDouble() / KB_DIVISOR
-        return Triple(compB64, compMime, compKb)
-    }
-
-    override fun runAgent(payloadJson: String, onEvent: (String) -> String?): AgentTurnResponseDto =
-        RustBridge.runAgent(payloadJson, onEvent)
-
-    private companion object {
-        const val KB_DIVISOR = 1024.0
-        const val MAX_PLAIN_TEXT_ATT_BYTES = 512 * 1024L
-        val PLAIN_TEXT_EXTS = setOf(
-            "txt", "md", "json", "csv", "xml", "html", "htm", "kt", "java",
-            "rs", "py", "js", "ts", "log", "yaml", "yml", "toml", "ini",
-        )
-    }
-}
-
-/**
- * Coordinates the AI assistant UI sheet, conversation history, attachments,
- * cloud/local inference execution, tool streaming, and DOM patch application.
- */
 class AiAgentCoordinator internal constructor(
     private val state: UiStateHolder,
     private val persistence: ProfilePersistencePort,
@@ -171,6 +69,10 @@ class AiAgentCoordinator internal constructor(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
 ) {
     private var activeAgentJob: Job? = null
+
+    fun clearTransientState() {
+        abortAgentTask()
+    }
 
     fun openAgentSheet() {
         state.update { it.copy(showAgentSheet = true, showAgentHistory = false, chromeHidden = false, chromeManualHidden = false) }
@@ -207,6 +109,7 @@ class AiAgentCoordinator internal constructor(
 
     fun startNewAgentConversation() {
         if (state.value.isAgentBusy) abortAgentTask()
+        val pendingToClean = state.value.agentPendingAttachments
         state.update {
             it.copy(
                 activeAgentConversationId = null,
@@ -217,6 +120,7 @@ class AiAgentCoordinator internal constructor(
                 agentLastError = null,
             )
         }
+        cleanupUnreferencedAttachmentFiles(pendingToClean)
         persistence.persistActiveProfile()
     }
 
@@ -331,6 +235,7 @@ class AiAgentCoordinator internal constructor(
             } else {
                 gateway.saveAgentAttachmentFromUri(uri, isImage, uncompressed) ?: return@launch
             }
+            var added = false
             state.update { st ->
                 when {
                     st.activeTab.id != tab.id || st.activeProfileId != tab.profileId -> st
@@ -342,15 +247,50 @@ class AiAgentCoordinator internal constructor(
                                 MAX_PENDING_ATTACHMENTS,
                             ),
                         )
-                    else -> st.copy(agentPendingAttachments = st.agentPendingAttachments + attachment)
+                    else -> {
+                        added = true
+                        st.copy(agentPendingAttachments = st.agentPendingAttachments + attachment)
+                    }
                 }
+            }
+            if (!added && attachment.memoryBytes == null && attachment.localPath.isNotBlank()) {
+                cleanupUnreferencedAttachmentFiles(listOf(attachment))
             }
         }
     }
 
     fun removeAgentAttachment(localPath: String) {
+        val removed = state.value.agentPendingAttachments.firstOrNull { it.localPath == localPath }
         state.update { st ->
             st.copy(agentPendingAttachments = st.agentPendingAttachments.filterNot { it.localPath == localPath })
+        }
+        if (removed != null) cleanupUnreferencedAttachmentFiles(listOf(removed))
+    }
+
+    private fun cleanupUnreferencedAttachmentFiles(candidates: List<AgentAttachment>) {
+        if (candidates.isEmpty()) return
+        val st = state.value
+        val referencedPaths = buildSet {
+            (st.agentConversations + st.privateAgentConversations).forEach { conv ->
+                conv.messages.forEach { msg ->
+                    msg.attachment?.localPath?.let(::add)
+                    msg.attachments.forEach { add(it.localPath) }
+                }
+            }
+            st.agentPendingAttachments.forEach { add(it.localPath) }
+            st.pendingAttachment?.localPath?.let(::add)
+        }
+        val toDelete = candidates
+            .filter { it.memoryBytes == null && it.localPath.isNotBlank() && it.localPath !in referencedPaths }
+            .map { it.localPath }
+        if (toDelete.isEmpty()) return
+        scope.launch(ioDispatcher) {
+            toDelete.forEach { path ->
+                runCatching {
+                    val f = File(path)
+                    if (f.isFile && f.parentFile?.name == "agent_attachments") f.delete()
+                }
+            }
         }
     }
 
@@ -480,12 +420,17 @@ class AiAgentCoordinator internal constructor(
                 "${if (it.isUser) "User" else "Assistant"}: ${it.text.take(OFFLINE_HISTORY_CHARS)}"
             }
             activeAgentJob = scope.launch {
-                val prompt = withContext(ioDispatcher) {
-                    AiAgentCloudHelpers.buildOfflineTurnPrompt(
-                        userPrompt, quote, allAttachments, gateway, MAX_OFFLINE_QUOTE_CHARS,
-                    )
+                val job = currentCoroutineContext()[Job]!!
+                try {
+                    val prompt = withContext(ioDispatcher) {
+                        AiAgentCloudHelpers.buildOfflineTurnPrompt(
+                            userPrompt, quote, allAttachments, gateway, MAX_OFFLINE_QUOTE_CHARS,
+                        )
+                    }
+                    offlineCoordinator.runTurnSuspend(offlineEntry, prompt, explicitMode, history, tab, convId, started)
+                } finally {
+                    resetFailedCloudTurn(tab.profileId, job, null)
                 }
-                offlineCoordinator.runTurnSuspend(offlineEntry, prompt, explicitMode, history, tab, convId, started)
             }
             return
         }
@@ -576,7 +521,13 @@ class AiAgentCoordinator internal constructor(
                 failureMessage = err.message ?: appStr(R.string.common_error, "Error")
             } catch (err: IllegalStateException) {
                 failureMessage = err.message ?: appStr(R.string.common_error, "Error")
+            } catch (err: IllegalArgumentException) {
+                failureMessage = err.message ?: appStr(R.string.common_error, "Error")
+            } catch (err: SecurityException) {
+                failureMessage = err.message ?: appStr(R.string.common_error, "Error")
             } catch (err: org.json.JSONException) {
+                failureMessage = err.message ?: appStr(R.string.common_error, "Error")
+            } catch (err: kotlinx.serialization.SerializationException) {
                 failureMessage = err.message ?: appStr(R.string.common_error, "Error")
             } finally {
                 if (!finished) {
@@ -584,6 +535,15 @@ class AiAgentCoordinator internal constructor(
                 }
             }
         }
+    }
+
+
+    private val cloudRunner by lazy {
+        AiAgentCloudRunner(
+            state, geckoEngine, gateway, actionsHandler, persistence,
+            mainDispatcher, nowMs, elapsedRealtimeMs,
+            ::cleanupUnreferencedAttachmentFiles,
+        ) { activeAgentJob === it }
     }
 
     private suspend fun executeCloudAgentTurn(
@@ -603,152 +563,13 @@ class AiAgentCoordinator internal constructor(
         includePageContext: Boolean,
         retry: AgentChatMessage?,
         started: Long,
-    ): Boolean = withContext(currentCoroutineContext()) {
-        val pageContext = if (includePageContext) async {
-            geckoEngine.requestTabCommand("extractAgentContext", tabId = tab.id, timeoutMs = AGENT_CTX_TIMEOUT_MS) {
-                put("includeDom", explicitMode == "modify_code")
-            }?.takeIf { it.optString("url") == tab.url }
-        } else null
-        val (attachmentImages, attachmentTextContent) = AiAgentCloudHelpers.prepareCloudAttachments(
-            allAttachments, cfg, gateway,
-        )
-        val extractedPage = pageContext?.await()
-        val pageDomSummary = extractedPage?.optString("domSummary").orEmpty().trim()
-        val payload = AiAgentCloudHelpers.buildCloudPayload(
-            llm, fallbackLlm, decision, imgGen, cfg, stNow, tab, userPrompt, explicitMode, quote,
-            allAttachments, attachmentImages, attachmentTextContent,
-            extractedPage?.optString("text").orEmpty().trim(), pageDomSummary, includePageContext, retry,
-        )
-        var live = AgentLiveReply(convId)
-        var lastPublished = 0L
-        var toolDom: String? = pageDomSummary.takeIf(String::isNotEmpty)
-        val resp = gateway.runAgent(payload) { raw ->
-            handleCloudAgentStreamEvent(
-                raw, job, tab, convId, toolDom, includePageContext, started, { toolDom = it }, { live },
-            ) { nextLive ->
-                live = nextLive
-                val now = elapsedRealtimeMs()
-                val eventJson = JSONObject(raw)
-                val firstText = eventJson.optString("kind") == "text" &&
-                    eventJson.optString("text").isNotEmpty() &&
-                    live.text == eventJson.optString("text")
-                if (shouldPublishLiveReply(firstText, eventJson.optString("kind"), now - lastPublished)) {
-                    lastPublished = now
-                    publishLiveReply(state, job, convId, live)
-                }
-            }
-        }
-        if (!job.isActive) return@withContext false
-        finishCloudAgentTurn(resp, live, tab, convId, explicitMode, includePageContext)
-        true
-    }
+    ): Boolean = cloudRunner.execute(
+        job, llm, fallbackLlm, decision, imgGen, cfg, stNow, tab, convId, userPrompt,
+        explicitMode, quote, allAttachments, includePageContext, retry, started, AGENT_CTX_TIMEOUT_MS,
+    )
 
-    private fun resetFailedCloudTurn(profileId: String, job: Job, failureMessage: String?) {
-        state.update { st ->
-            if (st.activeProfileId != profileId || activeAgentJob !== job) return@update st
-            st.copy(
-                isAgentBusy = false,
-                agentLiveReply = null,
-                agentLastError = failureMessage ?: st.agentLastError,
-            )
-        }
-    }
-
-    private fun handleCloudAgentStreamEvent(
-        raw: String,
-        job: Job,
-        tab: BrowserTabState,
-        convId: String,
-        toolDom: String?,
-        includePageContext: Boolean,
-        started: Long,
-        onToolDom: (String) -> Unit,
-        currentLive: () -> AgentLiveReply,
-        onLiveUpdated: (AgentLiveReply) -> Unit,
-    ): String? {
-        if (!job.isActive || state.value.activeProfileId != tab.profileId) return null
-        val event = JSONObject(raw)
-        val kind = event.optString("kind")
-        val text = event.optString("text")
-        return when (kind) {
-            "getSettings" -> actionsHandler.agentSettings().toString()
-            "getPageDom" -> {
-                val dom = toolDom ?: if (includePageContext) runBlocking(job) {
-                    geckoEngine.requestTabCommand("extractDomSummary", tabId = tab.id, timeoutMs = AGENT_CTX_TIMEOUT_MS)
-                        ?.takeIf { it.optString("url") == tab.url }?.optString("domSummary").orEmpty()
-                } else ""
-                onToolDom(dom)
-                JSONObject().put("dom", dom).put("url", tab.url.takeIf { includePageContext }.orEmpty()).toString()
-            }
-            "extractHtml" -> JSONObject().put("text", readableHtmlText(text)).toString()
-            "setSetting", "confirmImage", "confirmFetch" -> runBlocking {
-                val dispatcher = (mainDispatcher as? MainCoroutineDispatcher)?.immediate ?: mainDispatcher
-                withContext(dispatcher) {
-                    if (!job.isActive || state.value.activeProfileId != tab.profileId) null
-                    else actionsHandler.handleAgentAction(event, tab, job).toString()
-                }
-            }
-            else -> {
-                val updated = AiAgentCloudHelpers.reduceLiveAgentEvent(
-                    currentLive(), convId, kind, text, event, raw, started, elapsedRealtimeMs(),
-                )
-                onLiveUpdated(updated)
-                "{}"
-            }
-        }
-    }
-
-    private fun finishCloudAgentTurn(
-        resp: AgentTurnResponseDto,
-        live: AgentLiveReply,
-        tab: BrowserTabState,
-        convId: String,
-        explicitMode: String,
-        includePageContext: Boolean,
-    ) {
-        var err = resp.error
-        val outputImage = resp.generatedImageDataUrl?.let { data ->
-            runCatching { AiAgentCloudHelpers.saveGeneratedAgentImage(data, tab.incognito, gateway) }.getOrElse {
-                err = appStr(R.string.agent_save_generated_image_failed, "Could not save generated image")
-                null
-            }
-        }
-        val assistantMsg = AgentChatMessage(
-            id = "msg-a-${UUID.randomUUID()}",
-            isUser = false,
-            mode = explicitMode,
-            text = resp.answerText.ifBlank { live.text },
-            attachments = listOfNotNull(outputImage),
-            decisionSummary = resp.decisionSummary,
-            sources = resp.sources.map { AgentSourceLink(it.title, it.url) },
-            domPatchCss = resp.domPatchCss,
-            domPatchBanner = resp.domPatchBanner,
-            domOpsJson = resp.domOpsJson,
-            domPatchJs = resp.domPatchJs,
-            patchPageUrl = tab.url.takeIf { includePageContext },
-            patchTabId = tab.id.takeIf { includePageContext },
-            reasoningTokens = resp.reasoningTokens ?: live.reasoningTokens,
-            reasoningText = resp.reasoningText.ifBlank { live.reasoning }.take(AiAgentCloudHelpers.MAX_REASONING_CHARS),
-            toolEvents = resp.toolEvents,
-        )
-        state.update { st ->
-            if (st.activeProfileId != tab.profileId) return@update st
-            val targetList = if (tab.incognito) st.privateAgentConversations else st.agentConversations
-            val nextList = targetList.map { c ->
-                val hasReply =
-                    assistantMsg.text.isNotBlank() || assistantMsg.attachments.isNotEmpty() || assistantMsg.toolEvents.isNotEmpty()
-                if (c.id == convId && hasReply) c.copy(messages = c.messages + assistantMsg, updatedAtMs = nowMs()) else c
-            }
-            AiModelsCoordinator.appendLogsToState(st, resp.logs, tab.incognito).copy(
-                isAgentBusy = false,
-                agentLiveReply = null,
-                agentLastError = err.takeIf { st.activeAgentConversationId == convId },
-                agentConversations = if (tab.incognito) st.agentConversations else nextList,
-                privateAgentConversations = if (tab.incognito) nextList else st.privateAgentConversations,
-            )
-        }
-        if (!tab.incognito) persistence.persistActiveProfile()
-    }
+    private fun resetFailedCloudTurn(profileId: String, job: Job, failureMessage: String?) =
+        cloudRunner.resetFailed(profileId, job, failureMessage)
 
     private companion object {
         const val MAX_SAVED_CONVERSATIONS = 40
@@ -758,87 +579,5 @@ class AiAgentCoordinator internal constructor(
         const val OFFLINE_HISTORY_COUNT = 4
         const val OFFLINE_HISTORY_CHARS = 250
         const val AGENT_CTX_TIMEOUT_MS = 1_200L
-    }
-}
-
-private const val MAX_CONV_TITLE = 56
-private const val LIVE_PUBLISH_INTERVAL_MS = 50L
-
-private fun collectRequestAttachments(
-    stNow: MBrowserUiState,
-    tab: BrowserTabState,
-    retry: AgentChatMessage?,
-): List<AgentAttachment> = (if (retry != null) {
-    retry.attachments.ifEmpty { listOfNotNull(retry.attachment) }
-} else {
-    listOfNotNull(stNow.pendingAttachment) + stNow.agentPendingAttachments
-}).filter { tab.incognito || it.memoryBytes == null }.distinctBy { it.localPath }
-
-private fun appendUserMessageToConversation(
-    state: UiStateHolder,
-    tab: BrowserTabState,
-    userPrompt: String,
-    allAttachments: List<AgentAttachment>,
-    userMsg: AgentChatMessage,
-    retry: AgentChatMessage? = null,
-    sourceDomain: String = "",
-    ts: Long = System.currentTimeMillis(),
-): String? {
-    state.update { st ->
-        val currentList = st.currentSessionConversations
-        val existing = st.activeAgentConversationId?.let { cid -> currentList.firstOrNull { it.id == cid } }
-        val convId = existing?.id ?: "conv-$ts"
-        val updatedConv = if (existing != null) {
-            val updatedMsgs = if (retry == null) {
-                existing.messages + userMsg
-            } else {
-                existing.messages.takeWhile { it.id != retry.id } + userMsg
-            }
-            existing.copy(
-                messages = updatedMsgs,
-                selectedModelId = st.agentSelectedModelId,
-                updatedAtMs = ts,
-            )
-        } else {
-            val title = if (userPrompt.length > MAX_CONV_TITLE) userPrompt.take(MAX_CONV_TITLE - 3) + "…"
-            else userPrompt.ifBlank { allAttachments.firstOrNull()?.filename.orEmpty() }
-            AgentConversation(
-                id = convId,
-                title = title,
-                sourceDomain = sourceDomain,
-                isPrivate = tab.incognito,
-                selectedModelId = st.agentSelectedModelId,
-                messages = listOf(userMsg),
-                updatedAtMs = ts,
-            )
-        }
-        val nextList = listOf(updatedConv) + currentList.filterNot { it.id == convId }
-        st.copy(
-            isAgentBusy = true,
-            agentLiveReply = AgentLiveReply(convId),
-            agentLastError = null,
-            activeAgentConversationId = convId,
-            agentConversations = if (tab.incognito) st.agentConversations else nextList,
-            privateAgentConversations = if (tab.incognito) nextList else st.privateAgentConversations,
-            pendingQuote = null,
-            pendingAttachment = null,
-            agentPendingAttachments = emptyList(),
-        )
-    }
-    return state.value.activeAgentConversationId
-}
-
-private fun shouldPublishLiveReply(firstText: Boolean, kind: String, elapsedMs: Long): Boolean {
-    val isControlEvent = kind != "text" && kind != "reasoning" && kind != "heartbeat"
-    return firstText || isControlEvent || elapsedMs >= LIVE_PUBLISH_INTERVAL_MS
-}
-
-private fun publishLiveReply(state: UiStateHolder, job: Job, convId: String, live: AgentLiveReply) {
-    state.update { st ->
-        if (job.isActive && st.agentLiveReply?.conversationId == convId && st.agentLiveReply != live) {
-            st.copy(agentLiveReply = live)
-        } else {
-            st
-        }
     }
 }

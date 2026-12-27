@@ -27,19 +27,6 @@ import org.json.JSONObject
 import java.util.Locale
 import java.util.UUID
 
-internal interface EngineBinderCallbacks {
-    fun hasActiveTranslation(): Boolean
-    fun abortTranslation()
-    fun handleDiscoveredTranslationImages(tabId: String, docId: String, docUrl: String, reportId: String, images: List<JSONObject>): Job?
-    fun handleDiscoveredTranslationText(
-        tabId: String,
-        docId: String,
-        docUrl: String,
-        reportId: String,
-        blocks: List<JSONObject>,
-    ): Job?
-    fun acknowledgeTranslationDiscovery(tabId: String, docId: String, docUrl: String, reportId: String, job: Job?)
-}
 
 /**
  * Binds [MBrowserGeckoEngine] session, WebExtension, permission, and download callbacks
@@ -63,6 +50,7 @@ internal class GeckoEngineBinder(
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val subscriptionStore: AdBlockSubscriptionStore? = null,
+    private val onPagePluginEvent: ((String, String, String, String, Boolean) -> Unit)? = null,
 ) {
     private val popupParentTabs = mutableMapOf<String, String>()
     private var appliedAdBlockFingerprint: String? = null
@@ -237,6 +225,7 @@ internal class GeckoEngineBinder(
         pageLoadTracker.finishPageLoad(tabId)
         val cur = state.value
         val tab = cur.tabs.firstOrNull { it.id == tabId } ?: return
+        onPagePluginEvent?.invoke("loaded", tab.id, tab.url, tab.title, tab.incognito)
         if (tab.offlineEntryId != null) {
             val entry = cur.readingList.firstOrNull { it.id == tab.offlineEntryId }
             if (entry != null && (entry.savedScrollPct > 0 || entry.savedScrollY > 0)) {
@@ -322,66 +311,9 @@ internal class GeckoEngineBinder(
         url: String,
         title: String?,
         changed: Boolean,
-    ): MBrowserUiState {
-        val nextUrl = if (url.isNotBlank() && old.lastLoadError == null) url else old.url
-        val nextTitle = title ?: if (changed) Uri.parse(nextUrl).host.orEmpty() else old.title
-        if (nextUrl == old.url && nextTitle == old.title) return st
-        val next = old.copy(
-            url = nextUrl,
-            title = nextTitle,
-            readerMode = if (changed) false else old.readerMode,
-            isNewTabHome = if (changed || !title.isNullOrBlank()) false else old.isNewTabHome,
-            translationMode = if (changed) TranslationMode.OFF else old.translationMode,
-            translationShowingOriginal = if (changed) false else old.translationShowingOriginal,
-            lastActiveAtMs = System.currentTimeMillis(),
-        )
-        return applyNavigatedChromeAndAddress(st, tabId, old.url, old.incognito, next, title, changed)
-    }
-
-    private fun applyNavigatedChromeAndAddress(
-        st: MBrowserUiState,
-        tabId: String,
-        previousUrl: String,
-        incognito: Boolean,
-        next: BrowserTabState,
-        title: String?,
-        changed: Boolean,
-    ): MBrowserUiState {
-        val active = st.activeTabId == tabId
-        val keepChromeHidden = ChromeVisibilityPolicy.shouldKeepChromeHiddenOnNavigation(
-            customization = st.customization,
-            currentlyHidden = st.chromeHidden,
-            manuallyHidden = st.chromeManualHidden,
-            previousUrl = previousUrl,
-            nextUrl = next.url,
-        )
-        val resetChrome = active && changed && !keepChromeHidden
-        val updateAddress = active && st.activeScreen != MBrowserScreen.ADDRESS_EDITOR && !st.showNewTabHome
-        return st.copy(
-            tabs = st.tabs.map { if (it.id == tabId) next else it },
-            readerArticlesByTab = if (changed) st.readerArticlesByTab - tabId else st.readerArticlesByTab,
-            history = updateNavigatedHistory(st.history, incognito, next.url, title),
-            activePageLoads = updateNavigatedPageLoad(st.activePageLoads, tabId, next.url, title, changed),
-            chromeHidden = if (resetChrome) false else st.chromeHidden,
-            chromeManualHidden = if (resetChrome) false else st.chromeManualHidden,
-            addressInput = if (updateAddress) next.url else st.addressInput,
-        )
-    }
-
-    private fun updateNavigatedHistory(
-        history: List<HistoryEntry>,
-        incognito: Boolean,
-        nextUrl: String,
-        title: String?,
-    ): List<HistoryEntry> {
-        val first = history.firstOrNull()
-        val canRetitle = !incognito && title != null && first?.url == nextUrl
-        return if (canRetitle && first.title != title) {
-            listOf(first.copy(title = title)) + history.drop(1)
-        } else {
-            history
-        }
-    }
+    ): MBrowserUiState = GeckoEngineBinderHelpers.applyNavigatedTabUpdate(
+        st, tabId, old, url, title, changed, ::updateNavigatedPageLoad,
+    )
 
     private fun updateNavigatedPageLoad(
         loads: Map<String, PageLoadState>,
@@ -617,17 +549,8 @@ internal class GeckoEngineBinder(
         return popupSession
     }
 
-    private fun fallbackAdBlockFingerprint(config: AdBlockConfig): String = listOf(
-        config.adGuardEnabled,
-        config.uBlockEnabled,
-        config.adGuardBase,
-        config.adGuardTracking,
-        config.adGuardAnnoyances,
-        config.uBlockFilters,
-        config.uBlockPrivacy,
-        config.easyListRu,
-        config.customRules.joinToString("\n"),
-    ).joinToString("|")
+    private fun fallbackAdBlockFingerprint(config: AdBlockConfig): String =
+        GeckoEngineBinderHelpers.fallbackAdBlockFingerprint(config)
 
     private companion object {
         const val DOUBLE_TAP_COUNT = 2

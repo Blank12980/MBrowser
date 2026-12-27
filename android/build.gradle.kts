@@ -39,7 +39,7 @@ kover {
         }
         verify {
             rule("Minimum merged line coverage") {
-                minBound(33)
+                minBound(58)
             }
         }
     }
@@ -80,6 +80,88 @@ tasks.register("verifyUiModularity") {
                     offenders.joinToString("\n"),
             )
         }
+    }
+}
+
+tasks.register("verifyCodeModularity") {
+    group = "verification"
+    description = "Fails if any non-allowlisted production source file across the repository exceeds 600 lines."
+    val repoRoot = layout.projectDirectory.asFile.parentFile
+    doLast {
+        val maxLines = 600
+        val scanRoots = listOf(
+            "android/core",
+            "android/engine",
+            "android/app/src/main/java",
+            "android/app/src/main/cpp",
+            "android/app/src/main/assets/extensions/mbrowser_ext",
+            "rust/mbrowser-core/src",
+            "rust/mbrowser-plugin-sdk/src",
+            "rust/plugins",
+            "workers/sync-gateway/src",
+            "tools",
+        )
+        val extensions = setOf("kt", "rs", "js", "mjs", "ts", "cpp", "cc", "h", "hpp", "py")
+        val skipDirs = setOf(
+            "build",
+            "target",
+            "node_modules",
+            ".cxx",
+            "test",
+            "tests",
+            "androidTest",
+            "__pycache__",
+        )
+        val allowlist = setOf(
+            "rust/mbrowser-core/src/russian_g2p/lexicon_data.rs",
+            "android/engine/documents/src/main/java/app/mbrowser/engine/book/OfflineWordLexiconData.kt",
+        )
+        val missingAllowlisted = allowlist.filter { !File(repoRoot, it).isFile }
+        if (missingAllowlisted.isNotEmpty()) {
+            throw GradleException(
+                "Code modularity allowlist contains missing file(s):\n" +
+                    missingAllowlisted.joinToString("\n"),
+            )
+        }
+        var scannedCount = 0
+        val offenders = mutableListOf<Pair<Int, String>>()
+        for (rootRel in scanRoots) {
+            val rootDir = File(repoRoot, rootRel)
+            if (!rootDir.exists()) continue
+            rootDir.walkTopDown()
+                .onEnter { dir -> dir.name !in skipDirs }
+                .filter { file ->
+                    if (!file.isFile) return@filter false
+                    val ext = file.extension.lowercase()
+                    if (ext !in extensions) return@filter false
+                    val name = file.name
+                    if (ext == "rs" && (name == "tests.rs" || name.endsWith("_tests.rs"))) return@filter false
+                    if (ext == "py" && (name.startsWith("test_") || name.endsWith("_test.py"))) return@filter false
+                    true
+                }
+                .forEach { file ->
+                    scannedCount += 1
+                    val rel = file.relativeTo(repoRoot).path.replace('\\', '/')
+                    if (rel in allowlist) return@forEach
+                    val count = file.readLines().size
+                    if (count > maxLines) {
+                        offenders += count to "$rel ($count lines > $maxLines)"
+                    }
+                }
+        }
+        if (scannedCount == 0) {
+            throw GradleException("Code modularity check scanned 0 production files under ${repoRoot.path}")
+        }
+        if (offenders.isNotEmpty()) {
+            throw GradleException(
+                "Code modularity check failed for ${offenders.size} file(s):\n" +
+                    offenders.sortedByDescending { it.first }.joinToString("\n") { it.second },
+            )
+        }
+        logger.lifecycle(
+            "verifyCodeModularity: verified $scannedCount production files " +
+                "(<= $maxLines lines; ${allowlist.size} allowlisted static lexicon tables)",
+        )
     }
 }
 

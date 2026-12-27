@@ -13,8 +13,14 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.engine.appStr
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -38,6 +44,9 @@ fun LibraryScreen(
     val tabs = LibrarySubTab.entries
     val selectedIdx = tabs.indexOf(state.activeLibraryTab).coerceAtLeast(0)
 
+    val scope = rememberCoroutineScope()
+    val biometric by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
+    val passwordsLocked = state.customization.biometricLockPasswords && !biometric.passwordsUnlocked
     val tabState = rememberSaveableStateHolder()
     var selectedHistoryIds by remember(state.activeLibraryTab) { mutableStateOf(emptySet<String>()) }
     val historySelection = state.activeLibraryTab == LibrarySubTab.HISTORY && selectedHistoryIds.isNotEmpty()
@@ -48,12 +57,24 @@ fun LibraryScreen(
     var showAddPasswordSheet by remember { mutableStateOf(false) }
     var showAddOpdsSheet by remember { mutableStateOf(false) }
 
+    val maxImportBytes = 16 * 1024 * 1024
     val exportLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.CreateDocument("text/html"),
     ) { uri ->
         if (uri != null) {
-            val html = viewModel.library.exportBookmarksHtml()
-            context.contentResolver.openOutputStream(uri)?.use { it.write(html.toByteArray()) }
+            scope.launch {
+                val html = viewModel.library.exportBookmarksHtml()
+                val ok = withContext(Dispatchers.IO) {
+                    runCatching {
+                        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use {
+                            it.write(html.toByteArray(Charsets.UTF_8))
+                        }
+                    }.isSuccess
+                }
+                if (!ok) {
+                    viewModel.diagnostics.notifyStatus(appStr(R.string.doc_write_copy_failed, "Failed to write copy"))
+                }
+            }
         }
     }
 
@@ -61,8 +82,30 @@ fun LibraryScreen(
         ActivityResultContracts.OpenDocument(),
     ) { uri ->
         if (uri != null) {
-            val html = context.contentResolver.openInputStream(uri)?.bufferedReader()?.readText().orEmpty()
-            viewModel.library.importBookmarksHtml(html)
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val stream = checkNotNull(context.contentResolver.openInputStream(uri))
+                        stream.use { input ->
+                            val buf = java.io.ByteArrayOutputStream()
+                            val chunk = ByteArray(8192)
+                            var total = 0
+                            while (true) {
+                                val read = input.read(chunk)
+                                if (read < 0) break
+                                total += read
+                                check(total <= maxImportBytes) { "Bookmarks file exceeds 16 MB limit" }
+                                buf.write(chunk, 0, read)
+                            }
+                            buf.toString(Charsets.UTF_8.name())
+                        }
+                    }
+                }
+                res.onSuccess { html -> viewModel.library.importBookmarksHtml(html) }
+                    .onFailure {
+                        viewModel.diagnostics.notifyStatus(it.message ?: appStr(R.string.dict_read_file_failed, "Could not read file"))
+                    }
+            }
         }
     }
 
@@ -106,11 +149,13 @@ fun LibraryScreen(
                         onClick = { showClearHistorySheet = true },
                     )
                 }
-                LibrarySubTab.PASSWORDS -> MBrowserIconButton(
-                    icon = MBrowserIcons.Plus,
-                    contentDescription = stringResource(R.string.lib_add_password_action),
-                    onClick = { showAddPasswordSheet = true },
-                )
+                LibrarySubTab.PASSWORDS -> if (!passwordsLocked) {
+                    MBrowserIconButton(
+                        icon = MBrowserIcons.Plus,
+                        contentDescription = stringResource(R.string.lib_add_password_action),
+                        onClick = { showAddPasswordSheet = true },
+                    )
+                }
                 else -> Unit
             }
         },

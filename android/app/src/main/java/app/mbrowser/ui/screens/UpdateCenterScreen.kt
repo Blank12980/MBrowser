@@ -415,7 +415,7 @@ private fun ReleaseDisclosureItem(
                 Row(horizontalArrangement = Arrangement.spacedBy(SMALL_GAP)) {
                     if (isCurrent) StatusTag(stringResource(R.string.updates_installed_badge), SemanticTone.NEUTRAL)
                     if (isNewer) StatusTag(stringResource(R.string.settings_badge_new), SemanticTone.POSITIVE)
-                    if (release.isPrerelease) StatusTag("Pre-release", SemanticTone.WARNING)
+                    if (release.isPrerelease) StatusTag(stringResource(R.string.updates_prerelease_badge), SemanticTone.WARNING)
                 }
             },
         ) {

@@ -132,7 +132,7 @@ class MemoryMaintenanceCoordinator internal constructor(
                         stalledProgress = stalledLoad.progress,
                         elapsedMs = nowMs() - stalledLoad.startedAtMs,
                         hasFirstPaint = tab.id in firstPaintTabs,
-                        isCommitted = geckoEngine.isDocumentCommitted(tab.id),
+                        isCommitted = geckoEngine.pageActions.isDocumentCommitted(tab.id),
                     )
                 ) {
                     geckoEngine.loadUrl(
@@ -208,6 +208,7 @@ class MemoryMaintenanceCoordinator internal constructor(
         val timeoutMin = st.concurrencySettings.autoSleepTabsMinutes.coerceAtLeast(1)
         val cutoff = nowMs() - timeoutMin * MILLIS_PER_MINUTE
         val toSleep = tabsToSleep(st.tabs, st.activeTabId, idleBeforeMs = cutoff)
+            .filterNot { geckoEngine.pageActions.isTabProtectedForMedia(it.id) }
         if (toSleep.isEmpty()) return
         toSleep.forEach { geckoEngine.suspendAndDiscardSession(it.id) }
         val sleepIds = toSleep.map { it.id }.toSet()
@@ -253,7 +254,14 @@ class MemoryMaintenanceCoordinator internal constructor(
 
     private fun sleepBackgroundTabsForMemoryPressure(st: MBrowserUiState, aggressive: Boolean): Int {
         val candidates = st.tabs
-            .filter { it.id != st.activeTabId && !it.sleeping && !it.frozen && !it.pinned }
+            .filter {
+                it.id != st.activeTabId &&
+                    !it.incognito &&
+                    !it.sleeping &&
+                    !it.frozen &&
+                    !it.pinned &&
+                    !geckoEngine.pageActions.isTabProtectedForMedia(it.id)
+            }
             .sortedBy { it.lastActiveAtMs }
         val toSleep = if (aggressive) candidates else candidates.dropLast(KEEP_WARM_BG_TABS)
         if (toSleep.isNotEmpty()) {

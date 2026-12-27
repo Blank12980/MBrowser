@@ -19,6 +19,7 @@ import app.mbrowser.engine.book.BookAudioChunkStore
 import app.mbrowser.engine.book.BookNarrationController
 import app.mbrowser.engine.book.BookNarrationPhase
 import app.mbrowser.engine.book.computeBookId
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -34,6 +35,7 @@ internal fun AdvancedPdfNarrationHost(
     onJumpToPage: (Int) -> Unit,
     onDismissSheet: () -> Unit,
     onNotify: (String) -> Unit,
+    isIncognito: Boolean = false,
 ) {
     if (deps == null || activeSession == null) return
     var narrationDoc by remember(source, password, activeSession) { mutableStateOf<LocalDocument?>(null) }
@@ -42,20 +44,24 @@ internal fun AdvancedPdfNarrationHost(
     LaunchedEffect(showSheet, activeSession) {
         if (showSheet && narrationDoc == null && !preparing) {
             preparing = true
-            runCatching {
+            try {
                 val textSession = activeSession.getOrOpenTextSession(context, source)
-                withContext(Dispatchers.IO) {
+                val doc = withContext(Dispatchers.IO) {
                     PdfNarrationAdapter.buildNarrationDocument(source.name, source, textSession)
                 }
-            }.onSuccess { doc ->
                 narrationDoc = doc
                 if (doc.sections.isEmpty()) {
                     onNotify(appStr(R.string.pdf_no_text_layer, "No text layer detected in PDF. Run OCR to recognize pages."))
                 }
-            }.onFailure { err ->
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (err: java.io.IOException) {
                 onNotify(err.message ?: appStr(R.string.pdf_narration_extract_failed, "Failed to extract PDF text for narration"))
+            } catch (err: IllegalStateException) {
+                onNotify(err.message ?: appStr(R.string.pdf_narration_extract_failed, "Failed to extract PDF text for narration"))
+            } finally {
+                preparing = false
             }
-            preparing = false
         }
     }
 
@@ -79,6 +85,7 @@ internal fun AdvancedPdfNarrationHost(
             onActiveSectionChanged = onJumpToPage,
             onPersistAudioPosition = { _, _, _, _ -> },
             onPersistBufferAheadMinutes = deps.onPersistBufferAhead,
+            isIncognito = isIncognito,
         )
     }
     DisposableEffect(controller) { onDispose { controller.release() } }

@@ -35,9 +35,9 @@ import app.mbrowser.ui.theme.RuleListRow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.UUID
 
 private const val PLAIN_TEXT_BLOCK_CHUNK = 4000
-private const val PDF_EXPORT_SUFFIX_MOD = 10000L
 
 internal fun buildLocalDocumentSaveBytes(
     extension: String,
@@ -89,11 +89,53 @@ internal suspend fun overwriteLocalDocumentFile(
     localFile: File,
     bytes: ByteArray,
 ): Result<Unit> = withContext(Dispatchers.IO) {
-    runCatching {
-        val tmp = File(localFile.parentFile, "${localFile.name}.tmp")
-        tmp.writeBytes(bytes)
-        if (localFile.exists()) localFile.delete()
-        check(tmp.renameTo(localFile)) { appStr(R.string.doc_overwrite_error, "Overwrite error") }
+    var tmp: File? = null
+    try {
+        val parent = requireNotNull(localFile.parentFile) {
+            appStr(R.string.doc_overwrite_error, "Overwrite error")
+        }
+        if (!parent.exists()) parent.mkdirs()
+        val tempFile = File.createTempFile(".${localFile.name.take(32)}.", ".tmp", parent)
+        tmp = tempFile
+        java.io.FileOutputStream(tempFile).use { fos ->
+            fos.write(bytes)
+            fos.flush()
+            fos.fd.sync()
+        }
+        val targetPath = localFile.toPath()
+        val tempPath = tempFile.toPath()
+        try {
+            java.nio.file.Files.move(
+                tempPath,
+                targetPath,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (_: java.nio.file.AtomicMoveNotSupportedException) {
+            java.nio.file.Files.move(
+                tempPath,
+                targetPath,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        } catch (_: UnsupportedOperationException) {
+            java.nio.file.Files.move(
+                tempPath,
+                targetPath,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+            )
+        }
+        tmp = null
+        Result.success(Unit)
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: java.io.IOException) {
+        Result.failure(e)
+    } catch (e: IllegalArgumentException) {
+        Result.failure(e)
+    } catch (e: SecurityException) {
+        Result.failure(e)
+    } finally {
+        tmp?.let { if (it.exists()) it.delete() }
     }
 }
 
@@ -173,7 +215,7 @@ internal suspend fun exportLocalDocumentToPdf(
         val outDir = File(pdfDir, "exported_pdf")
         val outFile = safeChildFile(
             outDir,
-            "${baseName}_${System.currentTimeMillis() % PDF_EXPORT_SUFFIX_MOD}.pdf",
+            "${baseName}_${UUID.randomUUID().toString().take(8)}.pdf",
             "document.pdf",
         )
         val textBody = if (doc.sourceText != null) draftText else editableSections.joinToString("\n\n") { s ->
@@ -198,7 +240,7 @@ internal fun LocalDocumentTextReaderBody(
     onUpdateDraftText: (String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val section = doc.sections[sectionIndex]
+    val section = doc.sections.getOrNull(sectionIndex) ?: DocumentSection("")
     val currentText = if (doc.sourceText != null) draftText else section.text
     SelectionContainer(modifier.fillMaxWidth()) {
         LazyColumn(

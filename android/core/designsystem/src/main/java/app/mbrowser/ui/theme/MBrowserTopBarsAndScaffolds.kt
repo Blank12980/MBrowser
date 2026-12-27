@@ -54,6 +54,7 @@ fun MBrowserCompactTopBar(
     title: String,
     onBack: () -> Unit,
     modifier: Modifier = Modifier,
+    subtitle: String? = null,
     backgroundColor: Color = MBrowserColors.canvas,
     contentColor: Color = MBrowserColors.ink,
     trailing: (@Composable RowScope.() -> Unit)? = null,
@@ -73,18 +74,30 @@ fun MBrowserCompactTopBar(
             onClick = onBack,
             tint = contentColor,
         )
-        if (title.isNotEmpty()) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.bodySmall.copy(
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.SemiBold,
-                ),
-                color = contentColor,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f),
-            )
+        if (title.isNotEmpty() || !subtitle.isNullOrBlank()) {
+            Column(modifier = Modifier.weight(1f)) {
+                if (title.isNotEmpty()) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        color = contentColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                if (!subtitle.isNullOrBlank()) {
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MBrowserColors.inkSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
         } else {
             Spacer(Modifier.weight(1f))
         }
@@ -350,7 +363,7 @@ fun ActionTabRow(
                 )
                 Box(
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = MBrowserTokens.TouchTarget)
                         .widthIn(min = MBrowserTokens.TouchTarget)
                         .clip(pillShape)
                         .background(pillBg)

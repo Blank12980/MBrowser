@@ -14,18 +14,32 @@ import com.google.mlkit.nl.translate.TranslatorOptions
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.suspendCancellableCoroutine
+import java.io.IOException
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 object MlKitTranslation {
-    private val manager = RemoteModelManager.getInstance()
+    private val manager: RemoteModelManager by lazy { RemoteModelManager.getInstance() }
 
     fun allSupportedLanguageCodes(): List<String> = TranslateLanguage.getAllLanguages().sorted()
 
     suspend fun installedLanguages(): Set<String> = manager.getDownloadedModels(TranslateRemoteModel::class.java)
         .await().mapTo(mutableSetOf(TranslateLanguage.ENGLISH)) { it.language }
 
-    suspend fun download(language: String, wifiOnly: Boolean = true) {
+    suspend fun download(
+        language: String,
+        wifiOnly: Boolean = true,
+        offlineOnly: Boolean = false,
+        blockNetworkDownloads: Boolean = false,
+    ) {
+        check(!offlineOnly) {
+            mlStr(R.string.ml_mlkit_offline, "ML Kit downloads are blocked in offline mode")
+        }
+        if (blockNetworkDownloads) {
+            throw IOException(
+                mlStr(R.string.ml_mlkit_proxy_blocked, "ML Kit downloads cannot use the active proxy or Kill Switch"),
+            )
+        }
         val conditions = DownloadConditions.Builder().apply { if (wifiOnly) requireWifi() }.build()
         val model = TranslateRemoteModel.Builder(languageTag(language)).build()
         manager.download(model, conditions).await()
@@ -43,7 +57,10 @@ object MlKitTranslation {
         try {
             return blocks.map { block ->
                 currentCoroutineContext().ensureActive()
-                val tag = if (block.sourceLanguage == "und") identifier.identifyLanguage(block.text).await() else block.sourceLanguage
+                if (block.text.isBlank()) return@map block.text
+                val tag = if (block.sourceLanguage == "und" || block.sourceLanguage.isBlank()) {
+                    identifier.identifyLanguage(block.text).await()
+                } else block.sourceLanguage
                 check(tag != "und") {
                     mlStr(
                         R.string.ml_mlkit_und,

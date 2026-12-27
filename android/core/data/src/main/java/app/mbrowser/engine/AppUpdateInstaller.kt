@@ -115,6 +115,11 @@ object AppUpdateInstaller {
         require(archiveInfo?.packageName == context.packageName) {
             "APK packageName (${archiveInfo?.packageName}) does not match ${context.packageName}"
         }
+        val installedCode = installedLongVersionCode(context)
+        val archiveCode = androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(archiveInfo)
+        require(archiveCode >= installedCode) {
+            "APK versionCode ($archiveCode) is older than installed ($installedCode)"
+        }
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", apkFile)
         val intent = Intent(Intent.ACTION_VIEW).apply {
             setDataAndType(uri, "application/vnd.android.package-archive")
@@ -125,12 +130,30 @@ object AppUpdateInstaller {
 
     fun verifyApkSignatureMatchesInstalled(context: Context, apkFile: File): Boolean {
         if (!apkFile.isFile) return false
-        val installed = installedSigningCertDigests(context)
-        val archive = archiveSigningCertDigests(context, apkFile)
-        return installed.isNotEmpty() && archive.isNotEmpty() && installed.any { it in archive }
+        val installed = installedSigningCertInfo(context)
+        val archive = archiveSigningCertInfo(context, apkFile)
+        if (installed.signers.isEmpty() || archive.signers.isEmpty()) return false
+        if (installed.signers == archive.signers) return true
+        // API 28+ v3 key rotation: accept a single-signer archive whose signingCertificateHistory contains the installed signer.
+        return installed.signers.size == 1 &&
+            archive.signers.size == 1 &&
+            installed.signers.single() in archive.history
     }
 
-    private fun installedSigningCertDigests(context: Context): Set<String> = runCatching {
+    private data class CertSet(val signers: Set<String>, val history: Set<String>)
+
+    private fun installedLongVersionCode(context: Context): Long {
+        val pm = context.packageManager
+        val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.getPackageInfo(context.packageName, PackageManager.PackageInfoFlags.of(0L))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.getPackageInfo(context.packageName, 0)
+        }
+        return androidx.core.content.pm.PackageInfoCompat.getLongVersionCode(info)
+    }
+
+    private fun installedSigningCertInfo(context: Context): CertSet = runCatching {
         val pm = context.packageManager
         val info = when {
             Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU -> pm.getPackageInfo(
@@ -146,10 +169,10 @@ object AppUpdateInstaller {
                 pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
             }
         }
-        extractCertDigests(info)
-    }.getOrDefault(emptySet())
+        extractCertInfo(info)
+    }.getOrDefault(CertSet(emptySet(), emptySet()))
 
-    private fun archiveSigningCertDigests(context: Context, apkFile: File): Set<String> = runCatching {
+    private fun archiveSigningCertInfo(context: Context, apkFile: File): CertSet = runCatching {
         val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             PackageManager.GET_SIGNING_CERTIFICATES.toLong()
         } else {
@@ -158,8 +181,8 @@ object AppUpdateInstaller {
         }
         val info = readArchivePackageInfo(context, apkFile, flags)
             ?.takeIf { it.packageName == context.packageName }
-        info?.let(::extractCertDigests).orEmpty()
-    }.getOrDefault(emptySet())
+        info?.let(::extractCertInfo) ?: CertSet(emptySet(), emptySet())
+    }.getOrDefault(CertSet(emptySet(), emptySet()))
 
     private fun readArchivePackageInfo(context: Context, apkFile: File, flagMask: Long): PackageInfo? {
         val pm = context.packageManager
@@ -171,16 +194,20 @@ object AppUpdateInstaller {
         }
     }
 
-    private fun extractCertDigests(info: PackageInfo): Set<String> {
-        val signatures: List<Signature> = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            info.signingInfo?.apkContentsSigners?.toList().orEmpty()
+    private fun extractCertInfo(info: PackageInfo): CertSet {
+        val digest = MessageDigest.getInstance("SHA-256")
+        fun toHexSet(list: List<Signature>): Set<String> = list.mapTo(mutableSetOf()) { sig ->
+            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it.toInt() and BYTE_MASK) }
+        }
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val signingInfo = info.signingInfo
+            val current = signingInfo?.apkContentsSigners?.toList().orEmpty()
+            val history = signingInfo?.signingCertificateHistory?.toList().orEmpty()
+            CertSet(signers = toHexSet(current), history = toHexSet(history))
         } else {
             @Suppress("DEPRECATION")
-            info.signatures?.toList().orEmpty()
-        }
-        val digest = MessageDigest.getInstance("SHA-256")
-        return signatures.mapTo(mutableSetOf()) { sig ->
-            digest.digest(sig.toByteArray()).joinToString("") { "%02x".format(it.toInt() and BYTE_MASK) }
+            val sigs = info.signatures?.toList().orEmpty()
+            CertSet(signers = toHexSet(sigs), history = emptySet())
         }
     }
 }
@@ -190,7 +217,7 @@ suspend fun fetchGitHubUtf8(
     options: HttpFileTransfer.Options,
     maxBytes: Int,
     isApi: Boolean,
-    appVersionName: String = "1.2.1",
+    appVersionName: String = DEFAULT_APP_VERSION_NAME,
 ): Result<String> = withContext(Dispatchers.IO) {
     try {
         HttpProxyAuthentication.use(options.proxy, options.proxyCredentials).use {
@@ -218,7 +245,7 @@ private fun executeGitHubGetWithRedirects(
     var result: Result<String>? = null
     var hop = 0
     while (result == null && hop <= MAX_GITHUB_REDIRECTS) {
-        if (!currentUrl.startsWith("https://", ignoreCase = true)) {
+        if (!AppUpdateEngine.isTrustedGitHubUrl(currentUrl)) {
             result = Result.failure(
                 IllegalStateException(dataStr(R.string.update_err_unsafe_url, "Unsafe URL while contacting GitHub")),
             )
@@ -292,9 +319,14 @@ private fun readStreamUtf8(conn: HttpURLConnection, maxBytes: Int): String {
     val out = ByteArrayOutputStream()
     val buf = ByteArray(IO_BUFFER_BYTES)
     conn.inputStream.use { input ->
-        while (out.size() < maxBytes) {
-            val read = input.read(buf, 0, minOf(buf.size, maxBytes - out.size()))
+        while (true) {
+            val read = input.read(buf)
             if (read < 0) break
+            if (out.size() + read > maxBytes) {
+                throw IOException(
+                    dataStr(R.string.update_err_truncated, "Response from GitHub exceeds maximum allowed size."),
+                )
+            }
             out.write(buf, 0, read)
         }
     }

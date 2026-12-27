@@ -112,6 +112,7 @@
 - **Центр обновлений (GitHub Releases)**: проверка актуальных и предварительных сборок напрямую через GitHub Releases без телеметрии, подбор APK по ABI устройства, докачка через foreground-сервис и прокси, автоматическая сверка `SHA256SUMS.txt` и подписи APK, просмотр списка изменений и запуск системного установщика.
 - **Резервная копия и облачная E2EE-синхронизация**: полный экспорт/импорт через Android SAF с поточным шифрованием `MBE2` / `MBVK` (`PBKDF2-HMAC-SHA256` + `AES-256-GCM`) и переносом между `debug`/`release`, а также опциональная сквозная E2EE-синхронизация закладок, списка чтения, каталогов OPDS, прогресса книг, правил прокси/AdBlock и паролей через собственный Cloudflare Worker ([workers/sync-gateway](workers/sync-gateway/)).
 - **Расширения Mozilla Add-ons (AMO)**: поиск и установка WebExtensions из каталога Firefox Add-ons для Android и по прямой HTTPS-ссылке `.xpi`, управление включением, доступом в инкогнито и страницами настроек.
+- **Гибридная система плагинов на Rust ([docs/plugins.md](docs/plugins.md))**: установка изолированных пакетов Rust → WASM `.mbplugin` (`wasmi 2.0.6`, без W^X) и встроенные нативные Rust-плагины на едином trait `MBrowserPlugin` — 18 сквозных хуков (сеть, заголовки, прокси, AdBlock, очистка URL, анти-фингерпринт, навигация, DOM, вкладки, загрузки, облачный/офлайн ИИ и инструменты, перевод, документы, меню/виджеты/тема), 26 гранулярных прав, изоляция инкогнито по умолчанию и 3 эталонных плагина (`Privacy Shield`, `Page Studio`, `AI & Reader Copilot`).
 - **Настраиваемая стартовая страница**: цвет, встроенный или локальный фон, затемнение и отдельная подложка текста.
 
 ### Приватность, блокировка рекламы и посайтовый прокси
@@ -147,7 +148,7 @@
   - **Книги**: потоковый парсер `EPUB` 2/3 (`EpubZipReader` без лимита 32 МиБ), `FB2`, `FB2.ZIP` / `FBZ`, `MOBI`, `PRC`, `AZW`, `AZW3`, встроенный клиент каталогов **OPDS 1.2/2.0** и офлайн-словарь по тапу на слово;
   - **Комиксы**: Читалка комиксов 2.0 (`CBZ` и `CBR` через Rust `rar-reader`) с режимами LTR / Манга RTL / Вебтун, зумом, дисковым кэшем переведённых страниц и экспортом переведённого `CBZ`;
   - **Офис и текст**: `DOCX`, `XLSX`, `PPTX`, `ODT`, `ODS`, `ODP`, `RTF`, `Markdown`, `JSON`, изолированный просмотрщик `HTML`/`XHTML`/`MHTML` (Просмотр, Чтение, Код, 5 тем, Инспектор), `CSV/TSV` и исходный код с подсветкой (включая HTML/XML/SVG).
-- **Озвучка книг (TTS)**: фоновый сервис воспроизведения, упреждающая буферизация на несколько минут вперёд, офлайн-синтез голосами Piper через нативный модуль русской фонетики `russian_g2p.rs`, таймер сна и опциональная эмоциональная разметка через LLM.
+- **Озвучка книг (TTS)**: фоновый сервис воспроизведения, упреждающая буферизация на несколько минут вперёд, офлайн-синтез голосами Piper через нативный модуль русской фонетики `russian_g2p/`, таймер сна и опциональная эмоциональная разметка через LLM.
 
 ### Контроль памяти, хранилища и 16 KiB Page Size
 - **Раздел «Данные и память»**: разбивка хранилища по категориям, точный замер **RAM PSS** отдельно для основного процесса и процессов GeckoView, состояние Java/нативной кучи и выгрузка фоновых вкладок в одно касание (без затрагивания активной, закреплённых, замороженных и приватных вкладок).
@@ -315,7 +316,7 @@ flowchart TB
 | --- | --- |
 | **Android UI & State** | Kotlin, Jetpack Compose (`BOM 2026.11.01`), Material 3, StateFlow, WorkManager |
 | **Web Engine** | Mozilla GeckoView (`162.0`), встроенное WebExtension (`mbrowser_ext`) |
-| **Native Rust Core** | Rust 2021, `jni`, `tokio`, `reqwest` (`rustls` + `socks`), `adblock`, `image`, `zip`, `rar-reader`, `sentencepiece-rs`, Telea FMM (`inpaint.rs`), русская фонетика (`russian_g2p.rs`) |
+| **Native Rust Core** | Rust 2021, `jni`, `tokio`, `reqwest` (`rustls` + `socks`), `adblock`, `image`, `zip`, `rar-reader`, `sentencepiece-rs`, Telea FMM (`inpaint.rs`), русская фонетика (`russian_g2p/`) |
 | **On-Device LLM** | C++17 JNI-обвязка + `llama.cpp` (`llama-cpp-sys-2 0.1.155`) + `Qwen3.5-0.8B` GGUF (`Q4_K_M`) |
 | **OCR, Vision & Translation** | ONNX Runtime (`1.21.1`), LiteRT (`2.4.0`), Tesseract 5 (`4.9.0`), Google ML Kit |
 | **Documents** | `pdfbox-android` (`2.0.27.0`), потоковые парсеры EPUB/FB2/MOBI/OPDS/OOXML/ODF/RTF/Markdown |
@@ -368,9 +369,9 @@ cd rust/mbrowser-core && cargo test --locked
 
 ### Проверки CI и безопасность цепочки поставок
 
-GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт, тесты и V8-покрытие WebExtension (`webextension-check`, Node 22 + ESLint 10 + `node:test`), тесты Python-утилит моделей и SBOM (`python-tools-check`, `pytest`), изолированную задачу `detekt` (`verifyUiModularity`, `verifyLocalizationParity` и нулевой baseline Detekt по всем 7 Gradle-модулям), а в основном контуре `build` — Rust-тесты, multi-module Android Lint, JVM и Robolectric Compose UI-тесты, контроль покрытия Kover (`minBound(33)` для корня + пороговые правила по каждому из 7 модулей) и инструментальные `@SmallTest` + `@LargeTest` E2E-тесты на эмуляторе API 36. Отдельный workflow [`supply-chain.yml`](.github/workflows/supply-chain.yml) выполняет `cargo-audit`, `cargo-deny`, `npm audit`, генерацию объединённого **CycloneDX 1.5 SBOM** (`cyclonedxBom` + `tools/sbom/merge_sbom.py`) и сканирование `osv-scanner` (см. [SECURITY.md](SECURITY.md)).
+GitHub Actions запускает проверки гигиены репозитория (`repo-hygiene`), линт, тесты и V8-покрытие WebExtension (`webextension-check`, Node 22 + ESLint 10 + `node:test`), тесты Python-утилит моделей и SBOM (`python-tools-check`, `pytest`), изолированную задачу `detekt` (`verifyCodeModularity`, `verifyUiModularity`, `verifyLocalizationParity` и нулевой baseline Detekt по всем 7 Gradle-модулям), а в основном контуре `build` — Rust-тесты, multi-module Android Lint, JVM и Robolectric Compose UI-тесты, контроль покрытия Kover (`minBound(58)` для корня + пороговые правила по каждому из 7 модулей) и инструментальные `@SmallTest` + `@LargeTest` E2E-тесты на эмуляторе API 36. Отдельный workflow [`supply-chain.yml`](.github/workflows/supply-chain.yml) выполняет `cargo-audit`, `cargo-deny`, `npm audit`, генерацию объединённого **CycloneDX 1.5 SBOM** (`cyclonedxBom` + `tools/sbom/merge_sbom.py`) и сканирование `osv-scanner` (см. [SECURITY.md](SECURITY.md)).
 
-Из каталога `android` запустите `./gradlew verifyUiModularity verifyLocalizationParity detekt lintDebug test testDebugUnitTest :koverVerify` (в Windows используйте `.\gradlew.bat`), а для WebExtension в `webextension/` — `npm ci && npm run lint && npm run test:coverage`. Подробный справочник команд находится в [PASSPORT.md](PASSPORT.md).
+Из каталога `android` запустите `./gradlew verifyCodeModularity verifyUiModularity verifyLocalizationParity detekt lintDebug test testDebugUnitTest :koverVerify` (в Windows используйте `.\gradlew.bat`), а для WebExtension в `webextension/` — `npm ci && npm run lint && npm run test:coverage`. Подробный справочник команд находится в [PASSPORT.md](PASSPORT.md).
 
 `security-crypto:1.1.0` служит для чтения формата старых версий. При обновлении приложение переносит данные в хранилище Android Keystore и удаляет старое после записи нового. Подготовка к `targetSdk 37` включает поддержку разрешения `ACCESS_LOCAL_NETWORK` для LAN-адресов, прокси и локальных сервисов на Android 17.
 

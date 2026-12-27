@@ -9,21 +9,25 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import org.xmlpull.v1.XmlPullParser
 
-private const val MAX_EPUB_FILE_BYTES = 256L * 1024 * 1024
-private const val MAX_EPUB_XML_BYTES = 8 * 1024 * 1024
-private const val MAX_EPUB_CHAPTER_BYTES = 8 * 1024 * 1024
-private const val MAX_EPUB_TOTAL_TEXT_BYTES = 48 * 1024 * 1024
-private const val MAX_EPUB_IMAGE_BYTES = 12 * 1024 * 1024
-private const val MAX_EPUB_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024
-private const val MAX_EPUB_IMAGES = 120
-private const val EPUB_COPY_BUF_BYTES = 32 * 1024
-private const val EPUB_HEADING_MAX_CHARS = 120
-private const val EPUB_MAX_TOC_LEVEL = 4
-private const val NAV_GRP_ANCHOR = 3
-private const val NAV_GRP_HREF = 4
-private const val NAV_GRP_LABEL = 5
+internal const val MAX_EPUB_FILE_BYTES = 256L * 1024 * 1024
+internal const val MAX_EPUB_XML_BYTES = 8 * 1024 * 1024
+internal const val MAX_EPUB_CHAPTER_BYTES = 8 * 1024 * 1024
+internal const val MAX_EPUB_TOTAL_TEXT_BYTES = 48 * 1024 * 1024
+internal const val MAX_EPUB_IMAGE_BYTES = 12 * 1024 * 1024
+internal const val MAX_EPUB_TOTAL_IMAGE_BYTES = 24 * 1024 * 1024
+internal const val MAX_EPUB_IMAGES = 120
+internal const val MAX_EPUB_ZIP_ENTRIES = 10_000
+internal const val EPUB_COPY_BUF_BYTES = 32 * 1024
+internal const val EPUB_ZIP_HEADING_MAX_CHARS = 120
+internal const val EPUB_MAX_TOC_LEVEL = 4
+internal const val EPUB_COMMENT_OPEN_LEN = 4
+internal const val EPUB_COMMENT_CLOSE_LEN = 3
+internal const val NAV_GRP_ANCHOR = 3
+internal const val NAV_GRP_HREF = 4
+internal const val NAV_GRP_LABEL = 5
 
-private val epubSupportedImageExts = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+internal val epubSupportedImageExts = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
+
 
 /**
  * Streaming EPUB 2/3 parser backed by [ZipFile] so archives above 32 MiB open cleanly
@@ -116,7 +120,7 @@ object EpubZipReader {
         val sectionText = paragraphs.filter { it.kind != BookParagraphKind.IMAGE && it.text.isNotBlank() }
             .joinToString("\n\n") { it.text }
         return DocumentSection(
-            title = title.take(EPUB_HEADING_MAX_CHARS),
+            title = title.take(EPUB_ZIP_HEADING_MAX_CHARS),
             text = sectionText,
             level = tocEntry?.level ?: 1,
             id = manifestItem.id,
@@ -155,7 +159,7 @@ object EpubZipReader {
     }
 }
 
-private data class EpubManifestItem(
+internal data class EpubManifestItem(
     val id: String,
     val href: String,
     val mediaType: String,
@@ -163,7 +167,7 @@ private data class EpubManifestItem(
     val isCoverProperty: Boolean,
 )
 
-private data class OpfPackage(
+internal data class OpfPackage(
     val packagePath: String,
     val title: String,
     val authors: List<String>,
@@ -198,24 +202,28 @@ private data class OpfPackage(
     }
 }
 
-private data class TocItem(
+internal data class TocItem(
     val title: String,
     val level: Int,
 )
 
-private class EpubImageBudgetTracker {
+internal class EpubImageBudgetTracker {
     var totalBytes: Int = 0
     var count: Int = 0
     var totalTextBytes: Int = 0
 }
 
-private class EpubZipIndex(private val zip: ZipFile) {
+internal class EpubZipIndex(private val zip: ZipFile) {
     private val exactEntries = LinkedHashMap<String, ZipEntry>()
     private val lowerEntries = HashMap<String, ZipEntry>()
 
     init {
         val entries = zip.entries()
+        var seen = 0
         while (entries.hasMoreElements()) {
+            check(++seen <= MAX_EPUB_ZIP_ENTRIES) {
+                docStr(R.string.doc_doc_too_many_entries, "Document has too many embedded entries")
+            }
             val entry = entries.nextElement()
             if (entry.isDirectory) continue
             val normalized = normalizeZipPath(entry.name)
@@ -374,216 +382,3 @@ private fun parseOpfPackage(index: EpubZipIndex, packageFile: String): OpfPackag
     return state.toPackage()
 }
 
-private fun parseTocTitles(index: EpubZipIndex, opf: OpfPackage): Map<String, TocItem> {
-    val result = LinkedHashMap<String, TocItem>()
-    opf.findNavPath()?.let { navPath ->
-        index.readBytes(navPath, MAX_EPUB_XML_BYTES)?.let { bytes ->
-            parseNavXhtml(navPath, bytes, result)
-        }
-    }
-    if (result.isEmpty()) {
-        opf.findNcxPath()?.let { ncxPath ->
-            index.readBytes(ncxPath, MAX_EPUB_XML_BYTES)?.let { bytes ->
-                parseNcxToc(ncxPath, bytes, result)
-            }
-        }
-    }
-    return result
-}
-
-private fun parseNavXhtml(
-    navPath: String,
-    bytes: ByteArray,
-    out: MutableMap<String, TocItem>,
-) {
-    val html = decodeText(bytes)
-    val navBlock = Regex("""(?is)<nav\b[^>]*(?:epub:type\s*=\s*["'][^"']*toc[^"']*["']|role\s*=\s*["']doc-toc["'])[^>]*>(.*?)</nav>""")
-        .find(html)?.groupValues?.get(1)
-        ?: html
-    val tokenRegex = Regex("""(?is)(<ol\b[^>]*>)|(</ol\s*>)|(<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>(.*?)</a\s*>)""")
-    var depth = 0
-    for (match in tokenRegex.findAll(navBlock)) {
-        when {
-            match.groupValues[1].isNotEmpty() -> depth++
-            match.groupValues[2].isNotEmpty() -> if (depth > 0) depth--
-            match.groupValues[NAV_GRP_ANCHOR].isNotEmpty() -> {
-                val rawHref = match.groupValues[NAV_GRP_HREF].substringBefore('#').trim()
-                val label = readableHtmlText(match.groupValues[NAV_GRP_LABEL]).trim()
-                val resolved = packagePath(navPath, rawHref)
-                if (resolved != null && label.isNotBlank() && resolved !in out) {
-                    out[resolved] = TocItem(
-                        title = label.take(EPUB_HEADING_MAX_CHARS),
-                        level = depth.coerceIn(1, EPUB_MAX_TOC_LEVEL),
-                    )
-                }
-            }
-        }
-    }
-}
-
-private fun parseNcxToc(
-    ncxPath: String,
-    bytes: ByteArray,
-    out: MutableMap<String, TocItem>,
-) {
-    var depth = 0
-    var inLabelText = false
-    val labelBuf = StringBuilder()
-    var pendingLabel = ""
-    elements(bytes) { tag, event ->
-        when (event) {
-            XmlPullParser.START_TAG -> when (tag.name) {
-                "navPoint" -> {
-                    depth++
-                    pendingLabel = ""
-                }
-                "text" -> {
-                    inLabelText = true
-                    labelBuf.clear()
-                }
-                "content" -> {
-                    val src = tag.attr("src")?.substringBefore('#')?.trim().orEmpty()
-                    val resolved = packagePath(ncxPath, src)
-                    if (resolved != null && pendingLabel.isNotBlank() && resolved !in out) {
-                        out[resolved] = TocItem(
-                            title = pendingLabel.take(EPUB_HEADING_MAX_CHARS),
-                            level = depth.coerceIn(1, EPUB_MAX_TOC_LEVEL),
-                        )
-                    }
-                }
-            }
-            XmlPullParser.TEXT -> if (inLabelText) labelBuf.append(tag.text)
-            XmlPullParser.END_TAG -> when (tag.name) {
-                "text" -> {
-                    inLabelText = false
-                    if (pendingLabel.isBlank()) pendingLabel = labelBuf.toString().trim()
-                }
-                "navPoint" -> if (depth > 0) depth--
-            }
-        }
-    }
-}
-
-private val epubBodyRegex = Regex("""(?is)<body\b[^>]*>(.*?)</body\s*>""")
-private val epubHeadingRegex = Regex("""(?is)<h[1-3]\b[^>]*>(.*?)</h[1-3]\s*>""")
-private val epubBlockRegex = Regex(
-    """(?is)<(h[1-6]|blockquote|p|li|pre)\b[^>]*>(.*?)</\1\s*>|""" +
-        """<img\b([^>]*)/?\s*>|""" +
-        """<image\b([^>]*)/?\s*>""",
-)
-private val epubSrcAttrRegex = Regex("""(?is)\b(?:src|xlink:href|href)\s*=\s*["']([^"']+)["']""")
-private val epubAltAttrRegex = Regex("""(?is)\balt\s*=\s*["']([^"']*)["']""")
-
-private fun extractFirstHeading(html: String): String =
-    epubHeadingRegex.find(html)?.groupValues?.get(1)?.let(::readableHtmlText)?.trim().orEmpty()
-
-private val epubSvgBlockRegex = Regex("""(?is)<svg\b[^>]*>(.*?)</svg\s*>""")
-private val epubSvgImageRegex = Regex("""(?is)<image\b([^>]*)/?\s*>""")
-
-private fun extractChapterParagraphs(
-    html: String,
-    chapterPath: String,
-    index: EpubZipIndex,
-    imagesByPath: MutableMap<String, DocumentImage>,
-    tracker: EpubImageBudgetTracker,
-): List<BookParagraph> {
-    val body = epubBodyRegex.find(html)?.groupValues?.get(1) ?: html
-    val result = mutableListOf<BookParagraph>()
-    for (svgMatch in epubSvgBlockRegex.findAll(body)) {
-        for (imgMatch in epubSvgImageRegex.findAll(svgMatch.groupValues[1])) {
-            maybeAppendImageParagraph(imgMatch.groupValues[1], chapterPath, index, imagesByPath, tracker, result)
-        }
-    }
-    val cleaned = stripNoiseHtmlBlocks(body)
-    for (match in epubBlockRegex.findAll(cleaned)) {
-        val tagName = match.groupValues[1].lowercase(Locale.ROOT)
-        if (tagName.isNotEmpty()) {
-            val inner = match.groupValues[2]
-            collectInlineImagesFromChunk(inner, chapterPath, index, imagesByPath, tracker, result)
-            val text = readableHtmlText(inner).trim()
-            if (text.isNotEmpty()) {
-                val kind = when {
-                    tagName.startsWith("h") -> BookParagraphKind.SUBTITLE
-                    tagName == "blockquote" -> BookParagraphKind.CITE
-                    else -> BookParagraphKind.NORMAL
-                }
-                result += BookParagraph(text = text, kind = kind)
-            }
-        } else {
-            val attrs = match.groupValues[3].ifEmpty { match.groupValues[4] }
-            maybeAppendImageParagraph(attrs, chapterPath, index, imagesByPath, tracker, result)
-        }
-    }
-    if (result.isEmpty()) {
-        val fallback = readableHtmlText(cleaned).trim()
-        if (fallback.isNotEmpty()) {
-            fallback.split(Regex("""\n\s*\n"""))
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
-                .forEach { result += BookParagraph(text = it, kind = BookParagraphKind.NORMAL) }
-        }
-    }
-    return result
-}
-
-private fun collectInlineImagesFromChunk(
-    chunk: String,
-    chapterPath: String,
-    index: EpubZipIndex,
-    imagesByPath: MutableMap<String, DocumentImage>,
-    tracker: EpubImageBudgetTracker,
-    out: MutableList<BookParagraph>,
-) {
-    val imgRegex = Regex("""(?is)<(?:img|image)\b([^>]*)/?\s*>""")
-    for (m in imgRegex.findAll(chunk)) {
-        maybeAppendImageParagraph(m.groupValues[1], chapterPath, index, imagesByPath, tracker, out)
-    }
-}
-
-private fun maybeAppendImageParagraph(
-    attrs: String,
-    chapterPath: String,
-    index: EpubZipIndex,
-    imagesByPath: MutableMap<String, DocumentImage>,
-    tracker: EpubImageBudgetTracker,
-    out: MutableList<BookParagraph>,
-) {
-    val rawSrc = epubSrcAttrRegex.find(attrs)?.groupValues?.get(1)?.substringBefore('#')?.trim() ?: return
-    val resolvedPath = packagePath(chapterPath, rawSrc) ?: return
-    val alt = epubAltAttrRegex.find(attrs)?.groupValues?.get(1)?.let(::readableHtmlText)?.trim().orEmpty()
-    val img = loadImageIntoMap(index, resolvedPath, altCaption = alt, imagesByPath, tracker) ?: return
-    out += BookParagraph(
-        text = alt,
-        kind = BookParagraphKind.IMAGE,
-        imageId = img.id,
-    )
-}
-
-private fun loadImageIntoMap(
-    index: EpubZipIndex,
-    normalizedPath: String,
-    altCaption: String,
-    imagesByPath: MutableMap<String, DocumentImage>,
-    tracker: EpubImageBudgetTracker,
-): DocumentImage? {
-    val cached = imagesByPath[normalizedPath]
-    val ext = normalizedPath.substringAfterLast('.', "").lowercase(Locale.ROOT)
-    val remaining = MAX_EPUB_TOTAL_IMAGE_BYTES - tracker.totalBytes
-    val withinBudget = cached == null && ext in epubSupportedImageExts &&
-        tracker.count < MAX_EPUB_IMAGES && remaining > 0
-    val bytes = if (withinBudget) {
-        index.readBytes(normalizedPath, minOf(MAX_EPUB_IMAGE_BYTES, remaining))?.takeIf { it.isNotEmpty() }
-    } else null
-    if (bytes != null) {
-        tracker.count += 1
-        tracker.totalBytes += bytes.size
-        val docImage = DocumentImage(
-            id = normalizedPath,
-            bytes = bytes,
-            caption = altCaption.ifBlank { normalizedPath.substringAfterLast('/') },
-        )
-        imagesByPath[normalizedPath] = docImage
-        return docImage
-    }
-    return cached
-}

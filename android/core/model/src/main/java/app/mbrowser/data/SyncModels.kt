@@ -49,4 +49,12 @@ data class CloudSyncPayload(
     val adBlockCustomRules: List<String> = emptyList(),
     val libraryBookProgress: List<SyncedBookProgress> = emptyList(),
     val passwords: List<PasswordVaultEntry> = emptyList(),
+    val deletedBookmarks: Map<String, Long> = emptyMap(),
+    val deletedReadingList: Map<String, Long> = emptyMap(),
+    val deletedOpdsCatalogs: Map<String, Long> = emptyMap(),
+    val deletedTabGroups: Map<String, Long> = emptyMap(),
+    val deletedSiteProxyRules: Map<String, Long> = emptyMap(),
+    val deletedSiteZoomLevels: Map<String, Long> = emptyMap(),
+    val deletedAdBlockRules: Map<String, Long> = emptyMap(),
+    val deletedPasswords: Map<String, Long> = emptyMap(),
 )

@@ -10,6 +10,7 @@ import android.os.CancellationSignal
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import app.mbrowser.R
+import java.util.concurrent.atomic.AtomicLong
 
 enum class BiometricAvailability {
     AVAILABLE,
@@ -21,6 +22,17 @@ enum class BiometricAvailability {
  * Platform biometric & device-credential lock helper using framework APIs (zero extra deps).
  */
 object BiometricLockController {
+    private val promptGeneration = AtomicLong(0L)
+
+    @Volatile
+    private var activeCancellationSignal: CancellationSignal? = null
+
+    fun cancelActivePrompt() {
+        promptGeneration.incrementAndGet()
+        val signal = activeCancellationSignal
+        activeCancellationSignal = null
+        runCatching { signal?.cancel() }
+    }
     fun availability(context: Context): BiometricAvailability = when {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.R -> availabilityApi30(context)
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> availabilityApi29(context)
@@ -125,12 +137,19 @@ object BiometricLockController {
                 onError(appStr(R.string.biometric_cancelled, "Verification cancelled"))
             }
         }
+        cancelActivePrompt()
+        val gen = promptGeneration.incrementAndGet()
+        val signal = CancellationSignal()
+        activeCancellationSignal = signal
         val callback = object : BiometricPrompt.AuthenticationCallback() {
             override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult?) {
-                onSuccess()
+                if (activeCancellationSignal === signal) activeCancellationSignal = null
+                if (promptGeneration.get() == gen) onSuccess()
             }
 
             override fun onAuthenticationError(errorCode: Int, errString: CharSequence?) {
+                if (activeCancellationSignal === signal) activeCancellationSignal = null
+                if (promptGeneration.get() != gen) return
                 onError(
                     errString?.toString()?.takeIf { it.isNotBlank() }
                         ?: appStr(R.string.biometric_verify_failed, "Could not verify identity"),
@@ -142,9 +161,12 @@ object BiometricLockController {
             }
         }
         runCatching {
-            builder.build().authenticate(CancellationSignal(), executor, callback)
+            builder.build().authenticate(signal, executor, callback)
         }.onFailure { err ->
-            onError(err.message ?: appStr(R.string.biometric_unavailable, "Biometrics unavailable"))
+            if (activeCancellationSignal === signal) activeCancellationSignal = null
+            if (promptGeneration.get() == gen) {
+                onError(err.message ?: appStr(R.string.biometric_unavailable, "Biometrics unavailable"))
+            }
         }
     }
 }

@@ -96,13 +96,25 @@ object ChromeVisibilityPolicy {
         val trimmed = rawUrl.trim()
         if (trimmed.isEmpty()) return ""
         val parsedHost = runCatching { URI(trimmed).host.orEmpty() }.getOrDefault("")
-        val candidate = parsedHost.ifBlank {
-            trimmed.substringAfter("://", "")
+        val candidate = if (parsedHost.isNotBlank()) {
+            parsedHost
+        } else {
+            val authority = trimmed.substringAfter("://", "")
                 .substringBefore('/')
                 .substringBefore('?')
                 .substringBefore('#')
-                .substringBefore(':')
+                .substringAfterLast('@')
+            if (authority.startsWith('[')) {
+                authority.substringBefore(']').removePrefix("[")
+            } else {
+                authority.substringBefore(':')
+            }
         }
-        return candidate.trim().lowercase(Locale.ROOT).removePrefix("www.")
+        return candidate
+            .trim()
+            .removeSurrounding("[", "]")
+            .trimEnd('.')
+            .lowercase(Locale.ROOT)
+            .removePrefix("www.")
     }
 }

@@ -9,12 +9,15 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import app.mbrowser.engine.book.DictionaryLookupResult
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
@@ -50,8 +53,12 @@ internal fun BookWordDictionarySheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var dictVersion by remember { mutableIntStateOf(0) }
-    val customCount = remember(dictVersion) { OfflineWordDictionary.customEntryCount(context.filesDir) }
-    val offlineHit = remember(word, dictVersion) { OfflineWordDictionary.lookup(context.filesDir, word) }
+    var customCount by remember { mutableIntStateOf(0) }
+    var offlineHit by remember(word) { mutableStateOf<DictionaryLookupResult?>(null) }
+    LaunchedEffect(word, dictVersion) {
+        customCount = OfflineWordDictionary.customEntryCountAsync(context.filesDir)
+        offlineHit = OfflineWordDictionary.lookupAsync(context.filesDir, word)
+    }
 
     var translating by remember(word) { mutableStateOf(false) }
     var onlineTranslation by remember(word) { mutableStateOf<String?>(null) }
@@ -81,10 +88,11 @@ internal fun BookWordDictionarySheet(
     }
 
     MBrowserBottomSheet(title = stringResource(R.string.dict_title_word, word), onDismiss = onDismiss) {
-        if (offlineHit != null) {
+        val hit = offlineHit
+        if (hit != null) {
             StatusBox(
-                title = "${offlineHit.matchedLemma} · ${offlineHit.sourceLabel}",
-                detail = offlineHit.definition,
+                title = "${hit.matchedLemma} · ${hit.sourceLabel}",
+                detail = hit.definition,
                 tone = SemanticTone.POSITIVE,
             )
         } else {
@@ -114,12 +122,16 @@ internal fun BookWordDictionarySheet(
                         onClick = {
                             translating = true
                             scope.launch {
-                                onTranslateSnippet(word)
-                                    .onSuccess { onlineTranslation = it }
-                                    .onFailure {
-                                        importStatus = it.message ?: appStr(R.string.pt_translation_error, "Translation error")
-                                    }
-                                translating = false
+                                try {
+                                    onTranslateSnippet(word)
+                                        .onSuccess { onlineTranslation = it }
+                                        .onFailure {
+                                            if (it is CancellationException) throw it
+                                            importStatus = it.message ?: appStr(R.string.pt_translation_error, "Translation error")
+                                        }
+                                } finally {
+                                    translating = false
+                                }
                             }
                         },
                     )

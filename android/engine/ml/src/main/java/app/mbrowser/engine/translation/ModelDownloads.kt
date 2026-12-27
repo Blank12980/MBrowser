@@ -29,6 +29,7 @@ import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
 
 interface ModelDownloadNotifier {
     val modelNotificationId: Int
@@ -96,7 +97,7 @@ object ModelDownloads {
     @Volatile
     var notifierFactory: (Context) -> ModelDownloadNotifier = ::DefaultModelDownloadNotifier
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val jobs = mutableMapOf<String, Job>()
+    private val jobs = ConcurrentHashMap<String, Job>()
     private val _active = MutableStateFlow<Map<String, ModelTransferProgress>>(emptyMap())
     val active = _active.asStateFlow()
     private val _revision = MutableStateFlow(0)
@@ -111,7 +112,7 @@ object ModelDownloads {
         download: suspend ((ModelTransferProgress) -> Unit) -> Unit,
     ) {
         val id = initial.packageId
-        if (id in jobs) return
+        if (jobs.containsKey(id)) return
         val app = context.applicationContext
         try {
             ContextCompat.startForegroundService(app, Intent(app, ModelDownloadService::class.java))
@@ -136,9 +137,11 @@ object ModelDownloads {
         }
         jobs[id] = job
         job.invokeOnCompletion {
+            val removed = jobs.remove(id, job)
             scope.launch {
-                jobs.remove(id)
-                _active.update { it - id }
+                if (removed && !jobs.containsKey(id)) {
+                    _active.update { it - id }
+                }
                 catalogChanged()
             }
         }
@@ -152,7 +155,9 @@ object ModelDownloads {
 
     @MainThread
     fun pauseAll() {
-        jobs.values.toList().forEach(Job::cancel)
+        val activeJobs = jobs.values.toList()
+        if (activeJobs.isEmpty()) return
+        activeJobs.forEach(Job::cancel)
         _messages.tryEmit(mlStr(R.string.ml_dl_paused_by_os, "Android paused background model downloads"))
     }
 

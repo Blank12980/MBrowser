@@ -2,8 +2,12 @@ package app.mbrowser.engine.ocr
 
 import android.graphics.Bitmap
 import android.util.Base64
+import app.mbrowser.engine.HttpProxyCredentials
+import app.mbrowser.engine.NetworkAddressPolicy
+import app.mbrowser.engine.ProxyHttpExecutor
 import app.mbrowser.engine.ml.R
 import app.mbrowser.engine.mlStr
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -19,9 +23,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import java.io.ByteArrayOutputStream
-import java.net.HttpURLConnection
+import java.net.InetAddress
 import java.net.Proxy
-import java.net.URL
+import java.net.URI
 import kotlin.math.roundToInt
 
 /**
@@ -35,6 +39,8 @@ class XiaomiOcrEngine {
         val modelName: String,
         val apiKey: String = "",
         val proxy: Proxy = Proxy.NO_PROXY,
+        val proxyCredentials: HttpProxyCredentials? = null,
+        val hasExplicitProxy: Boolean = false,
     )
 
     suspend fun recognize(
@@ -51,7 +57,7 @@ class XiaomiOcrEngine {
             val content = extractAssistantContent(rawResponse)
             val duration = (System.currentTimeMillis() - started).coerceAtLeast(1L)
             if (markdownMode) buildMarkdownResult(content, duration) else parseStructuredBoxesOrText(content, duration)
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun buildRecognitionPrompt(markdownMode: Boolean): String =
@@ -85,45 +91,63 @@ class XiaomiOcrEngine {
             })
         }
 
-    private fun postChatCompletions(endpoint: EndpointConfig, payload: JsonObject): String {
-        val cleanBase = endpoint.baseUrl.trim().trimEnd('/')
-        check(cleanBase.startsWith("http://", true) || cleanBase.startsWith("https://", true)) {
+    internal fun validateEndpointUrl(rawBaseUrl: String): String {
+        val cleanBase = rawBaseUrl.trim().trimEnd('/')
+        val uri = runCatching { URI(cleanBase).parseServerAuthority() }.getOrNull()
+        val scheme = uri?.scheme?.lowercase(java.util.Locale.ROOT).orEmpty()
+        val host = uri?.host?.let(NetworkAddressPolicy::normalizeHost).orEmpty()
+        check((scheme == "https" || scheme == "http") && host.isNotEmpty()) {
             mlStr(R.string.ml_ocr_xiaomi_url, "Enter a valid Xiaomi-OCR-0 server URL (vLLM / Ollama)")
         }
-        val url = if (cleanBase.endsWith("/chat/completions")) cleanBase else "$cleanBase/chat/completions"
-        val conn = (URL(url).openConnection(endpoint.proxy) as HttpURLConnection).apply {
-            requestMethod = "POST"
-            connectTimeout = CONNECT_TIMEOUT_MS
-            readTimeout = READ_TIMEOUT_MS
-            instanceFollowRedirects = false
-            doOutput = true
-            setRequestProperty("Content-Type", "application/json")
-            if (endpoint.apiKey.isNotBlank()) {
-                setRequestProperty("Authorization", "Bearer ${endpoint.apiKey.trim()}")
+        if (scheme == "http") {
+            val isLoopback = host == "localhost" ||
+                NetworkAddressPolicy.parseIpLiteralOrNull(host)?.isLoopbackAddress == true ||
+                runCatching {
+                    val addrs = InetAddress.getAllByName(host)
+                    addrs.isNotEmpty() && addrs.all(InetAddress::isLoopbackAddress)
+                }.getOrDefault(false)
+            check(isLoopback) {
+                mlStr(R.string.ml_ocr_xiaomi_https, "Xiaomi-OCR-0 requires HTTPS for remote servers")
             }
         }
-        return try {
-            conn.outputStream.bufferedWriter().use { it.write(payload.toString()) }
-            val code = conn.responseCode
-            val stream = if (code in HTTP_SUCCESS_RANGE) conn.inputStream else conn.errorStream
-            val body = stream?.use { input ->
-                val out = ByteArrayOutputStream()
-                val buf = ByteArray(STREAM_BUF_BYTES)
-                while (true) {
-                    val read = input.read(buf)
-                    if (read < 0) break
-                    check(out.size() + read <= MAX_RESPONSE_BYTES) {
-                        mlStr(R.string.ml_ocr_xiaomi_url, "Xiaomi-OCR-0 response exceeds 4 MB limit")
-                    }
-                    out.write(buf, 0, read)
-                }
-                out.toString(Charsets.UTF_8.name())
-            }.orEmpty()
-            check(code in HTTP_SUCCESS_RANGE) { "Xiaomi-OCR-0 HTTP $code: ${body.take(ERROR_PREVIEW_CHARS)}" }
-            body
-        } finally {
-            conn.disconnect()
+        return if (cleanBase.endsWith("/chat/completions")) cleanBase else "$cleanBase/chat/completions"
+    }
+
+    private fun postChatCompletions(endpoint: EndpointConfig, payload: JsonObject): String {
+        val url = validateEndpointUrl(endpoint.baseUrl)
+        val headers = linkedMapOf("Content-Type" to "application/json")
+        if (endpoint.apiKey.isNotBlank()) {
+            headers["Authorization"] = "Bearer ${endpoint.apiKey.trim()}"
         }
+        return ProxyHttpExecutor.postStream(
+            url = url,
+            headers = headers,
+            bodyBytes = payload.toString().toByteArray(Charsets.UTF_8),
+            proxy = endpoint.proxy,
+            proxyCredentials = endpoint.proxyCredentials,
+            connectTimeoutMs = CONNECT_TIMEOUT_MS,
+            readTimeoutMs = READ_TIMEOUT_MS,
+        ).use { resp ->
+            val body = readBoundedResponse(resp.bodyStream)
+            check(resp.statusCode in HTTP_SUCCESS_RANGE) {
+                "Xiaomi-OCR-0 HTTP ${resp.statusCode}: ${body.take(ERROR_PREVIEW_CHARS)}"
+            }
+            body
+        }
+    }
+
+    private fun readBoundedResponse(stream: java.io.InputStream): String {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(STREAM_BUF_BYTES)
+        while (true) {
+            val read = stream.read(buf)
+            if (read < 0) break
+            check(out.size() + read <= MAX_RESPONSE_BYTES) {
+                mlStr(R.string.ml_ocr_xiaomi_resp_large, "Xiaomi-OCR-0 response exceeds 4 MB limit")
+            }
+            out.write(buf, 0, read)
+        }
+        return out.toString(Charsets.UTF_8.name())
     }
 
     private fun buildMarkdownResult(content: String, duration: Long): OcrResult {
@@ -220,8 +244,13 @@ class XiaomiOcrEngine {
             )
         } else bitmap
         val out = ByteArrayOutputStream()
-        scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_ENCODE_QUALITY, out)
-        if (scaled !== bitmap) scaled.recycle()
+        try {
+            check(scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_ENCODE_QUALITY, out)) {
+                mlStr(R.string.ml_ocr_img_prep, "Failed to prepare image")
+            }
+        } finally {
+            if (scaled !== bitmap) scaled.recycle()
+        }
         return "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
     }
 

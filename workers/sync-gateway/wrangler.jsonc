@@ -15,4 +15,21 @@
       "id": "REPLACE_WITH_YOUR_KV_NAMESPACE_ID"
     }
   ]
+  // Optional: enable strictly atomic cross-PoP compare-and-swap via SyncSlotObject Durable Object.
+  // When SYNC_SLOT_DO is bound, /v1/sync/:slotId routes to the Durable Object instead of SYNC_VAULT KV.
+  // ,
+  // "durable_objects": {
+  //   "bindings": [
+  //     {
+  //       "name": "SYNC_SLOT_DO",
+  //       "class_name": "SyncSlotObject"
+  //     }
+  //   ]
+  // },
+  // "migrations": [
+  //   {
+  //     "tag": "v1",
+  //     "new_sqlite_classes": ["SyncSlotObject"]
+  //   }
+  // ]
 }

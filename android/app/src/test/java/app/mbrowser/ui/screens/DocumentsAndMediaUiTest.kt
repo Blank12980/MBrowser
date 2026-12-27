@@ -79,6 +79,7 @@ class DocumentsAndMediaUiTest {
                         zoom = 1.5f,
                         hasOcrLines = true,
                         editState = PhotoEditState(),
+                        bitmapAspectRatio = 1f,
                         selectedAdjustParam = AdjustParam.BRIGHTNESS,
                         markupTool = PhotoMarkupTool.BRUSH,
                         markupColor = Color.Red,

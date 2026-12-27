@@ -4,14 +4,18 @@ import app.mbrowser.core.data.R
 import app.mbrowser.data.AdBlockConfig
 import app.mbrowser.data.DefaultData
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
 import java.util.UUID
 
 private const val MAX_SUBSCRIPTION_BYTES = 8 * 1024 * 1024
+private const val ADBLOCK_ENGINE_FINGERPRINT_VERSION = "v2"
 private const val HEX_RADIX = 16
 private const val BYTE_MASK = 0xff
 private val adBlockStoreWriteLock = Any()
@@ -125,7 +129,8 @@ object AdBlockSubscriptionCatalog {
         "||tass.ru/ads/*",
     )
 
-    val all: List<AdBlockSubscriptionSpec> = buildAdGuardSpecs() + buildUBlockSpecs()
+    val all: List<AdBlockSubscriptionSpec>
+        get() = buildAdGuardSpecs() + buildUBlockSpecs()
 
     private fun buildAdGuardSpecs(): List<AdBlockSubscriptionSpec> {
         val agDefault = DefaultData.defaultAdGuardRules
@@ -248,9 +253,41 @@ class AdBlockSubscriptionStore(
 
     fun loadMetadata(): Map<String, AdBlockListMeta> {
         if (!metaFile.exists()) return emptyMap()
-        return runCatching {
+        return try {
             json.decodeFromString<Map<String, AdBlockListMeta>>(metaFile.readText(Charsets.UTF_8))
-        }.getOrDefault(emptyMap())
+        } catch (_: SerializationException) {
+            quarantineCorruptMeta()
+            rebuildMetadataFromDisk()
+        } catch (_: IllegalArgumentException) {
+            quarantineCorruptMeta()
+            rebuildMetadataFromDisk()
+        }
+    }
+
+    private fun quarantineCorruptMeta() {
+        runCatching {
+            val backup = File(rootDir, "meta.json.corrupt.${System.currentTimeMillis()}")
+            if (!metaFile.renameTo(backup)) {
+                metaFile.copyTo(backup, overwrite = true)
+            }
+        }
+    }
+
+    private fun rebuildMetadataFromDisk(): Map<String, AdBlockListMeta> {
+        val rebuilt = linkedMapOf<String, AdBlockListMeta>()
+        for (id in AdBlockListId.entries) {
+            val file = listFile(id)
+            if (!file.isFile || file.length() !in 1L..MAX_SUBSCRIPTION_BYTES) continue
+            runCatching {
+                val text = file.readText(Charsets.UTF_8)
+                rebuilt[id.key] = AdBlockListMeta(
+                    ruleCount = countActiveRules(text),
+                    updatedAtMs = file.lastModified(),
+                    byteSize = file.length(),
+                )
+            }
+        }
+        return rebuilt
     }
 
     fun activeRulesAndFiles(config: AdBlockConfig): AdBlockActiveBundle {
@@ -280,7 +317,7 @@ class AdBlockSubscriptionStore(
 
         val cleanAgRules = agRules.distinct()
         val cleanUbRules = ubRules.distinct()
-        val fp = computeFingerprint(config, agFiles, ubFiles)
+        val fp = computeFingerprint(config, cleanAgRules, cleanUbRules, agFiles, ubFiles)
         cacheDir.mkdirs()
         return AdBlockActiveBundle(
             adguardRules = cleanAgRules,
@@ -346,6 +383,8 @@ class AdBlockSubscriptionStore(
 
     private fun computeFingerprint(
         config: AdBlockConfig,
+        agRules: List<String>,
+        ubRules: List<String>,
         agFiles: List<String>,
         ubFiles: List<String>,
     ): String {
@@ -354,6 +393,7 @@ class AdBlockSubscriptionStore(
             digest.update(value.toByteArray(Charsets.UTF_8))
             digest.update(0)
         }
+        feed("ev=$ADBLOCK_ENGINE_FINGERPRINT_VERSION")
         feed("ag=${config.adGuardEnabled}")
         feed("ub=${config.uBlockEnabled}")
         feed(
@@ -366,6 +406,8 @@ class AdBlockSubscriptionStore(
                 config.easyListRu,
             ).joinToString(","),
         )
+        agRules.forEach { feed("ar:$it") }
+        ubRules.forEach { feed("ur:$it") }
         config.customRules.forEach { feed("c:$it") }
         (agFiles + ubFiles).forEach { path ->
             val file = File(path)
@@ -385,13 +427,17 @@ class AdBlockSubscriptionStore(
                 out.write(bytes)
                 out.fd.sync()
             }
-            if (tmp.renameTo(target)) {
-                moved = true
-                return
-            }
-            if (target.exists()) target.delete()
-            check(tmp.renameTo(target)) {
-                dataStr(R.string.adblock_err_save, "Failed to save %1\$s", target.name)
+            val atomicOk = runCatching {
+                Files.move(
+                    tmp.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.ATOMIC_MOVE,
+                    StandardCopyOption.REPLACE_EXISTING,
+                )
+                true
+            }.getOrDefault(false)
+            if (!atomicOk) {
+                Files.move(tmp.toPath(), target.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
             moved = true
         } finally {

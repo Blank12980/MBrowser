@@ -158,7 +158,9 @@ internal class GeckoViewportTouchHelper(
             return
         }
         updatePullToRefresh(dyTotal, event.eventTime)
-        accumDy = if (accumDy != 0f && (accumDy > 0f) != (stepDy > 0f)) stepDy else accumDy + stepDy
+        if (stepDy != 0f) {
+            accumDy = if (accumDy != 0f && (accumDy > 0f) != (stepDy > 0f)) stepDy else accumDy + stepDy
+        }
         val sensitivity = sensitivityProvider()
         val hideThresholdPx = sensitivity.hideThresholdDp * density
         val showThresholdPx = sensitivity.showThresholdDp * density

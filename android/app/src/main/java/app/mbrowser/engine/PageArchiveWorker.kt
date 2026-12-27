@@ -121,7 +121,6 @@ private fun writeFallbackZipEntries(
         }
     }.onFailure { err ->
         archive.failWrite(stream)
-        outFile.delete()
         throw err
     }
 }
@@ -193,28 +192,35 @@ class PageArchiveWorker(
     }
 
     private fun writeAtomicZip(outFile: File, payload: ArchiveWorkInput): Int {
-        val streamTmp = File(outFile.parentFile, "${outFile.name}.stream_tmp")
-        val streamedSize = if (RustBridge.isNativeLoaded) {
-            RustBridge.MediaOps.archivePageZipToFile(buildArchiveJsonPayload(payload), streamTmp.absolutePath)
-        } else {
-            -1L
-        }
-        if (isStopped) {
-            streamTmp.delete()
-            File(outFile.parentFile, "${outFile.name}.stream_tmp.tmp").delete()
-            outFile.delete()
-            throw kotlinx.coroutines.CancellationException("Archive worker stopped")
-        }
-        if (streamedSize > 0L && streamTmp.isFile) {
-            if (outFile.exists()) outFile.delete()
-            if (!streamTmp.renameTo(outFile)) {
-                streamTmp.copyTo(outFile, overwrite = true)
-                streamTmp.delete()
+        val streamTmp = File(outFile.parentFile, "${outFile.name}.${UUID.randomUUID()}.stream_tmp")
+        try {
+            val streamedSize = if (RustBridge.isNativeLoaded) {
+                RustBridge.MediaOps.archivePageZipToFile(buildArchiveJsonPayload(payload), streamTmp.absolutePath)
+            } else {
+                -1L
             }
-            return 0
+            if (isStopped) {
+                throw kotlinx.coroutines.CancellationException("Archive worker stopped")
+            }
+            if (streamedSize > 0L && streamTmp.isFile) {
+                if (!streamTmp.renameTo(outFile)) {
+                    val archive = AtomicFile(outFile)
+                    val out = archive.startWrite()
+                    runCatching {
+                        streamTmp.inputStream().use { input -> input.copyTo(out) }
+                        archive.finishWrite(out)
+                    }.onFailure { err ->
+                        archive.failWrite(out)
+                        throw err
+                    }
+                }
+                return 0
+            }
+            return writeFallbackArchiveZip(outFile, payload, isStoppedCheck = { isStopped })
+        } finally {
+            streamTmp.delete()
+            File(outFile.parentFile, "${streamTmp.name}.tmp").delete()
         }
-        streamTmp.delete()
-        return writeFallbackArchiveZip(outFile, payload, isStoppedCheck = { isStopped })
     }
 
     private fun buildArchiveJsonPayload(payload: ArchiveWorkInput): String = JSONObject().apply {

@@ -38,12 +38,30 @@ internal class WebDubbing(
     private val tab: String,
     private val selected: AudioTranscriptState?,
     private val streamServer: LocalDubbingStreamServer? = null,
+    private val pageUrl: String = "",
 ) {
     private val session = UUID.randomUUID().toString()
     private var document = selected?.documentId.orEmpty()
     @Volatile private var position = 0L
     @Volatile private var ready = 0L
     @Volatile private var finished = false
+
+    private fun registerPageOrigin() {
+        val srv = streamServer ?: return
+        val raw = pageUrl.ifBlank { selected?.audioUrl.orEmpty() }
+        val origin = runCatching {
+            val uri = java.net.URI(raw)
+            val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT)
+            val host = uri.host
+            if ((scheme == "http" || scheme == "https") && !host.isNullOrBlank()) {
+                val portPart = if (uri.port > 0) ":${uri.port}" else ""
+                "$scheme://$host$portPart"
+            } else {
+                ""
+            }
+        }.getOrDefault("")
+        if (origin.isNotEmpty()) srv.registerSessionOrigin(session, origin)
+    }
 
     private suspend fun command(action: String, extras: JSONObject.() -> Unit = {}): JSONObject {
         val reply = gecko.requestTabCommand("dubbing", tab, TIMEOUT) {
@@ -73,6 +91,7 @@ internal class WebDubbing(
 
     suspend fun play(processor: SpeechProcessor, status: (String) -> Unit) = coroutineScope {
         try {
+            registerPageOrigin()
             val info = command("start") {
                 selected?.let { put("url", it.audioUrl) }
                 streamServer?.let { srv ->
@@ -134,6 +153,7 @@ internal class WebDubbing(
         status: (String) -> Unit,
     ): TranscriptResult = coroutineScope {
         try {
+            registerPageOrigin()
             val info = command("start") {
                 selected?.let { put("url", it.audioUrl) }
                 put("transcribeOnly", true)
@@ -326,36 +346,38 @@ internal class PageDataSource(
         }
         val reqId = streamServer?.let { UUID.randomUUID().toString() }
         val pendingUpload = reqId?.let { streamServer.registerUpload(sessionId, it) }
-        var fetchSucceeded = false
-        val result = try {
-            fetch(reqId, alignedStart, DUBBING_BLOCK_SIZE).also { fetchSucceeded = true }
+        var handoffToAwait = false
+        try {
+            val result = fetch(reqId, alignedStart, DUBBING_BLOCK_SIZE)
+            if (result.optBoolean("liveCapture")) {
+                throw LiveCaptureSwitchException()
+            }
+            val total = result.getLong("total")
+            check(total > alignedStart && (length == 0L || total == length)) {
+                appStr(R.string.dub_video_source_changed, "Video source changed")
+            }
+            val data = if (result.optBoolean("uploaded") && pendingUpload != null) {
+                handoffToAwait = true
+                pendingUpload.await()
+            } else {
+                if (reqId != null) streamServer.cancelUpload(sessionId, reqId)
+                val encoded = result.getString("data")
+                check(encoded.length <= DUBBING_BLOCK_SIZE * 2)
+                Base64.getDecoder().decode(encoded)
+            }
+            check(data.isNotEmpty() && data.size <= minOf(DUBBING_BLOCK_SIZE.toLong(), total - alignedStart)) {
+                appStr(R.string.dub_invalid_audio_range, "Invalid audio range")
+            }
+            synchronized(cacheLock) {
+                length = total
+                blockCache[alignedStart] = data
+            }
+            return data
         } finally {
-            if (!fetchSucceeded && reqId != null) streamServer.cancelUpload(sessionId, reqId)
+            if (reqId != null && (!handoffToAwait || pendingUpload?.isActive == true)) {
+                streamServer.cancelUpload(sessionId, reqId)
+            }
         }
-        if (result.optBoolean("liveCapture")) {
-            if (reqId != null) streamServer.cancelUpload(sessionId, reqId)
-            throw LiveCaptureSwitchException()
-        }
-        val total = result.getLong("total")
-        check(total > alignedStart && (length == 0L || total == length)) {
-            appStr(R.string.dub_video_source_changed, "Video source changed")
-        }
-        val data = if (result.optBoolean("uploaded") && pendingUpload != null) {
-            pendingUpload.await()
-        } else {
-            if (reqId != null) streamServer.cancelUpload(sessionId, reqId)
-            val encoded = result.getString("data")
-            check(encoded.length <= DUBBING_BLOCK_SIZE * 2)
-            Base64.getDecoder().decode(encoded)
-        }
-        check(data.isNotEmpty() && data.size <= minOf(DUBBING_BLOCK_SIZE.toLong(), total - alignedStart)) {
-            appStr(R.string.dub_invalid_audio_range, "Invalid audio range")
-        }
-        synchronized(cacheLock) {
-            length = total
-            blockCache[alignedStart] = data
-        }
-        return data
     }
 
     private fun schedulePrefetch(nextAlignedStart: Long) {
@@ -391,17 +413,23 @@ internal class PageDataSource(
         if (position !in 0 until currentLength) return -1
         val alignedStart = (position / DUBBING_BLOCK_SIZE) * DUBBING_BLOCK_SIZE
         val block = synchronized(cacheLock) { blockCache[alignedStart] }
-            ?: runCatching {
-                runBlocking { withTimeout(READ_TIMEOUT) { job.ensureActive(); loadBlock(alignedStart) } }
-            }.getOrElse {
-                throw IOException(appStr(R.string.dub_fetch_media_chunk_failed, "Could not retrieve media segment"), it)
-            }
+            ?: loadBlockOrThrowIo(alignedStart)
         val start = (position - alignedStart).toInt()
         val n = minOf(size, block.size - start)
         if (n <= 0) return -1
         block.copyInto(buffer, offset, start, start + n)
         schedulePrefetch(alignedStart + DUBBING_BLOCK_SIZE)
         return n
+    }
+
+    private fun loadBlockOrThrowIo(alignedStart: Long): ByteArray = try {
+        runBlocking { withTimeout(READ_TIMEOUT) { job.ensureActive(); loadBlock(alignedStart) } }
+    } catch (te: kotlinx.coroutines.TimeoutCancellationException) {
+        throw IOException(appStr(R.string.dub_fetch_media_chunk_failed, "Could not retrieve media segment"), te)
+    } catch (err: IllegalStateException) {
+        throw IOException(appStr(R.string.dub_fetch_media_chunk_failed, "Could not retrieve media segment"), err)
+    } catch (err: IllegalArgumentException) {
+        throw IOException(appStr(R.string.dub_fetch_media_chunk_failed, "Could not retrieve media segment"), err)
     }
 
     private companion object {

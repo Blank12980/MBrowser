@@ -44,6 +44,7 @@ class BookNarrationController(
     initialVoiceEntityId: String? = null,
     private val onPersistAudioSelection: (ttsModelId: String?, voiceEntityId: String?) -> Unit = { _, _ -> },
     private val onPersistBufferAheadMinutes: (ttsModelId: String, minutes: Int) -> Unit = { _, _ -> },
+    private val isIncognito: Boolean = false,
 ) {
     companion object {
         private const val DEFAULT_BUFFER_MINUTES = 3
@@ -146,6 +147,7 @@ class BookNarrationController(
                 reserveManager.refreshReserveMetrics()
                 reserveManager.ensureReserveFilling()
             },
+            isIncognito = isIncognito,
         )
         reserveManager = BookNarrationReserveManager(
             bookId = bookId,
@@ -251,10 +253,13 @@ class BookNarrationController(
                 syncMediaService()
             }
             BookNarrationPhase.PAUSED -> {
-                player.resume()
-                _state.update { it.copy(phase = BookNarrationPhase.PLAYING, errorMessage = null) }
-                syncMediaService()
-                reserveManager.ensureReserveFilling()
+                if (player.resume()) {
+                    _state.update { it.copy(phase = BookNarrationPhase.PLAYING, errorMessage = null) }
+                    syncMediaService()
+                    reserveManager.ensureReserveFilling()
+                } else {
+                    playbackHelper.playSpecificChunk(st.sectionIndex, st.chunkIndex, st.positionMs, fromGaplessHandoff = false)
+                }
             }
             BookNarrationPhase.IDLE, BookNarrationPhase.ERROR ->
                 playbackHelper.playSpecificChunk(st.sectionIndex, st.chunkIndex, st.positionMs, fromGaplessHandoff = false)
@@ -472,6 +477,6 @@ class BookNarrationController(
     }
 
     private fun syncMediaService() {
-        BookNarrationMediaSync.sync(appContext, bookTitle, sections, _state.value)
+        BookNarrationMediaSync.sync(appContext, bookTitle, sections, _state.value, isIncognito)
     }
 }

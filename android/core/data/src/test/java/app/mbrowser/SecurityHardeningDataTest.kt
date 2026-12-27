@@ -177,10 +177,10 @@ class SecurityHardeningDataTest {
 
     @Test
     fun backupCryptoRejectsExcessIterationsPrefsCodecAllowlistsAndRestorePreservesLiveOnFailure() {
-        val valid = BackupVaultCrypto.encryptBytes("secret".encodeToByteArray(), "pass1234")
+        val valid = BackupVaultCrypto.encryptBytes("secret".encodeToByteArray(), "pass12345678")
         val excessIters = valid.copyOf()
         ByteBuffer.wrap(excessIters, 5, 4).putInt(2_000_000)
-        assertTrue(runCatching { BackupVaultCrypto.decryptBytes(excessIters, "pass1234") }.isFailure)
+        assertTrue(runCatching { BackupVaultCrypto.decryptBytes(excessIters, "pass12345678") }.isFailure)
 
         val app = ApplicationProvider.getApplicationContext<Application>()
         val manifest = BackupManifest(1, "1.2.1", 11, app.packageName, app.filesDir.absolutePath, 1L, false, 0, 1, emptyList(), 0, 0L)

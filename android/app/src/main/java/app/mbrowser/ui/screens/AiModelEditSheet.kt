@@ -122,15 +122,14 @@ internal fun ModelEditSheet(
     MBrowserBottomSheet(title = stringResource(R.string.ai_model_config_title), onDismiss = onDismiss) {
         MBrowserSelectField(
             label = stringResource(R.string.ai_key_label),
-            options = state.aiApiKeys.map { it.label },
-            selected = selectedKey?.label ?: "",
-            onSelect = { chosen ->
-                state.aiApiKeys.firstOrNull { it.label == chosen }?.let { selectedKeyId = it.id }
-            },
+            options = state.aiApiKeys.map { it.id },
+            selected = selectedKeyId,
+            optionLabel = { id -> state.aiApiKeys.firstOrNull { it.id == id }?.label ?: id },
+            onSelect = { chosenId -> selectedKeyId = chosenId },
         )
         selectedProv?.let {
             Text(
-                text = "Base URL: ${selectedKey?.baseUrlOverride ?: it.baseUrl}",
+                text = stringResource(R.string.ai_base_url_line, selectedKey?.baseUrlOverride ?: it.baseUrl),
                 style = MaterialTheme.typography.labelMedium,
                 color = c.accent,
             )
@@ -364,11 +363,10 @@ private fun TtsModelConfigFields(
 
     MBrowserSelectField(
         label = stringResource(R.string.ai_tts_api_format),
-        options = ttsFormatOptions.map { it.second },
-        selected = ttsFormatOptions.firstOrNull { it.first == ttsApiFormat }?.second ?: ttsAutoLabel,
-        onSelect = { chosen ->
-            onTtsApiFormatChange(ttsFormatOptions.firstOrNull { it.second == chosen }?.first ?: "auto")
-        },
+        options = ttsFormatOptions.map { it.first },
+        selected = ttsFormatOptions.firstOrNull { it.first == ttsApiFormat }?.first ?: "auto",
+        optionLabel = { code -> ttsFormatOptions.firstOrNull { it.first == code }?.second ?: ttsAutoLabel },
+        onSelect = { code -> onTtsApiFormatChange(code) },
     )
     val effectiveBaseUrl = selectedKey?.baseUrlOverride ?: selectedProv?.baseUrl.orEmpty()
     if ("openrouter.ai" in effectiveBaseUrl.lowercase() && ttsApiFormat == "fish_audio") {
@@ -384,9 +382,8 @@ private fun TtsModelConfigFields(
     if (compatibleVoices.isNotEmpty()) {
         val noneOption = stringResource(R.string.ai_voice_not_selected)
         val voiceLabels = buildVoiceOptionLabels(compatibleVoices)
-        val voiceOptions = listOf(noneOption) + compatibleVoices.map { voiceLabels.getValue(it.id) }
+        val voiceIds = listOf("") + compatibleVoices.map { it.id }
         val voiceSubtitles = compatibleVoices.associate { v ->
-            val label = voiceLabels.getValue(v.id)
             val sub = buildString {
                 append("ID: ")
                 append(v.voiceId)
@@ -395,20 +392,15 @@ private fun TtsModelConfigFields(
                     append(v.description)
                 }
             }
-            label to sub
+            v.id to sub
         }
-        val selectedLabel = compatibleVoices.firstOrNull { it.id == ttsDefaultVoiceEntityId }
-            ?.let { voiceLabels.getValue(it.id) } ?: noneOption
         MBrowserSelectField(
             label = stringResource(R.string.ai_voice_default),
-            options = voiceOptions,
-            selected = selectedLabel,
-            optionSubtitles = voiceSubtitles,
-            onSelect = { chosen ->
-                val chosenId = if (chosen == noneOption) ""
-                else compatibleVoices.firstOrNull { voiceLabels[it.id] == chosen }?.id ?: ""
-                onTtsDefaultVoiceChange(chosenId)
-            },
+            options = voiceIds,
+            selected = ttsDefaultVoiceEntityId,
+            optionLabel = { id -> if (id.isEmpty()) noneOption else (voiceLabels[id] ?: id) },
+            optionSubtitle = { id -> voiceSubtitles[id] },
+            onSelect = { chosenId -> onTtsDefaultVoiceChange(chosenId) },
         )
     }
     if (editingModel != null) {

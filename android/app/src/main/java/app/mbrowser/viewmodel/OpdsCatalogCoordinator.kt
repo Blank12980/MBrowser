@@ -79,7 +79,15 @@ class OpdsCatalogCoordinator internal constructor(
 
     private val navigationLock = Any()
     private var activeNavigationJob: Job? = null
+    private var activeDownloadJob: Job? = null
     private val navigationGeneration = AtomicLong(0L)
+
+    fun clearTransientState() {
+        cancelActiveNavigation()
+        activeDownloadJob?.cancel()
+        activeDownloadJob = null
+        _uiState.value = OpdsBrowserUiState()
+    }
 
     private fun cancelActiveNavigation(): Long = synchronized(navigationLock) {
         val next = navigationGeneration.incrementAndGet()
@@ -196,10 +204,7 @@ class OpdsCatalogCoordinator internal constructor(
         val job = scope.launch {
             executeFeedNavigation(reqGen, profileId, catalog, url, pushHistory)
         }
-        synchronized(navigationLock) {
-            if (navigationGeneration.get() == reqGen) activeNavigationJob = job
-            else job.cancel()
-        }
+        if (activeNavigationJob === job) activeNavigationJob = null
     }
 
     fun searchInCatalog(query: String) {
@@ -247,10 +252,7 @@ class OpdsCatalogCoordinator internal constructor(
                 }
             }
         }
-        synchronized(navigationLock) {
-            if (navigationGeneration.get() == reqGen) activeNavigationJob = job
-            else job.cancel()
-        }
+        if (activeNavigationJob === job) activeNavigationJob = null
     }
 
     private suspend fun executeFeedNavigation(
@@ -281,25 +283,44 @@ class OpdsCatalogCoordinator internal constructor(
     fun downloadAcquisition(entry: OpdsEntry, link: OpdsLink, openImmediately: Boolean = false) {
         val catalog = _uiState.value.activeCatalog ?: return
         val profileId = state.value.activeProfileId
+        activeDownloadJob?.cancel()
         _uiState.update { it.copy(downloadingHref = link.href, errorMessage = null) }
-        scope.launch {
-            val downloaded = withContext(ioDispatcher) { fetchBookFile(profileId, catalog, entry, link) }
-            downloaded.onSuccess { tempFile ->
-                docs.importBookWithOutcome(LocalDocumentSource(tempFile.name, path = tempFile.absolutePath)) { outcome ->
-                    _uiState.update { it.copy(downloadingHref = null) }
-                    state.setStatus(outcome.message)
-                    handleDownloadedAcquisitionOutcome(catalog.id, tempFile, outcome, openImmediately)
+        val job = scope.launch {
+            try {
+                val downloaded = withContext(ioDispatcher) { fetchBookFile(profileId, catalog, entry, link) }
+                if (state.value.activeProfileId != profileId || _uiState.value.activeCatalog?.id != catalog.id) {
+                    downloaded.getOrNull()?.delete()
+                    return@launch
                 }
-            }.onFailure { err ->
-                if (err is CancellationException) throw err
-                _uiState.update {
-                    it.copy(
-                        downloadingHref = null,
-                        errorMessage = err.message ?: appStr(R.string.opds_book_download_error, "Book download error"),
-                    )
+                downloaded.onSuccess { tempFile ->
+                    docs.importBookWithOutcome(LocalDocumentSource(tempFile.name, path = tempFile.absolutePath)) { outcome ->
+                        _uiState.update { cur ->
+                            if (cur.downloadingHref == link.href) cur.copy(downloadingHref = null) else cur
+                        }
+                        if (state.value.activeProfileId == profileId) state.setStatus(outcome.message)
+                        handleDownloadedAcquisitionOutcome(catalog.id, tempFile, outcome, openImmediately)
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    _uiState.update {
+                        it.copy(
+                            downloadingHref = null,
+                            errorMessage = err.message ?: appStr(R.string.opds_book_download_error, "Book download error"),
+                        )
+                    }
+                }
+            } finally {
+                _uiState.update { cur ->
+                    if (cur.downloadingHref == link.href && cur.activeCatalog?.id == catalog.id) {
+                        cur.copy(downloadingHref = null)
+                    } else {
+                        cur
+                    }
                 }
             }
         }
+        activeDownloadJob = job
+        job.invokeOnCompletion { if (activeDownloadJob === job) activeDownloadJob = null }
     }
 
     private fun handleDownloadedAcquisitionOutcome(

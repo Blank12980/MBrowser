@@ -224,13 +224,22 @@ private fun DownloadItemActionsSheet(
                     },
                 )
             }
+            var confirmDelete by remember(item.id) { mutableStateOf(false) }
             MBrowserDangerButton(
                 label = stringResource(R.string.common_delete),
-                onClick = {
-                    viewModel.downloads.removeDownload(item.id)
-                    onDismiss()
-                },
+                onClick = { confirmDelete = true },
             )
+            if (confirmDelete) {
+                ConfirmDeleteDialog(
+                    title = stringResource(R.string.common_delete),
+                    detail = item.filename,
+                    onConfirm = {
+                        viewModel.downloads.removeDownload(item.id)
+                        onDismiss()
+                    },
+                    onDismiss = { confirmDelete = false },
+                )
+            }
         }
     }
 }

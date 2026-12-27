@@ -59,6 +59,7 @@ internal class DubbingCoordinator(
     private val gecko: MBrowserGeckoEngine,
     private val scope: CoroutineScope,
     private val streamServer: LocalDubbingStreamServer = LocalDubbingStreamServer(),
+    private val readTtsSkillContent: (filePath: String, inlineFallback: String) -> String = { _, fallback -> fallback },
 ) {
     private val current = MutableStateFlow(DubbingState())
     val ui = current.asStateFlow()
@@ -171,11 +172,11 @@ internal class DubbingCoordinator(
                 val cloud = if (online) endpoints(snapshot, options, llmId) else null
                 val processor = SpeechProcessor(models, options, cloud)
                 if (isTranscript) {
-                    runTranscription(processor, initial, snapshot.activeTabId, id)
+                    runTranscription(processor, initial, snapshot.activeTabId, id, snapshot.activeTab.url)
                 } else if (initial.file != null) {
                     export(processor, initial.file, id)
                 } else {
-                    val session = WebDubbing(gecko, snapshot.activeTabId, initial.selected, streamServer)
+                    val session = WebDubbing(gecko, snapshot.activeTabId, initial.selected, streamServer, snapshot.activeTab.url)
                     page = session
                     session.play(processor) { text -> updateIfCurrent(id) { it.copy(message = text) } }
                     if (generation == id) stop()
@@ -197,6 +198,7 @@ internal class DubbingCoordinator(
         initial: DubbingState,
         activeTabId: String,
         id: Long,
+        pageUrl: String = "",
     ) {
         val dir = File(File(context.cacheDir, "dubbing"), UUID.randomUUID().toString())
         try {
@@ -222,7 +224,7 @@ internal class DubbingCoordinator(
                 }
                 transcriptRes.cues.joinToString("\n") { it.text }
             } else {
-                val session = WebDubbing(gecko, activeTabId, initial.selected, streamServer)
+                val session = WebDubbing(gecko, activeTabId, initial.selected, streamServer, pageUrl)
                 page = session
                 val cues = mutableListOf<TranscriptCue>()
                 val webRes = session.transcribe(
@@ -270,8 +272,7 @@ internal class DubbingCoordinator(
         val voice = resolveEffectiveTtsVoice(tts.model, snapshot.ttsVoices, options.voice)
         val skillPath = tts.model.ttsConfig.skillFilePath
         val skillText = if (skillPath.isNotBlank()) {
-            runCatching { File(skillPath).takeIf(File::isFile)?.readText(Charsets.UTF_8) }.getOrNull()
-                ?: tts.model.ttsConfig.skillContent
+            readTtsSkillContent(skillPath, tts.model.ttsConfig.skillContent)
         } else {
             tts.model.ttsConfig.skillContent
         }
@@ -369,10 +370,7 @@ internal class DubbingCoordinator(
     }
 
     private fun removeResult(dir: File) {
-        File(dir, MOVIE).delete()
-        File(dir, SRT).delete()
-        File(dir, MARKDOWN).delete()
-        dir.delete()
+        if (dir.exists()) dir.deleteRecursively()
     }
 
     private fun describe(failure: Throwable): String = when (failure) {

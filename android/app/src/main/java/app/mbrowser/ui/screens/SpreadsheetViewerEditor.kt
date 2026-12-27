@@ -65,8 +65,8 @@ internal fun SpreadsheetViewerEditor(
     val sheets = remember(initialSheets, defaultFirstSheet, defaultSheetTitle) {
         val normalized = initialSheets.ifEmpty { listOf(DocumentSection(defaultFirstSheet, rows = listOf(listOf("")))) }
             .map { s ->
-                val safeRows = s.rows.ifEmpty { listOf(listOf("")) }.map { it.toMutableList() }.toMutableList()
-                s.title.ifBlank { defaultSheetTitle } to safeRows
+                val safeRows = s.rows.ifEmpty { listOf(listOf("")) }.map { it.toList() }
+                DocumentSection(title = s.title.ifBlank { defaultSheetTitle }, rows = safeRows)
             }
         normalized.toMutableStateList()
     }
@@ -78,7 +78,8 @@ internal fun SpreadsheetViewerEditor(
     var sortRevision by remember { mutableIntStateOf(0) }
 
     val safeSheetIdx = activeSheetIdx.coerceIn(0, sheets.lastIndex)
-    val (_, activeRows) = sheets[safeSheetIdx]
+    val activeSheet = sheets[safeSheetIdx]
+    val activeRows = activeSheet.rows
     val colCount = max(activeRows.maxOfOrNull { it.size } ?: 1, 1)
 
     LaunchedEffect(safeSheetIdx, selectedRow, selectedCol, activeRows.size, sortRevision) {
@@ -87,10 +88,7 @@ internal fun SpreadsheetViewerEditor(
     }
 
     fun emitUpdated() {
-        onSheetsChanged(sheets.map { (title, rows) ->
-            val immutable = rows.map { it.toList() }
-            DocumentSection(title = title, rows = immutable)
-        })
+        onSheetsChanged(sheets.toList())
     }
 
     fun commitCell(r: Int, col: Int, value: String) {
@@ -100,7 +98,7 @@ internal fun SpreadsheetViewerEditor(
         row[col] = value
         val nextRows = activeRows.toMutableList()
         nextRows[r] = row
-        sheets[safeSheetIdx] = sheets[safeSheetIdx].first to nextRows
+        sheets[safeSheetIdx] = activeSheet.copy(rows = nextRows)
         emitUpdated()
     }
 
@@ -123,7 +121,8 @@ internal fun SpreadsheetViewerEditor(
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            sheets.forEachIndexed { idx, (title, _) ->
+            sheets.forEachIndexed { idx, sheet ->
+                val title = sheet.title
                 val active = idx == safeSheetIdx
                 Box(
                     modifier = Modifier
@@ -147,7 +146,7 @@ internal fun SpreadsheetViewerEditor(
             if (editable) {
                 val nextSheetName = stringResource(R.string.sheet_tab_n, sheets.size + 1)
                 MBrowserTextButton(stringResource(R.string.sheet_add_btn), onClick = {
-                    sheets.add(nextSheetName to mutableListOf(MutableList(colCount) { "" }))
+                    sheets.add(DocumentSection(title = nextSheetName, rows = listOf(List(colCount) { "" })))
                     activeSheetIdx = sheets.lastIndex
                     selectedRow = 0
                     selectedCol = 0
@@ -196,8 +195,8 @@ internal fun SpreadsheetViewerEditor(
                 ) {
                     SheetMiniChip(stringResource(R.string.sheet_add_row)) {
                         val next = activeRows.toMutableList()
-                        next.add((selectedRow + 1).coerceAtMost(next.size), MutableList(colCount) { "" })
-                        sheets[safeSheetIdx] = sheets[safeSheetIdx].first to next
+                        next.add((selectedRow + 1).coerceAtMost(next.size), List(colCount) { "" })
+                        sheets[safeSheetIdx] = activeSheet.copy(rows = next)
                         selectedRow = (selectedRow + 1).coerceAtMost(next.lastIndex)
                         sortRevision++
                         emitUpdated()
@@ -206,29 +205,28 @@ internal fun SpreadsheetViewerEditor(
                         if (activeRows.size > 1 && selectedRow in activeRows.indices) {
                             val next = activeRows.toMutableList()
                             next.removeAt(selectedRow)
-                            sheets[safeSheetIdx] = sheets[safeSheetIdx].first to next
+                            sheets[safeSheetIdx] = activeSheet.copy(rows = next)
                             selectedRow = selectedRow.coerceIn(0, next.lastIndex)
                             sortRevision++
                             emitUpdated()
                         }
                     }
                     SheetMiniChip(stringResource(R.string.sheet_add_col)) {
-                        val next = activeRows.map { r -> r.toMutableList().apply { add("") } }.toMutableList()
-                        sheets[safeSheetIdx] = sheets[safeSheetIdx].first to next
+                        val next = activeRows.map { r -> r + "" }
+                        sheets[safeSheetIdx] = activeSheet.copy(rows = next)
                         emitUpdated()
                     }
                     SheetMiniChip(stringResource(if (sortAscending) R.string.sheet_sort_asc else R.string.sheet_sort_desc)) {
                         if (activeRows.size > 1) {
                             val header = activeRows.first()
                             val body = activeRows.drop(1).sortedWith { a, b ->
-                                val av = a.getOrNull(selectedCol).orEmpty()
-                                val bv = b.getOrNull(selectedCol).orEmpty()
-                                val an = av.toDoubleOrNull()
-                                val bn = bv.toDoubleOrNull()
-                                val cmp = if (an != null && bn != null) an.compareTo(bn) else av.compareTo(bv, ignoreCase = true)
+                                val cmp = compareSpreadsheetCells(
+                                    a.getOrNull(selectedCol).orEmpty(),
+                                    b.getOrNull(selectedCol).orEmpty(),
+                                )
                                 if (sortAscending) cmp else -cmp
                             }
-                            sheets[safeSheetIdx] = sheets[safeSheetIdx].first to (listOf(header) + body).toMutableList()
+                            sheets[safeSheetIdx] = activeSheet.copy(rows = listOf(header) + body)
                             sortAscending = !sortAscending
                             sortRevision++
                             emitUpdated()
@@ -355,5 +353,24 @@ private fun SheetMiniChip(label: String, onClick: () -> Unit) {
             .padding(horizontal = 9.dp, vertical = 5.dp),
     ) {
         Text(text = label, style = MaterialTheme.typography.labelSmall, color = c.ink)
+    }
+}
+
+/**
+ * Total-order comparator safe for TimSort on mixed numeric / non-numeric columns:
+ * finite numbers strictly precede non-numeric text, compared numerically; non-numeric
+ * text is compared case-insensitively with a case-sensitive tie-breaker.
+ */
+internal fun compareSpreadsheetCells(a: String, b: String): Int {
+    val numA = a.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+    val numB = b.trim().toDoubleOrNull()?.takeIf { it.isFinite() }
+    return when {
+        numA != null && numB != null -> numA.compareTo(numB)
+        numA != null -> -1
+        numB != null -> 1
+        else -> {
+            val ci = a.compareTo(b, ignoreCase = true)
+            if (ci != 0) ci else a.compareTo(b)
+        }
     }
 }

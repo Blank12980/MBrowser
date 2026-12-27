@@ -35,6 +35,10 @@ import app.mbrowser.ui.theme.MBrowserActionsRow
 import app.mbrowser.ui.theme.MBrowserBottomSheet
 import app.mbrowser.ui.theme.MBrowserColors
 import app.mbrowser.ui.theme.MBrowserDangerButton
+import androidx.compose.foundation.layout.sizeIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import app.mbrowser.ui.theme.MBrowserTokens
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserPrimaryButton
 import app.mbrowser.ui.theme.MBrowserRuleList
@@ -281,8 +285,13 @@ fun SiteInfoDialog(
                             color = c.ink,
                             modifier = Modifier.weight(1f),
                         )
+                        val zoomOutDesc = stringResource(R.string.zoom_decrease_desc)
+                        val zoomInDesc = stringResource(R.string.zoom_increase_desc)
                         MBrowserTextButton(
                             label = "−",
+                            modifier = Modifier
+                                .sizeIn(minWidth = MBrowserTokens.TouchTarget, minHeight = MBrowserTokens.TouchTarget)
+                                .semantics { contentDescription = zoomOutDesc },
                             onClick = { viewModel.integrations.stepSiteZoom(host, -10) },
                         )
                         Text(
@@ -295,6 +304,9 @@ fun SiteInfoDialog(
                         )
                         MBrowserTextButton(
                             label = "+",
+                            modifier = Modifier
+                                .sizeIn(minWidth = MBrowserTokens.TouchTarget, minHeight = MBrowserTokens.TouchTarget)
+                                .semantics { contentDescription = zoomInDesc },
                             onClick = { viewModel.integrations.stepSiteZoom(host, 10) },
                         )
                         if (zoomPct != 100) {

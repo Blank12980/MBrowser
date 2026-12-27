@@ -28,7 +28,7 @@ object OfflinePageFiles {
         """<meta charset="utf-8"><meta http-equiv="Content-Security-Policy" """ +
             """content="default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; """ +
             """font-src data:; media-src data:; base-uri 'none'; form-action 'none'">"""
-    private val head = Regex("<head(?:\\s[^>]*)?>", RegexOption.IGNORE_CASE)
+    private val rawSkipTags = setOf("script", "style", "title", "textarea", "xmp", "noembed", "noframes", "noscript")
     private val mediaTag = Regex("""<(img|video|image)\b[^>]*>""", RegexOption.IGNORE_CASE)
     private val mediaAttr = Regex("""\b(src|poster|xlink:href|href)\s*=\s*(?:"([^"]*)"|'([^']*)')""", RegexOption.IGNORE_CASE)
     private val legacyAsset = Regex("""assets/img_(\d+)\.(webp|png|jpe?g|gif|avif|svg)""", RegexOption.IGNORE_CASE)
@@ -131,20 +131,64 @@ object OfflinePageFiles {
         return write(output, html)
     }
 
+    private const val COMMENT_OPEN_LEN = 4
+    private const val COMMENT_CLOSE_LEN = 3
+
+    private fun findHeadInsertionIndex(html: String): Int? {
+        var i = 0
+        var result: Int? = null
+        while (i < html.length && result == null) {
+            val lt = html.indexOf('<', i)
+            if (lt < 0) {
+                i = html.length
+            } else if (html.startsWith("<!--", lt)) {
+                val endComment = html.indexOf("-->", lt + COMMENT_OPEN_LEN)
+                i = if (endComment >= 0) endComment + COMMENT_CLOSE_LEN else html.length
+            } else {
+                val (foundIdx, nextPos) = inspectTagAt(html, lt)
+                result = foundIdx
+                i = nextPos
+            }
+        }
+        return result
+    }
+
+    private fun inspectTagAt(html: String, lt: Int): Pair<Int?, Int> {
+        val isClose = lt + 1 < html.length && html[lt + 1] == '/'
+        val nameStart = if (isClose) lt + 2 else lt + 1
+        var nameEnd = nameStart
+        while (nameEnd < html.length && (html[nameEnd].isLetterOrDigit() || html[nameEnd] == '-')) {
+            nameEnd++
+        }
+        val tagName = html.substring(nameStart, nameEnd).lowercase()
+        val gt = html.indexOf('>', nameEnd)
+        return when {
+            gt < 0 -> null to html.length
+            !isClose && tagName == "head" -> (gt + 1) to html.length
+            !isClose && tagName in rawSkipTags -> {
+                val closeTag = html.indexOf("</$tagName", gt + 1, ignoreCase = true)
+                val closeGt = if (closeTag >= 0) html.indexOf('>', closeTag) else -1
+                null to (if (closeGt >= 0) closeGt + 1 else html.length)
+            }
+            else -> null to (gt + 1)
+        }
+    }
+
     fun write(file: File, html: String): File {
-        val policyStart = head.find(html)?.range?.last?.plus(1)
+        val policyStart = findHeadInsertionIndex(html)
         val safeHtml = if (policyStart != null && html.startsWith(POLICY, policyStart)) html else {
             if (policyStart == null) "$POLICY$html"
             else html.substring(0, policyStart) + POLICY + html.substring(policyStart)
         }
         val target = AtomicFile(file)
         val stream = target.startWrite()
+        var finished = false
         try {
             stream.write(safeHtml.encodeToByteArray())
             target.finishWrite(stream)
-        } catch (e: java.io.IOException) {
-            target.failWrite(stream)
-            throw e
+            finished = true
+        } finally {
+            if (!finished) target.failWrite(stream)
         }
         return file
     }
@@ -155,7 +199,7 @@ object OfflinePageFiles {
         var html = zip.getInputStream(entry).use { it.readLimited().decodeToString() }
         val css = zip.getEntry("styles.css")?.let { zip.getInputStream(it).use { input -> input.readLimited().decodeToString() } }
         if (!css.isNullOrBlank()) {
-            val insertion = head.find(html)?.range?.last?.plus(1) ?: 0
+            val insertion = findHeadInsertionIndex(html) ?: 0
             html = html.substring(0, insertion) + "<style>" +
                 css.replace("</style", "<\\/style", ignoreCase = true) + "</style>" + html.substring(insertion)
         }
@@ -321,7 +365,7 @@ object OfflinePageFiles {
             lower.endsWith(".avif") -> "image/avif"
             else -> "image/jpeg"
         }
-        val mime = detectOfflineImageMime(bytes, fallbackMime) ?: fallbackMime
+        val mime = detectOfflineImageMime(bytes, fallbackMime) ?: return null
         return "data:$mime;base64,${Base64.getEncoder().encodeToString(bytes)}" to bytes.size
     }
 
@@ -335,12 +379,26 @@ object OfflinePageFiles {
         require(htmlFile.isFile) {
             dataStr(R.string.offline_err_missing, "Offline file not found")
         }
-        val htmlBytes = htmlFile.readBytes()
+        require(htmlFile.length() <= MAX_HTML_BYTES) {
+            dataStr(R.string.offline_err_too_large, "Page file is too large")
+        }
         val stateJson = """{"url":${JsonPrimitive(url)},""" +
             """"title":${JsonPrimitive(title)},"scrollPct":$scrollPct,"formatVersion":3}"""
         ZipOutputStream(destOut).use { zip ->
             zip.putNextEntry(ZipEntry("index.html"))
-            zip.write(htmlBytes)
+            htmlFile.inputStream().use { input ->
+                val buf = ByteArray(DEFAULT_BUFFER_SIZE)
+                var copied = 0L
+                while (true) {
+                    val count = input.read(buf)
+                    if (count < 0) break
+                    copied += count
+                    require(copied <= MAX_HTML_BYTES) {
+                        dataStr(R.string.offline_err_too_large, "Page file is too large")
+                    }
+                    zip.write(buf, 0, count)
+                }
+            }
             zip.closeEntry()
             zip.putNextEntry(ZipEntry("state.json"))
             zip.write(stateJson.encodeToByteArray())

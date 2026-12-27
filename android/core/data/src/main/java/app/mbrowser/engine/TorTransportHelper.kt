@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import app.mbrowser.core.data.R
 import java.io.IOException
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.util.Locale
@@ -17,6 +18,9 @@ private const val DEFAULT_TOR_PROBE_TIMEOUT_MS = 2_500
 private const val BYTE_MASK = 0xFF
 private const val MAX_TCP_PORT = 65_535
 private const val NANOS_PER_MS = 1_000_000L
+private const val IPV4_LOOPBACK_OCTET = 127
+private const val IPV6_BYTES = 16
+private const val IPV6_LAST_BYTE_IDX = 15
 
 data class TorProbeResult(
     val reachable: Boolean,
@@ -36,12 +40,17 @@ object TorTransportHelper {
 
     private val loopbackHosts = setOf("127.0.0.1", "localhost", "::1")
 
+    private fun resolveLoopbackAddressNoDns(cleanHost: String): InetAddress = when (cleanHost) {
+        "::1" -> InetAddress.getByAddress(ByteArray(IPV6_BYTES).apply { this[IPV6_LAST_BYTE_IDX] = 1 })
+        else -> InetAddress.getByAddress(byteArrayOf(IPV4_LOOPBACK_OCTET.toByte(), 0, 0, 1))
+    }
+
     fun probeLocalSocks5(
         host: String = DEFAULT_TOR_SOCKS_HOST,
         port: Int = DEFAULT_TOR_SOCKS_PORT,
         timeoutMs: Int = DEFAULT_TOR_PROBE_TIMEOUT_MS,
     ): TorProbeResult {
-        val cleanHost = host.trim().lowercase(Locale.ROOT)
+        val cleanHost = host.trim().removeSurrounding("[", "]").lowercase(Locale.ROOT)
         if (cleanHost !in loopbackHosts || port !in 1..MAX_TCP_PORT) {
             return TorProbeResult(
                 false,
@@ -51,7 +60,8 @@ object TorTransportHelper {
         val startedNs = System.nanoTime()
         return try {
             Socket().use { socket ->
-                socket.connect(InetSocketAddress(cleanHost, port), timeoutMs)
+                val loopbackAddr = resolveLoopbackAddressNoDns(cleanHost)
+                socket.connect(InetSocketAddress(loopbackAddr, port), timeoutMs)
                 socket.soTimeout = timeoutMs
                 val out = socket.getOutputStream()
                 out.write(

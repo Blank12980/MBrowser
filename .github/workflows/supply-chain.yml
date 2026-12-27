@@ -30,20 +30,36 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          workspaces: rust/mbrowser-core
+          workspaces: |
+            rust/mbrowser-core
+            rust/mbrowser-plugin-sdk
+            rust/plugins
 
       - name: Install cargo-audit and cargo-deny
         run: |
-          cargo install cargo-audit --locked
-          cargo install cargo-deny --locked
+          cargo install cargo-audit --version 0.23.0 --locked
+          cargo install cargo-deny --version 0.22.3 --locked
 
       - name: Run cargo audit
-        working-directory: rust/mbrowser-core
-        run: cargo audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          for dir in rust/mbrowser-core rust/mbrowser-plugin-sdk rust/plugins; do
+            if [ -f "$dir/Cargo.lock" ]; then
+              (cd "$dir" && cargo audit)
+            fi
+          done
 
       - name: Run cargo deny
-        working-directory: rust/mbrowser-core
-        run: cargo deny check advisories licenses bans sources
+        shell: bash
+        run: |
+          set -euo pipefail
+          (cd rust/mbrowser-core && cargo deny check advisories licenses bans sources)
+          for dir in rust/mbrowser-plugin-sdk rust/plugins; do
+            if [ -f "$dir/Cargo.lock" ]; then
+              (cd "$dir" && cargo deny --config ../mbrowser-core/deny.toml check advisories licenses bans sources)
+            fi
+          done
 
   node-audit:
     name: WebExtension npm audit
@@ -103,9 +119,17 @@ jobs:
             echo "Expected Android CycloneDX BOM at $android_bom" >&2
             exit 1
           fi
+          cargo_args=()
+          for lock in rust/mbrowser-core/Cargo.lock rust/mbrowser-plugin-sdk/Cargo.lock rust/plugins/Cargo.lock; do
+            if [ -f "$lock" ]; then
+              cargo_args+=(--cargo-lock "$lock")
+            fi
+          done
           python tools/sbom/merge_sbom.py \
+            --version 1.4.4 \
             --android "$android_bom" \
-            --cargo-lock rust/mbrowser-core/Cargo.lock \
+            "${cargo_args[@]}" \
+            --cmake-file android/app/src/main/cpp/CMakeLists.txt \
             --models-json android/app/src/main/assets/translation-models.json \
             --npm-package webextension/package.json \
             --npm-package workers/sync-gateway/package.json \
@@ -116,7 +140,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          curl -fsSL -o /tmp/osv-scanner https://github.com/google/osv-scanner/releases/latest/download/osv-scanner_linux_amd64
+          curl -fsSL -o /tmp/osv-scanner https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64
+          echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  /tmp/osv-scanner" | sha256sum -c -
           chmod +x /tmp/osv-scanner
           /tmp/osv-scanner scan source --sbom=mbrowser-unified.cdx.json
 

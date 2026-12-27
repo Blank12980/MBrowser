@@ -122,9 +122,16 @@ fun DataBackupScreen(
                         "Set an encryption passphrase of at least %1\$d characters.",
                         PASSPHRASE_MIN_CHARS,
                     )
-                } else { localError = null; exportLauncher.launch(null) }
+                } else {
+                    localError = null
+                    viewModel.integrations.suppressNextBackgroundLockForSystemPicker()
+                    exportLauncher.launch(null)
+                }
             },
-            onPickImportFolder = { importLauncher.launch(null) },
+            onPickImportFolder = {
+                viewModel.integrations.suppressNextBackgroundLockForSystemPicker()
+                importLauncher.launch(null)
+            },
             onRequestImport = {
                 val needPass = backupState.inspectedManifest?.let {
                     it.hasEncryptedVault || it.payloadEncrypted

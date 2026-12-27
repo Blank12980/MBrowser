@@ -47,25 +47,31 @@ internal fun LocalDocumentSpecializedDialog(
             properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
         ) {
             Box(Modifier.fillMaxSize().testTag(MBrowserTestTags.LOCAL_DOCUMENT_SCREEN)) {
+                val isIncognito = state.activeTab.incognito
+                val targetLang = state.activeTab.targetLanguage
                 LocalComicViewer(
                     source = source,
                     onTranslate = viewModel.translation::translateComicPage,
                     onExit = onClose,
                     isInLibrary = comicInLib,
-                    onAddToLibrary = {
-                        viewModel.docs.addLocalDocumentToLibrary(source) { _, _ ->
-                            addedInSession = true
-                            if (lastComicLoc.isNotBlank()) {
-                                viewModel.docs.syncLibraryBookProgress(
-                                    source = source,
-                                    progressFraction = lastComicFrac,
-                                    locationLabel = lastComicLoc,
-                                )
+                    isIncognito = isIncognito,
+                    targetLang = targetLang,
+                    onAddToLibrary = if (isIncognito) null else {
+                        {
+                            viewModel.docs.addLocalDocumentToLibrary(source) { _, _ ->
+                                addedInSession = true
+                                if (lastComicLoc.isNotBlank()) {
+                                    viewModel.docs.syncLibraryBookProgress(
+                                        source = source,
+                                        progressFraction = lastComicFrac,
+                                        locationLabel = lastComicLoc,
+                                    )
+                                }
                             }
                         }
                     },
                     onPageProgressChanged = { curPage, totalPages ->
-                        if (totalPages > 0) {
+                        if (!isIncognito && totalPages > 0) {
                             val frac = if (totalPages == 1) 1f else ((curPage + 1).toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
                             val loc = appStr(R.string.doc_page_of_total, "Page %1\$d / %2\$d", curPage + 1, totalPages)
                             lastComicFrac = frac
@@ -134,20 +140,23 @@ internal fun LocalDocumentSpecializedDialog(
                     onNotify = viewModel.diagnostics::notifyStatus,
                     onClose = onClose,
                     isInLibrary = pdfInLib,
-                    onAddToLibrary = {
-                        viewModel.docs.addLocalDocumentToLibrary(source) { _, _ ->
-                            addedInSession = true
-                            if (lastPdfLoc.isNotBlank()) {
-                                viewModel.docs.syncLibraryBookProgress(
-                                    source = source,
-                                    progressFraction = lastPdfFrac,
-                                    locationLabel = lastPdfLoc,
-                                )
+                    isIncognito = state.activeTab.incognito,
+                    onAddToLibrary = if (state.activeTab.incognito) null else {
+                        {
+                            viewModel.docs.addLocalDocumentToLibrary(source) { _, _ ->
+                                addedInSession = true
+                                if (lastPdfLoc.isNotBlank()) {
+                                    viewModel.docs.syncLibraryBookProgress(
+                                        source = source,
+                                        progressFraction = lastPdfFrac,
+                                        locationLabel = lastPdfLoc,
+                                    )
+                                }
                             }
                         }
                     },
                     onPageProgressChanged = { curPage, totalPages ->
-                        if (totalPages > 0) {
+                        if (!state.activeTab.incognito && totalPages > 0) {
                             val frac = if (totalPages == 1) 1f else ((curPage + 1).toFloat() / totalPages.toFloat()).coerceIn(0f, 1f)
                             val loc = appStr(R.string.doc_page_of_total, "Page %1\$d / %2\$d", curPage + 1, totalPages)
                             lastPdfFrac = frac
@@ -220,6 +229,7 @@ internal fun BoxScope.LocalDocumentOverlaySheets(
     onChangeFontSizeSp: (Int) -> Unit,
     onChangeDictionaryTapMode: (Boolean) -> Unit = {},
     onToggleSearch: () -> Unit,
+    onSearchHeading: (String) -> Unit = {},
     onSaveMessage: (String?) -> Unit,
     onSaveCopy: () -> Unit,
     onExportPdf: () -> Unit,
@@ -268,6 +278,7 @@ internal fun BoxScope.LocalDocumentOverlaySheets(
                 draftText = draftText,
                 currentPage = index,
                 onSelectPage = onPageChange,
+                onSelectHeading = onSearchHeading,
                 onDismiss = onDismissContents,
             )
         }

@@ -21,22 +21,22 @@ class DataBackupEngineTest {
             "active_profile_id" to "profile-personal",
             "api_key_secret_k1" to "sk-test-12345",
         )
-        val encrypted = BackupVaultCrypto.encryptEntries(entries, "secret-pass")
-        val decrypted = BackupVaultCrypto.decryptEntries(encrypted, "secret-pass")
+        val encrypted = BackupVaultCrypto.encryptEntries(entries, "secret-pass-12")
+        val decrypted = BackupVaultCrypto.decryptEntries(encrypted, "secret-pass-12")
         assertEquals(entries, decrypted)
 
-        val wrongPass = runCatching { BackupVaultCrypto.decryptEntries(encrypted, "wrong-pass") }
+        val wrongPass = runCatching { BackupVaultCrypto.decryptEntries(encrypted, "wrong-pass-12") }
         assertTrue(wrongPass.isFailure)
 
         val tampered = encrypted.copyOf().also { it[it.lastIndex] = (it[it.lastIndex].toInt() xor 0xFF).toByte() }
-        val tamperedResult = runCatching { BackupVaultCrypto.decryptEntries(tampered, "secret-pass") }
+        val tamperedResult = runCatching { BackupVaultCrypto.decryptEntries(tampered, "secret-pass-12") }
         assertTrue(tamperedResult.isFailure)
     }
 
     @Test
     fun vaultCryptoDecryptsZeroBytePlaintext() {
-        val encrypted = BackupVaultCrypto.encryptBytes(ByteArray(0), "secret-pass")
-        val decrypted = BackupVaultCrypto.decryptBytes(encrypted, "secret-pass")
+        val encrypted = BackupVaultCrypto.encryptBytes(ByteArray(0), "secret-pass-12")
+        val decrypted = BackupVaultCrypto.decryptBytes(encrypted, "secret-pass-12")
         assertEquals(0, decrypted.size)
     }
 

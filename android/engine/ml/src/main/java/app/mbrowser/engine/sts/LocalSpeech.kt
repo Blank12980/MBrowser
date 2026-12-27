@@ -5,6 +5,7 @@ import ai.onnxruntime.OrtEnvironment
 import ai.onnxruntime.OrtSession
 import app.mbrowser.engine.translation.configureOrtSessionOptions
 import app.mbrowser.rust.RustSpeechBridge
+import kotlinx.coroutines.CancellationException
 import org.json.JSONObject
 import java.io.Closeable
 import java.io.File
@@ -17,6 +18,9 @@ private const val MILLIS_PER_SECOND = 1000
 private const val SILERO_CONTEXT_SAMPLES = 64
 private const val SILERO_STATE_WIDTH = 128
 private const val SILERO_THRESHOLD = 0.45f
+private const val MIN_PIPER_SAMPLE_RATE = 8_000
+private const val MAX_PIPER_SAMPLE_RATE = 96_000
+private const val MAX_PIPER_TOTAL_SAMPLES = 96_000L * 600L
 private const val TEN = 10
 private const val ELEVEN = 11
 private const val TWENTY = 20
@@ -50,6 +54,11 @@ private fun OrtSession.Result.floats(index: Int) = (get(index) as OnnxTensor).fl
 internal class Silero(private val session: SpeechSession) {
     private val context = FloatArray(SILERO_CONTEXT_SAMPLES)
     private val state = Array(2) { arrayOf(FloatArray(SILERO_STATE_WIDTH)) }
+
+    fun reset() {
+        context.fill(0f)
+        state.forEach { layer -> layer.forEach { it.fill(0f) } }
+    }
 
     fun active(frame: FloatArray): Boolean {
         val samples = context + frame
@@ -104,7 +113,7 @@ internal fun decodeCtc(logits: FloatBuffer, width: Int, tokens: Map<Int, String>
                 best = next
             }
         }
-        if (id != previous && id != 0) append(tokens.getValue(id).replace('▁', ' '))
+        if (id != previous && id != 0) tokens[id]?.let { append(it.replace('▁', ' ')) }
         previous = id
     }
 }
@@ -112,7 +121,9 @@ internal fun decodeCtc(logits: FloatBuffer, width: Int, tokens: Map<Int, String>
 internal class Piper(private val session: SpeechSession, file: File) {
     private val config = JSONObject(File(file.path + ".json").readText())
     private val phonemes = config.getJSONObject("phoneme_id_map")
-    private val rate = config.getJSONObject("audio").getInt("sample_rate")
+    private val rate = config.getJSONObject("audio").getInt("sample_rate").also {
+        require(it in MIN_PIPER_SAMPLE_RATE..MAX_PIPER_SAMPLE_RATE) { "Invalid Piper sample rate: $it" }
+    }
     private val scales = listOf("noise_scale", "length_scale", "noise_w").map {
         config.getJSONObject("inference").getDouble(it).toFloat()
     }.toFloatArray()
@@ -121,15 +132,21 @@ internal class Piper(private val session: SpeechSession, file: File) {
 
     fun synthesize(text: String): FloatArray = resample(synthesizeNative(text), rate, RATE)
 
-    fun synthesizeNative(text: String): FloatArray {
+    fun synthesizeNative(text: String, shouldCancel: () -> Boolean = { false }): FloatArray {
         val chunks = splitIntoPiperChunks(text, PIPER_SENTENCE_MAX_CHARS)
         if (chunks.isEmpty()) return FloatArray(0)
+        if (shouldCancel()) throw CancellationException("Piper synthesis cancelled")
         if (chunks.size == 1) return synthesizeChunk(chunks[0])
         val pauseSamples = (rate * PIPER_PAUSE_MS) / MILLIS_PER_SECOND
-        val parts = chunks.mapNotNull { chunk -> synthesizeChunk(chunk).takeIf { it.isNotEmpty() } }
+        val parts = mutableListOf<FloatArray>()
+        for (chunk in chunks) {
+            if (shouldCancel()) throw CancellationException("Piper synthesis cancelled")
+            synthesizeChunk(chunk).takeIf { it.isNotEmpty() }?.let { parts += it }
+        }
         if (parts.isEmpty()) return FloatArray(0)
-        val totalSize = parts.sumOf { it.size } + pauseSamples * max(0, parts.size - 1)
-        val out = FloatArray(totalSize)
+        val totalLong = parts.fold(0L) { acc, pcm -> acc + pcm.size } + pauseSamples.toLong() * max(0, parts.size - 1)
+        check(totalLong in 0L..MAX_PIPER_TOTAL_SAMPLES) { "Piper synthesized audio exceeds size limit" }
+        val out = FloatArray(totalLong.toInt())
         var offset = 0
         parts.forEachIndexed { idx, pcm ->
             pcm.copyInto(out, offset)

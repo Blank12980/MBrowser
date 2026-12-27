@@ -57,7 +57,7 @@ kover {
         }
         verify {
             rule("Minimum :engine:ml line coverage") {
-                minBound(24)
+                minBound(50)
             }
         }
     }

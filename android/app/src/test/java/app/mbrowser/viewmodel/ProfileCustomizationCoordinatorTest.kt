@@ -72,8 +72,8 @@ class ProfileCustomizationCoordinatorTest {
             events += "prepareOffline:${tab.id}"
         }
         override fun restoreDownloadEntry(entry: DownloadTaskEntry): DownloadTaskEntry = entry.copy(paused = true)
-        override fun switchRustCacheDir(cacheDirPath: String, maxCacheBytes: Long, perSiteQuotaBytes: Long) {
-            events += "switchCache:$cacheDirPath"
+        override fun switchRustCacheDir(profileId: String, cacheDirPath: String, maxCacheBytes: Long, perSiteQuotaBytes: Long) {
+            events += "switchCache:$profileId:$cacheDirPath"
         }
         override fun syncEngineAndRefreshStats() { events += "syncStats" }
         override fun clearOcrCache() { events += "clearOcr" }
@@ -118,11 +118,15 @@ class ProfileCustomizationCoordinatorTest {
 
         coord.switchProfile(p2.id)
         advanceUntilIdle()
+        assertTrue(
+            "switchRustCacheDir must receive new profileId ${p2.id}, events=${hooks.events}",
+            hooks.events.any { it.startsWith("switchCache:${p2.id}:") },
+        )
         assertEquals(p2.id, state.value.activeProfileId)
         assertEquals("tab-work", state.value.activeTabId)
         assertEquals("pw-w", state.value.passwords.single().id)
         assertTrue(hooks.events.contains("closeSessions"))
-        assertTrue(hooks.events.contains("switchCache:/tmp/cache/prof-work"))
+        assertTrue(hooks.events.contains("switchCache:prof-work:/tmp/cache/prof-work"))
         assertTrue(hooks.events.contains("syncStats"))
 
         // Deleting currently active non-default switches to default & deletes files

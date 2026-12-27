@@ -138,7 +138,8 @@ internal object AiAgentCloudHelpers {
               "decisionModel": ${decision?.let(toDto) ?: "null"},
               "imageModel": ${imgGen?.let(toDto) ?: "null"},
               "useDecisionGate": ${decision != null},
-              "maxRetries": ${cfg.maxRetries}
+              "maxRetries": ${cfg.maxRetries},
+              "isIncognito": ${tab.incognito}
             }
         """.trimIndent()
     }

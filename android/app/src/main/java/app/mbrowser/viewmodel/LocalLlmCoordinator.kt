@@ -129,7 +129,12 @@ class LocalLlmCoordinator internal constructor(
 
     fun toggleEnabled(modelId: String) {
         scope.launch {
+            val targetPath = resolveModel(modelId)?.localPath
             store.toggleEnabled(modelId)
+            val nowEnabled = resolveModel(modelId)?.enabled == true
+            if (!nowEnabled && targetPath != null && OfflineMlRuntimePool.activeLocalLlmPath == targetPath) {
+                OfflineMlRuntimePool.clearLocalSlm()
+            }
         }
     }
 
@@ -176,6 +181,10 @@ class LocalLlmCoordinator internal constructor(
                 logger.notifyStatus(msg)
             } catch (err: IllegalStateException) {
                 val msg = "$errorPrefix: ${err.message ?: appStr(R.string.common_error, "error")}"
+                logger.log(catLocalModels, "ERROR", msg)
+                logger.notifyStatus(msg)
+            } catch (err: SecurityException) {
+                val msg = "$errorPrefix: ${err.message ?: appStr(R.string.local_llm_io_error, "I/O error")}"
                 logger.log(catLocalModels, "ERROR", msg)
                 logger.notifyStatus(msg)
             } catch (err: java.io.IOException) {

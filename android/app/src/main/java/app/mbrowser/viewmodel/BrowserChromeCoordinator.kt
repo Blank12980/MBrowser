@@ -48,9 +48,11 @@ class BrowserChromeCoordinator internal constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
     private val canAutoHideChromeBlocked: () -> Boolean = { false },
+    private val isArchiveInProgress: (String) -> Boolean = { false },
 ) {
     private var lastPageMultiTapMs = INITIAL_TAP_MS
     private var lastChromeTransitionMs = INITIAL_TAP_MS
+    private var pendingLibraryRefreshTab: LibrarySubTab? = null
 
     fun navigateScreen(screen: MBrowserScreen, pushToStack: Boolean = true) {
         state.update { st ->
@@ -273,16 +275,25 @@ class BrowserChromeCoordinator internal constructor(
 
     fun refreshLibraryTab() {
         val before = state.value
-        if (before.refreshingLibraryTab != null) return
-        val profile = before.profiles.firstOrNull { it.id == before.activeProfileId } ?: return
         val tab = before.activeLibraryTab
+        if (before.refreshingLibraryTab != null) {
+            pendingLibraryRefreshTab = tab
+            return
+        }
+        val profile = before.profiles.firstOrNull { it.id == before.activeProfileId } ?: return
         state.update { it.copy(refreshingLibraryTab = tab) }
         scope.launch {
+            var nextQueued: LibrarySubTab? = null
             try {
                 val after = withContext(ioDispatcher) { loadRefreshedLibraryState(before, profile, tab) }
                 state.update { now -> mergeRefreshedLibraryState(now, before, after, profile.id, tab) }
             } finally {
+                nextQueued = pendingLibraryRefreshTab
+                pendingLibraryRefreshTab = null
                 state.update { it.copy(refreshingLibraryTab = null) }
+            }
+            if (nextQueued != null && state.value.activeLibraryTab == nextQueued) {
+                refreshLibraryTab()
             }
         }
     }
@@ -331,7 +342,11 @@ class BrowserChromeCoordinator internal constructor(
     }
 
     private fun isCompletedUnmarkedArchive(item: DownloadTaskEntry, file: File): Boolean =
-        item.kind == "archive" && !item.completed && item.failedMessage == null && file.length() > 0L
+        item.kind == "archive" &&
+            !item.completed &&
+            item.failedMessage == null &&
+            !isArchiveInProgress(item.id) &&
+            file.length() > 0L
 
     private fun mergeRefreshedLibraryState(
         now: MBrowserUiState,

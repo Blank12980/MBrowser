@@ -33,38 +33,7 @@ private const val PROXY_RETRY_TIMEOUT_MS = 1_200L
 private const val MAX_TAB_COMMAND_ATTEMPTS = 3
 private const val TAB_COMMAND_RETRY_DELAY_MS = 200L
 
-private data class PendingTabCommand(
-    val deferred: CompletableDeferred<JSONObject>,
-    @Volatile var port: WebExtension.Port? = null,
-)
 
-private class PendingNavGate(
-    val tabId: String,
-    val url: String,
-    val incognito: Boolean,
-    val privateEnabled: Boolean,
-    val result: GeckoResult<AllowOrDeny>,
-)
-
-private class PendingCosmeticResources(
-    val url: String,
-    val css: String,
-    val script: String,
-    val siteSelectors: List<String>,
-) {
-    fun toPayload(): JSONObject = JSONObject().apply {
-        put("type", "tabCommand")
-        put("command", "applyCosmeticResources")
-        put("documentUrl", url)
-        put("css", css)
-        put("script", script)
-        put("siteSelectors", JSONArray(siteSelectors))
-    }
-}
-
-/**
- * Manages the built-in `mbrowser_ext` WebExtension lifecycle, per-tab ports, and RPC commands.
- */
 internal class GeckoExtensionBridge(
     private val engine: MBrowserGeckoEngine,
     private val state: GeckoSharedRuntimeState,
@@ -78,6 +47,7 @@ internal class GeckoExtensionBridge(
     private val portWaiters = ConcurrentHashMap<String, CompletableDeferred<WebExtension.Port>>()
     private val pendingTabCommands = ConcurrentHashMap<String, PendingTabCommand>()
     private val imageDocumentPorts = ConcurrentHashMap<Pair<String, String>, WebExtension.Port>()
+    private val disconnectedSubframeDocIds = ConcurrentHashMap.newKeySet<Pair<String, String>>()
     private val pendingNavGates = mutableListOf<PendingNavGate>()
     private val pendingCosmeticResources = ConcurrentHashMap<String, PendingCosmeticResources>()
 
@@ -170,6 +140,7 @@ internal class GeckoExtensionBridge(
     fun onPageStartCleanup(tabId: String) {
         contentPorts.remove(tabId)
         imageDocumentPorts.keys.removeAll { it.first == tabId }
+        disconnectedSubframeDocIds.removeAll { it.first == tabId }
         pendingCosmeticResources.remove(tabId)
     }
 
@@ -177,6 +148,7 @@ internal class GeckoExtensionBridge(
         portWaiters.remove(tabId)?.cancel()
         contentPorts.remove(tabId)
         imageDocumentPorts.keys.removeAll { it.first == tabId }
+        disconnectedSubframeDocIds.removeAll { it.first == tabId }
         pendingCosmeticResources.remove(tabId)
         val iter = pendingNavGates.iterator()
         while (iter.hasNext()) {
@@ -190,6 +162,7 @@ internal class GeckoExtensionBridge(
 
     fun pruneStalePorts(activeSessionIds: Set<String>) {
         imageDocumentPorts.keys.removeAll { it.first !in activeSessionIds }
+        disconnectedSubframeDocIds.removeAll { it.first !in activeSessionIds }
     }
 
     fun broadcastNetworkEpoch(epoch: Int, reason: String) {
@@ -218,15 +191,25 @@ internal class GeckoExtensionBridge(
     fun dispatchCosmeticResources(
         tabId: String,
         url: String,
+        loadSeq: Long,
         css: String,
         script: String,
         siteSelectors: List<String>,
     ) {
-        val entry = PendingCosmeticResources(url, css, script, siteSelectors)
+        if (loadSeq != (state.sessionLoadSeq[tabId] ?: 0L)) return
+        if (!isSameBaseHttpUrl(url, state.committedUrls[tabId])) return
+        val entry = PendingCosmeticResources(url, loadSeq, css, script, siteSelectors)
         pendingCosmeticResources[tabId] = entry
         state.runOnMain {
+            val curSeq = state.sessionLoadSeq[tabId] ?: 0L
+            if (entry.loadSeq != curSeq || !isSameBaseHttpUrl(entry.url, state.committedUrls[tabId])) {
+                pendingCosmeticResources.remove(tabId, entry)
+                return@runOnMain
+            }
             val port = contentPorts[tabId] ?: return@runOnMain
-            runCatching { port.postMessage(entry.toPayload()) }
+            if (runCatching { port.postMessage(entry.toPayload()) }.isSuccess) {
+                pendingCosmeticResources.remove(tabId, entry)
+            }
         }
     }
 
@@ -388,6 +371,7 @@ internal class GeckoExtensionBridge(
         pendingTabCommands.clear()
         contentPorts.clear()
         imageDocumentPorts.clear()
+        disconnectedSubframeDocIds.clear()
         pendingCosmeticResources.clear()
     }
 
@@ -412,37 +396,19 @@ internal class GeckoExtensionBridge(
         )
         gate.result.complete(if (blocked) AllowOrDeny.DENY else AllowOrDeny.ALLOW)
     }
-
-    private fun handleNavGateTimeout(gate: PendingNavGate) {
-        if (gate !in pendingNavGates) return
-        val tab = state.lastKnownTabs[gate.tabId]
-        val route = configBuilder.resolveProxy(
-            gate.url,
-            tab?.incognito ?: gate.incognito,
-            tab?.incognitoProxyEnabled ?: gate.privateEnabled,
+    private fun handleNavGateTimeout(gate: PendingNavGate) =
+        GeckoExtensionBridgeHelpers.handleNavGateTimeout(
+            state = state,
+            configBuilder = configBuilder,
+            pendingNavGates = pendingNavGates,
+            gate = gate,
+            isConfigSynced = { appliedConfigRevision == configRevision },
+            retryAttachAndPush = {
+                ensureExtensionAttached(runtimeProvider())
+                extensionConfig?.let { cfg -> runCatching { nativePort?.postMessage(cfg) } }
+            },
+            blockUnsafe = ::blockUnsafeNavigation,
         )
-        if (!route.blocked && (appliedConfigRevision == configRevision || !route.required)) {
-            pendingNavGates.remove(gate)
-            gate.result.complete(AllowOrDeny.ALLOW)
-            return
-        }
-        ensureExtensionAttached(runtimeProvider())
-        extensionConfig?.let { cfg -> runCatching { nativePort?.postMessage(cfg) } }
-        state.mainHandler.postDelayed({ finishNavGateTimeout(gate) }, PROXY_RETRY_TIMEOUT_MS)
-    }
-
-    private fun finishNavGateTimeout(gate: PendingNavGate) {
-        if (!pendingNavGates.remove(gate)) return
-        val tab = state.lastKnownTabs[gate.tabId]
-        val blocked = blockUnsafeNavigation(
-            gate.tabId,
-            gate.url,
-            tab?.incognito ?: gate.incognito,
-            tab?.incognitoProxyEnabled ?: gate.privateEnabled,
-            requireAck = true,
-        )
-        gate.result.complete(if (blocked) AllowOrDeny.DENY else AllowOrDeny.ALLOW)
-    }
 
     private fun attachExtension(extension: WebExtension) {
         if (state.disposed) return
@@ -476,28 +442,36 @@ internal class GeckoExtensionBridge(
                         }
                     }
                 })
-                extensionConfig?.let { port.postMessage(it) }
+                extensionConfig?.let { cfg -> runCatching { port.postMessage(cfg) } }
+                rebindLivePrivateTabs()
             }
         }, NATIVE_APP)
         state.sessions.forEach { (tabId, session) -> attachContentDelegate(extension, tabId, session) }
     }
 
+    private fun rebindLivePrivateTabs() {
+        state.sessions.forEach { (tabId, session) ->
+            if (session.settings.usePrivateMode) {
+                sendTabCommand("bindPrivateTab", tabId) { put("policyId", tabId) }
+            }
+        }
+    }
+
     private fun attachContentDelegate(extension: WebExtension, tabId: String, session: GeckoSession) {
         session.webExtensionController.setMessageDelegate(extension, object : WebExtension.MessageDelegate {
             override fun onConnect(port: WebExtension.Port) {
+                val isPrivateSession = session.settings.usePrivateMode
                 if (port.sender.isTopLevel) {
                     contentPorts[tabId] = port
                     portWaiters.remove(tabId)?.complete(port)
-                    val pendingCosmetics = pendingCosmeticResources[tabId]
-                    val currentUrl = state.lastKnownTabs[tabId]?.url.orEmpty()
-                    if (pendingCosmetics != null &&
-                        (currentUrl.isBlank() || isSameBaseHttpUrl(pendingCosmetics.url, currentUrl))
-                    ) {
-                        runCatching { port.postMessage(pendingCosmetics.toPayload()) }
-                    }
+                    deliverPendingCosmeticResources(tabId, port)
                 }
-                if (port.sender.isTopLevel && state.lastKnownTabs[tabId]?.incognito == true) {
-                    sendTabCommand("bindPrivateTab", tabId) { put("policyId", tabId) }
+                if (port.sender.isTopLevel && isPrivateSession) {
+                    val bindMsg = JSONObject()
+                        .put("type", "tabCommand")
+                        .put("command", "bindPrivateTab")
+                        .put("policyId", tabId)
+                    runCatching { port.postMessage(bindMsg) }
                 }
                 port.setDelegate(object : WebExtension.PortDelegate {
                     override fun onPortMessage(message: Any, port: WebExtension.Port) {
@@ -508,6 +482,9 @@ internal class GeckoExtensionBridge(
 
                     override fun onDisconnect(port: WebExtension.Port) {
                         contentPorts.remove(tabId, port)
+                        if (!port.sender.isTopLevel) {
+                            imageDocumentPorts.entries.filter { it.value == port }.forEach { disconnectedSubframeDocIds.add(it.key) }
+                        }
                         imageDocumentPorts.entries.removeAll { it.value == port }
                         pendingTabCommands.entries.forEach { entry ->
                             if (entry.value.port === port) {
@@ -519,10 +496,17 @@ internal class GeckoExtensionBridge(
             }
         }, NATIVE_APP)
     }
+    private fun deliverPendingCosmeticResources(tabId: String, port: WebExtension.Port) =
+        GeckoExtensionBridgeHelpers.deliverPendingCosmeticResources(state, pendingCosmeticResources, tabId, port)
 
     private fun commandPort(tabId: String, message: JSONObject): WebExtension.Port? {
         val documentId = message.optString("documentId")
-        return imageDocumentPorts[tabId to documentId] ?: contentPorts[tabId]
+        if (documentId.isNotEmpty()) {
+            val key = tabId to documentId
+            imageDocumentPorts[key]?.let { return it }
+            if (key in disconnectedSubframeDocIds) return null
+        }
+        return contentPorts[tabId]
     }
 
     private suspend fun executeSingleTabCommandAttempt(
@@ -576,41 +560,19 @@ internal class GeckoExtensionBridge(
         msg: JSONObject,
         pending: PendingTabCommand,
         deferred: CompletableDeferred<JSONObject>,
-    ) {
-        state.runOnMain {
-            val port = commandPort(tabId, msg)
-            if (port == null) {
-                deferred.complete(JSONObject().put("_disconnected", true))
-            } else {
-                pending.port = port
-                if (runCatching { port.postMessage(msg) }.isFailure) {
-                    deferred.complete(JSONObject().put("_disconnected", true))
-                }
-            }
-        }
-    }
+    ) = GeckoExtensionBridgeHelpers.dispatchCommandToPort(state, tabId, msg, pending, deferred, ::commandPort)
 
     private fun applyExtensionPayloadToRuntime(
         payload: JSONObject,
         tabs: List<BrowserTabState>,
         fingerprint: FingerprintConfig,
-    ) {
-        state.runOnMain {
-            processRuntimeProvider()?.settings?.contentBlocking?.let { cb ->
-                val behavior = resolveGeckoCookieBehavior(fingerprint.blockThirdPartyCookies)
-                cb.setCookieBehavior(behavior)
-                cb.setCookieBehaviorPrivateMode(ContentBlocking.CookieBehavior.ACCEPT_NONE)
-            }
-            state.sessions.forEach { (tid, session) ->
-                val tabDesktop = tabs.firstOrNull { it.id == tid }?.desktopMode == true
-                session.settings.userAgentOverride =
-                    if (!tabDesktop && fingerprint.customUserAgent.isNotBlank()) fingerprint.customUserAgent else null
-            }
-            if (extensionConfig?.optJSONObject("config")?.toString() != payload.optJSONObject("config")?.toString()) {
-                payload.put("revision", ++configRevision)
-                extensionConfig = payload
-                nativePort?.postMessage(payload)
-            }
+    ) = GeckoExtensionBridgeHelpers.applyExtensionPayloadToRuntime(
+        state, processRuntimeProvider, payload, tabs, fingerprint,
+    ) { nextPayload ->
+        if (extensionConfig?.optJSONObject("config")?.toString() != nextPayload.optJSONObject("config")?.toString()) {
+            nextPayload.put("revision", ++configRevision)
+            extensionConfig = nextPayload
+            nativePort?.let { port -> runCatching { port.postMessage(nextPayload) } }
         }
     }
 
@@ -618,33 +580,17 @@ internal class GeckoExtensionBridge(
         tabId: String,
         urlHint: String?,
         task: Runnable,
-    ) {
-        if (state.pendingLoads[tabId] !== task) return
-        val tab = state.lastKnownTabs[tabId]
-        val required = configBuilder.resolveProxy(urlHint, tab?.incognito == true, tab?.incognitoProxyEnabled != false).required
-        val canProceedUnacked = appliedConfigRevision == configRevision || !required
-        if (canProceedUnacked) {
-            state.pendingLoads.remove(tabId)
-            task.run()
-            return
-        }
-        // Retry extension spawning/attach once before failing closed so mandatory proxy never leaks direct.
-        ensureExtensionAttached(runtimeProvider())
-        extensionConfig?.let { cfg -> runCatching { nativePort?.postMessage(cfg) } }
-        state.mainHandler.postDelayed({
-            if (state.pendingLoads[tabId] !== task) return@postDelayed
-            state.pendingLoads.remove(tabId)
-            if (appliedConfigRevision == configRevision) {
-                task.run()
-            } else {
-                Log.w(EXT_TAG, "Blocked unproxied load for $tabId: proxy config not applied")
-                engine.onLoadError?.invoke(
-                    tabId,
-                    urlHint,
-                    appStr(R.string.proxy_route_uninitialized, "Proxy route is not initialized yet. Please retry loading."),
-                    true,
-                )
-            }
-        }, PROXY_RETRY_TIMEOUT_MS)
-    }
+    ) = GeckoExtensionBridgeHelpers.handleProxyGateTimeout(
+        state = state,
+        configBuilder = configBuilder,
+        engine = engine,
+        isConfigSynced = { appliedConfigRevision == configRevision },
+        retryAttachAndPush = {
+            ensureExtensionAttached(runtimeProvider())
+            extensionConfig?.let { cfg -> runCatching { nativePort?.postMessage(cfg) } }
+        },
+        tabId = tabId,
+        urlHint = urlHint,
+        task = task,
+    )
 }

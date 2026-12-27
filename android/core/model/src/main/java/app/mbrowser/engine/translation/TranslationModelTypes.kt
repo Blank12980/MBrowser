@@ -179,7 +179,7 @@ data class TranslationSettings(
         if (images && imageModelId.isNotBlank()) imageModelId else modelId
 
     fun effectivePaddleRecPack(): String = paddleRecPackageId.ifBlank {
-        when (sourceLanguage.substringBefore('-')) {
+        when (sourceLanguage.lowercase(java.util.Locale.ROOT).substringBefore('-')) {
             "ko" -> "paddle-v5-ko"
             "ru" -> "paddle-v5-cyrillic"
             else -> if (ocr == TranslationOcr.PADDLE_TINY) "paddle-v6-tiny-rec" else "paddle-v6-rec"

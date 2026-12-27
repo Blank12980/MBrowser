@@ -92,7 +92,7 @@ class WebPageDiscoveryTranslatorTest {
         override fun copyToClipboard(label: String, text: String) = Unit
         override fun updateCacheBudgets(maxCacheBytes: Long, perSiteQuotaBytes: Long) = Unit
         override fun testProxy(uri: String): ProxyTestResultDto = ProxyTestResultDto(false, 0L, "noop")
-        override fun cleanUrl(rawUrl: String): CleanUrlResultDto = CleanUrlResultDto(rawUrl, emptyList())
+        override fun cleanUrl(rawUrl: String, isIncognito: Boolean): CleanUrlResultDto = CleanUrlResultDto(rawUrl, emptyList())
         override fun consumePendingContentPermissionCallback(): ((Boolean) -> Unit)? = null
     }
 

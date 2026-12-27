@@ -89,6 +89,16 @@
     <string name="backup_err_entry_limit">Файл резервной копии превышает лимит: %1$s</string>
     <string name="backup_err_no_manifest">В выбранной папке не найден файл manifest.json резервной копии MBrowser.</string>
     <string name="backup_err_manifest_ver">Неподдерживаемая версия формата резервной копии: %1$d.</string>
+    <string name="backup_err_manifest_enc_missing">В зашифрованной резервной копии отсутствует manifest.enc.</string>
+    <string name="backup_err_hash_mismatch">Ошибка проверки целостности файла резервной копии: %1$s</string>
+    <string name="backup_err_prefs_commit">Не удалось сохранить восстановленные настройки: %1$s</string>
+    <string name="backup_err_rollback">Не удалось вернуть %1$s при откате.</string>
+    <string name="backup_err_frame_flag">Недопустимый флаг кадра архива: %1$d</string>
+    <string name="update_err_truncated">Ответ от GitHub превышает допустимый размер.</string>
+    <string name="update_err_sha_conflict">Обнаружены противоречивые записи SHA-256 для %1$s.</string>
+    <string name="sync_err_url_parts">URL Sync Worker не должен содержать учётные данные, параметры запроса или фрагмент.</string>
+    <string name="agent_patch_dom_too_many">Число операций DOM превышает лимит (%1$d)</string>
+    <string name="agent_patch_unsafe_target">Недопустимый селектор элемента для %1$s</string>
     <string name="backup_selected_folder">Выбранная папка</string>
     <string name="backup_sec_profiles">Профили, вкладки, книги и медиа</string>
     <string name="backup_sec_vault">Пароли и API-ключи (%1$d)</string>

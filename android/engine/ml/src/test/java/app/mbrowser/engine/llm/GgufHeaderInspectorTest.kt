@@ -150,4 +150,34 @@ class GgufHeaderInspectorTest {
         assertEquals("qwen3", res.architecture)
         assertEquals(40960, res.contextLength)
     }
+
+    @Test
+    fun rejectsZeroTensorsSupportsCancellationIgnoresClipCtxAndAllows512KibTemplate() {
+        val zeroTensors = buildSyntheticGguf(tensorCount = 0L)
+        assertTrue(runCatching { GgufHeaderInspector.inspectStream(zeroTensors.inputStream()) }.isFailure)
+
+        val largeTemplate = "x".repeat(200 * 1024)
+        val withClipAndTemplate = buildSyntheticGguf(
+            version = 3,
+            tensorCount = 12L,
+            kvEntries = listOf(
+                kvString("general.architecture", "qwen2"),
+                kvUInt32("qwen2.context_length", 8192),
+                kvUInt32("clip.vision.context_length", 576),
+                kvString("tokenizer.chat_template", largeTemplate),
+            ),
+        )
+        val parsed = GgufHeaderInspector.inspectStream(withClipAndTemplate.inputStream())
+        assertEquals(8192, parsed.contextLength)
+        assertTrue(parsed.hasChatTemplate)
+
+        var checks = 0
+        val cancelled = runCatching {
+            GgufHeaderInspector.inspectStream(withClipAndTemplate.inputStream()) {
+                checks++
+                checks >= 2
+            }
+        }.exceptionOrNull()
+        assertTrue(cancelled is java.util.concurrent.CancellationException)
+    }
 }

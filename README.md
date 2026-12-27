@@ -114,6 +114,7 @@
 - **Update Center (GitHub Releases)**: checks official and optional pre-release builds directly via GitHub Releases with zero telemetry, selects the matching ABI APK, supports resumable foreground-service downloads through proxies, verifies `SHA256SUMS.txt` and APK signing certificates, renders release notes, and launches the Android package installer.
 - **Backup & Zero-Knowledge Cloud E2EE Sync**: full SAF folder backup/restore (`MBE2` / `MBVK`, `PBKDF2-HMAC-SHA256` + `AES-256-GCM`) across debug and release builds, plus optional cross-device E2EE sync for bookmarks, reading list, OPDS catalogs, book progress, proxy/AdBlock rules, and (optionally) passwords via a self-hostable Cloudflare Workers template ([workers/sync-gateway](workers/sync-gateway/)).
 - **Mozilla Add-ons (AMO) Extensions**: search and install Android-compatible Firefox WebExtensions directly from AMO or via HTTPS `.xpi` URLs, toggle enabled state, allow/deny Incognito access, open extension options pages, and uninstall add-ons.
+- **Hybrid Rust Plugin System ([docs/plugins.md](docs/plugins.md))**: install sandboxed Rust → WASM `.mbplugin` packages (`wasmi 2.0.6`, zero W^X issues) or enable compile-time native Rust plugins sharing the same `MBrowserPlugin` SDK trait, with 18 subsystem hooks (network, headers, proxy, AdBlock, URL cleaning, fingerprint, navigation, DOM, tabs, downloads, cloud/offline AI + tools, translation, documents, menu/widgets/theme UI), 26 granular capabilities, Incognito opt-in isolation, and 3 bundled reference plugins (`Privacy Shield`, `Page Studio`, `AI & Reader Copilot`).
 - **Customizable Start Page**: theme-matched, solid color, or built-in/local background image with dimming and independent text scrim settings.
 
 ### Privacy, AdBlock & Per-Site Proxy
@@ -149,7 +150,7 @@ Open **Menu → Speech translation**. Use the active player or long-press the sp
   - **E-Books**: streaming `EPUB` 2/3 parser (`EpubZipReader` bypassing the 32 MiB cap), `FB2`, `FB2.ZIP` / `FBZ`, `MOBI`, `PRC`, `AZW`, `AZW3`, a proxy-aware **OPDS 1.2/2.0** catalog client, and an offline tap-word dictionary;
   - **Comics**: Comic Reader 2.0 (`CBZ` & `CBR` via Rust `rar-reader`) with LTR / Manga RTL / Webtoon modes, pinch-zoom, translated-page disk cache, and translated `CBZ` export;
   - **Office & Text**: `DOCX`, `XLSX`, `PPTX`, `ODT`, `ODS`, `ODP`, `RTF`, `Markdown`, `JSON`, sandboxed `HTML`/`XHTML`/`MHTML` viewer (Preview, Reader, Source, 5 themes, Inspector), `CSV/TSV`, and syntax-highlighted code (including HTML/XML/SVG).
-- **Book TTS Narration**: background playback service, multi-minute lookahead buffering, offline Piper narration using Rust Russian G2P (`russian_g2p.rs`), sleep timer, and optional LLM emotional markup.
+- **Book TTS Narration**: background playback service, multi-minute lookahead buffering, offline Piper narration using Rust Russian G2P (`russian_g2p/`), sleep timer, and optional LLM emotional markup.
 
 ### Storage, Memory Control & 16 KiB Page Size
 - **Data & Memory Screen**: storage breakdown by category, per-process **RAM PSS** (main process vs. GeckoView engine processes), Java/native heap meters, and one-tap background tab unloading (preserving active, pinned, frozen, and Incognito tabs).
@@ -317,7 +318,7 @@ flowchart TB
 | --- | --- |
 | **Android UI & State** | Kotlin, Jetpack Compose (`BOM 2026.11.01`), Material 3, StateFlow, WorkManager |
 | **Web Engine** | Mozilla GeckoView (`162.0`), built-in WebExtension (`mbrowser_ext`) |
-| **Native Rust Core** | Rust 2021, `jni`, `tokio`, `reqwest` (`rustls` + `socks`), `adblock`, `image`, `zip`, `rar-reader`, `sentencepiece-rs`, Telea FMM (`inpaint.rs`), Russian G2P (`russian_g2p.rs`) |
+| **Native Rust Core** | Rust 2021, `jni`, `tokio`, `reqwest` (`rustls` + `socks`), `adblock`, `image`, `zip`, `rar-reader`, `sentencepiece-rs`, Telea FMM (`inpaint.rs`), Russian G2P (`russian_g2p/`) |
 | **On-Device LLM** | C++17 JNI bridge + `llama.cpp` (`llama-cpp-sys-2 0.1.155`) + `Qwen3.5-0.8B` GGUF (`Q4_K_M`) |
 | **OCR, Vision & Translation** | ONNX Runtime (`1.21.1`), LiteRT (`2.4.0`), Tesseract 5 (`4.9.0`), Google ML Kit |
 | **Documents** | `pdfbox-android` (`2.0.27.0`), native streaming EPUB/FB2/MOBI/OPDS/OOXML/ODF/RTF/Markdown parsers |
@@ -370,9 +371,9 @@ cd rust/mbrowser-core && cargo test --locked
 
 ### CI & Supply-Chain Security
 
-GitHub Actions runs repository hygiene checks (`repo-hygiene`), WebExtension lint, unit tests, and V8 coverage (`webextension-check` on Node 22 with ESLint 10 and `node:test`), Python model and SBOM tool tests (`python-tools-check`, `pytest`), an isolated `detekt` job (`verifyUiModularity`, `verifyLocalizationParity`, and zero-baseline Detekt across all 7 Gradle modules), and the main `build` job running Rust unit tests, multi-module Android Lint, JVM & Robolectric Compose UI tests, Kover coverage gates (`minBound(33)` merged plus per-module bounds across all 7 subprojects), and API 36 emulator `@SmallTest` + `@LargeTest` E2E suites. Separately, [`supply-chain.yml`](.github/workflows/supply-chain.yml) runs `cargo-audit`, `cargo-deny`, `npm audit`, unified **CycloneDX 1.5 SBOM** generation (`cyclonedxBom` + `tools/sbom/merge_sbom.py`), and `osv-scanner` (see [SECURITY.md](SECURITY.md)).
+GitHub Actions runs repository hygiene checks (`repo-hygiene`), WebExtension lint, unit tests, and V8 coverage (`webextension-check` on Node 22 with ESLint 10 and `node:test`), Python model and SBOM tool tests (`python-tools-check`, `pytest`), an isolated `detekt` job (`verifyCodeModularity`, `verifyUiModularity`, `verifyLocalizationParity`, and zero-baseline Detekt across all 7 Gradle modules), and the main `build` job running Rust unit tests, multi-module Android Lint, JVM & Robolectric Compose UI tests, Kover coverage gates (`minBound(58)` merged plus per-module bounds across all 7 subprojects), and API 36 emulator `@SmallTest` + `@LargeTest` E2E suites. Separately, [`supply-chain.yml`](.github/workflows/supply-chain.yml) runs `cargo-audit`, `cargo-deny`, `npm audit`, unified **CycloneDX 1.5 SBOM** generation (`cyclonedxBom` + `tools/sbom/merge_sbom.py`), and `osv-scanner` (see [SECURITY.md](SECURITY.md)).
 
-From `android`, run `./gradlew verifyUiModularity verifyLocalizationParity detekt lintDebug test testDebugUnitTest :koverVerify` (use `.\gradlew.bat` on Windows), and from `webextension/`, run `npm ci && npm run lint && npm run test:coverage`. See [PASSPORT.md](PASSPORT.md) for the full command reference.
+From `android`, run `./gradlew verifyCodeModularity verifyUiModularity verifyLocalizationParity detekt lintDebug test testDebugUnitTest :koverVerify` (use `.\gradlew.bat` on Windows), and from `webextension/`, run `npm ci && npm run lint && npm run test:coverage`. See [PASSPORT.md](PASSPORT.md) for the full command reference.
 
 `security-crypto:1.1.0` reads vaults written by older versions. On upgrade, MBrowser migrates the vault to Android Keystore and removes the old copy after saving the new one. Preparing for `targetSdk 37` includes `ACCESS_LOCAL_NETWORK` permission handling for LAN URLs, proxies, and local services on Android 17.
 

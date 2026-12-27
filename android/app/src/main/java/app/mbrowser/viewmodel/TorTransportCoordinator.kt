@@ -12,6 +12,7 @@ import app.mbrowser.engine.appStr
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -43,23 +44,49 @@ class TorTransportCoordinator internal constructor(
     private val _torState = MutableStateFlow(TorUiState())
     val torState: StateFlow<TorUiState> = _torState.asStateFlow()
 
+    private var refreshJob: Job? = null
+    private var previousKillSwitch: Boolean? = null
+    private var previousFingerprint: app.mbrowser.data.FingerprintConfig? = null
+
+    fun clearTransientState() {
+        refreshJob?.cancel()
+        refreshJob = null
+        previousKillSwitch = null
+        previousFingerprint = null
+        _torState.value = TorUiState()
+    }
+
     fun refreshStatus() {
+        refreshJob?.cancel()
+        val profileId = state.value.activeProfileId
         val installed = TorTransportHelper.isOrbotInstalled(appContext)
         _torState.update { it.copy(orbotInstalled = installed, isChecking = true) }
-        scope.launch(ioDispatcher) {
-            val probe = TorTransportHelper.probeLocalSocks5()
-            _torState.update { it.copy(isChecking = false, lastProbe = probe) }
-            if (probe.reachable) {
-                markTorProfileReachable(probe.latencyMs)
+        val job = scope.launch(ioDispatcher) {
+            try {
+                val probe = TorTransportHelper.probeLocalSocks5()
+                if (state.value.activeProfileId != profileId) return@launch
+                _torState.update { it.copy(isChecking = false, lastProbe = probe) }
+                if (probe.reachable) {
+                    markTorProfileReachable(profileId, probe.latencyMs)
+                }
+            } finally {
+                if (state.value.activeProfileId == profileId) {
+                    _torState.update { it.copy(isChecking = false) }
+                }
             }
         }
+        refreshJob = job
+        job.invokeOnCompletion { if (refreshJob === job) refreshJob = null }
     }
 
     fun enableTorMode(incognitoOnly: Boolean = false) {
-        val currentGlobal = state.value.globalProxyId
+        val snapshot = state.value
+        val currentGlobal = snapshot.globalProxyId
         if (!incognitoOnly && currentGlobal != DefaultData.TOR_ORBOT_PROXY_ID) {
             _torState.update { it.copy(previousGlobalProxyId = currentGlobal) }
         }
+        if (previousKillSwitch == null) previousKillSwitch = snapshot.proxyKillSwitch
+        if (previousFingerprint == null) previousFingerprint = snapshot.fingerprintConfig
         state.update { st ->
             val profilesWithTor = ensureTorProfile(st.proxyProfiles)
             val nextGlobal = if (incognitoOnly) st.globalProxyId else DefaultData.TOR_ORBOT_PROXY_ID
@@ -96,9 +123,14 @@ class TorTransportCoordinator internal constructor(
         val fallbackGlobal = _torState.value.previousGlobalProxyId
             ?.takeIf { id -> state.value.proxyProfiles.any { it.id == id } }
             ?: "direct"
+        val restoredKillSwitch = previousKillSwitch
+        val restoredFingerprint = previousFingerprint
+        previousKillSwitch = null
+        previousFingerprint = null
+        _torState.update { it.copy(previousGlobalProxyId = null) }
         state.update { st ->
             val nextIncognito = if (st.incognitoDefaultProxyId == DefaultData.TOR_ORBOT_PROXY_ID) {
-                st.proxyProfiles.firstOrNull { it.id == "socks-nl" }?.id ?: "direct"
+                "direct"
             } else {
                 st.incognitoDefaultProxyId
             }
@@ -110,6 +142,8 @@ class TorTransportCoordinator internal constructor(
             st.copy(
                 globalProxyId = nextGlobal,
                 incognitoDefaultProxyId = nextIncognito,
+                proxyKillSwitch = restoredKillSwitch ?: st.proxyKillSwitch,
+                fingerprintConfig = restoredFingerprint ?: st.fingerprintConfig,
                 statusBanner = appStr(R.string.tor_route_disabled, "Tor route disabled"),
             )
         }
@@ -142,8 +176,9 @@ class TorTransportCoordinator internal constructor(
         return profiles + builtinTor
     }
 
-    private fun markTorProfileReachable(latencyMs: Long) {
+    private fun markTorProfileReachable(profileId: String, latencyMs: Long) {
         state.update { st ->
+            if (st.activeProfileId != profileId) return@update st
             st.copy(
                 proxyProfiles = st.proxyProfiles.map { profile ->
                     if (profile.id == DefaultData.TOR_ORBOT_PROXY_ID) {

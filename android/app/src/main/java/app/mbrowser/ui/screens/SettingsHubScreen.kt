@@ -105,6 +105,12 @@ internal fun SettingsHubScreenContent(
                         leadingIcon = MBrowserIcons.Layers,
                         onClick = { onNavigate(MBrowserScreen.EXTENSIONS) },
                     )
+                    RuleListRow(
+                        title = stringResource(R.string.screen_plugins),
+                        detail = stringResource(R.string.settings_plugins_sub),
+                        leadingIcon = MBrowserIcons.Settings,
+                        onClick = { onNavigate(MBrowserScreen.PLUGINS) },
+                    )
                 }
             }
 

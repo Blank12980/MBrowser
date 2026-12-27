@@ -102,14 +102,26 @@ fn inpaint_pixel(
                 continue;
             }
             let qidx = qy * w + qx;
-            if flag[qidx] != KNOWN {
+            let off = qidx * 4;
+            if flag[qidx] != KNOWN || buf[off + 3] == 0 {
                 continue;
             }
             let d = d2.sqrt();
             let dst = 1.0 / (d * d2);
             let lev = 1.0 / (1.0 + (tp - t[qidx]).abs());
             let mut weight = dst * lev;
-            if !navier_stokes {
+            if navier_stokes {
+                // Propagate along the isophote tangent perpendicular to grad(T).
+                let dir = if grad_tx != 0.0 || grad_ty != 0.0 {
+                    let gnorm = (grad_tx * grad_tx + grad_ty * grad_ty).sqrt();
+                    let iso_x = -grad_ty / gnorm;
+                    let iso_y = grad_tx / gnorm;
+                    ((dx * iso_x + dy * iso_y).abs() / d).max(1.0e-3)
+                } else {
+                    1.0
+                };
+                weight *= dir;
+            } else {
                 let dir = if grad_tx != 0.0 || grad_ty != 0.0 {
                     ((dx * grad_tx + dy * grad_ty).abs() / d).max(1.0e-3)
                 } else {
@@ -117,7 +129,6 @@ fn inpaint_pixel(
                 };
                 weight *= dir;
             }
-            let off = qidx * 4;
             acc[0] += weight * buf[off] as f32;
             acc[1] += weight * buf[off + 1] as f32;
             acc[2] += weight * buf[off + 2] as f32;
@@ -161,9 +172,9 @@ pub fn inpaint_rgba(
     }
 
     let eff_radius = if navier_stokes {
-        (radius + 1).clamp(2, 8) as isize
+        radius.saturating_add(1).clamp(2, 64) as isize
     } else {
-        radius.clamp(2, 7) as isize
+        radius.clamp(2, 64) as isize
     };
 
     let mut out = rgba.to_vec();
@@ -223,7 +234,7 @@ pub fn inpaint_rgba(
                 continue;
             }
             let updated = solve_eikonal(&dist, &flag, width, height, nx, ny);
-            if flag[nidx] == INSIDE || updated < dist[nidx] {
+            if flag[nidx] == INSIDE || updated + 1.0e-4 < dist[nidx] {
                 flag[nidx] = BAND;
                 dist[nidx] = updated;
                 band.push(Reverse(HeapItem::new(updated, nidx)));
@@ -298,5 +309,45 @@ mod tests {
         assert!(inpaint_rgba(&[], &[], 0, 0, 3, false).is_empty());
         let bad = vec![1u8, 2, 3];
         assert_eq!(inpaint_rgba(&bad, &[1], 2, 2, 3, false), bad);
+    }
+
+    #[test]
+    fn handles_max_radius_and_ignores_transparent_neighbors() {
+        let w = 4;
+        let h = 4;
+        let mut rgba = vec![0u8; w * h * 4];
+        let mut mask = vec![0u8; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let off = (y * w + x) * 4;
+                if x == 0 {
+                    rgba[off..off + 4].copy_from_slice(&[255, 0, 0, 0]);
+                } else {
+                    rgba[off..off + 4].copy_from_slice(&[0, 0, 255, 255]);
+                }
+            }
+        }
+        let target = 1 + w;
+        mask[target] = 1;
+        rgba[target * 4..target * 4 + 4].copy_from_slice(&[0, 0, 0, 255]);
+        let out = inpaint_rgba(&rgba, &mask, w, h, usize::MAX, true);
+        assert_eq!(out[target * 4], 0);
+        assert_eq!(out[target * 4 + 2], 255);
+    }
+
+    #[test]
+    fn handles_empty_mask_full_mask_and_zero_radius() {
+        let rgba = vec![10, 20, 30, 255, 40, 50, 60, 255, 70, 80, 90, 255, 100, 110, 120, 255];
+        let empty_mask = vec![0u8; 4];
+        assert_eq!(inpaint_rgba(&rgba, &empty_mask, 2, 2, 3, false), rgba);
+
+        let full_mask = vec![255u8; 4];
+        let full_out = inpaint_rgba(&rgba, &full_mask, 2, 2, 3, true);
+        assert_eq!(full_out.len(), rgba.len());
+
+        let one_mask = vec![0u8, 255, 0, 0];
+        let zero_rad = inpaint_rgba(&rgba, &one_mask, 2, 2, 0, false);
+        assert_eq!(zero_rad.len(), rgba.len());
+        assert_eq!(&zero_rad[0..4], &rgba[0..4]);
     }
 }

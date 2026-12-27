@@ -25,8 +25,11 @@ import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -70,6 +73,7 @@ fun TabsScreen(
     val c = MBrowserColors
     val regularTabs = remember(state.tabs) { state.tabs.filterNot { it.incognito } }
     val privateTabs = remember(state.tabs) { state.tabs.filter { it.incognito } }
+    val validGroupIds = remember(state.tabGroups) { state.tabGroups.map { it.id }.toSet() }
     val showingPrivate = state.activeTabsCollection == 1
     val previewRevision by viewModel.integrations.tabPreviews.revision.collectAsStateWithLifecycle()
     val biometric by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
@@ -83,7 +87,7 @@ fun TabsScreen(
         viewModel.tabs.selectTab(tabId)
     }
 
-    var menuTargetTab by remember { mutableStateOf<BrowserTabState?>(null) }
+    var menuTargetTabId by remember { mutableStateOf<String?>(null) }
     var showNewGroupSheet by remember { mutableStateOf(false) }
     var showCloseUnpinnedSheet by remember { mutableStateOf(false) }
     var newGroupName by remember { mutableStateOf("") }
@@ -156,13 +160,18 @@ fun TabsScreen(
                             }
                         } else {
                             item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
-                            items(privateTabs, key = { "${it.id}-$previewRevision" }) { tab ->
+                            items(privateTabs, key = { it.id }) { tab ->
+                                val preview by produceState<Bitmap?>(null, tab.id, tab.incognito, previewRevision) {
+                                    value = withContext(Dispatchers.IO) {
+                                        viewModel.integrations.tabPreviews.get(tab.id, tab.incognito)
+                                    }
+                                }
                                 TabRuleRow(
                                     tab = tab,
                                     isActive = tab.id == state.activeTabId,
-                                    previewBitmap = viewModel.integrations.tabPreviews.get(tab.id, tab.incognito),
+                                    previewBitmap = preview,
                                     onOpen = { openTabWithPreviewCapture(tab.id) },
-                                    onMenu = { menuTargetTab = tab },
+                                    onMenu = { menuTargetTabId = tab.id },
                                 )
                             }
                         }
@@ -176,16 +185,21 @@ fun TabsScreen(
                                 )
                             }
                         } else {
-                            val ungrouped = regularTabs.filter { it.groupId == null }
+                            val ungrouped = regularTabs.filter { it.groupId == null || it.groupId !in validGroupIds }
                             if (ungrouped.isNotEmpty()) {
                                 item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
-                                items(ungrouped, key = { "${it.id}-$previewRevision" }) { tab ->
+                                items(ungrouped, key = { it.id }) { tab ->
+                                    val preview by produceState<Bitmap?>(null, tab.id, tab.incognito, previewRevision) {
+                                        value = withContext(Dispatchers.IO) {
+                                            viewModel.integrations.tabPreviews.get(tab.id, tab.incognito)
+                                        }
+                                    }
                                     TabRuleRow(
                                         tab = tab,
                                         isActive = tab.id == state.activeTabId,
-                                        previewBitmap = viewModel.integrations.tabPreviews.get(tab.id, tab.incognito),
+                                        previewBitmap = preview,
                                         onOpen = { openTabWithPreviewCapture(tab.id) },
-                                        onMenu = { menuTargetTab = tab },
+                                        onMenu = { menuTargetTabId = tab.id },
                                     )
                                 }
                             }
@@ -209,12 +223,17 @@ fun TabsScreen(
                                 } else {
                                     MBrowserRuleList {
                                         groupTabs.forEach { tab ->
+                                            val preview by produceState<Bitmap?>(null, tab.id, tab.incognito, previewRevision) {
+                                                value = withContext(Dispatchers.IO) {
+                                                    viewModel.integrations.tabPreviews.get(tab.id, tab.incognito)
+                                                }
+                                            }
                                             TabRuleRow(
                                                 tab = tab,
                                                 isActive = tab.id == state.activeTabId,
-                                                previewBitmap = viewModel.integrations.tabPreviews.get(tab.id, tab.incognito),
+                                                previewBitmap = preview,
                                                 onOpen = { openTabWithPreviewCapture(tab.id) },
-                                                onMenu = { menuTargetTab = tab },
+                                                onMenu = { menuTargetTabId = tab.id },
                                             )
                                         }
                                     }
@@ -265,8 +284,20 @@ fun TabsScreen(
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                     ) {
                         SubheadTitle(stringResource(R.string.tabs_selected_pane))
-                        val active = state.activeTab
-                        if (active.incognito && incognitoLocked) {
+                        val active = if (!showingPrivate && state.activeTab.incognito) {
+                            regularTabs.firstOrNull()
+                        } else {
+                            state.activeTab
+                        }
+                        if (active == null) {
+                            MBrowserRuleList {
+                                RuleListRow(
+                                    title = stringResource(R.string.tabs_regular_empty_title),
+                                    leadingIcon = MBrowserIcons.Globe,
+                                    onClick = { viewModel.tabs.createTab(incognito = false) },
+                                )
+                            }
+                        } else if (active.incognito && incognitoLocked) {
                             MBrowserRuleList {
                                 RuleListRow(
                                     title = stringResource(R.string.tabs_private_tab_locked),
@@ -295,14 +326,18 @@ fun TabsScreen(
     }
 
     // Tab Overflow Sheet ("tab-menu")
-    menuTargetTab?.let { target ->
+    menuTargetTabId?.let { targetId ->
+        val target = state.tabs.firstOrNull { it.id == targetId } ?: run {
+            menuTargetTabId = null
+            return@let
+        }
         val noGroupLabel = stringResource(R.string.tabs_no_group)
         val groupOptionIds = listOf("") + state.tabGroups.map { it.id }
         val currentGroupId = target.groupId.orEmpty()
 
         MBrowserBottomSheet(
             title = stringResource(R.string.tabs_actions_title),
-            onDismiss = { menuTargetTab = null },
+            onDismiss = { menuTargetTabId = null },
         ) {
             Text(
                 text = target.title.ifBlank { stringResource(R.string.nav_new_tab) },
@@ -319,7 +354,7 @@ fun TabsScreen(
                     },
                     onSelect = { chosenId ->
                         viewModel.tabs.groups.assignTabToGroup(target.id, chosenId.ifEmpty { null })
-                        menuTargetTab = null
+                        menuTargetTabId = null
                     },
                 )
             }
@@ -327,17 +362,17 @@ fun TabsScreen(
                 if (!target.incognito) {
                     MBrowserTextButton(
                         label = stringResource(if (target.pinned) R.string.tabs_unpin else R.string.tabs_pin),
-                        onClick = { viewModel.tabs.togglePinTab(target.id); menuTargetTab = null },
+                        onClick = { viewModel.tabs.togglePinTab(target.id); menuTargetTabId = null },
                     )
                     MBrowserTextButton(
                         label = stringResource(if (target.sleeping) R.string.common_resume else R.string.tabs_suspend),
-                        onClick = { viewModel.tabs.toggleSleepTab(target.id); menuTargetTab = null },
+                        onClick = { viewModel.tabs.toggleSleepTab(target.id); menuTargetTabId = null },
                     )
                 }
                 if (!target.pinned) {
                     MBrowserDangerButton(
                         label = stringResource(R.string.tabs_close_tab),
-                        onClick = { viewModel.tabs.closeTab(target.id); menuTargetTab = null },
+                        onClick = { viewModel.tabs.closeTab(target.id); menuTargetTabId = null },
                     )
                 }
             }

@@ -81,8 +81,10 @@ test("background.js awaits configReadyPromise in handleProxyRequest until native
 
     const proxyResult = await pending;
     assert.equal(resolved, true);
-    assert.equal(proxyResult.host, "proxy.example");
-    assert.equal(proxyResult.type, "socks");
+    assert.ok(Array.isArray(proxyResult), "killSwitch defaults to true (terminating null tuple)");
+    assert.equal(proxyResult[0].host, "proxy.example");
+    assert.equal(proxyResult[0].type, "socks");
+    assert.equal(proxyResult[1], null);
     assert.ok(bg.storageData.mbrowser_ext_config_v2);
   } finally {
     bg.cleanup();

@@ -3,10 +3,19 @@ package app.mbrowser.engine
 import android.content.Context
 import app.mbrowser.core.data.R
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.io.BufferedReader
+import java.io.BufferedWriter
+import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStream
+import java.io.OutputStreamWriter
 import java.nio.ByteBuffer
+import java.security.MessageDigest
 import java.security.SecureRandom
+import java.util.Locale
 import javax.crypto.Cipher
 import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.GCMParameterSpec
@@ -36,6 +45,8 @@ data class BackupManifest(
     val totalBytes: Long,
     val payloadChunks: List<BackupChunkInfo> = emptyList(),
     val payloadEncrypted: Boolean = false,
+    val vaultSha256: String = "",
+    val prefsSha256: String = "",
 )
 
 @Serializable
@@ -88,17 +99,26 @@ object BackupVaultCrypto {
         payload: ByteArray,
         passphrase: String,
         aadContext: String = "",
-    ): Map<String, String> =
-        Json.decodeFromString<Map<String, String>>(decryptBytes(payload, passphrase, aadContext).decodeToString())
-
-    fun encryptBytes(plaintext: ByteArray, passphrase: String, aadContext: String = ""): ByteArray {
-        require(passphrase.isNotBlank() && passphrase.length >= PASSPHRASE_MIN_CHARS) {
-            dataStr(
-                R.string.backup_err_passphrase_min,
-                "Backup passphrase must be at least %1\$d characters.",
-                PASSPHRASE_MIN_CHARS,
+    ): Map<String, String> {
+        val decoded = decryptBytes(payload, passphrase, aadContext).decodeToString()
+        return try {
+            Json.decodeFromString<Map<String, String>>(decoded)
+        } catch (_: SerializationException) {
+            // Do not propagate raw decrypted JSON snippets into exception messages or logs.
+            throw IllegalArgumentException(
+                dataStr(R.string.backup_err_corrupt_enc_file, "Corrupted encrypted backup file."),
             )
         }
+    }
+
+    fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes)
+            .joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and BYTE_MASK) }
+
+    private const val BYTE_MASK = 0xFF
+
+    fun encryptBytes(plaintext: ByteArray, passphrase: String, aadContext: String = ""): ByteArray {
+        validateNewPassphrase(passphrase)
         val rng = SecureRandom()
         val salt = ByteArray(SALT_BYTES).also(rng::nextBytes)
         val iv = ByteArray(IV_BYTES).also(rng::nextBytes)
@@ -194,12 +214,11 @@ object BackupPathRewriter {
     private val jsonRewriteDirPrefixes = listOf("profiles/", "book_state/")
     private const val MIN_SOURCE_FILES_DIR_LEN = 8
 
-    fun rewritePackagePaths(
-        text: String,
+    private fun buildPathCandidates(
         sourcePackageName: String,
         sourceFilesDir: String,
         targetFilesDir: String,
-    ): String {
+    ): Pair<String, List<String>> {
         val cleanTarget = targetFilesDir.trimEnd('/', '\\')
         val cleanSource = sourceFilesDir.trimEnd('/', '\\')
         val sourceLooksValid = cleanSource.length >= MIN_SOURCE_FILES_DIR_LEN &&
@@ -213,16 +232,128 @@ object BackupPathRewriter {
                 add("/data/data/$sourcePackageName/files")
             }
         }.filter { it.isNotBlank() && it != cleanTarget }
-        if (candidates.isEmpty()) return text
-        var result = text
-        val escapedTarget = cleanTarget.replace("/", "\\/")
-        for (src in candidates) {
-            result = result.replace(src, cleanTarget)
-            val escapedSrc = src.replace("/", "\\/")
-            result = result.replace(escapedSrc, escapedTarget)
-        }
-        return result
+        return cleanTarget to candidates
     }
+
+    fun rewritePackagePaths(
+        text: String,
+        sourcePackageName: String,
+        sourceFilesDir: String,
+        targetFilesDir: String,
+    ): String {
+        val (cleanTarget, candidates) = buildPathCandidates(sourcePackageName, sourceFilesDir, targetFilesDir)
+        if (candidates.isEmpty()) return text
+        val escapedTarget = cleanTarget.replace("/", "\\/")
+        val replacements = linkedMapOf<String, String>()
+        for (src in candidates) {
+            replacements[src] = cleanTarget
+            replacements[src.replace("/", "\\/")] = escapedTarget
+        }
+        val regex = Regex(replacements.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) })
+        return regex.replace(text) { match -> replacements[match.value] ?: match.value }
+    }
+
+    fun rewritePackagePathsStream(
+        input: InputStream,
+        output: OutputStream,
+        sizeBytes: Long,
+        sourcePackageName: String,
+        sourceFilesDir: String,
+        targetFilesDir: String,
+    ) {
+        val (cleanTarget, candidates) = buildPathCandidates(sourcePackageName, sourceFilesDir, targetFilesDir)
+        val escapedTarget = cleanTarget.replace("/", "\\/")
+        val replacements = linkedMapOf<String, String>()
+        for (src in candidates) {
+            replacements[src] = cleanTarget
+            replacements[src.replace("/", "\\/")] = escapedTarget
+        }
+        val regex = if (replacements.isEmpty()) null else {
+            Regex(replacements.keys.sortedByDescending { it.length }.joinToString("|") { Regex.escape(it) })
+        }
+        val maxPatternLen = replacements.keys.maxOfOrNull { it.length } ?: 0
+        val bounded = object : InputStream() {
+            private var remaining = sizeBytes
+            override fun read(): Int {
+                if (remaining <= 0L) return -1
+                val b = input.read()
+                if (b >= 0) remaining--
+                return b
+            }
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                if (remaining <= 0L) return -1
+                val n = input.read(b, off, minOf(len.toLong(), remaining).toInt())
+                if (n > 0) remaining -= n
+                return n
+            }
+        }
+        if (regex == null) {
+            bounded.copyTo(output, bufferSize = STREAM_REWRITE_BUF_CHARS)
+            return
+        }
+        BufferedReader(InputStreamReader(bounded, Charsets.UTF_8), STREAM_REWRITE_BUF_CHARS).use { reader ->
+            BufferedWriter(OutputStreamWriter(output, Charsets.UTF_8), STREAM_REWRITE_BUF_CHARS).use { writer ->
+                streamReplaceWithOverlap(reader, writer, regex, replacements, maxPatternLen)
+            }
+        }
+    }
+
+    private fun streamReplaceWithOverlap(
+        reader: BufferedReader,
+        writer: BufferedWriter,
+        regex: Regex,
+        replacements: Map<String, String>,
+        maxPatternLen: Int,
+    ) {
+        val readBuf = CharArray(STREAM_REWRITE_BUF_CHARS)
+        val window = StringBuilder(STREAM_REWRITE_BUF_CHARS * 2)
+        while (true) {
+            val read = reader.read(readBuf)
+            if (read > 0) {
+                window.appendRange(readBuf, 0, read)
+                flushSafeWindowPrefix(window, writer, regex, replacements, maxPatternLen, eof = false)
+            } else {
+                flushSafeWindowPrefix(window, writer, regex, replacements, maxPatternLen, eof = true)
+                break
+            }
+        }
+    }
+
+    private fun flushSafeWindowPrefix(
+        window: StringBuilder,
+        writer: BufferedWriter,
+        regex: Regex,
+        replacements: Map<String, String>,
+        maxPatternLen: Int,
+        eof: Boolean,
+    ) {
+        val safeEnd = if (eof) window.length else (window.length - maxPatternLen).coerceAtLeast(0)
+        if (safeEnd == 0) return
+        val out = StringBuilder(safeEnd)
+        var cursor = 0
+        val iter = regex.findAll(window).iterator()
+        var stopScanning = false
+        while (iter.hasNext() && !stopScanning) {
+            val match = iter.next()
+            if (!eof && match.range.first >= safeEnd) {
+                stopScanning = true
+            } else {
+                out.append(window, cursor, match.range.first)
+                out.append(replacements[match.value] ?: match.value)
+                cursor = match.range.last + 1
+                if (cursor >= safeEnd && !eof) stopScanning = true
+            }
+        }
+        val flushUpTo = if (eof) window.length else maxOf(cursor, safeEnd)
+        if (cursor < flushUpTo) {
+            out.append(window, cursor, flushUpTo)
+            cursor = flushUpTo
+        }
+        if (out.isNotEmpty()) writer.write(out.toString())
+        window.delete(0, cursor)
+    }
+
+    private const val STREAM_REWRITE_BUF_CHARS = 65_536
 
     fun shouldRewriteJsonPath(relativePath: String): Boolean {
         val clean = relativePath.replace('\\', '/').trimStart('/')
@@ -308,7 +439,9 @@ object BackupPrefsCodec {
                     "string_set" -> editor.putStringSet(k, item.stringSet.toSet())
                 }
             }
-            editor.commit()
+            check(editor.commit()) {
+                dataStr(R.string.backup_err_prefs_commit, "Failed to save restored preferences: %1\$s", prefName)
+            }
         }
     }
 }

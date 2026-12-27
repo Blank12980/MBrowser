@@ -24,15 +24,29 @@ object AppShortcutsManager {
     private const val PREFS_NAME = "mbrowser_app_prefs"
     private const val KEY_SHORTCUT_TOKEN = "shortcut_internal_token"
     private const val TOKEN_BYTES = 16
+    private val tokenLock = Any()
 
-    fun internalShortcutToken(context: Context): String {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val existing = prefs.getString(KEY_SHORTCUT_TOKEN, null)
-        if (!existing.isNullOrBlank()) return existing
-        val raw = ByteArray(TOKEN_BYTES).also { SecureRandom().nextBytes(it) }
-        val generated = raw.joinToString("") { "%02x".format(it) }
-        prefs.edit().putString(KEY_SHORTCUT_TOKEN, generated).apply()
-        return generated
+    @Volatile
+    private var cachedToken: String? = null
+
+    fun internalShortcutToken(context: Context): String = cachedToken ?: synchronized(tokenLock) {
+        val current = cachedToken
+        if (current != null) {
+            current
+        } else {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val existing = prefs.getString(KEY_SHORTCUT_TOKEN, null)
+            val token = if (!existing.isNullOrBlank()) {
+                existing
+            } else {
+                val raw = ByteArray(TOKEN_BYTES).also { SecureRandom().nextBytes(it) }
+                raw.joinToString("") { "%02x".format(it) }.also { generated ->
+                    prefs.edit().putString(KEY_SHORTCUT_TOKEN, generated).commit()
+                }
+            }
+            cachedToken = token
+            token
+        }
     }
 
     fun isValidInternalShortcutToken(context: Context, candidate: String?): Boolean {

@@ -56,6 +56,7 @@ internal interface DubbingEngine {
 internal class StsPipeline(
     private val engine: DubbingEngine,
     private val detector: ((FloatArray) -> Boolean)? = null,
+    private val onDetectorSeekBack: (() -> Unit)? = null,
 ) {
     private val synthesis = Semaphore(4)
     private val translation = Semaphore(3)
@@ -63,7 +64,10 @@ internal class StsPipeline(
 
     suspend fun run(windows: Flow<AudioWindow>, output: suspend (AudioWindow, List<Dub>) -> Unit) = coroutineScope {
         // One window is playing/writing, one can be translating and one decoding. No unbounded media queues.
+        var previousEndMs = 0L
         windows.map { window ->
+            if (window.startMs < previousEndMs) onDetectorSeekBack?.invoke()
+            previousEndMs = window.startMs + window.durationMs
             val phrases = detectSpeech(window.mono(), detector)
             async {
                 val spoken = phrases.chunked(MAX_BATCH).map { batch -> async { render(batch) } }.flatMap { it.await() }
@@ -173,7 +177,7 @@ internal class SpeechModels(
             modelLeases += release
             Silero(session(File(dir, "silero_vad_v5.onnx")))
         }
-        return StsPipeline(this, vad?.let { it::active })
+        return StsPipeline(this, vad?.let { it::active }, vad?.let { it::reset })
     }
 
     fun prepareTranscriber(): LocalTranscriber {
@@ -186,14 +190,19 @@ internal class SpeechModels(
             modelLeases += release
             Silero(session(File(dir, "silero_vad_v5.onnx")))
         }
-        return LocalTranscriber(asr, vad?.let { it::active })
+        return LocalTranscriber(asr, vad?.let { it::active }, vad?.let { it::reset })
     }
 
     internal class LocalTranscriber(
         private val asr: SenseVoice,
         private val detector: ((FloatArray) -> Boolean)?,
+        private val onDetectorSeekBack: (() -> Unit)? = null,
     ) {
+        private var previousEndMs = 0L
+
         fun transcribeWindow(window: AudioWindow, sourceLang: String): List<TranscriptCue> {
+            if (window.startMs < previousEndMs) onDetectorSeekBack?.invoke()
+            previousEndMs = window.startMs + window.durationMs
             val phrases = detectSpeech(window.mono(), detector)
             return phrases.mapNotNull { phrase ->
                 val (text, detectedLang) = asr.recognizeWithLanguage(phrase.pcm, sourceLang)
@@ -238,11 +247,11 @@ internal class SpeechModels(
 
     override fun close() {
         try {
-            translator?.close()
-            sessions.asReversed().forEach(SpeechSession::close)
+            runCatching { translator?.close() }
+            sessions.asReversed().forEach { s -> runCatching { s.close() } }
             sessions.clear()
         } finally {
-            modelLeases.asReversed().forEach { it() }
+            modelLeases.asReversed().forEach { release -> runCatching { release() } }
             modelLeases.clear()
         }
     }

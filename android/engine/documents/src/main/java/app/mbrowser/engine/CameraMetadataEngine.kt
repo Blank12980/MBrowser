@@ -233,6 +233,9 @@ object CameraMetadataEngine {
     fun sanitizeMp4Bytes(input: ByteArray, config: CameraPrivacyConfig): ByteArray =
         Mp4MetadataCodec.sanitizeMp4Bytes(input, config)
 
+    fun sanitizeMp4BytesOrNull(input: ByteArray, config: CameraPrivacyConfig): ByteArray? =
+        Mp4MetadataCodec.sanitizeMp4BytesOrNull(input, config)
+
     /**
      * Потоковая обработка MP4-файла: `mdat` копируется блоками по 64 КБ без загрузки видео в память.
      */

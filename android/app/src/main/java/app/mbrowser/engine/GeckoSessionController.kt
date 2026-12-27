@@ -138,12 +138,57 @@ internal class GeckoSessionController(
         state.sessions[tabId]?.stop()
     }
 
+    fun reload(tabId: String, bypassCache: Boolean = false, fallbackUrl: String? = null) = state.runOnMain {
+        if (state.disposed) return@runOnMain
+        val existing = state.sessions[tabId]
+        if (existing != null && existing.isOpen && tabId !in state.deadSessions) {
+            reloadOpenSession(tabId, existing, bypassCache, fallbackUrl)
+        } else if (!fallbackUrl.isNullOrBlank()) {
+            loadUrl(tabId = tabId, url = fallbackUrl, replaceHistory = true, bypassCache = bypassCache)
+        }
+    }
+
+    private fun reloadOpenSession(
+        tabId: String,
+        existing: GeckoSession,
+        bypassCache: Boolean,
+        fallbackUrl: String?,
+    ) {
+        clearTabLoadTracking(tabId)
+        val nextSeq = (state.sessionLoadSeq[tabId] ?: 0L) + 1L
+        state.sessionLoadSeq[tabId] = nextSeq
+        val effectiveTab = state.lastKnownTabs[tabId]
+        val urlHint = fallbackUrl?.takeIf { it.isNotBlank() } ?: effectiveTab?.url
+        val isHttp = isHttpUrl(urlHint)
+        extensionBridge.runWhenProxyReady(
+            tabId = tabId,
+            urlHint = urlHint,
+            incognito = effectiveTab?.incognito ?: false,
+            incognitoProxyEnabled = effectiveTab?.incognitoProxyEnabled ?: true,
+        ) {
+            val current = state.sessions[tabId]
+            if (current !== existing || !current.isOpen) return@runWhenProxyReady
+            if (isHttp && !urlHint.isNullOrBlank()) {
+                state.loadPhases[tabId] = PageLoadPhaseState(seq = nextSeq, url = urlHint)
+                scheduleLoadWatchdog(tabId, urlHint)
+            }
+            val flags = if (bypassCache) GeckoSession.LOAD_FLAGS_BYPASS_CACHE else GeckoSession.LOAD_FLAGS_NONE
+            current.reload(flags)
+        }
+    }
+
+    private fun isHttpUrl(url: String?): Boolean =
+        url?.startsWith("http://", true) == true || url?.startsWith("https://", true) == true
+
     fun suspendAndDiscardSession(tabId: String) = state.runOnMain {
         state.pendingLoads.remove(tabId)
         cancelLoadWatchdog(tabId)
         state.loadPhases.remove(tabId)
         state.pendingOnlineRetries.remove(tabId)
         state.committedUrls.remove(tabId)
+        state.lastPageBaseUrls.remove(tabId)
+        state.sessionScrollY.remove(tabId)
+        state.sessionScrollChangedAtMs.remove(tabId)
         extensionBridge.clearTabPorts(tabId)
         state.sessionTouchOrder.remove(tabId)
         state.fullscreenTabs.remove(tabId)
@@ -164,11 +209,14 @@ internal class GeckoSessionController(
         state.lastKnownTabs.remove(tabId)
         state.committedUrls.remove(tabId)
         state.lastPageBaseUrls.remove(tabId)
+        state.sessionScrollY.remove(tabId)
+        state.sessionScrollChangedAtMs.remove(tabId)
         state.sessionLoadSeq.remove(tabId)
         state.sessionStartedSeq.remove(tabId)
         state.savedSessionStates.remove(tabId)
         state.sessionTouchOrder.remove(tabId)
         state.fullscreenTabs.remove(tabId)
+        if (state.pipTabId == tabId) state.pipTabId = null
         mediaBridge.clearIfTabClosed(tabId)
         state.sessions.remove(tabId)?.close()
         if (isIncognito) {
@@ -188,6 +236,9 @@ internal class GeckoSessionController(
             state.loadPhases.remove(id)
             state.pendingOnlineRetries.remove(id)
             state.committedUrls.remove(id)
+            state.lastPageBaseUrls.remove(id)
+            state.sessionScrollY.remove(id)
+            state.sessionScrollChangedAtMs.remove(id)
             extensionBridge.clearTabPorts(id)
             state.sessionTouchOrder.remove(id)
             state.fullscreenTabs.remove(id)
@@ -199,6 +250,7 @@ internal class GeckoSessionController(
                 }
             }
         }
+        state.pipTabId = null
         engine.onWebPromptDismissedByTab?.invoke("")
     }
 
@@ -219,9 +271,14 @@ internal class GeckoSessionController(
     }
 
     fun handleSessionDeath(tab: BrowserTabState, deadSession: GeckoSession, reason: String) {
+        if (state.sessions[tab.id] !== deadSession) {
+            runCatching { deadSession.close() }
+            return
+        }
         Log.w(SESSION_TAG, "Session ${tab.id} died ($reason)")
         state.deadSessions.add(tab.id)
         state.fullscreenTabs.remove(tab.id)
+        if (state.pipTabId == tab.id) state.pipTabId = null
         mediaBridge.clearIfTabClosed(tab.id)
         state.pendingLoads.remove(tab.id)
         state.mainHandler.post { engine.onWebPromptDismissedByTab?.invoke(tab.id) }
@@ -230,9 +287,7 @@ internal class GeckoSessionController(
         state.pendingOnlineRetries.remove(tab.id)
         state.committedUrls.remove(tab.id)
         extensionBridge.clearTabPorts(tab.id)
-        if (state.sessions[tab.id] === deadSession) {
-            state.sessions.remove(tab.id)
-        }
+        state.sessions.remove(tab.id, deadSession)
         runCatching { deadSession.close() }
         // Never spin up replacement sessions while backgrounded.
         if (state.appInForeground && state.visibleTabId == tab.id && !state.disposed) {
@@ -255,8 +310,8 @@ internal class GeckoSessionController(
         session.navigationDelegate = delegates.buildNavigationDelegate(tab, { lastDocumentUrl }) { lastDocumentUrl = it }
         session.progressDelegate = delegates.buildProgressDelegate(tab)
         session.contentDelegate = delegates.buildContentDelegate(tab) { lastDocumentUrl }
-        session.permissionDelegate = delegates.buildPermissionDelegate(tab.incognito)
-        session.selectionActionDelegate = selectionController.createDelegate()
+        session.permissionDelegate = delegates.buildPermissionDelegate(tab.id, tab.incognito)
+        session.selectionActionDelegate = selectionController.createDelegate(tab.incognito)
         session.promptDelegate = promptDelegate.build(tab.id)
         if (!tab.incognito) {
             session.autofillDelegate = autofillBridge.delegate
@@ -277,6 +332,7 @@ internal class GeckoSessionController(
         )
         session.scrollDelegate = object : GeckoSession.ScrollDelegate {
             override fun onScrollChanged(session: GeckoSession, scrollX: Int, scrollY: Int) {
+                if (state.sessions[tab.id] !== session) return
                 if (state.sessionScrollY.put(tab.id, scrollY) != scrollY) {
                     state.sessionScrollChangedAtMs[tab.id] = SystemClock.uptimeMillis()
                 }
@@ -494,6 +550,9 @@ internal class GeckoSessionController(
             ?: return
         clearTabLoadTracking(victimId)
         state.committedUrls.remove(victimId)
+        state.lastPageBaseUrls.remove(victimId)
+        state.sessionScrollY.remove(victimId)
+        state.sessionScrollChangedAtMs.remove(victimId)
         extensionBridge.clearTabPorts(victimId)
         state.sessionTouchOrder.remove(victimId)
         state.sessions.remove(victimId)?.let { victim ->
@@ -511,7 +570,9 @@ internal class GeckoSessionController(
     }
 
     private fun shouldKeepSessionAliveForMedia(tabId: String): Boolean =
-        mediaBridge.isTabMediaActive(tabId) || tabId in state.fullscreenTabs || state.inPictureInPicture
+        mediaBridge.isTabMediaActive(tabId) ||
+            tabId in state.fullscreenTabs ||
+            (state.inPictureInPicture && state.pipTabId == tabId)
 
     private fun markVisible(tabId: String, session: GeckoSession) {
         state.sessionTouchOrder[tabId] = ++touchClock

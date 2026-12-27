@@ -10,6 +10,7 @@ import app.mbrowser.data.StorageCategoryId
 import app.mbrowser.data.buildStorageCategories
 import app.mbrowser.data.isStaleTemporaryFile
 import java.io.File
+import java.nio.file.Files
 
 /**
  * Замеры для раздела «Данные и память»: размер каталогов приложения и память его процессов.
@@ -35,18 +36,24 @@ object DataMemoryMeter {
         "dubbing",
         "app_updates",
     )
+    private val STALE_SWEEP_DIRECTORIES = TEMP_DIRECTORIES.filterNot { it == APP_UPDATES_CACHE_DIR }
+    private const val MLKIT_MODELS_DIR = "com.google.mlkit.translate.models"
 
     fun directorySize(file: File): Long {
-        if (!file.exists()) return 0L
+        if (!file.exists() || Files.isSymbolicLink(file.toPath())) return 0L
         if (file.isFile) return file.length()
         var total = 0L
-        file.walkTopDown().onFail { _, _ -> }.forEach { if (it.isFile) total += it.length() }
+        file.walkTopDown()
+            .onEnter { !Files.isSymbolicLink(it.toPath()) }
+            .onFail { _, _ -> }
+            .forEach { if (!Files.isSymbolicLink(it.toPath()) && it.isFile) total += it.length() }
         return total
     }
 
     /**
      * @param filesDir каталог `filesDir` приложения
      * @param cacheDir каталог `cacheDir` приложения
+     * @param noBackupDir необязательный каталог `noBackupFilesDir` для учёта ML Kit моделей
      */
     fun measureStorage(
         filesDir: File,
@@ -55,9 +62,10 @@ object DataMemoryMeter {
         deviceFreeBytes: Long,
         nowMs: Long = System.currentTimeMillis(),
         previous: DataMemoryReport = DataMemoryReport(),
+        noBackupDir: File? = null,
     ): DataMemoryReport {
         val profilesRoot = File(filesDir, "profiles")
-        val profileDirs = profilesRoot.listFiles().orEmpty().filter { it.isDirectory }
+        val profileDirs = profilesRoot.listFiles().orEmpty().filter { it.isDirectory && !Files.isSymbolicLink(it.toPath()) }
         val sessionBytes = profileDirs.sumOf { directorySize(File(it, "session_states")) }
         val perProfile = profileDirs.associate { profileDir ->
             val profileId = profileDir.name
@@ -66,6 +74,7 @@ object DataMemoryMeter {
         }
         val profileBytes = (directorySize(profilesRoot) - sessionBytes).coerceAtLeast(0L) +
             directorySize(File(filesDir, "profiles_registry.json"))
+        val mlkitBytes = noBackupDir?.let { directorySize(File(it, MLKIT_MODELS_DIR)) } ?: 0L
         val measured = mapOf(
             StorageCategoryId.PROFILE_DATA to profileBytes,
             StorageCategoryId.TAB_SESSIONS to sessionBytes,
@@ -74,11 +83,11 @@ object DataMemoryMeter {
             StorageCategoryId.OFFLINE_PAGES to directorySize(File(filesDir, "archives")),
             StorageCategoryId.DOWNLOADS to directorySize(File(filesDir, "downloads")),
             StorageCategoryId.MODELS to directorySize(File(filesDir, "ocr_models")) +
-                directorySize(File(filesDir, "translation-models")),
+                directorySize(File(filesDir, "translation-models")) + mlkitBytes,
             StorageCategoryId.ASSISTANT_FILES to directorySize(File(filesDir, "agent_attachments")),
             StorageCategoryId.TEMP_FILES to TEMP_DIRECTORIES.sumOf { directorySize(File(cacheDir, it)) },
         )
-        val appBytes = directorySize(filesDir) + directorySize(cacheDir)
+        val appBytes = directorySize(filesDir) + directorySize(cacheDir) + mlkitBytes
         return previous.copy(
             storageMeasuredAtMs = nowMs,
             deviceTotalBytes = deviceTotalBytes,
@@ -92,17 +101,21 @@ object DataMemoryMeter {
     /** Удаляет файлы старше [minAgeMs] из каталогов разовых операций. Возвращает освобождённые байты. */
     fun deleteStaleTemporaryFiles(cacheDir: File, nowMs: Long, minAgeMs: Long = TEMP_MIN_AGE_MS): Long {
         var freed = 0L
-        for (name in TEMP_DIRECTORIES) {
+        for (name in STALE_SWEEP_DIRECTORIES) {
             val root = File(cacheDir, name)
-            if (!root.isDirectory) continue
-            root.walkBottomUp().onFail { _, _ -> }.forEach { entry ->
-                if (entry.isFile && isStaleTemporaryFile(entry.lastModified(), nowMs, minAgeMs)) {
-                    val size = entry.length()
-                    if (entry.delete()) freed += size
-                } else if (entry != root && entry.isDirectory && entry.list().isNullOrEmpty()) {
-                    entry.delete()
+            if (!root.isDirectory || Files.isSymbolicLink(root.toPath())) continue
+            root.walkBottomUp()
+                .onEnter { !Files.isSymbolicLink(it.toPath()) }
+                .onFail { _, _ -> }
+                .forEach { entry ->
+                    if (Files.isSymbolicLink(entry.toPath())) return@forEach
+                    if (entry.isFile && isStaleTemporaryFile(entry.lastModified(), nowMs, minAgeMs)) {
+                        val size = entry.length()
+                        if (entry.delete()) freed += size
+                    } else if (entry != root && entry.isDirectory && entry.list().isNullOrEmpty()) {
+                        entry.delete()
+                    }
                 }
-            }
         }
         return freed
     }

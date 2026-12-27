@@ -2,12 +2,15 @@ package app.mbrowser.engine
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.Looper
 import android.util.LruCache
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 
 private const val MAX_MEMORY_BYTES = 16 * 1024 * 1024
@@ -24,6 +27,9 @@ class TabPreviewStore(
     private val memoryCache = object : LruCache<String, Bitmap>(MAX_MEMORY_BYTES) {
         override fun sizeOf(key: String, value: Bitmap): Int = value.allocationByteCount.coerceAtLeast(1)
     }
+    private val diskExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "mb-tab-preview").apply { isDaemon = true }
+    }
 
     private val _revision = MutableStateFlow(0)
     val revision: StateFlow<Int> = _revision.asStateFlow()
@@ -36,9 +42,9 @@ class TabPreviewStore(
         val thumb = downscalePreview(rawBitmap)
         memoryCache.put(tabId, thumb)
         if (!incognito) {
-            writeDiskPreview(tabId, thumb)
+            scheduleDiskWrite(tabId, thumb)
         } else {
-            previewFile(tabId).delete()
+            runDiskTask { previewFile(tabId).delete() }
         }
         _revision.value += 1
     }
@@ -76,6 +82,22 @@ class TabPreviewStore(
         _revision.value += 1
     }
 
+    internal fun flushDiskWritesForTest() {
+        runCatching { diskExecutor.submit {}.get() }
+    }
+
+    private fun scheduleDiskWrite(tabId: String, bitmap: Bitmap) {
+        runDiskTask { writeDiskPreview(tabId, bitmap) }
+    }
+
+    private fun runDiskTask(task: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runCatching { diskExecutor.execute(task) }
+        } else {
+            task()
+        }
+    }
+
     private fun downscalePreview(src: Bitmap): Bitmap {
         val targetW = src.width.coerceAtMost(TARGET_PREVIEW_WIDTH_PX)
         val scale = targetW.toFloat() / src.width.toFloat()
@@ -97,13 +119,12 @@ class TabPreviewStore(
 
     private fun writeDiskPreview(tabId: String, bitmap: Bitmap) {
         val target = previewFile(tabId)
-        val tmp = File(target.parentFile, "${target.name}.tmp")
+        val tmp = File(target.parentFile, "${target.name}.${UUID.randomUUID()}.tmp")
         val ok = runCatching {
             FileOutputStream(tmp).use { out ->
                 bitmap.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, out)
                 out.fd.sync()
             }
-            if (target.exists()) target.delete()
             tmp.renameTo(target)
         }.getOrDefault(false)
         if (!ok) tmp.delete()

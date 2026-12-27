@@ -48,6 +48,7 @@ import java.util.concurrent.atomic.AtomicReference
  * Translates webpage images for Vision-LLM / Image-Gen modes and coordinates dispatch
  * to [PageTranslationPipelines] (Hybrid/Offline) or [OcrWebImageTranslator] (Custom OCR).
  */
+
 internal class VisionWebImageTranslator(
     private val state: UiStateHolder,
     private val aiResolver: AiRuntimeResolverPort,
@@ -59,32 +60,7 @@ internal class VisionWebImageTranslator(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) {
-    private data class LegacyImageDesc(val index: Int, val id: String, val src: String, val alt: String)
-
-    private data class VisionBatchContext(
-        val tab: BrowserTabState,
-        val documentId: String,
-        val documentUrl: String,
-        val mode: TranslationMode,
-        val language: String,
-        val cfg: ConcurrencyAndCacheSettings,
-        val model: ResolvedAiModelRuntime?,
-        val fallback: ResolvedAiModelRuntime?,
-        val decision: ResolvedAiModelRuntime?,
-        val overlay: Boolean,
-        val scope: PageTranslationCache.PageKey,
-        val totalDescriptors: Int,
-        val captureSem: Semaphore,
-        val netSem: Semaphore,
-        val allLogs: MutableList<AiRequestTelemetryDto>,
-        val failedIds: MutableList<String>,
-        val cachedCount: AtomicInteger,
-        val requestedAny: AtomicBoolean,
-        val anyTranslated: AtomicBoolean,
-        val firstError: AtomicReference<String?>,
-        val inFlightOverlayByKey: ConcurrentHashMap<String, Deferred<List<ImageOverlayBlockDto>?>>,
-        val inFlightRedrawByKey: ConcurrentHashMap<String, Deferred<String?>>,
-    )
+    private val helpers = VisionWebImageHelpers(captureHelper, updateProgress)
 
     suspend fun translatePageImages(
         tab: BrowserTabState,
@@ -193,7 +169,7 @@ internal class VisionWebImageTranslator(
             }
         }
         if (rawDescriptors.isEmpty()) return PageImageTranslation()
-        emitQueuedLegacyStatuses(tab, documentId, documentUrl, rawDescriptors, alreadyQueuedInUi)
+        helpers.emitQueuedLegacyStatuses(tab, documentId, documentUrl, rawDescriptors, alreadyQueuedInUi)
         val parallelLimit = cfg.maxParallelAiRequests.coerceIn(1, MAX_PARALLEL_AI)
         val inFlightCap = if (parallelLimit <= 1) 1 else parallelLimit.coerceIn(MIN_INFLIGHT, MAX_PARALLEL_AI)
         val inFlightSem = Semaphore(inFlightCap)
@@ -215,30 +191,6 @@ internal class VisionWebImageTranslator(
             requested = ctx.requestedAny.get(),
             error = if (ctx.anyTranslated.get()) null else resolvedError,
             failedImageIds = ctx.failedIds.distinct(),
-        )
-    }
-
-    private fun emitQueuedLegacyStatuses(
-        tab: BrowserTabState,
-        documentId: String,
-        documentUrl: String,
-        rawDescriptors: List<LegacyImageDesc>,
-        alreadyQueuedInUi: Boolean,
-    ) {
-        if (alreadyQueuedInUi) return
-        captureHelper.emitImageStatuses(
-            tab, documentId, documentUrl,
-            rawDescriptors.mapIndexed { idx, desc ->
-                ImageTranslationStatus(
-                    imageId = desc.id,
-                    imageUrl = desc.src,
-                    stage = ImageTranslationStage.QUEUED,
-                    progress = ImageTranslationStage.QUEUED.defaultProgress,
-                    detail = appStr(R.string.tr_queued_of, "Queued: %1\$d of %2\$d", idx + 1, rawDescriptors.size),
-                    queuePosition = idx + 1,
-                    queueTotal = rawDescriptors.size,
-                )
-            },
         )
     }
 
@@ -288,14 +240,14 @@ internal class VisionWebImageTranslator(
         runCatching { executeLegacyImageStep(ctx, desc, workerScope) }.onFailure { err ->
             if (err is CancellationException) throw err
             ctx.failedIds.add(desc.id)
-            reportStage(
+            helpers.reportStage(
                 ctx,
                 desc,
                 ImageTranslationStage.FAILED,
                 0,
                 err.message ?: appStr(R.string.tr_translation_error, "Translation error"),
             )
-            recordDone(ctx, failed = true)
+            helpers.recordDone(ctx, failed = true)
         }
     }
 
@@ -304,7 +256,7 @@ internal class VisionWebImageTranslator(
         desc: LegacyImageDesc,
         workerScope: kotlinx.coroutines.CoroutineScope,
     ) {
-        reportStage(ctx, desc, ImageTranslationStage.CAPTURING, CAPTURE_PCT, appStr(R.string.tr_loading_image, "Loading image…"))
+        helpers.reportStage(ctx, desc, ImageTranslationStage.CAPTURING, CAPTURE_PCT, appStr(R.string.tr_loading_image, "Loading image…"))
         val fetched = ctx.captureSem.withPermit {
             captureHelper.captureImage(desc.id, desc.src, ctx.tab, ctx.documentId, ctx.documentUrl)
         }
@@ -313,7 +265,10 @@ internal class VisionWebImageTranslator(
             return
         }
         val key = pageTranslationCache.imageKey(ctx.mode, fetched.bytes, desc.alt, ctx.cfg.maxImageDimensionPx, ctx.cfg.webpQuality)
-        reportStage(ctx, desc, ImageTranslationStage.CHECKING_CACHE, CHECK_CACHE_PCT, appStr(R.string.tr_checking_cache, "Checking cache…"))
+        helpers.reportStage(
+            ctx, desc, ImageTranslationStage.CHECKING_CACHE, CHECK_CACHE_PCT,
+            appStr(R.string.tr_checking_cache, "Checking cache…"),
+        )
         if (handleCacheHit(ctx, desc, fetched, key)) return
 
         val model = ctx.model
@@ -354,15 +309,15 @@ internal class VisionWebImageTranslator(
     ) {
         if (recordFirstError) ctx.firstError.compareAndSet(null, message)
         ctx.failedIds.add(desc.id)
-        reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, message)
-        recordDone(ctx, failed = true)
+        helpers.reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, message)
+        helpers.recordDone(ctx, failed = true)
     }
 
     private suspend fun handleCacheHit(ctx: VisionBatchContext, desc: LegacyImageDesc, fetched: CapturedImage, key: String): Boolean {
         if (ctx.overlay) return handleOverlayCacheHit(ctx, desc, key)
         val cachedRedraw = pageTranslationCache.lookupRedraw(ctx.scope, key) ?: return false
         ctx.cachedCount.incrementAndGet()
-        reportStage(
+        helpers.reportStage(
             ctx,
             desc,
             ImageTranslationStage.APPLYING,
@@ -375,16 +330,22 @@ internal class VisionWebImageTranslator(
         }
         if (swapped?.optBoolean("ok") == true) {
             ctx.anyTranslated.set(true)
-            reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, appStr(R.string.tr_translated_from_cache, "Translated from cache"))
-            recordDone(
+            helpers.reportStage(
+                ctx, desc, ImageTranslationStage.DONE, FULL_PCT,
+                appStr(R.string.tr_translated_from_cache, "Translated from cache"),
+            )
+            helpers.recordDone(
                 ctx,
                 fromCache = true,
                 detail = appStr(R.string.tr_photo_from_cache, "Photo %1\$d/%2\$d: cached", desc.index + 1, ctx.totalDescriptors),
             )
         } else {
             ctx.failedIds.add(desc.id)
-            reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, appStr(R.string.vision_replace_image_failed, "Could not replace image"))
-            recordDone(ctx, failed = true)
+            helpers.reportStage(
+                ctx, desc, ImageTranslationStage.FAILED, 0,
+                appStr(R.string.vision_replace_image_failed, "Could not replace image"),
+            )
+            helpers.recordDone(ctx, failed = true)
         }
         return true
     }
@@ -393,7 +354,7 @@ internal class VisionWebImageTranslator(
         val cachedBlocks = pageTranslationCache.lookupOverlay(ctx.scope, key) ?: return false
         ctx.cachedCount.incrementAndGet()
         if (cachedBlocks.isNotEmpty()) {
-            reportStage(
+            helpers.reportStage(
                 ctx,
                 desc,
                 ImageTranslationStage.APPLYING,
@@ -402,22 +363,25 @@ internal class VisionWebImageTranslator(
             )
             applyOverlays(ctx, desc.id, cachedBlocks)
             ctx.anyTranslated.set(true)
-            reportStage(
+            helpers.reportStage(
                 ctx,
                 desc,
                 ImageTranslationStage.DONE,
                 FULL_PCT,
                 appStr(R.string.tr_cached_blocks_count, "Translated from cache (%1\$d blocks)", cachedBlocks.size),
             )
-            recordDone(
+            helpers.recordDone(
                 ctx,
                 fromCache = true,
                 detail = appStr(R.string.tr_photo_from_cache, "Photo %1\$d/%2\$d: cached", desc.index + 1, ctx.totalDescriptors),
             )
         } else {
             ctx.anyTranslated.set(true)
-            reportStage(ctx, desc, ImageTranslationStage.NO_TEXT, FULL_PCT, appStr(R.string.tr_no_text_cached, "No text found (cache)"))
-            recordDone(ctx, fromCache = true, noText = true)
+            helpers.reportStage(
+                ctx, desc, ImageTranslationStage.NO_TEXT, FULL_PCT,
+                appStr(R.string.tr_no_text_cached, "No text found (cache)"),
+            )
+            helpers.recordDone(ctx, fromCache = true, noText = true)
         }
         return true
     }
@@ -431,7 +395,7 @@ internal class VisionWebImageTranslator(
         workerScope: kotlinx.coroutines.CoroutineScope,
     ) {
         val modelName = model.model.displayName
-        reportStage(
+        helpers.reportStage(
             ctx,
             desc,
             ImageTranslationStage.TRANSLATING,
@@ -443,29 +407,29 @@ internal class VisionWebImageTranslator(
             blocks == null -> {
                 ctx.failedIds.add(desc.id)
                 val err = ctx.firstError.get() ?: appStr(R.string.vision_model_no_translation, "Model returned no translation")
-                reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, err)
-                recordDone(ctx, failed = true)
+                helpers.reportStage(ctx, desc, ImageTranslationStage.FAILED, 0, err)
+                helpers.recordDone(ctx, failed = true)
             }
             blocks.isEmpty() -> {
                 ctx.anyTranslated.set(true)
                 val noTextMsg = appStr(R.string.tr_no_text_on_image, "No text found on image")
-                reportStage(ctx, desc, ImageTranslationStage.NO_TEXT, FULL_PCT, noTextMsg)
-                recordDone(ctx, noText = true)
+                helpers.reportStage(ctx, desc, ImageTranslationStage.NO_TEXT, FULL_PCT, noTextMsg)
+                helpers.recordDone(ctx, noText = true)
             }
             else -> {
                 val applyingMsg = appStr(R.string.point_applying_page_translation, "Applying translation on page…")
-                reportStage(ctx, desc, ImageTranslationStage.APPLYING, APPLY_PCT, applyingMsg)
+                helpers.reportStage(ctx, desc, ImageTranslationStage.APPLYING, APPLY_PCT, applyingMsg)
                 applyOverlays(ctx, desc.id, blocks)
                 ctx.anyTranslated.set(true)
                 val doneMsg = appStr(R.string.tr_image_translated_blocks, "Image translated (%1\$d blocks)", blocks.size)
-                reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, doneMsg)
+                helpers.reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, doneMsg)
                 val detailMsg = appStr(
                     R.string.tr_photo_translated_count,
                     "Translated photo %1\$d/%2\$d",
                     desc.index + 1,
                     ctx.totalDescriptors,
                 )
-                recordDone(ctx, detail = detailMsg)
+                helpers.recordDone(ctx, detail = detailMsg)
             }
         }
     }
@@ -508,7 +472,7 @@ internal class VisionWebImageTranslator(
         workerScope: kotlinx.coroutines.CoroutineScope,
     ) {
         val modelName = model.model.displayName
-        reportStage(
+        helpers.reportStage(
             ctx,
             desc,
             ImageTranslationStage.COMPOSING,
@@ -517,38 +481,44 @@ internal class VisionWebImageTranslator(
         )
         val dataUrl = fetchInFlightRedrawUrl(ctx, model, input, key, workerScope) ?: run {
             ctx.failedIds.add(desc.id)
-            reportStage(
+            helpers.reportStage(
                 ctx,
                 desc,
                 ImageTranslationStage.FAILED,
                 0,
                 ctx.firstError.get() ?: appStr(R.string.point_model_no_image, "Model did not return an image."),
             )
-            recordDone(ctx, failed = true)
+            helpers.recordDone(ctx, failed = true)
             return
         }
-        reportStage(ctx, desc, ImageTranslationStage.APPLYING, APPLY_PCT, appStr(R.string.point_applying_image, "Applying image on page…"))
+        helpers.reportStage(
+            ctx, desc, ImageTranslationStage.APPLYING, APPLY_PCT,
+            appStr(R.string.point_applying_image, "Applying image on page…"),
+        )
         val swapped = geckoEngine.requestTabCommand("swapImageSrc", ctx.tab.id, timeoutMs = SWAP_TIMEOUT_MS) {
             fetched.message(this, true)
             put("dataUrl", dataUrl)
         }
         if (swapped?.optBoolean("ok") == true) {
             ctx.anyTranslated.set(true)
-            reportStage(ctx, desc, ImageTranslationStage.DONE, FULL_PCT, appStr(R.string.point_image_translated, "Image translated"))
-            recordDone(
+            helpers.reportStage(
+                ctx, desc, ImageTranslationStage.DONE, FULL_PCT,
+                appStr(R.string.point_image_translated, "Image translated"),
+            )
+            helpers.recordDone(
                 ctx,
                 detail = appStr(R.string.tr_photo_translated_count, "Translated photo %1\$d/%2\$d", desc.index + 1, ctx.totalDescriptors),
             )
         } else {
             ctx.failedIds.add(desc.id)
-            reportStage(
+            helpers.reportStage(
                 ctx,
                 desc,
                 ImageTranslationStage.FAILED,
                 0,
                 appStr(R.string.vision_apply_translation_failed, "Could not apply translation"),
             )
-            recordDone(ctx, failed = true)
+            helpers.recordDone(ctx, failed = true)
         }
     }
 
@@ -585,30 +555,6 @@ internal class VisionWebImageTranslator(
         }
     }
 
-    private fun reportStage(ctx: VisionBatchContext, desc: LegacyImageDesc, stage: ImageTranslationStage, progress: Int, detail: String) {
-        captureHelper.emitImageStatuses(
-            ctx.tab, ctx.documentId, ctx.documentUrl,
-            listOf(ImageTranslationStatus(desc.id, desc.src, stage, progress, detail, desc.index + 1, ctx.totalDescriptors)),
-        )
-    }
-
-    private fun recordDone(
-        ctx: VisionBatchContext,
-        fromCache: Boolean = false,
-        noText: Boolean = false,
-        failed: Boolean = false,
-        detail: String = "",
-    ) {
-        updateProgress(ctx.tab, true) { cur ->
-            cur.copy(
-                completedImages = cur.completedImages + if (!noText && !failed) 1 else 0,
-                cachedImages = cur.cachedImages + if (fromCache) 1 else 0,
-                noTextImages = cur.noTextImages + if (noText) 1 else 0,
-                failedImages = cur.failedImages + if (failed) 1 else 0,
-                currentDetail = detail.ifBlank { cur.currentDetail },
-            )
-        }
-    }
 
     private companion object {
         const val MAX_IMAGES_PER_PAGE = 150

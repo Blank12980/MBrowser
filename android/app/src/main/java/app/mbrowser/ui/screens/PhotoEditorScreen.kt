@@ -82,17 +82,18 @@ import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserTextButton
 import app.mbrowser.ui.theme.SemanticTone
 import app.mbrowser.ui.theme.StatusBox
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.Proxy
+import java.util.UUID
 
 private const val MAX_EDITOR_DECODE_EDGE = 2800
 private const val MAX_EDITOR_PREVIEW_EDGE = 1800
 private const val SHARE_JPEG_QUALITY = 92
-private const val EXPORT_SUFFIX_MOD = 10000L
 
 @Composable
 internal fun PhotoEditorScreen(
@@ -109,13 +110,14 @@ internal fun PhotoEditorScreen(
     onOpenOcrSettings: () -> Unit,
     onNotify: (String) -> Unit,
     onClose: () -> Unit,
+    isIncognito: Boolean = false,
 ) {
-    val c = MBrowserColors
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-
+    val c = MBrowserColors; val context = LocalContext.current; val scope = rememberCoroutineScope()
     var sourceBitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
     var previewBitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
+    var uncroppedPreviewBitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
+    var sourceSpaceMarkupBitmap by remember(source) { mutableStateOf<Bitmap?>(null) }
+    var confirmDiscard by remember(source) { mutableStateOf(false) }
     var decodeError by remember(source) { mutableStateOf<String?>(null) }
     var activeTab by remember(source) {
         mutableStateOf(if (source.openInEditMode) PhotoEditorTab.CROP else PhotoEditorTab.VIEW_OCR)
@@ -164,48 +166,44 @@ internal fun PhotoEditorScreen(
         }.onSuccess { bmp ->
             sourceBitmap = bmp
             previewBitmap = bmp
+            uncroppedPreviewBitmap = bmp
+            sourceSpaceMarkupBitmap = bmp
         }.onFailure { err ->
             decodeError = err.message ?: appStr(R.string.pe_load_image_failed, "Failed to load image")
         }
     }
 
+    val ocrSourceKey = remember(source) {
+        source.uri?.toString()
+            ?: source.bytes?.let { "${it.size}:${it.contentHashCode()}" }
+            ?: source.title
+    }
     LaunchedEffect(sourceBitmap, editState) {
         val base = sourceBitmap ?: return@LaunchedEffect
-        imageTranslationJob?.cancel()
-        imageTranslationJob = null
-        translatedImage = null
-        showImageTranslation = false
-        val rendered = withContext(Dispatchers.Default) {
-            if (!editState.isModified) base
-            else PhotoEditorEngine.renderEditedBitmap(base, editState, maxOutputEdge = MAX_EDITOR_PREVIEW_EDGE)
-        }
-        previewBitmap = rendered
-        ocrLines = emptyList()
-        selStartWord = null
-        selEndWord = null
+        imageTranslationJob?.cancel(); imageTranslationJob = null
+        translatedImage = null; showImageTranslation = false
+        val (rendered, uncropped, markupPreview) = renderEditorPreviewTriplet(base, editState, MAX_EDITOR_PREVIEW_EDGE)
+        previewBitmap = rendered; uncroppedPreviewBitmap = uncropped; sourceSpaceMarkupBitmap = markupPreview
+        ocrLines = emptyList(); selStartWord = null; selEndWord = null
         if (liveTextActive) {
             ocrBusy = true
-            ocrManager.recognize(
-                cacheKey = "photo:${source.title}:${editState.hashCode()}",
-                bitmap = rendered,
-                settings = ocrSettings,
-                visionFallbackEndpoint = visionFallback,
-                proxyForUrl = ocrProxy,
-            ).onSuccess { res ->
-                ocrLines = res.lines
-                ocrEngineTag = res.engine.label
-            }.onFailure { err ->
-                onNotify(err.message ?: appStr(R.string.pdf_ocr_failed, "Text recognition failed"))
-            }
-            ocrBusy = false
+            try {
+                ocrManager.recognize(
+                    cacheKey = "photo:$ocrSourceKey:${editState.hashCode()}", bitmap = rendered, settings = ocrSettings,
+                    visionFallbackEndpoint = visionFallback, proxyForUrl = ocrProxy, incognito = isIncognito,
+                ).onSuccess { res -> ocrLines = res.lines; ocrEngineTag = res.engine.label }
+                    .onFailure { err ->
+                        if (err is CancellationException) throw err
+                        onNotify(err.message ?: appStr(R.string.pdf_ocr_failed, "Text recognition failed"))
+                    }
+            } finally { ocrBusy = false }
         }
     }
 
     DisposableEffect(Unit) {
         onDispose {
-            sourceBitmap = null
-            previewBitmap = null
-            translatedImage = null
+            sourceBitmap = null; previewBitmap = null
+            uncroppedPreviewBitmap = null; sourceSpaceMarkupBitmap = null; translatedImage = null
         }
     }
 
@@ -220,28 +218,25 @@ internal fun PhotoEditorScreen(
         if (ocrBusy) return
         scope.launch {
             ocrBusy = true
-            ocrManager.recognize(
-                cacheKey = "photo:${source.title}:${editState.hashCode()}",
-                bitmap = target,
-                settings = ocrSettings,
-                forceEngine = if (markdownMode) OcrEngineKind.XIAOMI_OCR_0 else null,
-                markdownMode = markdownMode,
-                visionFallbackEndpoint = visionFallback,
-                proxyForUrl = ocrProxy,
-            ).onSuccess { res ->
-                if (markdownMode && !res.markdown.isNullOrBlank()) {
-                    markdownSheetBody = res.markdown
-                } else {
-                    liveTextActive = true
-                    ocrLines = res.lines
-                    ocrEngineTag = res.engine.label
-                    if (res.lines.isEmpty()) onNotify(appStr(R.string.pe_no_text_found, "No text found in image"))
-                    else onNotify(
-                        appStr(R.string.pe_ocr_lines_count, "Lines found: %1\$d (%2\$s)", res.lines.size, res.engine.label),
-                    )
+            try {
+                ocrManager.recognize(
+                    cacheKey = "photo:$ocrSourceKey:${editState.hashCode()}",
+                    bitmap = target, settings = ocrSettings,
+                    forceEngine = if (markdownMode) OcrEngineKind.XIAOMI_OCR_0 else null,
+                    markdownMode = markdownMode, visionFallbackEndpoint = visionFallback,
+                    proxyForUrl = ocrProxy, incognito = isIncognito,
+                ).onSuccess { res ->
+                    if (markdownMode && !res.markdown.isNullOrBlank()) markdownSheetBody = res.markdown
+                    else {
+                        liveTextActive = true; ocrLines = res.lines; ocrEngineTag = res.engine.label
+                        if (res.lines.isEmpty()) onNotify(appStr(R.string.pe_no_text_found, "No text found in image"))
+                        else onNotify(appStr(R.string.pe_ocr_lines_count, "Lines found: %1\$d (%2\$s)", res.lines.size, res.engine.label))
+                    }
+                }.onFailure { err ->
+                    if (err is CancellationException) throw err
+                    onNotify(err.message ?: appStr(R.string.pe_ocr_error_title, "OCR error"))
                 }
-            }.onFailure { err -> onNotify(err.message ?: appStr(R.string.pe_ocr_error_title, "OCR error")) }
-            ocrBusy = false
+            } finally { ocrBusy = false }
         }
     }
 
@@ -252,17 +247,19 @@ internal fun PhotoEditorScreen(
         translationSheetResult = null
         translationBusy = true
         scope.launch {
-            val res = onTranslateSnippet(clean)
-            translationBusy = false
-            res.onSuccess { translationSheetResult = it }
-                .onFailure {
-                    val reason = it.message ?: appStr(R.string.para_translate_failed, "Failed to translate")
-                    translationSheetResult = appStr(R.string.err_prefixed, "Error: %1\$s", reason)
-                }
+            try {
+                onTranslateSnippet(clean)
+                    .onSuccess { translationSheetResult = it }
+                    .onFailure {
+                        if (it is CancellationException) throw it
+                        val reason = it.message ?: appStr(R.string.para_translate_failed, "Failed to translate")
+                        translationSheetResult = appStr(R.string.err_prefixed, "Error: %1\$s", reason)
+                    }
+            } finally { translationBusy = false }
         }
     }
 
-    val saveCopyLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(exportFormat.mime)) { uri ->
+    val saveCopyLauncher = rememberLauncherForActivityResult(DynamicCreateDocumentContract()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             savingNow = true
@@ -288,22 +285,22 @@ internal fun PhotoEditorScreen(
 
     val displayedBitmap = when {
         compareOriginal -> sourceBitmap
+        activeTab == PhotoEditorTab.CROP -> uncroppedPreviewBitmap ?: previewBitmap
+        activeTab == PhotoEditorTab.MARKUP -> sourceSpaceMarkupBitmap ?: sourceBitmap
         showImageTranslation && activeTab == PhotoEditorTab.VIEW_OCR -> translatedImage ?: previewBitmap
         else -> previewBitmap
     }
+    val requestClose = { if (editState.isModified) confirmDiscard = true else onClose() }
     val transformState = rememberTransformableState { zoomChange, panChange, _ ->
         val nextZoom = (zoom * zoomChange).coerceIn(1f, 6f)
         zoom = nextZoom
-        if (nextZoom <= 1.02f) {
-            pan = Offset.Zero
-        } else {
-            val maxPanX = (viewportSize.width * (nextZoom - 1f)) * 0.5f
-            val maxPanY = (viewportSize.height * (nextZoom - 1f)) * 0.5f
-            pan = Offset((pan.x + panChange.x).coerceIn(-maxPanX, maxPanX), (pan.y + panChange.y).coerceIn(-maxPanY, maxPanY))
-        }
+        pan = clampPhotoPan(pan + panChange, viewportSize, nextZoom)
     }
 
-    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+    Dialog(
+        onDismissRequest = requestClose,
+        properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
+    ) {
         Column(modifier = Modifier.fillMaxSize().background(Color(0xFF0E1014)).statusBarsPadding().navigationBarsPadding()) {
             val hasChanges = remember(historyTick) { editState.isModified }
             PhotoEditorTopBar(
@@ -317,7 +314,7 @@ internal fun PhotoEditorScreen(
                 hasChanges = hasChanges,
                 compareOriginal = compareOriginal,
                 hasApplyAction = source.onApplyEditedFile != null,
-                onClose = onClose,
+                onClose = requestClose,
                 onUndo = {
                     editState = history.undo()
                     historyTick++
@@ -343,8 +340,9 @@ internal fun PhotoEditorScreen(
                     }
                 },
                 onSaveOrApply = {
+                    if (savingNow) return@PhotoEditorTopBar
                     val applyEdited = source.onApplyEditedFile
-                    if (applyEdited != null && activeTab != PhotoEditorTab.VIEW_OCR) {
+                    if (applyEdited != null) {
                         scope.launch {
                             savingNow = true
                             val bytes = runCatching {
@@ -475,14 +473,18 @@ internal fun PhotoEditorScreen(
                 zoom = zoom,
                 hasOcrLines = ocrLines.isNotEmpty(),
                 editState = editState,
+                bitmapAspectRatio = (uncroppedPreviewBitmap ?: previewBitmap)?.let {
+                    it.width.toFloat() / it.height.coerceAtLeast(1)
+                } ?: 1f,
                 selectedAdjustParam = selectedAdjustParam,
                 markupTool = markupTool,
                 markupColor = markupColor,
                 markupStrokeNorm = markupStrokeNorm,
                 onSelectTab = { activeTab = it },
                 onZoomChange = { next ->
-                    zoom = next
-                    if (next <= 1.02f) pan = Offset.Zero
+                    val clamped = next.coerceIn(1f, 6f)
+                    zoom = clamped
+                    pan = clampPhotoPan(pan, viewportSize, clamped)
                 },
                 onCopyAllOcrText = { copyPhotoTextToClipboard(context, ocrLines.joinToString("\n") { it.text }, onNotify) },
                 onOpenOcrSettings = onOpenOcrSettings,
@@ -515,9 +517,10 @@ internal fun PhotoEditorScreen(
             },
             onSaveCopy = {
                 val base = source.title.substringBeforeLast('.').ifBlank { "photo" }
-                saveCopyLauncher.launch("${base}_edited.${exportFormat.ext}")
+                saveCopyLauncher.launch("${base}_edited.${exportFormat.ext}" to exportFormat.mime)
             },
             onSaveToGallery = {
+                if (savingNow) return@PhotoEditorSaveSheet
                 scope.launch {
                     savingNow = true
                     val bytes = runCatching {
@@ -529,7 +532,7 @@ internal fun PhotoEditorScreen(
                         return@launch
                     }
                     val base = source.title.substringBeforeLast('.').ifBlank { "photo" }
-                    val filename = "${base}_${System.currentTimeMillis() % EXPORT_SUFFIX_MOD}.${exportFormat.ext}"
+                    val filename = "${base}_${UUID.randomUUID().toString().take(8)}.${exportFormat.ext}"
                     onSaveToGalleryAndDownloads(filename, bytes, exportFormat.mime)
                         .onSuccess { onNotify(it) }
                         .onFailure { onNotify(it.message ?: appStr(R.string.pe_save_error, "Save error")) }
@@ -581,6 +584,15 @@ internal fun PhotoEditorScreen(
                 )
             },
             onDismiss = { translationSheetSource = null },
+        )
+    }
+    if (confirmDiscard) {
+        AgentActionDialog(
+            title = stringResource(R.string.doc_discard_title),
+            detail = stringResource(R.string.doc_discard_sub),
+            onDismiss = { confirmDiscard = false },
+            onConfirm = onClose,
+            confirmLabel = stringResource(R.string.common_close),
         )
     }
 }

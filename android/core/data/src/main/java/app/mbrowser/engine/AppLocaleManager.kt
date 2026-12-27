@@ -13,6 +13,7 @@ import app.mbrowser.data.AppLanguage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.lang.ref.WeakReference
 import java.util.Locale
 
 private class LocalizedContextWrapper(
@@ -35,6 +36,8 @@ object AppLocaleManager {
     private val _language = MutableStateFlow(AppLanguage.SYSTEM)
     val language: StateFlow<AppLanguage> = _language.asStateFlow()
 
+    private val stateLock = Any()
+
     @Volatile
     private var appContextRef: Context? = null
 
@@ -43,6 +46,16 @@ object AppLocaleManager {
 
     @Volatile
     private var languageChangedHook: ((String) -> Unit)? = null
+
+    private data class CachedLocaleContext(
+        val baseRef: WeakReference<Context>,
+        val localeTag: String,
+        val configKey: Int,
+        val resContext: Context,
+    )
+
+    @Volatile
+    private var cachedResContext: CachedLocaleContext? = null
 
     fun registerLanguageChangedHook(hook: (String) -> Unit) {
         languageChangedHook = hook
@@ -88,12 +101,29 @@ object AppLocaleManager {
     fun localizedContext(base: Context, lang: AppLanguage = _language.value): Context {
         ensureLoaded(base)
         val effective = resolveEffectiveLocale(base, lang)
-        val config = Configuration(base.resources.configuration).apply {
-            setLocales(LocaleList(effective))
+        val tag = effective.toLanguageTag()
+        val cfg = base.resources.configuration
+        val cfgKey = cfg.uiMode * CFG_HASH_MULT + cfg.densityDpi * CFG_HASH_MULT + cfg.fontScale.toBits()
+        val cached = cachedResContext
+        val resContext = if (isCachedContextValid(cached, base, tag, cfgKey)) {
+            cached!!.resContext
+        } else {
+            val config = Configuration(cfg).apply { setLocales(LocaleList(effective)) }
+            base.createConfigurationContext(config).also { created ->
+                cachedResContext = CachedLocaleContext(WeakReference(base), tag, cfgKey, created)
+            }
         }
-        val resContext = base.createConfigurationContext(config)
         return LocalizedContextWrapper(base, resContext)
     }
+
+    private fun isCachedContextValid(
+        cached: CachedLocaleContext?,
+        base: Context,
+        tag: String,
+        cfgKey: Int,
+    ): Boolean = cached != null && cached.baseRef.get() === base && cached.localeTag == tag && cached.configKey == cfgKey
+
+    private const val CFG_HASH_MULT = 31
 
     fun resolveEffectiveLocale(
         context: Context? = appContextRef,
@@ -144,9 +174,10 @@ object AppLocaleManager {
         }
     }
 
-    fun resetForTests() {
+    fun resetForTests() = synchronized(stateLock) {
         initialized = false
         appContextRef = null
+        cachedResContext = null
         languageChangedHook = null
         _language.value = AppLanguage.SYSTEM
     }
@@ -155,11 +186,14 @@ object AppLocaleManager {
 
     private fun ensureLoaded(context: Context) {
         val app = context.applicationContext ?: context
-        if (appContextRef == null) appContextRef = app
-        if (!initialized) {
-            val prefs = app.getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
-            _language.value = AppLanguage.fromTag(prefs.getString(KEY_APP_LANGUAGE, ""))
-            initialized = true
+        if (initialized && appContextRef != null) return
+        synchronized(stateLock) {
+            if (appContextRef == null) appContextRef = app
+            if (!initialized) {
+                val prefs = app.getSharedPreferences(APP_PREFS_NAME, Context.MODE_PRIVATE)
+                _language.value = AppLanguage.fromTag(prefs.getString(KEY_APP_LANGUAGE, ""))
+                initialized = true
+            }
         }
     }
 

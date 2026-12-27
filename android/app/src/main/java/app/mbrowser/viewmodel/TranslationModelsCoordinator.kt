@@ -59,6 +59,7 @@ import java.io.File
 /**
  * Coordinates local & MLKit translation model management, packaged document/PDF/photo/comic
  * translation, and quick snippet translation.
+
  */
 class TranslationModelsCoordinator internal constructor(
     private val appContext: Context,
@@ -225,7 +226,11 @@ class TranslationModelsCoordinator internal constructor(
     fun downloadMlKitLanguage(code: String, displayName: String) {
         val packageId = "mlkit:$code"
         if (isModelBusy(packageId)) return
-        val wifiOnly = state.value.translationSettings.mlKitWifiOnly
+        val st = state.value
+        val wifiOnly = st.translationSettings.mlKitWifiOnly
+        val offlineOnly = st.translationSettings.offlineOnly
+        val route = st.proxyRouting().resolve("https://dl.google.com/", st.activeTab.incognito, st.activeTab.incognitoProxyEnabled)
+        val blockNetworkDownloads = route.blocked || route.profile != null || st.proxyKillSwitch
         ModelDownloads.start(
             appContext,
             ModelTransferProgress(
@@ -235,7 +240,12 @@ class TranslationModelsCoordinator internal constructor(
                 indeterminate = true,
             ),
         ) {
-            MlKitTranslation.download(code, wifiOnly)
+            MlKitTranslation.download(
+                language = code,
+                wifiOnly = wifiOnly,
+                offlineOnly = offlineOnly,
+                blockNetworkDownloads = blockNetworkDownloads,
+            )
         }
     }
 
@@ -441,94 +451,10 @@ class TranslationModelsCoordinator internal constructor(
         layer: PdfPageTextLayer,
         settings: TranslationSettings,
         documentId: String = tab.id,
-    ): PdfPageTranslation {
-        check(state.value.activeProfileId == tab.profileId) { appStr(R.string.tr_profile_changed, "Profile changed") }
-        val native = layer.nativeTranslationRegions(documentId)
-        val imageEngine = settings.engine(true)
-        val raster = if (bitmap != null && (native.isEmpty() || layer.hasRaster)) {
-            recognizePdfRasterAreas(tab, bitmap, layer, settings, documentId, native)
-        } else {
-            emptyList()
-        }
-        val nativeTranslations = translateDocumentBlocks(tab, native.map { it.block }, settings)
-        val imageTranslations = if (raster.isNotEmpty()) {
-            val model = aiModels.resolveImageTextLlm(settings)
-            val effectiveSettings = settings.copy(modelId = settings.effectiveMarianModelId(images = true))
-            val key = pageTranslationCache.imageScope(tab.profileId, tab.targetLanguage, tab.id.takeIf { tab.incognito })
-            val engine = if (imageEngine == TranslationEngineKind.LEGACY) TranslationEngineKind.LLM else imageEngine
-            translationEngine.translate(
-                raster.map { it.block },
-                tab.targetLanguage,
-                engine,
-                effectiveSettings,
-                key,
-                model?.let(AiModelsCoordinator::resolvedToDtoJson),
-                onLogs = { saveTranslationLogs(tab, it) },
-            ).blocks
-        } else {
-            emptyList()
-        }
-        return PdfPageTranslation(native, raster, (nativeTranslations + imageTranslations).associate { it.id to it.translatedText })
-    }
-
-    private suspend fun recognizePdfRasterAreas(
-        tab: BrowserTabState,
-        bitmap: Bitmap,
-        layer: PdfPageTextLayer,
-        settings: TranslationSettings,
-        documentId: String,
-        native: List<app.mbrowser.engine.translation.ImageTextRegion>,
-    ): List<app.mbrowser.engine.translation.ImageTextRegion> {
-        val candidates = layer.rasterAreas.ifEmpty { listOf(NormalizedRect(0f, 0f, 1f, 1f)) }
-        val recognized = mutableListOf<app.mbrowser.engine.translation.ImageTextRegion>()
-        for ((index, area) in candidates.withIndex()) {
-            currentCoroutineContext().ensureActive()
-            val sampled = imagePixelBounds(bitmap, area)
-            if (sampled.width() < MIN_PDF_RASTER_PX || sampled.height() < MIN_PDF_RASTER_PX) continue
-            val tile = Bitmap.createBitmap(bitmap, sampled.left, sampled.top, sampled.width(), sampled.height())
-            try {
-                val crop = NormalizedRect(
-                    sampled.left.toFloat() / bitmap.width,
-                    sampled.top.toFloat() / bitmap.height,
-                    sampled.right.toFloat() / bitmap.width,
-                    sampled.bottom.toFloat() / bitmap.height,
-                )
-                appendUniqueRasterRegions(
-                    recognized = recognized,
-                    detected = captureHelper.recognizeTranslationBitmap(tile, "pdf-raster-$index", tab, settings),
-                    crop = crop,
-                    documentId = documentId,
-                    pageIndex = layer.pageIndex.toString(),
-                    sourceName = "image-$index",
-                    native = native,
-                )
-            } finally {
-                if (tile !== bitmap) tile.recycle()
-            }
-        }
-        return recognized.sortedWith(compareBy({ it.bounds.top }, { it.bounds.left }))
-    }
-
-    private fun appendUniqueRasterRegions(
-        recognized: MutableList<app.mbrowser.engine.translation.ImageTextRegion>,
-        detected: List<app.mbrowser.engine.translation.ImageTextRegion>,
-        crop: NormalizedRect,
-        documentId: String,
-        pageIndex: String,
-        sourceName: String,
-        native: List<app.mbrowser.engine.translation.ImageTextRegion>,
-    ) {
-        for (region in detected) {
-            val mapped = region.inPage(crop).atSource(documentId, pageIndex, sourceName)
-            val overlapsNative = native.any { intersectionFraction(it.bounds, mapped.bounds) > RASTER_OVERLAP_THRESHOLD }
-            val duplicatesRecognized = recognized.any {
-                it.block.text == mapped.block.text && intersectionFraction(it.bounds, mapped.bounds) > RASTER_OVERLAP_THRESHOLD
-            }
-            if (!overlapsNative && !duplicatesRecognized) {
-                recognized += mapped
-            }
-        }
-    }
+    ): PdfPageTranslation = TranslationDocumentHelper.translatePdfRegions(
+        state, aiModels, pageTranslationCache, translationEngine, captureHelper, ::saveTranslationLogs,
+        tab, bitmap, layer, settings, documentId,
+    )
 
     suspend fun exportTranslatedPdf(
         source: LocalDocumentSource,
@@ -570,25 +496,10 @@ class TranslationModelsCoordinator internal constructor(
         tab: BrowserTabState,
         blocks: List<TranslationBlock>,
         settings: TranslationSettings = state.value.translationSettings,
-    ): List<TranslatedBlockResultDto> {
-        val st = state.value
-        check(st.activeProfileId == tab.profileId) { appStr(R.string.tr_profile_changed, "Profile changed") }
-        val engine = settings.engine(false).let { if (it == TranslationEngineKind.LEGACY) TranslationEngineKind.LLM else it }
-        val scope = pageTranslationCache.pageKey(
-            tab.profileId, "translation-document", "translation-document", tab.targetLanguage, tab.id.takeIf { tab.incognito },
-        )
-        val model = aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
-        return translationEngine.translate(
-            blocks = blocks,
-            target = tab.targetLanguage,
-            kind = engine,
-            settings = settings,
-            scope = scope,
-            modelJson = model?.let(AiModelsCoordinator::resolvedToDtoJson),
-            maxParallelRequests = st.concurrencySettings.maxParallelAiRequests.coerceIn(1, MAX_DOC_PARALLEL),
-            onLogs = { saveTranslationLogs(tab, it) },
-        ).blocks
-    }
+    ): List<TranslatedBlockResultDto> = TranslationDocumentHelper.translateDocumentBlocks(
+        state, aiModels, pageTranslationCache, translationEngine, ::saveTranslationLogs,
+        tab, blocks, settings,
+    )
 
     suspend fun translateSnippetQuick(text: String, targetLanguage: String? = null): Result<String> =
         translateSnippetQuick(text, useCache = true, targetLanguage = targetLanguage)
@@ -612,79 +523,28 @@ class TranslationModelsCoordinator internal constructor(
         val effectiveTarget = targetLanguage?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
             ?: tab.targetLanguage.ifBlank { "ru" }
         if (engine != TranslationEngineKind.LEGACY) {
-            return@withContext translateNonLegacyQuickSnippet(text, effectiveTarget, engine, settings, tab, useCache, storeCache)
+            return@withContext translateNonLegacyQuickSnippetHelper(
+                text = text,
+                effectiveTarget = effectiveTarget,
+                engine = engine,
+                settings = settings,
+                tab = tab,
+                useCache = useCache,
+                storeCache = storeCache,
+                pageTranslationCache = pageTranslationCache,
+                aiModels = aiModels,
+                translationEngine = translationEngine,
+                onLogs = ::saveTranslationLogs,
+            )
         }
-        return@withContext translateLegacyQuickSnippet(text, effectiveTarget, st, tab)
-    }
-
-    private suspend fun translateNonLegacyQuickSnippet(
-        text: String,
-        effectiveTarget: String,
-        engine: TranslationEngineKind,
-        settings: TranslationSettings,
-        tab: BrowserTabState,
-        useCache: Boolean,
-        storeCache: Boolean,
-    ): Result<QuickSnippetTranslation> = translationResult {
-        val clean = text.trim().takeIf(String::isNotEmpty)
-            ?: error(appStr(R.string.tr_empty_fragment, "Empty fragment"))
-        val cache = pageTranslationCache.pageKey(
-            tab.profileId,
-            "translation-selection",
-            "selection",
-            effectiveTarget,
-            tab.id.takeIf { tab.incognito },
+        return@withContext translateLegacyQuickSnippetHelper(
+            text = text,
+            effectiveTarget = effectiveTarget,
+            st = st,
+            tab = tab,
+            aiModels = aiModels,
+            onLogs = ::saveTranslationLogs,
         )
-        val model = aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION).first
-        val reply = translationEngine.translate(
-            listOf(TranslationBlock("selection", clean)),
-            effectiveTarget,
-            engine,
-            settings,
-            cache,
-            model?.let(AiModelsCoordinator::resolvedToDtoJson),
-            useCache = useCache,
-            storeCache = storeCache,
-            onLogs = { saveTranslationLogs(tab, it) },
-        )
-        QuickSnippetTranslation(
-            text = reply.blocks.single().translatedText,
-            fromCache = useCache && reply.allFromCache,
-        )
-    }
-
-    private suspend fun translateLegacyQuickSnippet(
-        text: String,
-        effectiveTarget: String,
-        st: MBrowserUiState,
-        tab: BrowserTabState,
-    ): Result<QuickSnippetTranslation> = translationResult {
-        val clean = text.trim()
-        check(clean.isNotEmpty()) { appStr(R.string.tr_empty_fragment, "Empty fragment") }
-        val (llm, fallback) = aiModels.resolveFeatureModels(AiRoutingFeature.TEXT_TRANSLATION)
-        val (decision, _) = aiModels.resolveFeatureModels(AiRoutingFeature.DECISION_GATE)
-        checkNotNull(llm) { appStr(R.string.point_add_llm_model, "Add an LLM model in AI Models") }
-        val cfg = st.concurrencySettings
-        val toDto = AiModelsCoordinator::resolvedToDtoJson
-        val payload = """
-            {
-              "blocks": [{"id": "ocr-0", "text": ${RustBridge.json.encodeToString(clean)}}],
-              "targetLanguage": ${RustBridge.json.encodeToString(effectiveTarget)},
-              "primaryModel": ${toDto(llm)},
-              "fallbackModel": ${if (cfg.enableFallbackModel && fallback != null) toDto(fallback) else "null"},
-              "decisionModel": ${decision?.let(toDto) ?: "null"},
-              "useDecisionGate": ${cfg.enableDecisionModelOptimization},
-              "minChars": ${cfg.textChunkMinChars},
-              "maxChars": ${cfg.textChunkMaxChars},
-              "maxParallel": 1,
-              "maxRetries": ${cfg.maxRetries}
-            }
-        """.trimIndent()
-        val resp = RustBridge.translateChunks(payload)
-        if (resp.logs.isNotEmpty()) saveTranslationLogs(tab, resp.logs)
-        val translated = resp.blocks.firstOrNull()?.translatedText?.takeIf { it.isNotBlank() }
-            ?: error(appStr(R.string.point_snippet_translate_failed, "Could not translate fragment"))
-        QuickSnippetTranslation(text = translated, fromCache = false)
     }
 
     private companion object {
@@ -695,8 +555,3 @@ class TranslationModelsCoordinator internal constructor(
         const val MAX_DOC_PARALLEL = 8
     }
 }
-
-internal data class QuickSnippetTranslation(
-    val text: String,
-    val fromCache: Boolean,
-)

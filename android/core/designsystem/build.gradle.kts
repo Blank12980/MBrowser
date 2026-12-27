@@ -61,7 +61,7 @@ kover {
         }
         verify {
             rule("Minimum :core:designsystem line coverage") {
-                minBound(72)
+                minBound(89)
             }
         }
     }

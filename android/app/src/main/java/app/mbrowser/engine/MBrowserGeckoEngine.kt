@@ -122,7 +122,8 @@ class MBrowserGeckoEngine(
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val uploadStagingExecutor = Executors.newSingleThreadExecutor()
-    private val sharedState = GeckoSharedRuntimeState(mainHandler, uploadStagingExecutor)
+    private val pluginHookExecutor = Executors.newFixedThreadPool(2)
+    private val sharedState = GeckoSharedRuntimeState(mainHandler, uploadStagingExecutor, pluginHookExecutor)
 
     private val extensionBridge: GeckoExtensionBridge = GeckoExtensionBridge(
         engine = this,
@@ -156,8 +157,11 @@ class MBrowserGeckoEngine(
 
     private val promptDelegate = GeckoPromptDelegate(context, this, sharedState, actions)
     private val autofillBridge = GeckoAutofillBridge(context) { geckoViewRef?.get() }
-    private val printBridge = GeckoPrintBridge(context) { hostActivityRef?.get() }
-    internal val mediaBridge: GeckoMediaSessionBridge = GeckoMediaSessionBridge(context) { tabId, _ ->
+    private val printBridge = GeckoPrintBridge(context, uploadStagingExecutor, mainHandler) { hostActivityRef?.get() }
+    internal val mediaBridge: GeckoMediaSessionBridge = GeckoMediaSessionBridge(
+        context = context,
+        isLiveSession = { tabId, session -> sharedState.sessions[tabId] === session },
+    ) { tabId, _ ->
         sessionController.updateBackgroundMediaPolicy(tabId)
     }
     private val sessionController: GeckoSessionController = GeckoSessionController(
@@ -178,6 +182,8 @@ class MBrowserGeckoEngine(
         sharedState = sharedState,
         sessionController = sessionController,
         printBridge = printBridge,
+        actions = actions,
+        mediaBridge = mediaBridge,
         activitySetter = { hostActivityRef = it },
         viewSetter = { geckoViewRef = it },
         viewGetter = { geckoViewRef?.get() },
@@ -213,6 +219,7 @@ class MBrowserGeckoEngine(
         addons.dispose()
         runtimeSupport.disposeNetworkObserver()
         uploadStagingExecutor.shutdownNow()
+        pluginHookExecutor.shutdownNow()
         extensionBridge.dispose()
         mainHandler.removeCallbacksAndMessages(null)
         sharedState.pendingLoads.clear()
@@ -230,13 +237,13 @@ class MBrowserGeckoEngine(
         sharedState.sessionScrollY.clear()
         sharedState.sessionScrollChangedAtMs.clear()
         sharedState.fullscreenTabs.clear()
-        mediaBridge.stop()
+        mediaBridge.dispose()
+        printBridge.sweepTempFiles()
+        actions.sweepWebUploads(maxAgeMs = 0L)
         sharedState.sessions.values.forEach { it.close() }
         sharedState.sessions.clear()
         offline.stop()
     }
-
-    fun isDocumentCommitted(tabId: String): Boolean = sharedState.loadPhases[tabId]?.committed == true
 
     fun pushExtensionConfig(
         adBlock: AdBlockConfig,
@@ -318,6 +325,9 @@ class MBrowserGeckoEngine(
         bypassCache = bypassCache,
         forceRecycleSession = forceRecycleSession,
     )
+
+    fun reload(tabId: String, bypassCache: Boolean = false, fallbackUrl: String? = null) =
+        sessionController.reload(tabId = tabId, bypassCache = bypassCache, fallbackUrl = fallbackUrl)
 
     fun goBack(tabId: String) = sharedState.runOnMain { sharedState.sessions[tabId]?.goBack() }
 

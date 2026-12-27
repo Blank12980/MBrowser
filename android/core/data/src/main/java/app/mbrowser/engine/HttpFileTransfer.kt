@@ -24,10 +24,6 @@ import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
-import java.security.MessageDigest
-import java.time.ZonedDateTime
-import java.time.format.DateTimeFormatter
-import java.util.Properties
 import java.util.concurrent.atomic.AtomicInteger
 
 class HttpFileTransfer(
@@ -54,13 +50,6 @@ class HttpFileTransfer(
 
     data class Progress(val bytes: Long, val total: Long, val resumable: Boolean, val speedBytesPerSec: Long = 0L)
 
-    private data class Range(val start: Long, val end: Long, val total: Long)
-    private data class Validator(val header: String, val value: String)
-    private data class Resource(val url: URL, val size: Long, val validator: Validator)
-    private class RangeChanged : IOException()
-    private class Throttled(val delayMs: Long, code: Int) : IOException(
-        dataStr(R.string.transfer_err_http, "Server returned HTTP %1\$d", code),
-    )
 
     private val connections = Semaphore(DEFAULT_MAX_CONNECTIONS)
     private val interactiveConnection = Semaphore(1)
@@ -78,7 +67,7 @@ class HttpFileTransfer(
         }
         val partial = File(destination.parentFile, "${destination.name}.mbrowser-part")
         val checkpoint = File(partial.path + ".ranges")
-        val progress = ProgressReporter(onProgress)
+        val progress = TransferProgressReporter(onProgress)
         val result = coroutineScope {
             val ticker = launch {
                 while (true) {
@@ -108,7 +97,7 @@ class HttpFileTransfer(
         checkpoint: File,
         options: Options,
         expectedBytes: Long?,
-        progress: ProgressReporter,
+        progress: TransferProgressReporter,
     ): Progress {
         val resource = probeTransferResource(source, partial, checkpoint, options, expectedBytes, progress)
         resource.full?.let { return it }
@@ -119,12 +108,12 @@ class HttpFileTransfer(
 
         val chunkSize = computeChunkSize(remote.size)
         val count = (1 + (remote.size - 1) / chunkSize).toInt()
-        val key = fingerprint(
-            source, options.routeKey, options.userAgent, remote.url.resourceLocation(),
+        val key = HttpFileTransferSupport.fingerprint(
+            source, options.routeKey, options.userAgent, HttpFileTransferSupport.resourceLocation(remote.url),
             remote.validator.value, remote.size, chunkSize,
         )
         val offsets = prepareOffsets(checkpoint, partial, key, remote.size, count, chunkSize)
-        val state = SegmentProgress(progress, remote.size, offsets).also { it.reportSaved() }
+        val state = TransferSegmentProgress(progress, remote.size, offsets).also { it.reportSaved() }
         val workers = if (isMetered() || remote.size / segmentBytes < 2) 1 else options.maxConnections.coerceIn(1, DEFAULT_MAX_CONNECTIONS)
         val secondary = resolveSecondaryNetwork(workers, options, remote.url)
 
@@ -161,12 +150,12 @@ class HttpFileTransfer(
         checkpoint: File,
         options: Options,
         expectedBytes: Long?,
-        progress: ProgressReporter,
+        progress: TransferProgressReporter,
     ): Probe = retry(allowThrottleRetry = true) {
         withConnectionSlot(options) {
             request(source, options, "bytes=0-0") { conn, status ->
                 when (status) {
-                    HTTP_OK -> {
+                    TRANSFER_HTTP_OK -> {
                         Files.deleteIfExists(checkpoint.toPath())
                         Probe(full = copyFull(conn, partial, expectedBytes, options, progress))
                     }
@@ -181,12 +170,12 @@ class HttpFileTransfer(
     }
 
     private fun parsePartialProbe(conn: HttpURLConnection): Probe {
-        val range = readRange(conn)
-        val validator = rangeValidator(conn)
+        val range = HttpFileTransferSupport.readRange(conn)
+        val validator = HttpFileTransferSupport.rangeValidator(conn)
         val isSingleByteZero = range?.start == 0L && range.end == 0L
-        if (isSingleByteZero && validator != null && identityEncoding(conn)) {
+        if (isSingleByteZero && validator != null && HttpFileTransferSupport.identityEncoding(conn)) {
             if (conn.inputStream.use { it.read() >= 0 && it.read() == -1 }) {
-                return Probe(resource = Resource(conn.url, range.total, validator))
+                return Probe(resource = TransferResource(conn.url, range.total, validator))
             }
         }
         throw RangeChanged()
@@ -206,7 +195,13 @@ class HttpFileTransfer(
         count: Int,
         chunkSize: Long,
     ): LongArray {
-        val offsets = readCheckpoint(checkpoint, partial, key, totalSize, count) { segmentLength(it, chunkSize, totalSize) }
+        val offsets = HttpFileTransferSupport.readCheckpoint(
+            checkpoint,
+            partial,
+            key,
+            totalSize,
+            count,
+        ) { segmentLength(it, chunkSize, totalSize) }
         if (offsets.all { it == 0L }) {
             Files.deleteIfExists(checkpoint.toPath())
             RandomAccessFile(partial, "rw").use {
@@ -225,7 +220,7 @@ class HttpFileTransfer(
 
     private suspend fun runWorkersWithThrottleFallback(
         initialWorkers: Int,
-        state: SegmentProgress,
+        state: TransferSegmentProgress,
         runWorkers: suspend (Int) -> Unit,
     ) {
         try {
@@ -247,11 +242,11 @@ class HttpFileTransfer(
         partial: File,
         checkpoint: File,
         options: Options,
-        remote: Resource,
+        remote: TransferResource,
         key: String,
         chunkSize: Long,
         offsets: LongArray,
-        state: SegmentProgress,
+        state: TransferSegmentProgress,
     ) {
         var alternate = secondary.takeIf { worker == 1 }
         while (true) {
@@ -280,11 +275,11 @@ class HttpFileTransfer(
         partial: File,
         checkpoint: File,
         options: Options,
-        remote: Resource,
+        remote: TransferResource,
         key: String,
         chunkSize: Long,
         offsets: LongArray,
-        state: SegmentProgress,
+        state: TransferSegmentProgress,
         network: SecondaryNetwork?,
     ) {
         val segmentStart = index * chunkSize
@@ -306,20 +301,20 @@ class HttpFileTransfer(
         status: Int,
         start: Long,
         end: Long,
-        remote: Resource,
+        remote: TransferResource,
     ) {
-        if (status == HTTP_OK || status == HTTP_RANGE_UNSATISFIABLE) throw RangeChanged()
+        if (status == TRANSFER_HTTP_OK || status == HTTP_RANGE_UNSATISFIABLE) throw RangeChanged()
         if (status != HTTP_PARTIAL) {
             throw IOException(dataStr(R.string.transfer_err_http, "Server returned HTTP %1\$d", status))
         }
         val returnedValidator = conn.getHeaderField(remote.validator.header)?.trim()
-        val matchesRange = readRange(conn) == Range(start, end, remote.size)
-        val matchesLocation = conn.url.resourceLocation() == remote.url.resourceLocation()
+        val matchesRange = HttpFileTransferSupport.readRange(conn) == TransferRange(start, end, remote.size)
+        val matchesLocation = HttpFileTransferSupport.resourceLocation(conn.url) == HttpFileTransferSupport.resourceLocation(remote.url)
         if (!matchesRange || !matchesLocation) {
             throw RangeChanged()
         }
-        val matchesValidator = returnedValidator == null || returnedValidator == remote.validator.value
-        if (!matchesValidator || !identityEncoding(conn)) {
+        val matchesValidator = returnedValidator != null && returnedValidator == remote.validator.value
+        if (!matchesValidator || !HttpFileTransferSupport.identityEncoding(conn)) {
             throw RangeChanged()
         }
     }
@@ -335,7 +330,7 @@ class HttpFileTransfer(
         saved: Long,
         size: Long,
         offsets: LongArray,
-        state: SegmentProgress,
+        state: TransferSegmentProgress,
         network: SecondaryNetwork?,
     ) {
         RandomAccessFile(partial, "rw").use { file ->
@@ -346,7 +341,7 @@ class HttpFileTransfer(
                 file.fd.sync()
                 synchronized(state) {
                     offsets[index] = offset
-                    writeCheckpoint(checkpoint, key, offsets)
+                    HttpFileTransferSupport.writeCheckpoint(checkpoint, key, offsets)
                 }
             }
             var complete = false
@@ -369,18 +364,18 @@ class HttpFileTransfer(
         }
     }
 
-    private data class Probe(val resource: Resource? = null, val full: Progress? = null)
+    private data class Probe(val resource: TransferResource? = null, val full: Progress? = null)
 
     private suspend fun fullDownload(
         source: String,
         partial: File,
         options: Options,
         expectedBytes: Long?,
-        progress: ProgressReporter,
+        progress: TransferProgressReporter,
     ): Progress = retry(allowThrottleRetry = true) {
         withConnectionSlot(options) {
             request(source, options) { conn, status ->
-                if (status != HTTP_OK) {
+                if (status != TRANSFER_HTTP_OK) {
                     throw IOException(dataStr(R.string.transfer_err_http, "Server returned HTTP %1\$d", status))
                 }
                 copyFull(conn, partial, expectedBytes, options, progress)
@@ -393,10 +388,10 @@ class HttpFileTransfer(
         partial: File,
         expectedBytes: Long?,
         options: Options,
-        progress: ProgressReporter,
+        progress: TransferProgressReporter,
     ): Progress {
         val declared = conn.contentLengthLong.takeIf { it >= 0 }
-        check(identityEncoding(conn)) {
+        check(HttpFileTransferSupport.identityEncoding(conn)) {
             dataStr(R.string.transfer_err_encoding, "Server returned unexpected content encoding")
         }
         check(expectedBytes == null || declared == null || declared == expectedBytes) {
@@ -404,10 +399,15 @@ class HttpFileTransfer(
         }
         val size = expectedBytes ?: declared
         progress.emit(Progress(0, size ?: 0, false), force = true)
-        val bytes = RandomAccessFile(partial, "rw").use { file ->
-            file.setLength(0)
-            copyBody(conn, file, size, options) { progress.emit(Progress(it, size ?: 0, false)) }
-                .also { file.fd.sync() }
+        var completed = false
+        val bytes = try {
+            RandomAccessFile(partial, "rw").use { file ->
+                file.setLength(0)
+                copyBody(conn, file, size, options) { progress.emit(Progress(it, size ?: 0, false)) }
+                    .also { file.fd.sync() }
+            }.also { completed = true }
+        } finally {
+            if (!completed) Files.deleteIfExists(partial.toPath())
         }
         return Progress(bytes, bytes, false).also { progress.emit(it, force = true) }
     }
@@ -487,15 +487,16 @@ class HttpFileTransfer(
         read: (HttpURLConnection, Int) -> T,
     ): T = HttpProxyAuthentication.use(options.proxy, options.proxyCredentials).use {
         var url = URL(source)
+        val startedPublicHost = NetworkAddressPolicy.isLexicallyPublicHost(url.host.orEmpty())
         repeat(MAX_REDIRECTS) {
             val conn = openHttpRequestConnection(url, options, range, etag, network)
             try {
                 val code = conn.responseCode
                 if (code == HTTP_TOO_MANY || code == HTTP_UNAVAILABLE) {
-                    throw Throttled(retryDelay(conn.getHeaderField("Retry-After")), code)
+                    throw Throttled(HttpFileTransferSupport.retryDelay(conn.getHeaderField("Retry-After")), code)
                 }
                 if (code in REDIRECTS) {
-                    url = resolveNextRedirect(url, conn)
+                    url = resolveNextRedirect(url, conn, options, startedPublicHost)
                 } else {
                     return@use read(conn, code)
                 }
@@ -517,6 +518,7 @@ class HttpFileTransfer(
         check(url.protocol in ALLOWED_PROTOCOLS) {
             dataStr(R.string.transfer_err_http_schemes, "Only HTTP and HTTPS links are supported")
         }
+        ProxyHttpExecutor.validateHeaderPair("User-Agent", options.userAgent)
         options.checkDestination?.invoke(url.toString())
         val networkBlocked = network != null && (url.protocol != "https" || !network.available() || interactive())
         if (networkBlocked) {
@@ -537,13 +539,22 @@ class HttpFileTransfer(
         }
     }
 
-    private fun resolveNextRedirect(current: URL, conn: HttpURLConnection): URL {
+    private fun resolveNextRedirect(
+        current: URL,
+        conn: HttpURLConnection,
+        options: Options,
+        startedPublicHost: Boolean,
+    ): URL {
         val location = conn.getHeaderField("Location")?.takeIf(String::isNotBlank)
             ?: throw IOException(dataStr(R.string.transfer_err_empty_redirect, "Server returned an empty redirect"))
         val next = URL(current, location)
         if (current.protocol == "https" && next.protocol != "https") {
             throw IOException(dataStr(R.string.transfer_err_redirect_http, "Redirected to HTTP"))
         }
+        if (startedPublicHost && !NetworkAddressPolicy.isLexicallyPublicHost(next.host.orEmpty())) {
+            throw IOException(dataStr(R.string.transfer_err_http_schemes, "Only HTTP and HTTPS links are supported"))
+        }
+        options.checkDestination?.invoke(next.toString())
         return next
     }
 
@@ -564,157 +575,4 @@ class HttpFileTransfer(
         error(dataStr(R.string.transfer_err_retries, "Download retries exhausted"))
     }
 
-    private fun readRange(conn: HttpURLConnection): Range? {
-        val match = CONTENT_RANGE.matchEntire(conn.getHeaderField("Content-Range")?.trim().orEmpty()) ?: return null
-        val start = match.groupValues[1].toLongOrNull() ?: return null
-        val end = match.groupValues[2].toLongOrNull() ?: return null
-        val total = match.groupValues[RANGE_TOTAL_GROUP].toLongOrNull() ?: return null
-        return Range(start, end, total).takeIf { start <= end && end < total }
-    }
-
-    private fun rangeValidator(conn: HttpURLConnection): Validator? {
-        val etag = conn.getHeaderField("ETag")?.trim()
-        if (etag != null) {
-            return etag.takeIf { it.length >= 2 && it.startsWith('"') && it.endsWith('"') }
-                ?.let { Validator("ETag", it) }
-        }
-        val modified = conn.lastModified
-        return conn.getHeaderField("Last-Modified")?.trim()
-            ?.takeIf { modified > 0 && conn.date - modified >= MIN_VALIDATOR_AGE_MS }
-            ?.let { Validator("Last-Modified", it) }
-    }
-
-    private fun identityEncoding(conn: HttpURLConnection): Boolean =
-        conn.contentEncoding.let { it == null || it.equals("identity", ignoreCase = true) }
-
-    private fun URL.resourceLocation(): String = "$protocol://$host:${if (port >= 0) port else defaultPort}$path"
-
-    private fun readCheckpoint(
-        file: File,
-        partial: File,
-        key: String,
-        size: Long,
-        count: Int,
-        length: (Int) -> Long,
-    ): LongArray {
-        val offsets = LongArray(count)
-        val unreadableFile = !file.isFile || file.length() > MAX_CHECKPOINT_BYTES || !partial.isFile || partial.length() != size
-        val properties = if (unreadableFile) null else loadCheckpointProperties(file)
-        if (properties != null && properties.getProperty("key") == key) {
-            val saved = properties.getProperty("offsets")
-            if (saved != null) {
-                saved.split(',').take(count).forEachIndexed { index, value ->
-                    offsets[index] = value.toLongOrNull()?.takeIf { it in 0..length(index) } ?: 0
-                }
-            } else {
-                properties.getProperty("chunks", "").split(',').mapNotNull { it.toIntOrNull() }
-                    .filter { it in 0 until count }.forEach { offsets[it] = length(it) }
-            }
-        }
-        return offsets
-    }
-
-    private fun loadCheckpointProperties(file: File): Properties? = runCatching {
-        Properties().also { props -> file.inputStream().use(props::load) }
-    }.getOrNull()
-
-    private fun writeCheckpoint(file: File, key: String, offsets: LongArray) {
-        val temp = File(file.path + ".new")
-        temp.outputStream().use { output ->
-            Properties().apply {
-                setProperty("key", key)
-                setProperty("offsets", offsets.joinToString(","))
-            }.store(output, null)
-            output.fd.sync()
-        }
-        Files.move(temp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-    }
-
-    private fun fingerprint(vararg fields: Any): String = MessageDigest.getInstance("SHA-256")
-        .digest(fields.joinToString("\u0000").toByteArray()).joinToString("") { "%02x".format(it) }
-
-    private fun retryDelay(header: String?): Long {
-        val seconds = header?.trim()?.toLongOrNull()
-        if (seconds != null) return seconds.coerceIn(1L, Long.MAX_VALUE / MS_PER_SECOND) * MS_PER_SECOND
-        val date = runCatching { ZonedDateTime.parse(header, DateTimeFormatter.RFC_1123_DATE_TIME) }.getOrNull()
-        return date?.let { (it.toInstant().toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(MIN_RETRY_DELAY_MS) }
-            ?: MS_PER_SECOND
-    }
-
-    private class ProgressReporter(val deliver: (Progress) -> Unit) {
-        private var lastAt = Long.MIN_VALUE
-        private var latest: Progress? = null
-        private val rate = TransferRate()
-
-        @Synchronized
-        fun emit(progress: Progress, force: Boolean = false) {
-            latest = progress
-            val now = System.nanoTime() / NANOS_PER_MS
-            if (force || lastAt == Long.MIN_VALUE || now - lastAt >= PROGRESS_REPORT_INTERVAL_MS) {
-                lastAt = now
-                deliver(progress.copy(speedBytesPerSec = rate.update(now, progress.bytes)))
-            }
-        }
-
-        @Synchronized
-        fun tick() {
-            latest?.let { emit(it) }
-        }
-    }
-
-    private class SegmentProgress(
-        val reporter: ProgressReporter,
-        val total: Long,
-        private val offsets: LongArray,
-    ) {
-        private val received = offsets.copyOf()
-        private var bytes = received.sum()
-
-        @Synchronized fun update(index: Int, value: Long) {
-            bytes += value - received[index]
-            received[index] = value
-            reporter.emit(Progress(bytes, total, true))
-        }
-
-        @Synchronized fun reportSaved() {
-            offsets.copyInto(received)
-            bytes = offsets.sum()
-            reporter.emit(Progress(bytes, total, true), force = true)
-        }
-    }
-
-    private companion object {
-        const val DEFAULT_SEGMENT_BYTES = 4L * 1024 * 1024
-        const val MIN_CHUNK_BYTES = 512 * 1024L
-        const val MAX_CHUNKS = 1024
-        const val DEFAULT_MAX_CONNECTIONS = 4
-        const val COPY_BUFFER_BYTES = 64 * 1024
-        const val METER_CACHE_NS = 250_000_000L
-        const val CONNECT_TIMEOUT_MS = 15_000
-        const val READ_TIMEOUT_MS = 30_000
-        const val MAX_REDIRECTS = 6
-        const val MAX_RETRY_ATTEMPTS = 3
-        const val BACKOFF_BASE_MS = 300L
-        const val MIN_VALIDATOR_AGE_MS = 60_000L
-        const val MAX_CHECKPOINT_BYTES = 32_768L
-        const val MAX_RETRY_WAIT_MS = 15_000L
-        const val CHECKPOINT_BYTES = 1024 * 1024L
-        const val MS_PER_SECOND = 1_000L
-        const val MIN_RETRY_DELAY_MS = 500L
-        const val NANOS_PER_MS = 1_000_000L
-        const val PROGRESS_REPORT_INTERVAL_MS = 250L
-        const val HTTP_OK = 200
-        const val HTTP_PARTIAL = 206
-        const val HTTP_RANGE_UNSATISFIABLE = 416
-        const val HTTP_TOO_MANY = 429
-        const val HTTP_UNAVAILABLE = 503
-        const val RANGE_TOTAL_GROUP = 3
-        private fun unmeteredRequiredMessage(): String = dataStr(
-            R.string.transfer_err_unmetered,
-            "An unmetered network is required to download this model",
-        )
-        val ALLOWED_PROTOCOLS = setOf("https", "http")
-        val REDIRECTS = setOf(301, 302, 303, 307, 308)
-        val CONTENT_RANGE = Regex("""bytes (\d+)-(\d+)/(\d+)""", RegexOption.IGNORE_CASE)
-    }
 }

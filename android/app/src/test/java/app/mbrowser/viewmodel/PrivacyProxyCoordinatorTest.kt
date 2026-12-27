@@ -63,7 +63,7 @@ class PrivacyProxyCoordinatorTest {
             updatedBudgets = maxCacheBytes to perSiteQuotaBytes
         }
         override fun testProxy(uri: String): ProxyTestResultDto = nextProxyResult
-        override fun cleanUrl(rawUrl: String): CleanUrlResultDto = nextCleanUrlResult
+        override fun cleanUrl(rawUrl: String, isIncognito: Boolean): CleanUrlResultDto = nextCleanUrlResult
         override fun consumePendingContentPermissionCallback(): ((Boolean) -> Unit)? = { granted ->
             pendingPermResult = granted
         }

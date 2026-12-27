@@ -70,17 +70,19 @@ internal val INK_SWATCHES = listOf(
 internal fun CropOverlayBox(
     crop: NormalizedRect,
     aspectRatio: Float?,
+    bitmapAspectRatio: Float = 1f,
     onCropChange: (NormalizedRect) -> Unit,
 ) {
     var boxSize by remember { mutableStateOf(IntSize.Zero) }
     var draftCrop by remember(crop) { mutableStateOf(crop) }
     var activeHandle by remember { mutableStateOf<Int?>(null) }
+    val safeBmpAspect = bitmapAspectRatio.coerceAtLeast(0.05f)
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .onSizeChanged { boxSize = it }
-            .pointerInput(crop, aspectRatio) {
+            .pointerInput(crop, aspectRatio, safeBmpAspect) {
                 detectDragGestures(
                     onDragStart = { pos ->
                         if (boxSize.width <= 0 || boxSize.height <= 0) return@detectDragGestures
@@ -107,38 +109,14 @@ internal fun CropOverlayBox(
                         change.consume()
                         val dx = drag.x / boxSize.width.toFloat()
                         val dy = drag.y / boxSize.height.toFloat()
-                        val minS = 0.12f
-                        var l = draftCrop.left
-                        var t = draftCrop.top
-                        var r = draftCrop.right
-                        var b = draftCrop.bottom
-                        when (handle) {
-                            0 -> {
-                                l = (l + dx).coerceIn(0f, r - minS)
-                                t = (t + dy).coerceIn(0f, b - minS)
-                            }
-                            1 -> {
-                                r = (r + dx).coerceIn(l + minS, 1f)
-                                t = (t + dy).coerceIn(0f, b - minS)
-                            }
-                            2 -> {
-                                l = (l + dx).coerceIn(0f, r - minS)
-                                b = (b + dy).coerceIn(t + minS, 1f)
-                            }
-                            3 -> {
-                                r = (r + dx).coerceIn(l + minS, 1f)
-                                b = (b + dy).coerceIn(t + minS, 1f)
-                            }
-                            4 -> {
-                                val w = r - l
-                                val h = b - t
-                                l = (l + dx).coerceIn(0f, 1f - w)
-                                t = (t + dy).coerceIn(0f, 1f - h)
-                                r = l + w
-                                b = t + h
-                            }
-                        }
-                        draftCrop = PhotoEditorEngine.clampCropRect(NormalizedRect(l, t, r, b), minS)
+                        draftCrop = dragCropRectWithAspect(
+                            current = draftCrop,
+                            handle = handle,
+                            dx = dx,
+                            dy = dy,
+                            targetAspectRatio = aspectRatio,
+                            bitmapAspectRatio = safeBmpAspect,
+                        )
                     },
                 )
             },
@@ -336,4 +314,92 @@ internal fun DarkToolChip(
             color = if (!enabled) Color.White.copy(alpha = 0.35f) else Color.White,
         )
     }
+}
+
+private const val MIN_CROP_SIZE = 0.12f
+private const val MIN_SAFE_ASPECT = 0.05f
+private const val HANDLE_TOP_LEFT = 0
+private const val HANDLE_TOP_RIGHT = 1
+private const val HANDLE_BOTTOM_LEFT = 2
+private const val HANDLE_BOTTOM_RIGHT = 3
+private const val HANDLE_MOVE = 4
+
+internal fun computeCenteredCropRectForAspect(
+    targetAspectRatio: Float?,
+    bitmapAspectRatio: Float,
+    fallback: NormalizedRect,
+): NormalizedRect {
+    if (targetAspectRatio == null) return fallback
+    val normRatio = targetAspectRatio / bitmapAspectRatio.coerceAtLeast(MIN_SAFE_ASPECT)
+    return if (normRatio >= 1f) {
+        val h = (1f / normRatio).coerceIn(MIN_CROP_SIZE, 1f)
+        val t = (1f - h) * 0.5f
+        NormalizedRect(0f, t, 1f, t + h)
+    } else {
+        val w = normRatio.coerceIn(MIN_CROP_SIZE, 1f)
+        val l = (1f - w) * 0.5f
+        NormalizedRect(l, 0f, l + w, 1f)
+    }
+}
+
+internal fun dragCropRectWithAspect(
+    current: NormalizedRect,
+    handle: Int,
+    dx: Float,
+    dy: Float,
+    targetAspectRatio: Float?,
+    bitmapAspectRatio: Float,
+): NormalizedRect {
+    if (handle == HANDLE_MOVE) {
+        val w = current.right - current.left
+        val h = current.bottom - current.top
+        val nl = (current.left + dx).coerceIn(0f, 1f - w)
+        val nt = (current.top + dy).coerceIn(0f, 1f - h)
+        return PhotoEditorEngine.clampCropRect(NormalizedRect(nl, nt, nl + w, nt + h), MIN_CROP_SIZE)
+    }
+    val dragged = applyCropCornerDrag(current, handle, dx, dy)
+    if (targetAspectRatio == null) return PhotoEditorEngine.clampCropRect(dragged, MIN_CROP_SIZE)
+    return constrainCropRectToAspect(dragged, handle, targetAspectRatio, bitmapAspectRatio)
+}
+
+private fun applyCropCornerDrag(current: NormalizedRect, handle: Int, dx: Float, dy: Float): NormalizedRect {
+    var l = current.left
+    var t = current.top
+    var r = current.right
+    var b = current.bottom
+    when (handle) {
+        HANDLE_TOP_LEFT -> { l = (l + dx).coerceIn(0f, r - MIN_CROP_SIZE); t = (t + dy).coerceIn(0f, b - MIN_CROP_SIZE) }
+        HANDLE_TOP_RIGHT -> { r = (r + dx).coerceIn(l + MIN_CROP_SIZE, 1f); t = (t + dy).coerceIn(0f, b - MIN_CROP_SIZE) }
+        HANDLE_BOTTOM_LEFT -> { l = (l + dx).coerceIn(0f, r - MIN_CROP_SIZE); b = (b + dy).coerceIn(t + MIN_CROP_SIZE, 1f) }
+        HANDLE_BOTTOM_RIGHT -> { r = (r + dx).coerceIn(l + MIN_CROP_SIZE, 1f); b = (b + dy).coerceIn(t + MIN_CROP_SIZE, 1f) }
+    }
+    return NormalizedRect(l, t, r, b)
+}
+
+private fun constrainCropRectToAspect(
+    rect: NormalizedRect,
+    handle: Int,
+    targetAspectRatio: Float,
+    bitmapAspectRatio: Float,
+): NormalizedRect {
+    val normRatio = (targetAspectRatio / bitmapAspectRatio.coerceAtLeast(MIN_SAFE_ASPECT)).coerceAtLeast(MIN_SAFE_ASPECT)
+    val anchorRight = handle == HANDLE_TOP_LEFT || handle == HANDLE_BOTTOM_LEFT
+    val anchorBottom = handle == HANDLE_TOP_LEFT || handle == HANDLE_TOP_RIGHT
+    val availW = (if (anchorRight) rect.right else 1f - rect.left).coerceAtLeast(MIN_CROP_SIZE)
+    val availH = (if (anchorBottom) rect.bottom else 1f - rect.top).coerceAtLeast(MIN_CROP_SIZE)
+    var w = (rect.right - rect.left).coerceIn(MIN_CROP_SIZE, availW)
+    var h = w / normRatio
+    if (h > availH) {
+        h = availH
+        w = h * normRatio
+    }
+    if (h < MIN_CROP_SIZE) {
+        h = MIN_CROP_SIZE
+        w = (h * normRatio).coerceAtMost(availW)
+    }
+    val l = if (anchorRight) rect.right - w else rect.left
+    val r = if (anchorRight) rect.right else rect.left + w
+    val t = if (anchorBottom) rect.bottom - h else rect.top
+    val b = if (anchorBottom) rect.bottom else rect.top + h
+    return PhotoEditorEngine.clampCropRect(NormalizedRect(l, t, r, b), MIN_CROP_SIZE)
 }

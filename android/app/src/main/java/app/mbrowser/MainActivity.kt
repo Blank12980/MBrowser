@@ -59,6 +59,7 @@ import app.mbrowser.ui.theme.MBrowserTheme
 import app.mbrowser.ui.theme.resolveThemePalette
 import app.mbrowser.viewmodel.LibrarySubTab
 import app.mbrowser.viewmodel.MBrowserScreen
+import app.mbrowser.viewmodel.MBrowserUiState
 import app.mbrowser.viewmodel.MBrowserViewModel
 import app.mbrowser.viewmodel.StartupPhase
 import kotlinx.coroutines.Dispatchers
@@ -69,7 +70,12 @@ import org.mozilla.geckoview.GeckoSession
 
 class MainActivity : ComponentActivity() {
     private val viewModel: MBrowserViewModel by viewModels()
-    private var pendingAndroidPermCallback: GeckoSession.PermissionDelegate.Callback? = null
+    private data class PendingAndroidPermission(
+        val permissions: Array<String>,
+        val callback: GeckoSession.PermissionDelegate.Callback,
+    )
+    private val pendingAndroidPermQueue = ArrayDeque<PendingAndroidPermission>()
+    private var activeAndroidPermCallback: GeckoSession.PermissionDelegate.Callback? = null
     private var systemLocaleRevision by mutableIntStateOf(0)
 
     override fun attachBaseContext(newBase: Context) {
@@ -87,10 +93,11 @@ class MainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        val granted = results.values.all { it }
-        val cb = pendingAndroidPermCallback
-        pendingAndroidPermCallback = null
+        val granted = results.isNotEmpty() && results.values.all { it }
+        val cb = activeAndroidPermCallback
+        activeAndroidPermCallback = null
         if (granted) cb?.grant() else cb?.reject()
+        dispatchNextQueuedAndroidPermission()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -98,7 +105,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         viewModel.geckoEngine.pageActions.attachActivity(this)
         configureAndroidPermissionCallback()
-        if (savedInstanceState == null) {
+        if (savedInstanceState == null && (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0) {
             handleIncomingIntent(intent)
         }
 
@@ -110,10 +117,13 @@ class MainActivity : ComponentActivity() {
     @androidx.compose.runtime.Composable
     private fun MainActivityContent() {
         val uiState by viewModel.uiState.collectAsState()
+        val pluginsState by viewModel.plugins.pluginsState.collectAsState()
         val (theme, accent, overlayKeyboard) = remember {
             derivedStateOf {
                 val cust = uiState.customization
-                Triple(cust.theme, cust.accentColorHex, cust.keyboardOverlaysContent)
+                val pluginAccent = pluginsState.uiSnapshot.themeOverride?.accentColorHex.orEmpty()
+                val effectiveAccent = cust.accentColorHex.ifBlank { pluginAccent }
+                Triple(cust.theme, effectiveAccent, cust.keyboardOverlaysContent)
             }
         }.value
             val ready = viewModel.ready.collectAsState().value
@@ -140,16 +150,12 @@ class MainActivity : ComponentActivity() {
                     controller.show(WindowInsetsCompat.Type.systemBars())
                 }
             }
+            val initialSensitive = remember(viewModel) {
+                isSensitiveScreenState(viewModel.uiState.value)
+            }
             val isSensitiveScreen = remember(viewModel) {
-                viewModel.uiState.map {
-                    it.activeTab.incognito ||
-                        (it.activeScreen == MBrowserScreen.TABS && it.activeTabsCollection == 1) ||
-                        (it.activeScreen == MBrowserScreen.LIBRARY && it.activeLibraryTab == LibrarySubTab.PASSWORDS) ||
-                        it.activeScreen == MBrowserScreen.MODELS ||
-                        it.activeScreen == MBrowserScreen.PRIVACY ||
-                        it.activeScreen == MBrowserScreen.BACKUP
-                }.distinctUntilChanged()
-            }.collectAsState(initial = false).value
+                viewModel.uiState.map(::isSensitiveScreenState).distinctUntilChanged()
+            }.collectAsState(initial = initialSensitive).value
             LaunchedEffect(isSensitiveScreen) {
                 if (isSensitiveScreen) {
                     window.setFlags(
@@ -183,9 +189,25 @@ class MainActivity : ComponentActivity() {
             if (allGranted) {
                 callback.grant()
             } else {
-                pendingAndroidPermCallback?.reject()
-                pendingAndroidPermCallback = callback
-                permissionLauncher.launch(permissions)
+                pendingAndroidPermQueue.addLast(PendingAndroidPermission(permissions.clone(), callback))
+                if (activeAndroidPermCallback == null) {
+                    dispatchNextQueuedAndroidPermission()
+                }
+            }
+        }
+    }
+
+    private fun dispatchNextQueuedAndroidPermission() {
+        while (activeAndroidPermCallback == null && pendingAndroidPermQueue.isNotEmpty()) {
+            val next = pendingAndroidPermQueue.removeFirst()
+            val allGranted = next.permissions.all {
+                ContextCompat.checkSelfPermission(this, it) == PackageManager.PERMISSION_GRANTED
+            }
+            if (allGranted) {
+                next.callback.grant()
+            } else {
+                activeAndroidPermCallback = next.callback
+                permissionLauncher.launch(next.permissions)
             }
         }
     }
@@ -251,6 +273,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         handleIncomingIntent(intent)
     }
 
@@ -267,8 +290,11 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
-        pendingAndroidPermCallback?.reject()
-        pendingAndroidPermCallback = null
+        activeAndroidPermCallback?.reject()
+        activeAndroidPermCallback = null
+        while (pendingAndroidPermQueue.isNotEmpty()) {
+            pendingAndroidPermQueue.removeFirst().callback.reject()
+        }
         viewModel.geckoEngine.onRequestAndroidPermissions = null
         viewModel.geckoEngine.pageActions.attachActivity(null)
         super.onDestroy()
@@ -377,13 +403,47 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+internal fun isSensitiveScreenState(state: MBrowserUiState): Boolean =
+    state.activeTab.incognito ||
+        (state.activeScreen == MBrowserScreen.TABS && state.activeTabsCollection == 1) ||
+        (state.activeScreen == MBrowserScreen.LIBRARY && state.activeLibraryTab == LibrarySubTab.PASSWORDS) ||
+        state.activeScreen in SENSITIVE_MBROWSER_SCREENS
+
+private val SENSITIVE_MBROWSER_SCREENS = setOf(
+    MBrowserScreen.MODELS,
+    MBrowserScreen.PRIVACY,
+    MBrowserScreen.BACKUP,
+    MBrowserScreen.AI_HUB,
+    MBrowserScreen.AI_STATS,
+    MBrowserScreen.AI_REQUEST_DETAIL,
+    MBrowserScreen.DEVELOPER_LOGS,
+)
+
+internal fun isAndroidPermissionResultGranted(results: Map<String, Boolean>): Boolean =
+    results.isNotEmpty() && results.values.all { it }
+
 internal fun isUntrustedIncomingUri(uri: Uri, ownPackageName: String): Boolean {
     val scheme = uri.scheme?.lowercase(java.util.Locale.ROOT) ?: return true
     if (scheme != "content") return true
     if (!uri.authority.equals("$ownPackageName.fileprovider", ignoreCase = true)) return false
-    val segments = uri.pathSegments.orEmpty()
-    val isSharedFile = segments.size >= 2 &&
-        segments.first() == "shared" &&
-        segments.none { it.isEmpty() || it == "." || it == ".." }
-    return !isSharedFile
+    val rawSegments = uri.encodedPath?.removePrefix("/")?.split('/').orEmpty()
+    val decodedSegments = uri.pathSegments.orEmpty()
+    val hasValidShape = rawSegments.size >= 2 &&
+        decodedSegments.size >= 2 &&
+        rawSegments.size == decodedSegments.size &&
+        rawSegments.first() == "shared" &&
+        decodedSegments.first() == "shared"
+    if (!hasValidShape) return true
+    return rawSegments.zip(decodedSegments).any { (raw, decoded) ->
+        !isSafeSharedPathSegment(raw, decoded)
+    }
+}
+
+private fun isSafeSharedPathSegment(raw: String, decoded: String): Boolean {
+    val rawLower = raw.lowercase(java.util.Locale.ROOT)
+    val badRaw = raw.isEmpty() || raw == "." || raw == ".." || raw.contains("..") ||
+        rawLower.contains("%2f") || rawLower.contains("%5c") || rawLower.contains("%2e%2e")
+    val badDecoded = decoded.isEmpty() || decoded == "." || decoded == ".." ||
+        decoded.contains("..") || decoded.contains('/') || decoded.contains('\\')
+    return !badRaw && !badDecoded
 }

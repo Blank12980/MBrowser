@@ -37,7 +37,7 @@ kover {
         }
         verify {
             rule("Minimum :core:model line coverage") {
-                minBound(42)
+                minBound(79)
             }
         }
     }

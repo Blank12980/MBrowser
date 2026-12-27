@@ -16,8 +16,12 @@ import app.mbrowser.engine.LocalDocument
 import app.mbrowser.engine.LocalDocumentSource
 import app.mbrowser.engine.docStr
 import app.mbrowser.engine.documents.R
+import app.mbrowser.engine.moveFileAtomically
 import app.mbrowser.engine.readLocalDocument
+import app.mbrowser.engine.writeFileAtomically
 import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
@@ -146,6 +150,8 @@ fun filterAndSortLibraryBooks(
 
 object LibraryBookImporter {
     private const val MAX_DIRECT_READ_BYTES = 32 * 1024 * 1024L
+    private const val MAX_IMPORT_FILE_BYTES = 256L * 1024 * 1024L
+    private const val IMPORT_COPY_BUF_BYTES = 32 * 1024
     private const val BOOK_ID_RANDOM_CHARS = 12
     private const val MAX_SAFE_FILENAME_CHARS = 80
     private const val FINISHED_PROGRESS_FRACTION = 0.99f
@@ -178,10 +184,10 @@ object LibraryBookImporter {
             .ifBlank { "book_${System.currentTimeMillis()}" }
             .takeLast(MAX_SAFE_FILENAME_CHARS)
         val destFile = File(booksDir, "${id}_$safeName")
-        val tmpFile = File(booksDir, "${id}_$safeName.tmp")
+        val tmpFile = File.createTempFile("mb_imp_${id}_", ".tmp", booksDir)
         try {
             source.open(context).use { input ->
-                tmpFile.outputStream().use { output -> input.copyTo(output) }
+                copyBoundedBookStream(input, tmpFile)
             }
             check(tmpFile.isFile && tmpFile.length() > 0L) {
                 docStr(R.string.doc_book_err_empty, "File is empty or unavailable")
@@ -193,14 +199,31 @@ object LibraryBookImporter {
                 return ImportBookResult(existing, alreadyExisted = true)
             }
 
-            if (destFile.exists()) destFile.delete()
-            check(tmpFile.renameTo(destFile)) {
+            check(moveFileAtomically(tmpFile, destFile)) {
                 docStr(R.string.doc_book_err_save, "Failed to save book to library")
             }
             val entry = buildImportedBookEntry(context, source, destFile, filesDir, id, contentHash)
             return ImportBookResult(entry, alreadyExisted = false)
         } finally {
-            tmpFile.delete()
+            if (tmpFile.exists()) tmpFile.delete()
+        }
+    }
+
+    private fun copyBoundedBookStream(input: InputStream, dest: File) {
+        val buf = ByteArray(IMPORT_COPY_BUF_BYTES)
+        var written = 0L
+        FileOutputStream(dest).use { output ->
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                written += read
+                check(written <= MAX_IMPORT_FILE_BYTES) {
+                    docStr(R.string.doc_doc_too_large, "File exceeds built-in viewer limit")
+                }
+                output.write(buf, 0, read)
+            }
+            output.flush()
+            output.fd.sync()
         }
     }
 
@@ -355,8 +378,7 @@ object LibraryBookImporter {
             val targetH = (raw.height * scale).toInt().coerceAtLeast(1)
             Bitmap.createScaledBitmap(raw, targetW, targetH, true).also { if (it !== raw) raw.recycle() }
         } else raw
-        dest.parentFile?.mkdirs()
-        dest.outputStream().use { out -> scaled.compress(Bitmap.CompressFormat.JPEG, COVER_JPEG_QUALITY, out) }
+        writeFileAtomically(dest) { out -> scaled.compress(Bitmap.CompressFormat.JPEG, COVER_JPEG_QUALITY, out) }
         scaled.recycle()
         dest.takeIf { it.isFile && it.length() > 0L }?.absolutePath
     }.getOrNull()
@@ -375,8 +397,7 @@ object LibraryBookImporter {
                         val bmp = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                         Canvas(bmp).drawColor(Color.WHITE)
                         page.render(bmp, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)
-                        dest.parentFile?.mkdirs()
-                        dest.outputStream().use { out -> bmp.compress(Bitmap.CompressFormat.JPEG, PDF_COVER_JPEG_QUALITY, out) }
+                        writeFileAtomically(dest) { out -> bmp.compress(Bitmap.CompressFormat.JPEG, PDF_COVER_JPEG_QUALITY, out) }
                         bmp.recycle()
                         dest.takeIf { it.isFile && it.length() > 0L }?.absolutePath
                     }

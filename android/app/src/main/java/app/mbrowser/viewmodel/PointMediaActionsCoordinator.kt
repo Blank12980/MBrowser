@@ -48,6 +48,7 @@ import java.io.IOException
 import java.util.Locale
 import java.util.UUID
 
+
 class PointMediaActionsCoordinator internal constructor(
     private val appContext: Context,
     private val state: UiStateHolder,
@@ -66,16 +67,6 @@ class PointMediaActionsCoordinator internal constructor(
     private val computeDispatcher: CoroutineDispatcher = Dispatchers.Default,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
 ) {
-    private data class PointCompletionOutcome(
-        val error: String? = null,
-        val dataUrl: String? = null,
-        val source: CapturedImage? = null,
-        val applied: Boolean = false,
-        val cached: Boolean = false,
-        val outputBytes: Long = 0L,
-        val logs: List<AiRequestTelemetryDto> = emptyList(),
-    )
-
     fun setPointImageTargetLanguage(language: String) {
         val clean = language.trim().lowercase(Locale.ROOT)
         state.update { st ->
@@ -137,6 +128,31 @@ class PointMediaActionsCoordinator internal constructor(
                 language,
                 PointCompletionOutcome(error = detail ?: appStr(R.string.point_image_process_failed, "Could not process image.")),
             )
+        } catch (e: IllegalArgumentException) {
+            val detail = e.message.takeIf { snapshot.translationSettings.engine(true) != TranslationEngineKind.LEGACY }
+            completePointTranslation(
+                ctx,
+                tab,
+                language,
+                PointCompletionOutcome(error = detail ?: appStr(R.string.point_image_process_failed, "Could not process image.")),
+            )
+        } catch (e: SecurityException) {
+            val detail = e.message.takeIf { snapshot.translationSettings.engine(true) != TranslationEngineKind.LEGACY }
+            completePointTranslation(
+                ctx,
+                tab,
+                language,
+                PointCompletionOutcome(error = detail ?: appStr(R.string.point_image_process_failed, "Could not process image.")),
+            )
+        } finally {
+            state.update { st ->
+                val cur = st.pointImageContext
+                if (st.activeProfileId == tab.profileId && cur?.contextId == ctx.contextId && cur.isTranslating) {
+                    st.copy(pointImageContext = cur.copy(isTranslating = false))
+                } else {
+                    st
+                }
+            }
         }
     }
 
@@ -333,7 +349,7 @@ class PointMediaActionsCoordinator internal constructor(
         cachedUrl: String,
         lookupStarted: Long,
     ) {
-        val outputBytes = proxyPort.fetchBytesWithProxy(cachedUrl)?.first?.size?.toLong() ?: 0L
+        val outputBytes = proxyPort.fetchBytesWithProxy(cachedUrl, incognito = tab.incognito)?.first?.size?.toLong() ?: 0L
         val logs = listOf(
             PointMediaExportHelper.buildCachedImageTelemetry(
                 ctx.imageId, cachedUrl, outputBytes, SystemClock.elapsedRealtime() - lookupStarted,
@@ -444,10 +460,12 @@ class PointMediaActionsCoordinator internal constructor(
                 put("updates", JSONArray().put(JSONObject().put("imageId", ctx.imageId).put("stage", "clear")))
             }
         }
-        state.update {
-            it.copy(
-                pointImageContext = ctx.copy(showingTranslated = false, appliedToPage = false),
-                imageTranslationStatuses = it.imageTranslationStatuses - ctx.imageId,
+        state.update { st ->
+            val cur = st.pointImageContext
+            if (cur == null || cur.contextId != ctx.contextId) st
+            else st.copy(
+                pointImageContext = cur.copy(showingTranslated = false, appliedToPage = false),
+                imageTranslationStatuses = st.imageTranslationStatuses - ctx.imageId,
             )
         }
     }
@@ -457,29 +475,16 @@ class PointMediaActionsCoordinator internal constructor(
         val tab = state.value.activeTab
         state.update { it.copy(pointImageContext = ctx.copy(isDownloading = true, errorMessage = null)) }
         scope.launch(ioDispatcher) {
-            val fetched = translationBridge.captureImage(ctx.imageId, ctx.imageUrl, tab, ctx.documentId, ctx.documentUrl)
-            val rawBytes = fetched?.bytes ?: ByteArray(0)
-            if (rawBytes.isEmpty()) {
-                state.update { st ->
-                    val errText = appStr(R.string.point_download_image_failed, "Could not download image")
-                    st.copy(
-                        pointImageContext = st.pointImageContext?.copy(isDownloading = false, errorMessage = errText),
-                        statusBanner = errText,
-                    )
-                }
-                return@launch
-            }
-            val (file, outBytes) = PointMediaExportHelper.saveDownloadedPointImage(
+            downloadPointImageTask(
+                ctx = ctx,
+                tab = tab,
+                args = PointImageDownloadArgs(format, quality, maxDimPx),
+                cacheDir = appContext.cacheDir,
                 downloadsDir = repo.downloadsDirectory(),
-                imageUrl = ctx.imageUrl,
-                rawBytes = rawBytes,
-                origMime = fetched?.mimeType,
-                format = format,
-                quality = quality,
-                maxDimPx = maxDimPx,
-                maxNameChars = MAX_NAME_CHARS,
+                translationBridge = translationBridge,
+                navHooks = navHooks,
+                state = state,
             )
-            recordDownloadedPointImage(navHooks, state, ctx.imageUrl, format, file, rawBytes.size, outBytes.size, tab.incognito)
         }
     }
 
@@ -503,44 +508,13 @@ class PointMediaActionsCoordinator internal constructor(
         val ctx = state.value.pointImageContext ?: return
         val tab = state.value.activeTab
         state.setStatus(appStr(R.string.point_loading_image_ellipsis, "Loading image…"))
-        scope.launch(ioDispatcher) {
-            val fetched = translationBridge.captureImage(ctx.imageId, ctx.imageUrl, tab, ctx.documentId, ctx.documentUrl)
-            val bytes = fetched?.bytes ?: ByteArray(0)
-            if (bytes.isEmpty()) {
-                state.setStatus(appStr(R.string.point_open_editor_failed, "Could not open image in editor"))
-                return@launch
-            }
-            val mime = fetched?.mimeType?.takeIf { it.startsWith("image/") } ?: "image/png"
-            val title = ctx.alt.takeIf { it.isNotBlank() }?.take(MAX_TITLE_ALT)
-                ?: Uri.parse(ctx.imageUrl).lastPathSegment?.takeIf { it.isNotBlank() }
-                ?: appStr(R.string.common_image, "Image")
-            state.update {
-                it.copy(
-                    statusBanner = null,
-                    pointImageContext = null,
-                    localMedia = LocalMediaSource(title = title, bytes = bytes, mimeType = mime),
-                )
-            }
-        }
+        scope.launch(ioDispatcher) { openPointImageInEditorTask(ctx, tab, translationBridge, state) }
     }
 
     fun openPointImageAsBlob() {
         val ctx = state.value.pointImageContext ?: return
         val tab = state.value.activeTab
-        scope.launch(ioDispatcher) {
-            val fetched = translationBridge.captureImage(ctx.imageId, ctx.imageUrl, tab, ctx.documentId, ctx.documentUrl)
-            val bytes = fetched?.bytes ?: ByteArray(0)
-            if (bytes.isEmpty()) {
-                state.setStatus(appStr(R.string.point_open_blob_failed, "Could not open image as blob"))
-                return@launch
-            }
-            val mime = fetched?.mimeType?.takeIf { it.startsWith("image/") } ?: "image/png"
-            val viewerHtml = PointMediaExportHelper.buildBlobViewerHtml(Base64.encodeToString(bytes, Base64.NO_WRAP), mime)
-            val tabId = "blob-tab-${System.currentTimeMillis()}"
-            val newTab = PointMediaExportHelper.buildOpenBlobTabState(tabId, state.value.activeProfileId, tab.incognito)
-            geckoEngine.offline.prepareOfflineHtml(tabId, viewerHtml)
-            state.update { PointMediaExportHelper.applyOpenBlobTabUiState(it, newTab, tabId) }
-        }
+        scope.launch(ioDispatcher) { openPointImageAsBlobTask(ctx, tab, translationBridge, geckoEngine, state) }
     }
 
     fun openPointImageInNewTab(incognito: Boolean) {
@@ -550,17 +524,7 @@ class PointMediaActionsCoordinator internal constructor(
     }
 
     fun dismissPointImageContext() = state.update { it.copy(pointImageContext = null) }
-
-    fun openLinkContextFromImage(url: String) {
-        val clean = url.trim()
-        if (!clean.startsWith("http://", true) && !clean.startsWith("https://", true)) return
-        state.update { st ->
-            st.copy(
-                pointImageContext = null,
-                pointLinkContext = PointLinkContextState(url = clean, text = st.pointImageContext?.alt.orEmpty()),
-            )
-        }
-    }
+    fun openLinkContextFromImage(url: String) = PointMediaRedrawHelper.openLinkContextFromImage(state, url)
 
     fun dismissPointLinkContext() = state.update { it.copy(pointLinkContext = null) }
 
@@ -574,38 +538,17 @@ class PointMediaActionsCoordinator internal constructor(
         navHooks.createTab(incognito, url)
     }
 
-    fun copyPointLink(url: String) {
-        geckoEngine.actions.copyToClipboard(appStr(R.string.common_link, "Link"), url)
-        state.update {
-            it.copy(pointLinkContext = null, statusBanner = appStr(R.string.common_link_copied, "Link copied"))
-        }
-    }
+    fun copyPointLink(url: String) = PointMediaRedrawHelper.copyPointLink(geckoEngine, state, url)
 
-    fun sharePointLink(title: String, url: String) {
-        state.update { it.copy(pointLinkContext = null) }
-        geckoEngine.actions.shareLink(title.ifBlank { url }, url)
-    }
+    fun sharePointLink(title: String, url: String) = PointMediaRedrawHelper.sharePointLink(geckoEngine, state, title, url)
 
-    fun shareQrBitmap(bitmap: Bitmap, url: String) {
-        scope.launch(ioDispatcher) {
-            val file = PointMediaExportHelper.buildQrShareFile(appContext.cacheDir, bitmap, ONE_HOUR_MS)
-            if (file != null) geckoEngine.actions.shareLocalImage(file, "image/png")
-            else state.setStatus(appStr(R.string.point_qr_prepare_failed, "Could not prepare QR code to share"))
-        }
-    }
+    fun shareQrBitmap(bitmap: Bitmap, url: String) = PointMediaRedrawHelper.shareQrBitmap(
+        scope, ioDispatcher, appContext.cacheDir, bitmap, state, geckoEngine.actions::shareLocalImage,
+    )
 
-    fun saveQrBitmapToDownloads(bitmap: Bitmap, url: String) {
-        val isIncognito = state.value.activeTab.incognito
-        scope.launch(ioDispatcher) {
-            val saved = PointMediaExportHelper.saveQrBitmapFile(repo.downloadsDirectory(), url, bitmap, MAX_QR_HOST)
-            if (saved != null) {
-                val (filename, dest) = saved
-                recordDownloadedQrBitmap(navHooks, state, url, filename, dest, isIncognito)
-            } else {
-                state.setStatus(appStr(R.string.point_qr_save_failed, "Could not save QR code"))
-            }
-        }
-    }
+    fun saveQrBitmapToDownloads(bitmap: Bitmap, url: String) = PointMediaRedrawHelper.saveQrBitmap(
+        scope, ioDispatcher, appContext.cacheDir, repo.downloadsDirectory(), bitmap, url, state, navHooks,
+    )
 
     fun clearWebPromptIfMatches(promptId: String) {
         if (activeWebPrompt.value?.id == promptId) activeWebPrompt.value = null
@@ -628,28 +571,8 @@ class PointMediaActionsCoordinator internal constructor(
         val ctx = st.pointImageContext?.takeUnless { it.isRefreshingImage } ?: return
         val tab = st.activeTab
         state.update { it.copy(pointImageContext = ctx.copy(isRefreshingImage = true, errorMessage = null)) }
-        scope.launch(ioDispatcher) { executePointImageRefresh(ctx, tab) }
-    }
-
-    private suspend fun executePointImageRefresh(ctx: PointImageContextState, tab: BrowserTabState) {
-        val docUrl = ctx.documentUrl ?: tab.url
-        runCatching {
-            val fetched = PointMediaExportHelper.fetchFreshPointImageBytes(proxyPort, geckoEngine, ctx, tab, docUrl)
-            if (!isPointImageCurrent(tab.id, ctx.contextId)) return
-            val bytes = fetched?.takeIf(ByteArray::isNotEmpty)
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            val mime = bounds.outMimeType?.takeIf { it.startsWith("image/", true) }
-            if (bytes == null || mime == null) {
-                updateRefreshError(state, ctx.contextId, appStr(R.string.point_redownload_failed, "Could not re-download image."))
-                return
-            }
-            val freshDataUrl = SiteImageCacheCodec.dataUrl(mime, bytes)
-            PointMediaExportHelper.pushRefreshedImageToTab(geckoEngine, ctx, tab.id, freshDataUrl)
-            applyRefreshedImageState(state, ctx, tab.id, freshDataUrl, bytes.size.toLong())
-        }.onFailure { err ->
-            if (err is CancellationException) throw err
-            updateRefreshError(state, ctx.contextId, appStr(R.string.point_refresh_image_error, "Error refreshing image."))
+        scope.launch(ioDispatcher) {
+            executePointImageRefreshTask(ctx, tab, proxyPort, geckoEngine, state, ::isPointImageCurrent)
         }
     }
 
@@ -663,113 +586,7 @@ class PointMediaActionsCoordinator internal constructor(
         const val MAX_PREVIEW_BYTES = 2 * 1024 * 1024
         const val SWAP_NATIVE_TIMEOUT_MS = 6_000L
         const val SWAP_LEGACY_TIMEOUT_MS = 4_000L
-        const val MAX_NAME_CHARS = 32
-        const val MAX_TITLE_ALT = 36
         const val ONE_HOUR_MS = 3_600_000L
         const val MAX_QR_HOST = 28
-    }
-}
-
-private const val BYTES_PER_KB_INT = 1024
-
-private fun recordDownloadedPointImage(
-    navHooks: PointNavigationHooks,
-    state: UiStateHolder,
-    imageUrl: String,
-    format: String,
-    file: java.io.File,
-    rawSize: Int,
-    outSize: Int,
-    isIncognito: Boolean,
-) {
-    navHooks.upsertDownload(
-        DownloadTaskEntry(
-            id = "dl-img-${System.currentTimeMillis()}",
-            filename = file.name,
-            sourceUrl = imageUrl,
-            localPath = file.absolutePath,
-            kind = "image",
-            downloadedBytes = file.length(),
-            totalBytes = file.length(),
-            resumable = false,
-            completed = true,
-            notificationPrivate = isIncognito,
-            summary = appStr(
-                R.string.point_compress_ratio_info,
-                "%1\$s · %2\$d KB (was %3\$d KB)",
-                format,
-                outSize / BYTES_PER_KB_INT,
-                rawSize / BYTES_PER_KB_INT,
-            ),
-        ),
-    )
-    state.update {
-        it.copy(
-            pointImageContext = null,
-            statusBanner = appStr(
-                R.string.point_saved_compressed_info,
-                "Saved: %1\$s (%2\$d → %3\$d KB)",
-                file.name,
-                rawSize / BYTES_PER_KB_INT,
-                outSize / BYTES_PER_KB_INT,
-            ),
-        )
-    }
-}
-
-private fun recordDownloadedQrBitmap(
-    navHooks: PointNavigationHooks,
-    state: UiStateHolder,
-    url: String,
-    filename: String,
-    dest: java.io.File,
-    isIncognito: Boolean,
-) {
-    navHooks.upsertDownload(
-        DownloadTaskEntry(
-            id = "dl-qr-${System.currentTimeMillis()}",
-            filename = filename,
-            sourceUrl = url,
-            localPath = dest.absolutePath,
-            totalBytes = dest.length(),
-            downloadedBytes = dest.length(),
-            completed = true,
-            notificationPrivate = isIncognito,
-            kind = "image",
-        ),
-    )
-    state.setStatus(appStr(R.string.point_qr_saved, "QR code saved to Downloads"))
-}
-
-private fun applyRefreshedImageState(
-    state: UiStateHolder,
-    ctx: PointImageContextState,
-    tabId: String,
-    freshDataUrl: String,
-    sizeBytes: Long,
-) {
-    val isCurrent = state.value.let { it.activeTabId == tabId && it.pointImageContext?.contextId == ctx.contextId }
-    if (!isCurrent) return
-    state.update { curState ->
-        val cur = curState.pointImageContext ?: return@update curState
-        if (cur.contextId != ctx.contextId) return@update curState
-        curState.copy(
-            pointImageContext = cur.copy(
-                isRefreshingImage = false,
-                isCachedLocally = false,
-                showingTranslated = false,
-                originalPreviewUrl = freshDataUrl,
-                originalBytes = sizeBytes,
-                errorMessage = null,
-            ),
-            statusBanner = appStr(R.string.point_image_refreshed, "Image refreshed"),
-        )
-    }
-}
-
-private fun updateRefreshError(state: UiStateHolder, contextId: String, message: String) {
-    state.update { st ->
-        if (st.pointImageContext?.contextId != contextId) st
-        else st.copy(pointImageContext = st.pointImageContext.copy(isRefreshingImage = false, errorMessage = message))
     }
 }

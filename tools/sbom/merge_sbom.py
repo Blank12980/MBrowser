@@ -13,7 +13,14 @@ import uuid
 from typing import Any
 
 SPEC_VERSION = "1.5"
-REQ_LINE_RE = re.compile(r"^\s*([A-Za-z0-9_.-]+)(?:\[[^\]]+\])?\s*(?:==|>=|~=)\s*([^\s;#,]+)")
+DEFAULT_APP_VERSION = "1.4.4"
+REQ_LINE_RE = re.compile(
+    r"^\s*([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]+\])?"
+    r"(?:\s*([!<>=~]+\s*[^\s,;]+(?:\s*,\s*[!<>=~]+\s*[^\s,;]+)*))?\s*$"
+)
+EXACT_SPEC_RE = re.compile(r"^(?:===([^,\s*]+)|==([^,\s*]+))$")
+CMAKE_LLAMA_VERSION_RE = re.compile(r'set\(\s*llama_version\s+"([^"]+)"\s*\)')
+CMAKE_LLAMA_SHA256_RE = re.compile(r'set\(\s*llama_sha256\s+"([0-9a-fA-F]{64})"\s*\)')
 
 
 def _spdx_license(raw: str) -> list[dict[str, Any]]:
@@ -55,6 +62,17 @@ def parse_cargo_lock(path: pathlib.Path) -> list[dict[str, Any]]:
         version = pkg.get("version")
         if not name or not version:
             continue
+        source = pkg.get("source")
+        checksum = pkg.get("checksum")
+        if not source and not checksum:
+            # Local workspace/path crate: do not emit a fake crates.io pkg:cargo/ purl.
+            components.append({
+                "type": "application",
+                "bom-ref": f"local-cargo:{name}@{version}",
+                "name": name,
+                "version": version,
+            })
+            continue
         purl = f"pkg:cargo/{name}@{version}"
         comp: dict[str, Any] = {
             "type": "library",
@@ -63,11 +81,30 @@ def parse_cargo_lock(path: pathlib.Path) -> list[dict[str, Any]]:
             "version": version,
             "purl": purl,
         }
-        checksum = pkg.get("checksum")
         if checksum:
-            comp["hashes"] = [{"alg": "SHA-256", "content": checksum}]
+            comp["hashes"] = [{"alg": "SHA-256", "content": str(checksum).lower()}]
         components.append(comp)
     return components
+
+
+def parse_cmake_llama(cmake_path: pathlib.Path) -> list[dict[str, Any]]:
+    text = cmake_path.read_text(encoding="utf-8")
+    ver_match = CMAKE_LLAMA_VERSION_RE.search(text)
+    sha_match = CMAKE_LLAMA_SHA256_RE.search(text)
+    if not ver_match or not sha_match:
+        raise ValueError(f"Could not extract llama_version and llama_sha256 from {cmake_path}")
+    version = ver_match.group(1).strip()
+    sha256 = sha_match.group(1).lower()
+    purl = f"pkg:cargo/llama-cpp-sys-2@{version}"
+    return [{
+        "type": "library",
+        "bom-ref": purl,
+        "name": "llama-cpp-sys-2",
+        "version": version,
+        "purl": purl,
+        "description": "llama.cpp native sources fetched from crates.io archive in CMakeLists.txt",
+        "hashes": [{"alg": "SHA-256", "content": sha256}],
+    }]
 
 
 def parse_npm_packages(package_json_path: pathlib.Path) -> list[dict[str, Any]]:
@@ -114,22 +151,40 @@ def parse_npm_packages(package_json_path: pathlib.Path) -> list[dict[str, Any]]:
 def parse_python_requirements(req_path: pathlib.Path) -> list[dict[str, Any]]:
     components: list[dict[str, Any]] = []
     for line in req_path.read_text(encoding="utf-8").splitlines():
-        stripped = line.split("#", 1)[0].strip()
-        if not stripped:
+        stripped = line.split("#", 1)[0].split(";", 1)[0].strip()
+        if not stripped or stripped.startswith("-"):
             continue
         match = REQ_LINE_RE.match(stripped)
         if not match:
             continue
-        name, version = match.group(1), match.group(2)
+        name = match.group(1)
+        raw_spec = match.group(2) or ""
+        spec = re.sub(r"\s+", "", raw_spec)
         normalized_name = re.sub(r"[-_.]+", "-", name).lower()
-        purl = f"pkg:pypi/{normalized_name}@{version}"
-        components.append({
-            "type": "library",
-            "bom-ref": purl,
-            "name": name,
-            "version": version,
-            "purl": purl,
-        })
+        exact_match = EXACT_SPEC_RE.match(spec) if spec else None
+        if exact_match:
+            version = exact_match.group(1) or exact_match.group(2)
+            purl = f"pkg:pypi/{normalized_name}@{version}"
+            components.append({
+                "type": "library",
+                "bom-ref": purl,
+                "name": name,
+                "version": version,
+                "purl": purl,
+            })
+        else:
+            # Ranges and unpinned requirements must not falsify a lower bound as an exact version.
+            purl = f"pkg:pypi/{normalized_name}"
+            comp: dict[str, Any] = {
+                "type": "library",
+                "bom-ref": f"pypi-spec:{normalized_name}:{spec}" if spec else purl,
+                "name": name,
+                "version": spec or "unpinned",
+                "purl": purl,
+            }
+            if spec:
+                comp["properties"] = [{"name": "mbrowser:versionSpecifier", "value": spec}]
+            components.append(comp)
     return components
 
 
@@ -137,13 +192,15 @@ def parse_ml_catalog(models_json_path: pathlib.Path) -> list[dict[str, Any]]:
     items = json.loads(models_json_path.read_text(encoding="utf-8"))
     components: list[dict[str, Any]] = []
     for pack in items:
+        if not isinstance(pack, dict):
+            continue
         pack_id = pack.get("id")
         if not pack_id:
             continue
         rev = str(pack.get("revision") or "main")
         seen_hashes: set[str] = set()
         hashes: list[dict[str, str]] = []
-        for f in pack.get("files", []):
+        for f in pack.get("files") or []:
             if not isinstance(f, dict):
                 continue
             sha = str(f.get("sha256", "")).strip()
@@ -166,6 +223,23 @@ def parse_ml_catalog(models_json_path: pathlib.Path) -> list[dict[str, Any]]:
     return components
 
 
+def _merge_unique_dicts(
+    existing: list[dict[str, Any]],
+    incoming: list[dict[str, Any]],
+    key_fn,
+) -> list[dict[str, Any]]:
+    out = list(existing)
+    seen = {key_fn(item) for item in out if isinstance(item, dict)}
+    for item in incoming:
+        if not isinstance(item, dict):
+            continue
+        item_key = key_fn(item)
+        if item_key not in seen:
+            seen.add(item_key)
+            out.append(item)
+    return out
+
+
 def merge_components(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]:
     merged: dict[str, dict[str, Any]] = {}
     for group in groups:
@@ -176,7 +250,29 @@ def merge_components(groups: list[list[dict[str, Any]]]) -> list[dict[str, Any]]
                 or f"{comp.get('type', 'library')}:{comp.get('name', '')}@{comp.get('version', '')}"
             )
             if key not in merged:
-                merged[key] = comp
+                merged[key] = dict(comp)
+                continue
+            target = merged[key]
+            if comp.get("hashes"):
+                target["hashes"] = _merge_unique_dicts(
+                    target.get("hashes") or [],
+                    comp["hashes"],
+                    lambda h: (h.get("alg"), h.get("content")),
+                )
+            if comp.get("licenses"):
+                target["licenses"] = _merge_unique_dicts(
+                    target.get("licenses") or [],
+                    comp["licenses"],
+                    lambda lic: json.dumps(lic, sort_keys=True, ensure_ascii=False),
+                )
+            if comp.get("properties"):
+                target["properties"] = _merge_unique_dicts(
+                    target.get("properties") or [],
+                    comp["properties"],
+                    lambda p: (p.get("name"), p.get("value")),
+                )
+            if not target.get("description") and comp.get("description"):
+                target["description"] = comp["description"]
     return [merged[k] for k in sorted(merged.keys())]
 
 
@@ -184,6 +280,8 @@ def build_unified_sbom(
     app_version: str,
     android_sbom: pathlib.Path | None = None,
     cargo_lock: pathlib.Path | None = None,
+    cargo_locks: list[pathlib.Path] | None = None,
+    cmake_file: pathlib.Path | None = None,
     models_json: pathlib.Path | None = None,
     npm_packages: list[pathlib.Path] | None = None,
     requirements: list[pathlib.Path] | None = None,
@@ -193,10 +291,19 @@ def build_unified_sbom(
         if not android_sbom.is_file():
             raise FileNotFoundError(f"Missing SBOM input: {android_sbom}")
         groups.append(load_android_sbom(android_sbom))
+    all_cargo_locks: list[pathlib.Path] = []
     if cargo_lock is not None:
-        if not cargo_lock.is_file():
-            raise FileNotFoundError(f"Missing SBOM input: {cargo_lock}")
-        groups.append(parse_cargo_lock(cargo_lock))
+        all_cargo_locks.append(cargo_lock)
+    if cargo_locks:
+        all_cargo_locks.extend(cargo_locks)
+    for lock_path in all_cargo_locks:
+        if not lock_path.is_file():
+            raise FileNotFoundError(f"Missing SBOM input: {lock_path}")
+        groups.append(parse_cargo_lock(lock_path))
+    if cmake_file is not None:
+        if not cmake_file.is_file():
+            raise FileNotFoundError(f"Missing SBOM input: {cmake_file}")
+        groups.append(parse_cmake_llama(cmake_file))
     if models_json is not None:
         if not models_json.is_file():
             raise FileNotFoundError(f"Missing SBOM input: {models_json}")
@@ -211,8 +318,9 @@ def build_unified_sbom(
         groups.append(parse_python_requirements(req))
 
     components = merge_components(groups)
+    canonical_components = json.dumps(components, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     seed = hashlib.sha256(
-        f"mbrowser:{app_version}:{len(components)}".encode("utf-8")
+        f"mbrowser:{app_version}:{canonical_components}".encode("utf-8")
     ).hexdigest()[:32]
     serial = f"urn:uuid:{uuid.UUID(seed)}"
     return {
@@ -236,18 +344,20 @@ def build_unified_sbom(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Merge ecosystem SBOMs into unified CycloneDX 1.5 JSON.")
     parser.add_argument("--android", type=pathlib.Path, default=None)
-    parser.add_argument("--cargo-lock", type=pathlib.Path, default=None)
+    parser.add_argument("--cargo-lock", type=pathlib.Path, action="append", default=[])
+    parser.add_argument("--cmake-file", type=pathlib.Path, default=None)
     parser.add_argument("--models-json", type=pathlib.Path, default=None)
     parser.add_argument("--npm-package", type=pathlib.Path, action="append", default=[])
     parser.add_argument("--requirements", type=pathlib.Path, action="append", default=[])
-    parser.add_argument("--version", default="1.3.1")
+    parser.add_argument("--version", default=DEFAULT_APP_VERSION)
     parser.add_argument("--out", type=pathlib.Path, required=True)
     args = parser.parse_args(argv)
 
     bom = build_unified_sbom(
         app_version=args.version,
         android_sbom=args.android,
-        cargo_lock=args.cargo_lock,
+        cargo_locks=args.cargo_lock,
+        cmake_file=args.cmake_file,
         models_json=args.models_json,
         npm_packages=args.npm_package,
         requirements=args.requirements,

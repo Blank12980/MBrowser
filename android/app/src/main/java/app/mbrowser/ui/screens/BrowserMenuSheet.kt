@@ -30,6 +30,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -117,6 +120,7 @@ fun BrowserMenuModalSheet(
 ) {
     val tab = state.activeTab
     val dubbingUi by viewModel.dubbing.ui.collectAsStateWithLifecycle()
+    val pluginsUi by viewModel.plugins.pluginsState.collectAsStateWithLifecycle()
     val siteZoomPct = viewModel.integrations.zoomForHost(android.net.Uri.parse(tab.url).host.orEmpty())
     val callbacks = BrowserMenuCallbacks(
         onDismiss = onDismiss,
@@ -140,7 +144,7 @@ fun BrowserMenuModalSheet(
             }
         },
         onShareLink = {
-            viewModel.geckoEngine.actions.shareLink(tab.title, RustBridge.cleanUrl(tab.url).cleanUrl)
+            viewModel.geckoEngine.actions.shareLink(tab.title, RustBridge.cleanUrl(tab.url, tab.incognito).cleanUrl)
             onDismiss()
         },
         onOpenSettingsHub = { viewModel.chrome.navigateScreen(MBrowserScreen.SETTINGS_HUB); onDismiss() },
@@ -193,6 +197,11 @@ fun BrowserMenuModalSheet(
         dubbingActive = dubbingUi.running || dubbingUi.done,
         siteZoomPct = siteZoomPct,
         callbacks = callbacks,
+        pluginMenuItems = pluginsUi.uiSnapshot.menuItems,
+        onPluginMenuAction = { pid, aid ->
+            onDismiss()
+            viewModel.plugins.dispatchUiAction(pid, aid)
+        },
     )
 }
 
@@ -202,6 +211,8 @@ internal fun BrowserMenuSheetContent(
     dubbingActive: Boolean,
     siteZoomPct: Int,
     callbacks: BrowserMenuCallbacks,
+    pluginMenuItems: List<app.mbrowser.data.PluginUiMenuItem> = emptyList(),
+    onPluginMenuAction: (String, String) -> Unit = { _, _ -> },
 ) {
     val tab = state.activeTab
     val isHome = state.showNewTabHome
@@ -231,6 +242,11 @@ internal fun BrowserMenuSheetContent(
                 callbacks = callbacks,
             )
         }
+
+        PluginMenuContributionsSection(
+            items = pluginMenuItems,
+            onAction = onPluginMenuAction,
+        )
 
         SubheadTitle(stringResource(R.string.menu_go_to))
         MBrowserRuleList(modifier = Modifier.testTag(MBrowserTestTags.BROWSER_MENU_SHEET)) {
@@ -483,6 +499,10 @@ private fun MenuQuickTile(
     val interactionSource = remember { MutableInteractionSource() }
     val bg = if (active) c.accentQuiet else c.surfaceQuiet
     val fg = if (active) c.accent else c.ink
+    val activeStateLabel = stringResource(
+        if (active) app.mbrowser.core.designsystem.R.string.toggle_state_on
+        else app.mbrowser.core.designsystem.R.string.toggle_state_off,
+    )
     Column(
         modifier = modifier
             .pressScale(interactionSource, enabled = true, pressedScale = 0.96f)
@@ -493,6 +513,10 @@ private fun MenuQuickTile(
                 if (active) it.border(1.dp, c.accent, shape)
                 else if (c.isHighContrast) it.border(c.controlBorderWidth, c.divider, shape)
                 else it
+            }
+            .semantics {
+                selected = active
+                stateDescription = activeStateLabel
             }
             .clickable(
                 interactionSource = interactionSource,

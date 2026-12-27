@@ -143,6 +143,20 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             chrome = { chrome },
             engineBinder = { engineBinder },
             integrations = { integrations },
+            clearTransientCoordinators = {
+                library.clearTransientState()
+                opds.clearTransientState()
+                cloudSync.clearTransientState()
+                tor.clearTransientState()
+                agent.clearTransientState()
+                offlineAgentCoordinator.clearSensitiveReadHistory()
+                dubbing.stop()
+                geckoEngine.pageActions.clearIncognitoTempArtifacts()
+                File(appContext.cacheDir, "incognito_pdf").takeIf { it.isDirectory }?.deleteRecursively()
+            },
+            onSwitchPluginsProfile = { profId ->
+                plugins.initForProfile(profId, app.mbrowser.engine.PluginPackageRepository.pluginsDirectoryPath(appContext, profId))
+            },
         ),
         scope = viewModelScope,
     )
@@ -194,6 +208,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         canAutoHideChromeBlocked = {
             mediaFind.fullscreenState.value.isFullscreen || mediaFind.findState.value.visible
         },
+        isArchiveInProgress = { id -> downloads.isArchiveInProgress(id) },
     )
 
     private val translationEngine = TranslationEngine(pageTranslationCache, translationModelStore)
@@ -396,7 +411,15 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
     )
 
     val mediaFind: BrowserMediaFindCoordinator = createMediaFindCoordinator(stateHolder, geckoEngine)
-    internal val dubbing = DubbingCoordinator(appContext, stateHolder, translationModelStore, aiModels, geckoEngine, viewModelScope)
+    internal val dubbing = DubbingCoordinator(
+        context = appContext,
+        state = stateHolder,
+        models = translationModelStore,
+        ai = aiModels,
+        gecko = geckoEngine,
+        scope = viewModelScope,
+        readTtsSkillContent = repo::readTtsSkillContent,
+    )
     val opds: OpdsCatalogCoordinator = createOpdsCatalogCoordinator(appContext, stateHolder, persistencePort, privacy, docs, viewModelScope)
     private val level3Deps = Level3CoordinatorsWiring(
         appContext = appContext,
@@ -409,10 +432,17 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         tabs = { tabs },
         isPasswordsUnlocked = { integrations.isPasswordsAccessAllowed() },
         scope = viewModelScope,
+        library = { library },
+        profiles = { profiles },
+        downloads = { downloads },
+        pageTranslation = { pageTranslation },
+        privacyRef = { privacy },
+        integrations = { integrations },
     )
     val cloudSync: CloudSyncCoordinator = createCloudSyncCoordinator(level3Deps)
     val extensions: ExtensionsCoordinator = createExtensionsCoordinator(level3Deps)
     val tor: TorTransportCoordinator = createTorTransportCoordinator(level3Deps)
+    val plugins: PluginsCoordinator = createPluginsCoordinator(level3Deps)
 
     val integrations: BrowserIntegrationCoordinator = createIntegrationCoordinator(
         stateHolder = stateHolder,
@@ -440,6 +470,9 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         callbacks = createEngineBinderCallbacks(pageTranslation),
         scope = viewModelScope,
         subscriptionStore = subscriptionStore,
+        onPagePluginEvent = { stage, tabId, url, title, incog ->
+            plugins.onPageEvent(stage, tabId, url, title, incog)
+        },
     )
 
     init {
@@ -475,11 +508,28 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                 }
         }
         engineBinder.wireCallbacks()
+        tabs.pluginHooks = object : PluginNavHooks {
+            override fun interceptNavigation(input: String, tabId: String, incognito: Boolean) =
+                plugins.interceptNavigation(input, tabId, incognito)
+            override fun onTabEvent(kind: String, tabId: String, url: String, title: String, incognito: Boolean) =
+                plugins.onTabEvent(kind, tabId, url, title, incognito)
+            override fun hookDocumentText(kind: String, title: String, urlOrPath: String, text: String, incognito: Boolean) =
+                plugins.hookDocumentText(kind, title, urlOrPath, text, incognito)
+        }
+        downloads.downloadInterceptHook = plugins::interceptDownload
+        pageTranslation.pluginTranslateBlocksHook = plugins::hookTranslateBlocks
         viewModelScope.launch { loadStartupProfile() }
     }
 
     private suspend fun loadStartupProfile() {
         val (bundle, initialState) = withContext(Dispatchers.IO) {
+            app.mbrowser.engine.translation.PreparedCleanCanvas.cleanupStaleSpillFiles()
+            File(appContext.cacheDir, "dubbing").takeIf(File::isDirectory)?.deleteRecursively()
+            File(appContext.cacheDir, "print").takeIf(File::isDirectory)?.deleteRecursively()
+            File(appContext.cacheDir, "web_uploads").takeIf(File::isDirectory)?.deleteRecursively()
+            File(appContext.cacheDir, "incognito_pdf").takeIf(File::isDirectory)?.deleteRecursively()
+            File(appContext.cacheDir, "incognito_archives").takeIf(File::isDirectory)?.deleteRecursively()
+            File(appContext.cacheDir, "incognito_media").takeIf(File::isDirectory)?.deleteRecursively()
             val loaded = loadStartupProfileBundle(repo, downloads, subscriptionStore) { _startupPhase.value = it }
             loaded to buildInitialUiState(loaded.profiles, loaded.profile, loaded.state, loaded.tab, loaded.initialPasswords)
         }
@@ -498,6 +548,11 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
             "INFO",
             appStr(R.string.vm_session_started, "Browser session started"),
             mapOf("profile" to activeProf.name),
+        )
+        plugins.initForProfile(
+            activeProf.id,
+            app.mbrowser.engine.PluginPackageRepository.pluginsDirectoryPath(appContext, activeProf.id),
+            syncConfig = false,
         )
         engineBinder.syncInitialEngineConfig(bundle.adBlockBundle)
         _startupPhase.value = StartupPhase.READY

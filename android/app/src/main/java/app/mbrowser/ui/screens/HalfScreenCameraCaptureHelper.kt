@@ -57,17 +57,25 @@ internal class HalfScreenCameraCaptureHelper(
             return sanitized to null
         }
         if (!isCurrentGen()) return null to null
-        val out = File(createCaptureDirectory(), "cam_${System.currentTimeMillis()}.jpg")
-        out.writeBytes(bytes)
-        if (!out.isFile || out.length() <= 0L) {
+        val sanitized = CameraMetadataEngine.sanitizeJpegBytesOrNull(bytes, photoPrivacy)
+            ?: return null to null
+        val dir = createCaptureDirectory()
+        val tmp = File(dir, "cam_${System.nanoTime()}.tmp")
+        val out = File(dir, "cam_${System.currentTimeMillis()}_${System.nanoTime().and(0xFFFF)}.jpg")
+        return try {
+            tmp.writeBytes(sanitized)
+            if (!tmp.isFile || tmp.length() <= 0L || !tmp.renameTo(out)) {
+                tmp.delete()
+                out.delete()
+                null to null
+            } else {
+                null to Uri.fromFile(out)
+            }
+        } catch (_: java.io.IOException) {
+            tmp.delete()
             out.delete()
-            return null to null
+            null to null
         }
-        if (!CameraMetadataEngine.applyPhotoMetadataToFile(out, photoPrivacy)) {
-            out.delete()
-            return null to null
-        }
-        return null to Uri.fromFile(out)
     }
 
     fun dispatchSavedStillImage(

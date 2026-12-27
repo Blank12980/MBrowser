@@ -9,6 +9,8 @@ import app.mbrowser.data.ReadingListEntry
 import app.mbrowser.data.SiteProxyRule
 import app.mbrowser.data.SyncedBookProgress
 import app.mbrowser.data.TabGroup
+import kotlinx.coroutines.CancellationException
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.IOException
@@ -22,9 +24,11 @@ private const val HTTP_UNAUTHORIZED = 401
 private const val HTTP_NOT_FOUND = 404
 private const val HTTP_PRECONDITION_FAILED = 412
 private const val HTTP_PAYLOAD_TOO_LARGE = 413
-private const val HASH_MULTIPLIER = 31
+private const val DEFAULT_HTTP_PORT = 80
+private const val DEFAULT_HTTPS_PORT = 443
 private val SCHEME_PREFIX_REGEX = Regex("^([a-zA-Z][a-zA-Z0-9+.-]*://)(.*)$")
 private val SLOT_ID_REGEX = Regex("^[a-zA-Z0-9_-]{3,64}$")
+private val ETAG_TOKEN_REGEX = Regex("^[!#\\x23-\\x7E]+$")
 
 data class CloudSyncRequest(
     val endpointUrl: String,
@@ -85,6 +89,12 @@ object E2eeSyncEngine {
             )
         }
         require(host.isNotBlank()) { dataStr(R.string.sync_err_bad_host, "Invalid Sync Worker host.") }
+        require(parsed.userInfo == null && parsed.query == null && parsed.ref == null) {
+            dataStr(
+                R.string.sync_err_url_parts,
+                "Sync Worker URL must not contain credentials, query parameters, or fragments.",
+            )
+        }
         return trimmed
     }
 
@@ -108,7 +118,13 @@ object E2eeSyncEngine {
     fun decryptPayload(ciphertext: ByteArray, passphrase: String, slotId: String = ""): CloudSyncPayload {
         val aad = if (slotId.isNotBlank()) "sync:${validateSlotId(slotId)}" else ""
         val plainBytes = BackupVaultCrypto.decryptBytes(ciphertext, passphrase, aadContext = aad)
-        return json.decodeFromString(plainBytes.decodeToString())
+        return try {
+            json.decodeFromString(plainBytes.decodeToString())
+        } catch (_: SerializationException) {
+            throw IllegalArgumentException(
+                dataStr(R.string.backup_err_corrupt_enc_file, "Corrupted encrypted backup file."),
+            )
+        }
     }
 
     fun checkHealth(
@@ -127,7 +143,7 @@ object E2eeSyncEngine {
             )
         }
         dataStr(R.string.sync_gateway_ok, "Sync Gateway reachable (HTTP 200)")
-    }
+    }.onFailure { if (it is CancellationException) throw it }
 
     fun pull(
         request: CloudSyncRequest,
@@ -136,14 +152,14 @@ object E2eeSyncEngine {
         val slotUrl = buildSlotUrl(request.endpointUrl, request.slotId, request.allowLoopbackHttp)
         val headers = buildAuthHeaders(request.bearerToken).toMutableMap()
         if (request.expectedRevision.isNotBlank()) {
-            headers["If-None-Match"] = request.expectedRevision
+            headers["If-None-Match"] = formatStrongEtagHeader(request.expectedRevision)
         }
         val response = ProxyHttpSyncTransport.execute(
             request = SyncHttpRequest(method = "GET", url = slotUrl, headers = headers),
             resolveProxy = resolveProxy,
         )
         interpretPullResponse(response, request.passphrase, request.slotId)
-    }.getOrElse { err ->
+    }.onFailure { if (it is CancellationException) throw it }.getOrElse { err ->
         CloudSyncPullResult(
             status = CloudSyncPullResult.PullStatus.ERROR,
             errorMessage = err.message ?: dataStr(
@@ -166,7 +182,9 @@ object E2eeSyncEngine {
         val headers = buildAuthHeaders(request.bearerToken).toMutableMap()
         headers["Content-Type"] = "application/octet-stream"
         if (request.expectedRevision.isNotBlank()) {
-            headers["If-Match"] = request.expectedRevision
+            headers["If-Match"] = formatStrongEtagHeader(request.expectedRevision)
+        } else {
+            headers["If-None-Match"] = "*"
         }
         val response = ProxyHttpSyncTransport.execute(
             request = SyncHttpRequest(
@@ -178,7 +196,7 @@ object E2eeSyncEngine {
             resolveProxy = resolveProxy,
         )
         interpretPushResponse(response, ciphertext.size)
-    }.getOrElse { err ->
+    }.onFailure { if (it is CancellationException) throw it }.getOrElse { err ->
         CloudSyncPushResult(
             status = CloudSyncPushResult.PushStatus.ERROR,
             errorMessage = err.message ?: dataStr(
@@ -255,21 +273,14 @@ object E2eeSyncEngine {
         }
     }
 
-    fun mergePayloads(local: CloudSyncPayload, remote: CloudSyncPayload): CloudSyncPayload = CloudSyncPayload(
-        formatVersion = maxOf(local.formatVersion, remote.formatVersion),
-        exportedAtMs = maxOf(local.exportedAtMs, remote.exportedAtMs),
-        deviceLabel = local.deviceLabel.ifBlank { remote.deviceLabel },
-        bookmarks = mergeBookmarks(local.bookmarks, remote.bookmarks),
-        readingList = mergeReadingList(local.readingList, remote.readingList),
-        opdsCatalogs = mergeOpdsCatalogs(local.opdsCatalogs, remote.opdsCatalogs),
-        tabGroups = (local.tabGroups + remote.tabGroups).distinctBy { it.id },
-        siteProxyRules = (local.siteProxyRules + remote.siteProxyRules)
-            .distinctBy { "${it.domainPattern.lowercase(Locale.ROOT)}|${it.proxyProfileId}" },
-        siteZoomLevels = remote.siteZoomLevels + local.siteZoomLevels,
-        adBlockCustomRules = (local.adBlockCustomRules + remote.adBlockCustomRules).distinct(),
-        libraryBookProgress = mergeBookProgress(local.libraryBookProgress, remote.libraryBookProgress),
-        passwords = mergePasswords(local.passwords, remote.passwords),
-    )
+    fun siteProxyRuleMergeKey(rule: SiteProxyRule): String =
+        rule.domainPattern.trim().lowercase(Locale.ROOT)
+
+    fun passwordMergeKey(entry: PasswordVaultEntry): String =
+        "${entry.domain.trim().lowercase(Locale.ROOT)}|${entry.username.trim().lowercase(Locale.ROOT)}"
+
+    fun mergePayloads(local: CloudSyncPayload, remote: CloudSyncPayload): CloudSyncPayload =
+        mergeSyncPayloads(local, remote)
 
     fun canonicalizeSyncUrl(rawUrl: String): String {
         val trimmed = rawUrl.trim()
@@ -279,241 +290,42 @@ object E2eeSyncEngine {
         val remainder = schemeMatch.groupValues[2]
         val slashIdx = remainder.indexOfFirst { it == '/' || it == '?' || it == '#' }
         val authority = if (slashIdx >= 0) remainder.substring(0, slashIdx) else remainder
-        val suffix = if (slashIdx >= 0) remainder.substring(slashIdx) else ""
+        val rawSuffix = if (slashIdx >= 0) remainder.substring(slashIdx) else ""
+        val suffix = if (rawSuffix.isEmpty() || rawSuffix.startsWith('?') || rawSuffix.startsWith('#')) {
+            "/$rawSuffix"
+        } else {
+            rawSuffix
+        }
         val atIdx = authority.lastIndexOf('@')
         val userInfo = if (atIdx >= 0) authority.substring(0, atIdx + 1) else ""
         val hostPort = if (atIdx >= 0) authority.substring(atIdx + 1) else authority
-        val normalizedHostPort = normalizeHostPort(hostPort)
+        val normalizedHostPort = normalizeHostPort(hostPort, scheme)
         return "$scheme$userInfo$normalizedHostPort$suffix"
     }
 
-    private fun normalizeHostPort(hostPort: String): String {
+    private fun normalizeHostPort(hostPort: String, scheme: String): String {
+        val defaultPort = when (scheme) {
+            "http://" -> ":$DEFAULT_HTTP_PORT"
+            "https://" -> ":$DEFAULT_HTTPS_PORT"
+            else -> ""
+        }
         if (hostPort.startsWith('[')) {
             val closeBracket = hostPort.indexOf(']')
             if (closeBracket > 0) {
                 val host = hostPort.substring(0, closeBracket + 1).lowercase(Locale.ROOT)
-                return host + hostPort.substring(closeBracket + 1)
+                val port = hostPort.substring(closeBracket + 1).let { if (it == defaultPort) "" else it }
+                return host + port
             }
         }
         val colonIdx = hostPort.lastIndexOf(':')
         return if (colonIdx > 0) {
-            hostPort.substring(0, colonIdx).lowercase(Locale.ROOT) + hostPort.substring(colonIdx)
+            val host = hostPort.substring(0, colonIdx).lowercase(Locale.ROOT)
+            val port = hostPort.substring(colonIdx).let { if (it == defaultPort) "" else it }
+            host + port
         } else {
             hostPort.lowercase(Locale.ROOT)
         }
     }
-
-    private fun mergeBookmarks(
-        local: List<BookmarkEntry>,
-        remote: List<BookmarkEntry>,
-    ): List<BookmarkEntry> {
-        val byId = LinkedHashMap<String, BookmarkEntry>()
-        val withoutId = mutableListOf<BookmarkEntry>()
-        for (item in local + remote) {
-            if (item.id.isBlank()) {
-                withoutId += item
-            } else {
-                val prev = byId[item.id]
-                byId[item.id] = if (prev == null) item else pickBookmarkWinner(prev, item)
-            }
-        }
-        val byUrl = LinkedHashMap<String, BookmarkEntry>()
-        for (item in byId.values + withoutId) {
-            val key = canonicalizeSyncUrl(item.url).ifBlank { item.id }
-            val prev = byUrl[key]
-            byUrl[key] = if (prev == null) item else pickBookmarkWinner(prev, item)
-        }
-        return byUrl.values.toList()
-    }
-
-    private fun pickBookmarkWinner(a: BookmarkEntry, b: BookmarkEntry): BookmarkEntry =
-        if (bookmarkComparator.compare(a, b) >= 0) a else b
-
-    private val bookmarkComparator = compareBy<BookmarkEntry>(
-        { it.effectiveUpdatedAtMs },
-        { it.updatedAtMs },
-        { it.createdAtMs },
-        { it.url },
-        { it.title },
-        { it.folder },
-        { it.pinnedOnNewTab },
-        { it.note },
-        { it.tags.joinToString(",") },
-        { it.id },
-    )
-
-    private fun mergeReadingList(
-        local: List<ReadingListEntry>,
-        remote: List<ReadingListEntry>,
-    ): List<ReadingListEntry> {
-        val localMap = LinkedHashMap<String, ReadingListEntry>()
-        for (item in local) {
-            val key = canonicalizeSyncUrl(item.url).ifBlank { item.id }
-            val prev = localMap[key]
-            localMap[key] = if (prev == null) item else mergeSingleReadingPair(prev, item, preserveLocal = true)
-        }
-        val remoteMap = LinkedHashMap<String, ReadingListEntry>()
-        for (item in remote) {
-            val key = canonicalizeSyncUrl(item.url).ifBlank { item.id }
-            val prev = remoteMap[key]
-            remoteMap[key] = if (prev == null) item else mergeSingleReadingPair(prev, item, preserveLocal = false)
-        }
-        val out = ArrayList<ReadingListEntry>(localMap.size + remoteMap.size)
-        val seenKeys = HashSet<String>()
-        for ((key, localItem) in localMap) {
-            seenKeys += key
-            val remoteItem = remoteMap[key]
-            out += if (remoteItem == null) localItem else mergeSingleReadingPair(localItem, remoteItem, preserveLocal = true)
-        }
-        for ((key, remoteItem) in remoteMap) {
-            if (key !in seenKeys) {
-                out += remoteItem.copy(offlineHtmlPath = "", offlineSizeKb = 0)
-            }
-        }
-        return out
-    }
-
-    private fun mergeSingleReadingPair(
-        a: ReadingListEntry,
-        b: ReadingListEntry,
-        preserveLocal: Boolean,
-    ): ReadingListEntry {
-        val metaWinner = if (readingMetaComparator.compare(a, b) >= 0) a else b
-        val progressWinner = if (readingProgressComparator.compare(a, b) >= 0) a else b
-        val text = metaWinner.offlineText.ifBlank { if (preserveLocal) a.offlineText else b.offlineText }
-        return if (preserveLocal) {
-            a.copy(
-                url = metaWinner.url.ifBlank { a.url },
-                title = metaWinner.title,
-                excerpt = metaWinner.excerpt,
-                offlineText = text,
-                savedAtMs = metaWinner.savedAtMs,
-                savedScrollPct = progressWinner.savedScrollPct,
-                savedScrollY = progressWinner.savedScrollY,
-                completed = progressWinner.completed,
-                progressUpdatedAtMs = progressWinner.progressUpdatedAtMs,
-            )
-        } else {
-            metaWinner.copy(
-                offlineHtmlPath = "",
-                offlineSizeKb = 0,
-                offlineText = text,
-                savedScrollPct = progressWinner.savedScrollPct,
-                savedScrollY = progressWinner.savedScrollY,
-                completed = progressWinner.completed,
-                progressUpdatedAtMs = progressWinner.progressUpdatedAtMs,
-            )
-        }
-    }
-
-    private val readingMetaComparator = compareBy<ReadingListEntry>(
-        { it.savedAtMs },
-        { it.title },
-        { it.excerpt },
-        { it.id },
-    )
-
-    private val readingProgressComparator = compareBy<ReadingListEntry>(
-        { it.progressUpdatedAtMs },
-        { it.savedAtMs },
-        { it.completed },
-        { it.savedScrollPct },
-        { it.savedScrollY },
-        { it.title },
-        { it.id },
-    )
-
-    private fun mergeOpdsCatalogs(
-        local: List<OpdsCatalogEntry>,
-        remote: List<OpdsCatalogEntry>,
-    ): List<OpdsCatalogEntry> = (local + remote)
-        .groupBy { canonicalizeSyncUrl(it.url).ifBlank { it.id } }
-        .values
-        .map { dupes ->
-            dupes.reduce { acc, next ->
-                if (opdsComparator.compare(acc, next) >= 0) acc else next
-            }
-        }
-
-    private val opdsComparator = compareBy<OpdsCatalogEntry>(
-        { it.addedAtMs },
-        { it.title },
-        { it.subtitle },
-        { it.hasCredentials },
-        { it.id },
-    )
-
-    private fun mergeBookProgress(
-        local: List<SyncedBookProgress>,
-        remote: List<SyncedBookProgress>,
-    ): List<SyncedBookProgress> = (local + remote)
-        .groupBy { bookMergeKey(it) }
-        .values
-        .map { dupes -> dupes.reduce(::mergeSyncedBookPair) }
-
-    private fun mergeSyncedBookPair(a: SyncedBookProgress, b: SyncedBookProgress): SyncedBookProgress {
-        val progWinner = if (bookProgressComparator.compare(a, b) >= 0) a else b
-        val metaWinner = if (compareBookMetadata(a, b) >= 0) a else b
-        return progWinner.copy(
-            shelf = metaWinner.shelf,
-            favorite = metaWinner.favorite,
-            metadataUpdatedAtMs = metaWinner.metadataUpdatedAtMs,
-        )
-    }
-
-    private fun compareBookMetadata(a: SyncedBookProgress, b: SyncedBookProgress): Int {
-        val cmp = a.metadataUpdatedAtMs.compareTo(b.metadataUpdatedAtMs)
-        if (cmp != 0) return cmp
-        if (a.metadataUpdatedAtMs == 0L && b.metadataUpdatedAtMs == 0L) {
-            val openedCmp = a.lastOpenedAtMs.compareTo(b.lastOpenedAtMs)
-            if (openedCmp != 0) return openedCmp
-        }
-        return bookMetaTieComparator.compare(a, b)
-    }
-
-    private val bookProgressComparator = compareBy<SyncedBookProgress>(
-        { it.lastOpenedAtMs },
-        { it.progressFraction },
-        { it.currentLocationLabel },
-        { it.id },
-    )
-
-    private val bookMetaTieComparator = compareBy<SyncedBookProgress>(
-        { it.favorite },
-        { it.shelf },
-        { it.title },
-        { it.author },
-        { it.id },
-    )
-
-    private fun bookMergeKey(book: SyncedBookProgress): String {
-        val stateId = book.bookStateId.trim()
-        if (stateId.isNotEmpty()) return "state:$stateId"
-        val title = book.title.trim().lowercase(Locale.ROOT)
-        val author = book.author.trim().lowercase(Locale.ROOT)
-        return "meta:$title|$author|${book.id.hashCode() * HASH_MULTIPLIER}"
-    }
-
-    private fun mergePasswords(
-        local: List<PasswordVaultEntry>,
-        remote: List<PasswordVaultEntry>,
-    ): List<PasswordVaultEntry> = (local + remote)
-        .groupBy { "${it.domain.trim().lowercase(Locale.ROOT)}|${it.username}" }
-        .values
-        .map { dupes ->
-            dupes.reduce { acc, next ->
-                if (passwordComparator.compare(acc, next) >= 0) acc else next
-            }
-        }
-
-    private val passwordComparator = compareBy<PasswordVaultEntry>(
-        { it.updatedAtMs },
-        { it.password },
-        { it.note },
-        { it.domain },
-        { it.username },
-        { it.id },
-    )
 
     private fun interpretPullResponse(
         response: SyncHttpResponse,
@@ -583,9 +395,27 @@ object E2eeSyncEngine {
         return mapOf("Authorization" to "Bearer ${bearerToken.trim()}")
     }
 
+    internal fun formatStrongEtagHeader(rawRevision: String): String {
+        val trimmed = rawRevision.trim()
+        require(trimmed.isNotEmpty() && !trimmed.startsWith("W/") && !trimmed.startsWith("w/")) {
+            dataStr(R.string.proxy_err_header_bad, "Invalid HTTP header")
+        }
+        val unquoted = if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else {
+            trimmed
+        }
+        require(unquoted.isNotEmpty() && '"' !in unquoted && ETAG_TOKEN_REGEX.matches(unquoted)) {
+            dataStr(R.string.proxy_err_header_bad, "Invalid HTTP header")
+        }
+        return "\"$unquoted\""
+    }
+
     private fun extractRevisionHeader(headers: Map<String, String>): String {
         val direct = headers["x-sync-revision"]?.trim().orEmpty()
         if (direct.isNotEmpty()) return direct
-        return headers["etag"]?.trim()?.removeSurrounding("\"")?.trim().orEmpty()
+        val etag = headers["etag"]?.trim().orEmpty()
+        if (etag.isEmpty() || etag.startsWith("W/") || etag.startsWith("w/")) return ""
+        return etag.removeSurrounding("\"").trim()
     }
 }

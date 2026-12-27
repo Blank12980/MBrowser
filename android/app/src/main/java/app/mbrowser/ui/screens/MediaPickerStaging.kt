@@ -188,6 +188,40 @@ private fun stageSinglePickedAttachment(
     }
 }
 
+private fun sanitizeCameraRawFile(
+    rawTmp: File,
+    isVideo: Boolean,
+    isGif: Boolean,
+    isStaticImage: Boolean,
+    config: CameraPrivacyConfig,
+): Boolean = when {
+    isVideo -> CameraMetadataEngine.applyVideoMetadata(rawTmp, config)
+    isGif -> false
+    isStaticImage -> CameraMetadataEngine.applyPhotoMetadataToFile(rawTmp, config)
+    else -> false
+}
+
+private fun tryCompressStaticAttachment(
+    rawTmp: File,
+    dir: File,
+    idx: Int,
+    uri: Uri,
+    filename: String,
+    cameraCapturedUris: Set<Uri>,
+    cameraPrivacyConfig: CameraPrivacyConfig,
+): Pair<Boolean, PickedAttachmentItem?> {
+    val compressed = compressImageFile(rawTmp, dir, idx, filename)
+        ?.takeIf { it.isFile && it.length() > 0L }
+        ?: return false to null
+    val metaOk = uri !in cameraCapturedUris ||
+        CameraMetadataEngine.applyPhotoMetadataToFile(compressed, cameraPrivacyConfig)
+    if (!metaOk) {
+        compressed.delete()
+        return true to null
+    }
+    return true to PickedAttachmentItem(uri = Uri.fromFile(compressed), isImage = true, uncompressed = false)
+}
+
 private fun finalizeStagedPickedAttachment(
     rawTmp: File,
     dir: File,
@@ -202,23 +236,32 @@ private fun finalizeStagedPickedAttachment(
     cameraCapturedUris: Set<Uri>,
     cameraPrivacyConfig: CameraPrivacyConfig,
 ): PickedAttachmentItem? {
-    val compressedItem = if (isStaticImage && !keepOriginal) {
-        compressImageFile(rawTmp, dir, idx, filename)
-            ?.takeIf { it.isFile && it.length() > 0L }
-            ?.let { compressed ->
-                val metaOk = uri !in cameraCapturedUris ||
-                    CameraMetadataEngine.applyPhotoMetadataToFile(compressed, cameraPrivacyConfig)
-                if (metaOk) {
-                    PickedAttachmentItem(uri = Uri.fromFile(compressed), isImage = true, uncompressed = false)
-                } else {
-                    compressed.delete()
-                    return null
-                }
-            }
-    } else null
-    if (compressedItem != null) return compressedItem
+    val compressed = if (isStaticImage && !keepOriginal) {
+        tryCompressStaticAttachment(rawTmp, dir, idx, uri, filename, cameraCapturedUris, cameraPrivacyConfig)
+    } else false to null
+    return if (compressed.first) {
+        compressed.second
+    } else if (uri in cameraCapturedUris &&
+        !sanitizeCameraRawFile(rawTmp, isVideo, isGif, isStaticImage, cameraPrivacyConfig)
+    ) {
+        null
+    } else {
+        moveStagedFileToDest(rawTmp, dir, idx, filename, mime, isGif, isVideo, isStaticImage)
+    }
+}
+
+private fun moveStagedFileToDest(
+    rawTmp: File,
+    dir: File,
+    idx: Int,
+    filename: String,
+    mime: String,
+    isGif: Boolean,
+    isVideo: Boolean,
+    isStaticImage: Boolean,
+): PickedAttachmentItem? {
     val dest = File(dir, "${System.currentTimeMillis()}_${idx}_$filename")
-    rawTmp.copyTo(dest, overwrite = true)
+    if (!rawTmp.renameTo(dest)) rawTmp.copyTo(dest, overwrite = true)
     return if (dest.isFile && dest.length() > 0L) {
         PickedAttachmentItem(
             uri = Uri.fromFile(dest),
@@ -226,7 +269,10 @@ private fun finalizeStagedPickedAttachment(
             uncompressed = true,
             isVideo = isVideo,
         )
-    } else null
+    } else {
+        dest.delete()
+        null
+    }
 }
 
 private fun buildExifTransformMatrix(orientation: Int): Matrix = Matrix().apply {

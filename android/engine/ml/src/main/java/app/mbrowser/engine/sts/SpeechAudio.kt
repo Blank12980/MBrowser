@@ -19,8 +19,10 @@ private const val ATTACK = 150 * PER_MS
 private const val RELEASE = 250 * PER_MS
 
 data class AudioWindow(val startMs: Long, val samples: ShortArray, val rate: Int, val channels: Int) {
-    val durationMs get() = samples.size.toLong() * 1000 / (rate * channels)
+    val durationMs: Long
+        get() = if (rate > 0 && channels > 0) samples.size.toLong() * 1000 / (rate.toLong() * channels) else 0L
     fun mono(): FloatArray {
+        if (rate <= 0 || channels <= 0) return FloatArray(0)
         val frames = samples.size / channels
         val mono = FloatArray(frames) { i ->
             var sum = 0
@@ -32,6 +34,7 @@ data class AudioWindow(val startMs: Long, val samples: ShortArray, val rate: Int
 }
 
 internal fun resample(input: FloatArray, from: Int, to: Int): FloatArray {
+    require(from > 0 && to > 0) { "Sample rate must be positive" }
     if (from == to || input.isEmpty()) return input
     val step = from.toDouble() / to
     return FloatArray((input.size / step).roundToInt()) { i ->
@@ -103,10 +106,15 @@ internal fun energy(pcm: FloatArray): Float {
     return sqrt(squares / max(1, pcm.size)).toFloat()
 }
 
-internal fun Float.toPcm(): Short =
-    (this * FULL_SCALE).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+internal fun Float.toPcm(): Short = when {
+    isNaN() -> 0
+    this >= 1f -> Short.MAX_VALUE
+    this <= -1f -> Short.MIN_VALUE
+    else -> (this * FULL_SCALE).roundToInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+}
 
 internal fun pcmBytes(samples: FloatArray, wav: Boolean = false, sampleRate: Int = RATE): ByteArray {
+    require(sampleRate > 0) { "Sample rate must be positive" }
     val count = samples.size * Short.SIZE_BYTES
     val header = if (wav) 44 else 0
     val buffer = ByteBuffer.allocate(count + header).order(ByteOrder.LITTLE_ENDIAN)

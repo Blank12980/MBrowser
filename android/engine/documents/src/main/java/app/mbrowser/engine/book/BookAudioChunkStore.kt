@@ -1,5 +1,7 @@
 package app.mbrowser.engine.book
 
+import app.mbrowser.engine.writeBytesAtomically
+import app.mbrowser.engine.writeTextAtomically
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -66,25 +68,52 @@ class BookAudioChunkStore(private val baseDir: File) {
     private val manifestCache = HashMap<String, BookAudioManifest>()
     private val markupManifestCache = HashMap<String, BookMarkupManifest>()
 
-    private fun safeKeySegment(value: String): String =
-        value.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
+    private fun safeKeySegment(value: String): String {
+        val cleaned = value
+            .replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .replace(Regex("\\.{2,}"), "_")
+            .trim('.')
+        return if (cleaned.isBlank() || cleaned == "." || cleaned == "..") "default" else cleaned
+    }
+
+    private fun resolveSafeChild(parent: File, segment: String): File {
+        val parentCanon = parent.canonicalFile
+        val child = File(parentCanon, segment)
+        val childCanon = child.canonicalFile
+        require(
+            childCanon.toPath().startsWith(parentCanon.toPath()) && childCanon != parentCanon,
+        ) { "Unsafe cache path segment rejected" }
+        return childCanon
+    }
+
+    private fun isSafeLeafFileName(name: String): Boolean =
+        name.isNotBlank() &&
+            name != "." &&
+            name != ".." &&
+            ".." !in name &&
+            '/' !in name &&
+            '\\' !in name &&
+            SAFE_LEAF_NAME_REGEX.matches(name)
+
+    private fun safeExtension(fileExtension: String): String {
+        val cleaned = fileExtension.trim().lowercase(Locale.ROOT)
+        return if (SAFE_EXT_REGEX.matches(cleaned)) cleaned else "mp3"
+    }
 
     private fun cacheCompositeKey(bookId: String, key: String): String =
         "${safeKeySegment(bookId)}::${safeKeySegment(key)}"
 
     private fun profileDir(bookId: String, profileKey: String): File {
-        val safeBook = bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
-        val safeProf = profileKey.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
-        return File(File(baseDir, safeBook), safeProf).apply { mkdirs() }
+        val bookDir = resolveSafeChild(baseDir, safeKeySegment(bookId))
+        return resolveSafeChild(bookDir, safeKeySegment(profileKey)).apply { mkdirs() }
     }
 
     private fun manifestFile(bookId: String, profileKey: String): File =
         File(profileDir(bookId, profileKey), "manifest.json")
 
     private fun markupDir(bookId: String, markupKey: String): File {
-        val safeBook = bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
-        val safeKey = markupKey.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
-        return File(File(baseDir, safeBook), "markup_$safeKey").apply { mkdirs() }
+        val bookDir = resolveSafeChild(baseDir, safeKeySegment(bookId))
+        return resolveSafeChild(bookDir, "markup_${safeKeySegment(markupKey)}").apply { mkdirs() }
     }
 
     private fun markupManifestFile(bookId: String, markupKey: String): File =
@@ -112,14 +141,7 @@ class BookAudioChunkStore(private val baseDir: File) {
     @Synchronized
     private fun saveMarkupManifest(bookId: String, markupKey: String, manifest: BookMarkupManifest) {
         val file = markupManifestFile(bookId, markupKey)
-        val tmp = File(file.parentFile, "manifest.json.tmp")
-        val content = json.encodeToString(manifest)
-        tmp.writeText(content, Charsets.UTF_8)
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) {
-            file.writeText(content, Charsets.UTF_8)
-            tmp.delete()
-        }
+        writeTextAtomically(file, json.encodeToString(manifest), Charsets.UTF_8)
         markupManifestCache[cacheCompositeKey(bookId, markupKey)] = manifest
     }
 
@@ -195,14 +217,7 @@ class BookAudioChunkStore(private val baseDir: File) {
     @Synchronized
     private fun saveManifest(bookId: String, profileKey: String, manifest: BookAudioManifest) {
         val file = manifestFile(bookId, profileKey)
-        val tmp = File(file.parentFile, "manifest.json.tmp")
-        val content = json.encodeToString(manifest)
-        tmp.writeText(content, Charsets.UTF_8)
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) {
-            file.writeText(content, Charsets.UTF_8)
-            tmp.delete()
-        }
+        writeTextAtomically(file, json.encodeToString(manifest), Charsets.UTF_8)
         manifestCache[cacheCompositeKey(bookId, profileKey)] = manifest
     }
 
@@ -210,7 +225,8 @@ class BookAudioChunkStore(private val baseDir: File) {
     fun getChunkFile(bookId: String, profileKey: String, plan: TtsChunkPlan): Pair<File, SavedAudioChunkMeta>? {
         val manifest = loadManifest(bookId, profileKey)
         val meta = manifest.entries[entryKey(plan.sectionIndex, plan.chunkIndex, plan.textHash)] ?: return null
-        val file = File(profileDir(bookId, profileKey), meta.fileName)
+        if (!isSafeLeafFileName(meta.fileName)) return null
+        val file = resolveSafeChild(profileDir(bookId, profileKey), meta.fileName)
         if (!file.isFile || file.length() <= 0L) return null
         return file to meta
     }
@@ -232,7 +248,7 @@ class BookAudioChunkStore(private val baseDir: File) {
         durationMs: Long = 0L,
     ): Pair<File, SavedAudioChunkMeta> {
         val dir = profileDir(bookId, profileKey)
-        val cleanExt = fileExtension.trim().lowercase(Locale.ROOT).ifBlank { "mp3" }
+        val cleanExt = safeExtension(fileExtension)
         val fileName = String.format(
             Locale.US,
             "s%04d_c%04d_%s.%s",
@@ -241,14 +257,8 @@ class BookAudioChunkStore(private val baseDir: File) {
             plan.textHash.take(8),
             cleanExt,
         )
-        val dest = File(dir, fileName)
-        val tmp = File(dir, "$fileName.tmp")
-        tmp.writeBytes(audioBytes)
-        if (dest.exists()) dest.delete()
-        if (!tmp.renameTo(dest)) {
-            dest.writeBytes(audioBytes)
-            tmp.delete()
-        }
+        val dest = resolveSafeChild(dir, fileName)
+        writeBytesAtomically(dest, audioBytes)
 
         val meta = SavedAudioChunkMeta(
             sectionIndex = plan.sectionIndex,
@@ -282,7 +292,9 @@ class BookAudioChunkStore(private val baseDir: File) {
         val old = loadManifest(bookId, profileKey)
         val meta = old.entries[key]
         if (meta != null) {
-            File(profileDir(bookId, profileKey), meta.fileName).delete()
+            if (isSafeLeafFileName(meta.fileName)) {
+                resolveSafeChild(profileDir(bookId, profileKey), meta.fileName).delete()
+            }
             saveManifest(bookId, profileKey, old.copy(entries = old.entries - key))
         }
     }
@@ -294,17 +306,19 @@ class BookAudioChunkStore(private val baseDir: File) {
         val manifest = loadManifest(bookId, profileKey)
         val result = mutableSetOf<Int>()
         for (plan in plans) {
-            val meta = manifest.entries[entryKey(plan.sectionIndex, plan.chunkIndex, plan.textHash)] ?: continue
-            val f = File(dir, meta.fileName)
-            if (f.isFile && f.length() > 0L) result.add(plan.chunkIndex)
+            val meta = manifest.entries[entryKey(plan.sectionIndex, plan.chunkIndex, plan.textHash)]
+            if (meta != null && isSafeLeafFileName(meta.fileName)) {
+                val f = resolveSafeChild(dir, meta.fileName)
+                if (f.isFile && f.length() > 0L) result.add(plan.chunkIndex)
+            }
         }
         return result
     }
 
     @Synchronized
     fun bookCacheStats(bookId: String): Pair<Int, Long> {
-        val safeBook = bookId.replace(Regex("[^a-zA-Z0-9._-]"), "_").ifBlank { "default" }
-        val bookDir = File(baseDir, safeBook)
+        val safeBook = safeKeySegment(bookId)
+        val bookDir = resolveSafeChild(baseDir, safeBook)
         if (!bookDir.isDirectory) return 0 to 0L
         var count = 0
         var bytes = 0L
@@ -323,11 +337,13 @@ class BookAudioChunkStore(private val baseDir: File) {
         val prefix = "$safeBook::"
         manifestCache.keys.removeAll { it.startsWith(prefix) }
         markupManifestCache.keys.removeAll { it.startsWith(prefix) }
-        File(baseDir, safeBook).deleteRecursively()
+        resolveSafeChild(baseDir, safeBook).deleteRecursively()
     }
 
     companion object {
         private const val SHORT_KEY_BYTE_COUNT = 6
+        private val SAFE_LEAF_NAME_REGEX = Regex("^[a-zA-Z0-9._-]{1,128}$")
+        private val SAFE_EXT_REGEX = Regex("^[a-zA-Z0-9]{1,8}$")
 
         fun computeProfileKey(
             ttsModelId: String,

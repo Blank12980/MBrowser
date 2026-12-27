@@ -48,7 +48,7 @@ foreach(target llama ggml-base ggml-cpu)
         -fvisibility-inlines-hidden
     )
 endforeach()
-add_library(mbrowser_offline_llm SHARED offline_llm.cpp)
+add_library(mbrowser_offline_llm SHARED offline_llm.cpp offline_llm_session.cpp offline_llm_inference.cpp)
 target_link_libraries(mbrowser_offline_llm PRIVATE llama)
 target_compile_options(mbrowser_offline_llm PRIVATE
     "$<$<CONFIG:Debug>:-O2>"

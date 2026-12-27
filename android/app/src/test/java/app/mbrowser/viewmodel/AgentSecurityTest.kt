@@ -57,6 +57,7 @@ class AgentSecurityTest {
                 isUser = false,
                 text = "patch",
                 domPatchJs = unsafeJs,
+                patchTabId = tab.id,
                 patchPageUrl = targetUrl,
             )
             handler.applyOrUndoAgentPatch(msg, remove = false)

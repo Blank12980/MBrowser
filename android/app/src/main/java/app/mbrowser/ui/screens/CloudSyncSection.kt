@@ -95,7 +95,7 @@ internal fun CloudSyncSection(
         MBrowserTextField(
             value = urlDraft,
             onValueChange = { urlDraft = it },
-            label = "URL Sync Worker",
+            label = stringResource(R.string.sync_worker_url_label),
             placeholder = "https://mbrowser-sync.<subdomain>.workers.dev",
             enabled = !syncState.isBusy,
         )
@@ -185,37 +185,44 @@ internal fun CloudSyncSection(
             MBrowserToggleRow(
                 title = stringResource(R.string.sync_scope_bookmarks_tabs),
                 checked = cfg.includeBookmarks,
+                enabled = !syncState.isBusy,
                 onCheckedChange = { v -> viewModel.cloudSync.updateConfig { copy(includeBookmarks = v) } },
             )
             MBrowserToggleRow(
                 title = stringResource(R.string.sync_scope_reading_list),
                 checked = cfg.includeReadingList,
+                enabled = !syncState.isBusy,
                 onCheckedChange = { v -> viewModel.cloudSync.updateConfig { copy(includeReadingList = v) } },
             )
             MBrowserToggleRow(
                 title = stringResource(R.string.sync_scope_books_shelves),
                 checked = cfg.includeLibraryMetadata,
+                enabled = !syncState.isBusy,
                 onCheckedChange = { v -> viewModel.cloudSync.updateConfig { copy(includeLibraryMetadata = v) } },
             )
             MBrowserToggleRow(
                 title = stringResource(R.string.sync_scope_opds),
                 checked = cfg.includeOpdsCatalogs,
+                enabled = !syncState.isBusy,
                 onCheckedChange = { v -> viewModel.cloudSync.updateConfig { copy(includeOpdsCatalogs = v) } },
             )
             MBrowserToggleRow(
                 title = stringResource(R.string.sync_scope_site_proxy_zoom),
                 checked = cfg.includeProxyAndZoomRules,
+                enabled = !syncState.isBusy,
                 onCheckedChange = { v -> viewModel.cloudSync.updateConfig { copy(includeProxyAndZoomRules = v) } },
             )
             MBrowserToggleRow(
                 title = stringResource(R.string.sync_scope_adblock_rules),
                 checked = cfg.includeAdBlockCustomRules,
+                enabled = !syncState.isBusy,
                 onCheckedChange = { v -> viewModel.cloudSync.updateConfig { copy(includeAdBlockCustomRules = v) } },
             )
             MBrowserToggleRow(
                 title = stringResource(R.string.sync_scope_passwords),
                 subtitle = stringResource(R.string.sync_scope_passwords_sub),
                 checked = cfg.includePasswords,
+                enabled = !syncState.isBusy,
                 showBottomDivider = false,
                 onCheckedChange = { v -> viewModel.cloudSync.updateConfig { copy(includePasswords = v) } },
             )
@@ -237,20 +244,35 @@ internal fun CloudSyncSection(
             label = stringResource(if (syncState.isBusy) R.string.sync_syncing else R.string.sync_now),
             icon = MBrowserIcons.Refresh,
             enabled = !syncState.isBusy,
-            onClick = { viewModel.cloudSync.syncNow() },
+            onClick = {
+                viewModel.cloudSync.updateConfig {
+                    copy(endpointUrl = urlDraft.trim(), slotId = slotDraft.trim().ifBlank { "default" })
+                }
+                viewModel.cloudSync.syncNow()
+            },
         )
         MBrowserActionsRow {
             MBrowserSecondaryButton(
                 label = stringResource(R.string.sync_pull_merge),
                 icon = MBrowserIcons.Download,
                 enabled = !syncState.isBusy,
-                onClick = { viewModel.cloudSync.pullAndMerge() },
+                onClick = {
+                    viewModel.cloudSync.updateConfig {
+                        copy(endpointUrl = urlDraft.trim(), slotId = slotDraft.trim().ifBlank { "default" })
+                    }
+                    viewModel.cloudSync.pullAndMerge()
+                },
             )
             MBrowserSecondaryButton(
                 label = stringResource(R.string.sync_push_cloud),
                 icon = MBrowserIcons.Share,
                 enabled = !syncState.isBusy,
-                onClick = { viewModel.cloudSync.pushOnly() },
+                onClick = {
+                    viewModel.cloudSync.updateConfig {
+                        copy(endpointUrl = urlDraft.trim(), slotId = slotDraft.trim().ifBlank { "default" })
+                    }
+                    viewModel.cloudSync.pushOnly()
+                },
             )
         }
     }

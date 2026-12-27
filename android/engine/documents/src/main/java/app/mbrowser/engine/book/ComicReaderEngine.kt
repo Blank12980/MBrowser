@@ -6,6 +6,8 @@ import android.os.Build
 import androidx.annotation.StringRes
 import app.mbrowser.engine.docStr
 import app.mbrowser.engine.documents.R
+import app.mbrowser.engine.writeFileAtomically
+import app.mbrowser.engine.writeTextAtomically
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.Serializable
@@ -120,14 +122,8 @@ class ComicStateStore(private val baseDir: File) {
     @Synchronized
     fun save(state: ComicReadingState) {
         val file = fileFor(state.comicId)
-        val tmp = File(baseDir, "${file.name}.tmp")
         val payload = json.encodeToString(state.copy(updatedAtMs = System.currentTimeMillis()))
-        tmp.writeText(payload, Charsets.UTF_8)
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) {
-            file.writeText(payload, Charsets.UTF_8)
-            tmp.delete()
-        }
+        writeTextAtomically(file, payload, Charsets.UTF_8)
     }
 }
 
@@ -150,53 +146,62 @@ class ComicTranslatedPageCache(
         }
     }
 
-    private fun pageFile(comicId: String, pageIndex: Int): File =
-        File(dirFor(comicId), String.format(Locale.ROOT, "page_%05d.jpg", pageIndex))
+    private fun safeLangPrefix(targetLang: String): String {
+        val clean = targetLang.trim().lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9_-]"""), "").take(16)
+        return if (clean.isEmpty()) "" else "${clean}_"
+    }
 
-    fun has(comicId: String, pageIndex: Int): Boolean =
-        synchronized(lock) { pageFile(comicId, pageIndex).isFile }
+    private fun pageFile(comicId: String, pageIndex: Int, targetLang: String = ""): File =
+        File(dirFor(comicId), String.format(Locale.ROOT, "%spage_%05d.jpg", safeLangPrefix(targetLang), pageIndex))
 
-    fun get(comicId: String, pageIndex: Int): Bitmap? {
+    fun has(comicId: String, pageIndex: Int, targetLang: String = ""): Boolean =
+        synchronized(lock) { pageFile(comicId, pageIndex, targetLang).isFile }
+
+    fun get(comicId: String, pageIndex: Int, targetLang: String = ""): Bitmap? {
         val file = synchronized(lock) {
-            pageFile(comicId, pageIndex).takeIf { it.isFile }?.also {
+            pageFile(comicId, pageIndex, targetLang).takeIf { it.isFile }?.also {
                 it.setLastModified(System.currentTimeMillis())
             }
         } ?: return null
         return runCatching { BitmapFactory.decodeFile(file.absolutePath) }.getOrNull()
     }
 
-    fun put(comicId: String, pageIndex: Int, bitmap: Bitmap) {
+    fun put(comicId: String, pageIndex: Int, bitmap: Bitmap, targetLang: String = "") {
         synchronized(lock) {
             val dir = dirFor(comicId).apply { if (!exists()) mkdirs() }
-            val target = pageFile(comicId, pageIndex)
-            val tmp = File(dir, "${target.name}.tmp")
-            val written = runCatching {
-                tmp.outputStream().buffered().use { out ->
-                    bitmap.compress(Bitmap.CompressFormat.JPEG, CACHE_JPEG_QUALITY, out)
+            val target = pageFile(comicId, pageIndex, targetLang)
+            runCatching {
+                writeFileAtomically(target) { out ->
+                    check(bitmap.compress(Bitmap.CompressFormat.JPEG, CACHE_JPEG_QUALITY, out.buffered())) {
+                        docStr(R.string.doc_comic_err_compress, "Failed to compress page %1\$d", pageIndex + 1)
+                    }
                 }
-            }.getOrDefault(false)
-            if (written && tmp.isFile) {
-                if (target.exists()) target.delete()
-                if (!tmp.renameTo(target)) tmp.delete()
-            } else {
-                tmp.delete()
             }
-            pruneOldestLocked()
+            pruneOldestLocked(protectedFile = target)
         }
     }
 
-    fun clearForComic(comicId: String) {
+    fun clearForComic(comicId: String, targetLang: String = "") {
         synchronized(lock) {
-            dirFor(comicId).deleteRecursively()
+            val dir = dirFor(comicId)
+            if (targetLang.isBlank()) {
+                dir.deleteRecursively()
+            } else {
+                val prefix = safeLangPrefix(targetLang)
+                dir.listFiles()?.filter { it.name.startsWith(prefix) }?.forEach { it.delete() }
+            }
         }
     }
 
-    private fun pruneOldestLocked() {
+    private fun pruneOldestLocked(protectedFile: File? = null) {
         if (!baseDir.exists()) return
+        val protectedCanon = protectedFile?.canonicalFile
         val allFiles = baseDir.walkTopDown().filter { it.isFile && !it.name.endsWith(".tmp") }.toList()
         var total = allFiles.sumOf { it.length() }
         if (total <= maxTotalBytes) return
-        val sorted = allFiles.sortedBy { it.lastModified() }
+        val sorted = allFiles
+            .filter { protectedCanon == null || it.canonicalFile != protectedCanon }
+            .sortedBy { it.lastModified() }
         for (file in sorted) {
             if (total <= maxTotalBytes) break
             val len = file.length()
@@ -215,6 +220,7 @@ object ComicCbzExporter {
         format: ComicExportFormat,
         loadPage: suspend (Int) -> Bitmap,
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
+        recycleBitmaps: Boolean = false,
     ) {
         val compressFmt = format.compressFormat()
         ZipOutputStream(outputStream.buffered()).use { zip ->
@@ -228,7 +234,7 @@ object ComicCbzExporter {
                     }
                     zip.closeEntry()
                 } finally {
-                    bitmap.recycle()
+                    if (recycleBitmaps && !bitmap.isRecycled) bitmap.recycle()
                 }
                 onProgress(idx + 1, pageCount)
             }

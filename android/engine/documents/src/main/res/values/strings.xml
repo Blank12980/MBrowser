@@ -18,6 +18,7 @@
     <string name="doc_notif_pause">Pause</string>
     <string name="doc_notif_resume">Resume</string>
     <string name="doc_notif_title">Book narration</string>
+    <string name="doc_notif_incognito_title">Incognito narration</string>
     <string name="doc_notif_rw_15">-15s</string>
     <string name="doc_notif_ff_15">+15s</string>
     <string name="doc_notif_next">Next</string>

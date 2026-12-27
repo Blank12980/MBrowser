@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "privacy-shield",
+    "page-studio",
+    "ai-reader-copilot",
+]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true

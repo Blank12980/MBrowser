@@ -179,11 +179,12 @@ internal interface ProfileSwitchHooks {
     fun clearProfileEngineSessionContext(profileId: String)
     fun prepareRestoredOffline(tab: BrowserTabState, readingList: List<ReadingListEntry>)
     fun restoreDownloadEntry(entry: DownloadTaskEntry): DownloadTaskEntry
-    fun switchRustCacheDir(cacheDirPath: String, maxCacheBytes: Long, perSiteQuotaBytes: Long)
+    fun switchRustCacheDir(profileId: String, cacheDirPath: String, maxCacheBytes: Long, perSiteQuotaBytes: Long)
     fun syncEngineAndRefreshStats()
     fun clearOcrCache()
     fun navigateBack()
     fun resetBiometricSession() = Unit
+    fun clearTransientCoordinatorsState() = Unit
 }
 
 class ProfileCustomizationCoordinator internal constructor(
@@ -203,6 +204,7 @@ class ProfileCustomizationCoordinator internal constructor(
         persistence.persistActiveProfile(immediate = true)
         hooks.abortActiveWorkAndCloseDocs()
         hooks.resetBiometricSession()
+        hooks.clearTransientCoordinatorsState()
         hooks.closeAllEngineSessions()
         val loaded = persistence.loadLatestProfileState(profile)
         val profilePasswords = persistence.loadPasswords(profile.id)
@@ -216,6 +218,7 @@ class ProfileCustomizationCoordinator internal constructor(
         val activeTab = tabs.firstOrNull { it.id == cleanLoaded.activeTabId } ?: tabs.first()
         hooks.prepareRestoredOffline(activeTab, cleanLoaded.readingList)
         hooks.switchRustCacheDir(
+            profile.id,
             persistence.cacheDirectoryPath(profile.id),
             cleanLoaded.concurrencySettings.maxCacheBudgetMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
             cleanLoaded.concurrencySettings.perSiteQuotaMb.coerceAtLeast(1).toLong() * BYTES_PER_MB,
@@ -238,6 +241,18 @@ class ProfileCustomizationCoordinator internal constructor(
         activeTab: BrowserTabState,
         profilePasswords: List<PasswordVaultEntry>,
     ): MBrowserUiState {
+        val withProfileData = applyLoadedProfileData(st, profile, loaded, tabs, activeTab, profilePasswords)
+        return clearTransientSwitchFields(withProfileData, profile, loaded, activeTab)
+    }
+
+    private fun applyLoadedProfileData(
+        st: MBrowserUiState,
+        profile: BrowserProfile,
+        loaded: PersistedProfileState,
+        tabs: List<BrowserTabState>,
+        activeTab: BrowserTabState,
+        profilePasswords: List<PasswordVaultEntry>,
+    ): MBrowserUiState {
         val display = resolveTabDisplayState(activeTab, loaded.customization.homepageUrl)
         return st.copy(
             activeProfileId = profile.id,
@@ -247,10 +262,6 @@ class ProfileCustomizationCoordinator internal constructor(
             tabGroups = loaded.tabGroups,
             addressInput = display.addressInput,
             showNewTabHome = display.showNewTabHome,
-            readerArticlesByTab = emptyMap(),
-            activePageLoads = emptyMap(),
-            tabPageProgress = emptyMap(),
-            pageProgress = FULL_PROGRESS_PCT,
             bookmarks = loaded.bookmarks,
             libraryBooks = loaded.libraryBooks,
             opdsCatalogs = loaded.opdsCatalogs,
@@ -280,21 +291,57 @@ class ProfileCustomizationCoordinator internal constructor(
             ocrSettings = loaded.ocrSettings,
             translationSettings = loaded.translationSettings,
             agentConversations = loaded.agentConversations,
-            privateAgentConversations = emptyList(),
-            privateAiLogs = emptyList(),
-            agentPendingAttachments = emptyList(),
-            pendingQuote = null,
-            pendingAttachment = null,
             siteZoomLevels = loaded.siteZoomLevels,
             cloudSyncConfig = loaded.cloudSyncConfig,
-            activeAgentConversationId = loaded.activeConversationId,
-            agentSelectedModelId = loaded.agentConversations
-                .firstOrNull { it.id == loaded.activeConversationId }?.selectedModelId,
             siteCachedImageHosts = loaded.siteCachedImageHosts,
-            backStack = emptyList(),
-            statusBanner = appStr(R.string.profile_active_named, "Active profile · %1\$s", profile.name),
         )
     }
+
+    private fun clearTransientSwitchFields(
+        st: MBrowserUiState,
+        profile: BrowserProfile,
+        loaded: PersistedProfileState,
+        activeTab: BrowserTabState,
+    ): MBrowserUiState = st.copy(
+        readerArticlesByTab = emptyMap(),
+        activePageLoads = emptyMap(),
+        tabPageProgress = emptyMap(),
+        pageProgress = FULL_PROGRESS_PCT,
+        privateAgentConversations = emptyList(),
+        privateAiLogs = emptyList(),
+        agentPendingAttachments = emptyList(),
+        pendingQuote = null,
+        pendingQuoteFromIncognito = false,
+        pendingAttachment = null,
+        pendingCredentialSave = null,
+        deletedBookmarksBackup = emptyList(),
+        undoBanner = null,
+        agentLastError = null,
+        agentLiveReply = null,
+        agentDraftSeed = null,
+        agentConfirmation = null,
+        showAgentSheet = false,
+        showAgentHistory = false,
+        showOcrSettingsSheet = false,
+        pointImageContext = null,
+        pointLinkContext = null,
+        pointTextState = null,
+        audioTranscriptState = null,
+        cleanLinkPreview = null,
+        activeTextSelection = null,
+        missingOfflineEntry = null,
+        pendingWebFilePrompt = null,
+        pendingMediaPermission = null,
+        pendingContentPermission = null,
+        imageTranslationStatuses = emptyMap(),
+        translationError = null,
+        activeTabsCollection = if (activeTab.incognito) 1 else 0,
+        activeAgentConversationId = loaded.activeConversationId,
+        agentSelectedModelId = loaded.agentConversations
+            .firstOrNull { it.id == loaded.activeConversationId }?.selectedModelId,
+        backStack = emptyList(),
+        statusBanner = appStr(R.string.profile_active_named, "Active profile · %1\$s", profile.name),
+    )
 
     fun deleteProfile(profileId: String) {
         val st = state.value

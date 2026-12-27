@@ -7,6 +7,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,6 +35,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
@@ -280,14 +283,19 @@ private fun BookmarksFilterControls(
                 shape = MBrowserTokens.ControlShape,
                 color = if (selectedFolder == null) c.accentQuiet else c.surfaceQuiet,
                 border = BorderStroke(1.dp, if (selectedFolder == null) c.accent else c.divider),
-                modifier = Modifier.clip(MBrowserTokens.ControlShape).clickable { onSelectFolder(null) },
+                modifier = Modifier
+                    .heightIn(min = MBrowserTokens.TouchTarget)
+                    .clip(MBrowserTokens.ControlShape)
+                    .clickable { onSelectFolder(null) },
             ) {
-                Text(
-                    text = stringResource(R.string.lib_all_count, state.bookmarks.size),
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (selectedFolder == null) c.accent else c.inkSecondary,
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                )
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = stringResource(R.string.lib_all_count, state.bookmarks.size),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (selectedFolder == null) c.accent else c.inkSecondary,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    )
+                }
             }
             folders.forEach { folder ->
                 val active = selectedFolder == folder
@@ -296,15 +304,18 @@ private fun BookmarksFilterControls(
                     color = if (active) c.accentQuiet else c.surfaceQuiet,
                     border = BorderStroke(1.dp, if (active) c.accent else c.divider),
                     modifier = Modifier
+                        .heightIn(min = MBrowserTokens.TouchTarget)
                         .clip(MBrowserTokens.ControlShape)
                         .clickable { onSelectFolder(if (active) null else folder) },
                 ) {
-                    Text(
-                        text = folder,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (active) c.accent else c.inkSecondary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = folder,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (active) c.accent else c.inkSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        )
+                    }
                 }
             }
         }
@@ -322,15 +333,18 @@ private fun BookmarksFilterControls(
                     color = if (active) c.accentQuiet else c.surface,
                     border = BorderStroke(1.dp, if (active) c.accent else c.divider),
                     modifier = Modifier
+                        .heightIn(min = MBrowserTokens.TouchTarget)
                         .clip(MBrowserTokens.ControlShape)
                         .clickable { onSelectTag(if (active) null else tag) },
                 ) {
-                    Text(
-                        text = "#$tag",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (active) c.accent else c.inkSecondary,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
-                    )
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "#$tag",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (active) c.accent else c.inkSecondary,
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                        )
+                    }
                 }
             }
         }

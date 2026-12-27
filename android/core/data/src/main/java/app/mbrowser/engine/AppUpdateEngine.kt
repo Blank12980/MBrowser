@@ -11,7 +11,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import java.io.File
+import java.net.URL
 import java.security.MessageDigest
+import java.util.Locale
 
 const val GITHUB_RELEASES_OWNER = "Blank12980"
 const val GITHUB_RELEASES_REPO = "MBrowser"
@@ -20,6 +22,7 @@ const val GITHUB_RELEASES_API_URL =
 const val GITHUB_RELEASES_PAGE_URL =
     "https://github.com/$GITHUB_RELEASES_OWNER/$GITHUB_RELEASES_REPO/releases"
 const val APP_UPDATES_CACHE_DIR = "app_updates"
+const val DEFAULT_APP_VERSION_NAME = "1.4.4"
 
 private const val MAX_RELEASES_JSON_BYTES = 1_048_576
 private const val MAX_CHECKSUM_TEXT_BYTES = 65_536
@@ -36,8 +39,22 @@ private val SEMVER_REGEX = Regex(
 )
 private val CHECKSUM_LINE_REGEX = Regex("""^\s*([0-9a-fA-F]{64})\s+\*?(.+?)\s*$""")
 private val KNOWN_ABIS = listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+private val TRUSTED_GITHUB_HOSTS = setOf(
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+)
 
 object AppUpdateEngine {
+    fun isTrustedGitHubUrl(rawUrl: String): Boolean {
+        val parsed = runCatching { URL(rawUrl.trim()) }.getOrNull() ?: return false
+        val host = parsed.host.orEmpty().lowercase(Locale.ROOT)
+        return parsed.protocol.equals("https", ignoreCase = true) &&
+            parsed.userInfo == null &&
+            host in TRUSTED_GITHUB_HOSTS
+    }
+
     fun parseSemVer(raw: String): AppSemVer? {
         val cleaned = raw.trim().removePrefix("v").removePrefix("V")
         val match = SEMVER_REGEX.matchEntire(cleaned) ?: return null
@@ -97,7 +114,8 @@ object AppUpdateEngine {
         val isPrerelease = obj["prerelease"]?.jsonPrimitive?.booleanOrNull == true
         val tagName = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val parsedVer = parseSemVer(tagName)
-        val rejected = isDraft || (!includePrereleases && isPrerelease) || parsedVer == null
+        val effectivePrerelease = isPrerelease || parsedVer?.preRelease != null
+        val rejected = isDraft || (!includePrereleases && effectivePrerelease) || parsedVer == null
         if (rejected) return null
 
         val rawAssets = obj["assets"]?.jsonArray.orEmpty().map { it.jsonObject }
@@ -105,7 +123,7 @@ object AppUpdateEngine {
             val name = asset["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
             val size = asset["size"]?.jsonPrimitive?.longOrNull ?: 0L
-            if (name.endsWith(".apk", ignoreCase = true) && url.startsWith("https://", ignoreCase = true)) {
+            if (name.endsWith(".apk", ignoreCase = true) && isTrustedGitHubUrl(url)) {
                 val abi = KNOWN_ABIS.firstOrNull { name.contains(it, ignoreCase = true) }
                 AppReleaseAsset(name = name, downloadUrl = url, sizeBytes = size, abi = abi)
             } else {
@@ -119,12 +137,13 @@ object AppUpdateEngine {
             val isChecksum = name.equals("SHA256SUMS.txt", ignoreCase = true) ||
                 name.endsWith(".sha256", ignoreCase = true) ||
                 (name.contains("sha256", ignoreCase = true) && name.endsWith(".txt", ignoreCase = true))
-            url.takeIf { isChecksum && it.startsWith("https://", ignoreCase = true) }
+            url.takeIf { isChecksum && isTrustedGitHubUrl(it) }
         }
         val rawTitle = obj["name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         val rawBody = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trimStart('\uFEFF').trim()
-        val htmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            .ifBlank { "$GITHUB_RELEASES_PAGE_URL/tag/$tagName" }
+        val candidateHtmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val htmlUrl = candidateHtmlUrl.takeIf(::isTrustedGitHubUrl)
+            ?: "$GITHUB_RELEASES_PAGE_URL/tag/$tagName"
         val publishedAt = obj["published_at"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
         return bestApk?.let { apk ->
             AppReleaseInfo(
@@ -134,23 +153,45 @@ object AppUpdateEngine {
                 notes = rawBody,
                 htmlUrl = htmlUrl,
                 publishedAt = publishedAt,
-                isPrerelease = isPrerelease,
+                isPrerelease = effectivePrerelease,
                 apkAsset = apk,
                 sha256AssetUrl = shaAssetUrl,
             )
         }
     }
 
-    fun parseExpectedSha256(checksumsText: String, assetFileName: String): String? =
-        checksumsText.lineSequence().firstNotNullOfOrNull { line ->
+    fun parseExpectedSha256(checksumsText: String, assetFileName: String): String? {
+        val matches = checksumsText.lineSequence().mapNotNull { line ->
             val match = CHECKSUM_LINE_REGEX.matchEntire(line)
-            val hash = match?.groupValues?.getOrNull(1)?.lowercase()
+            val hash = match?.groupValues?.getOrNull(1)?.lowercase(Locale.ROOT)
             val rawName = match?.groupValues?.getOrNull(SEMVER_MINOR_GROUP)
                 ?.trim()
                 ?.substringAfterLast('/')
                 ?.substringAfterLast('\\')
             if (hash != null && rawName.equals(assetFileName, ignoreCase = true)) hash else null
+        }.distinct().toList()
+        if (matches.size > 1) {
+            throw IllegalStateException(
+                dataStr(R.string.update_err_sha_conflict, "Conflicting SHA-256 entries found for %1\$s.", assetFileName),
+            )
         }
+        return matches.singleOrNull()
+    }
+
+    fun findCachedReleaseApk(
+        cacheDir: File,
+        assetFileName: String,
+        expectedSizeBytes: Long,
+        expectedSha256: String,
+    ): File? {
+        if (expectedSha256.isBlank()) return null
+        val safeName = runCatching { sanitizeAssetFileName(assetFileName) }.getOrNull() ?: return null
+        val candidate = File(File(cacheDir, APP_UPDATES_CACHE_DIR), safeName)
+        if (!candidate.isFile) return null
+        if (expectedSizeBytes > 0L && candidate.length() != expectedSizeBytes) return null
+        val actual = runCatching { computeFileSha256(candidate) }.getOrNull() ?: return null
+        return candidate.takeIf { actual.equals(expectedSha256, ignoreCase = true) }
+    }
 
     fun computeFileSha256(file: File): String {
         val digest = MessageDigest.getInstance("SHA-256")
@@ -163,7 +204,7 @@ object AppUpdateEngine {
             }
         }
         return digest.digest().joinToString("") { byte ->
-            "%02x".format(byte.toInt() and BYTE_MASK)
+            "%02x".format(Locale.ROOT, byte.toInt() and BYTE_MASK)
         }
     }
 
@@ -171,7 +212,7 @@ object AppUpdateEngine {
         options: HttpFileTransfer.Options,
         supportedAbis: List<String>,
         includePrereleases: Boolean,
-        appVersionName: String = "1.2.1",
+        appVersionName: String = DEFAULT_APP_VERSION_NAME,
     ): Result<List<AppReleaseInfo>> =
         fetchGitHubUtf8(GITHUB_RELEASES_API_URL, options, MAX_RELEASES_JSON_BYTES, isApi = true, appVersionName = appVersionName)
             .mapCatching { text -> parseGitHubReleases(text, supportedAbis, includePrereleases) }
@@ -188,7 +229,7 @@ object AppUpdateEngine {
     suspend fun fetchTextBounded(
         url: String,
         options: HttpFileTransfer.Options,
-        appVersionName: String = "1.2.1",
+        appVersionName: String = DEFAULT_APP_VERSION_NAME,
     ): Result<String> =
         fetchGitHubUtf8(url, options, MAX_CHECKSUM_TEXT_BYTES, isApi = false, appVersionName = appVersionName)
 }

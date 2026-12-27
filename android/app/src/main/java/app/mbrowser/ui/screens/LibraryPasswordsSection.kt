@@ -157,6 +157,7 @@ private fun PasswordDetailSheet(
     onEdit: () -> Unit,
 ) {
     val c = MBrowserColors
+    var confirmDelete by remember(pwd.id) { mutableStateOf(false) }
     var revealPassword by remember(pwd.id) { mutableStateOf(false) }
     MBrowserBottomSheet(title = stringResource(R.string.pass_actions_title), onDismiss = onDismiss) {
         Text(pwd.domain, style = MaterialTheme.typography.labelMedium, color = c.inkSecondary)
@@ -197,12 +198,20 @@ private fun PasswordDetailSheet(
             MBrowserTextButton(label = stringResource(R.string.common_edit), onClick = onEdit)
             MBrowserDangerButton(
                 label = stringResource(R.string.common_delete),
-                onClick = {
-                    viewModel.library.deletePassword(pwd.id)
-                    onDismiss()
-                },
+                onClick = { confirmDelete = true },
             )
         }
+    }
+    if (confirmDelete) {
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.common_delete),
+            detail = pwd.domain,
+            onConfirm = {
+                viewModel.library.deletePassword(pwd.id)
+                onDismiss()
+            },
+            onDismiss = { confirmDelete = false },
+        )
     }
 }
 

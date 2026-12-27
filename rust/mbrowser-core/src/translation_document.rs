@@ -42,8 +42,10 @@ struct Region {
 
 impl Region {
     fn is_valid(&self) -> bool {
-        (0.0..=self.right).contains(&self.left)
-            && (0.0..=self.bottom).contains(&self.top)
+        self.left >= 0.0
+            && self.top >= 0.0
+            && self.left < self.right
+            && self.top < self.bottom
             && self.right <= 1.0
             && self.bottom <= 1.0
     }
@@ -83,6 +85,9 @@ pub(crate) fn plan(payload: &str, budget: i64, max_items: usize) -> Option<Vec<i
                 }
             }
         }
+        if block.part_sizes.is_empty() {
+            return None;
+        }
         costs.extend(&block.part_sizes);
     }
     partition_window(&costs, budget, max_items)
@@ -107,8 +112,32 @@ mod tests {
         let mut other_page = b.clone();
         other_page["source"]["pageId"] = json!("next");
         assert!(plan(&json!([a, other_page]).to_string(), 10, 4).is_none());
-        let mut invalid = b;
+        let mut invalid = b.clone();
         invalid["region"]["right"] = json!(1.1);
         assert!(plan(&json!([invalid]).to_string(), 10, 4).is_none());
+        let mut zero_area = b.clone();
+        zero_area["region"] = json!({"left":0.5,"top":0.5,"right":0.5,"bottom":0.9});
+        assert!(plan(&json!([zero_area]).to_string(), 10, 4).is_none());
+        let mut empty_parts = b;
+        empty_parts["partSizes"] = json!([]);
+        assert!(plan(&json!([empty_parts]).to_string(), 10, 4).is_none());
+    }
+
+    #[test]
+    fn rejects_invalid_json_empty_ids_and_inconsistent_image_groups() {
+        assert!(plan("{not-json", 10, 4).is_none());
+        let empty_id = json!([{"id":"","source":{"documentId":"d","pageId":"p","kind":"dom","locator":"l"},
+            "imageGroup":null,"region":null,"partSizes":[1]}]);
+        assert!(plan(&empty_id.to_string(), 10, 4).is_none());
+        let non_raster_group = json!([{"id":"a","source":{"documentId":"d","pageId":"p","kind":"pdf","locator":"l"},
+            "imageGroup":"g1","region":null,"partSizes":[1]}]);
+        assert!(plan(&non_raster_group.to_string(), 10, 4).is_none());
+        let mismatch_locator = json!([
+            {"id":"a","source":{"documentId":"d","pageId":"p","kind":"raster","locator":"img-1"},
+             "imageGroup":"g1","region":null,"partSizes":[1]},
+            {"id":"b","source":{"documentId":"d","pageId":"p","kind":"raster","locator":"img-2"},
+             "imageGroup":"g1","region":null,"partSizes":[1]}
+        ]);
+        assert!(plan(&mismatch_locator.to_string(), 10, 4).is_none());
     }
 }

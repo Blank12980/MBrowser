@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -23,6 +24,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -43,9 +48,8 @@ object DownloadRuntimeRegistry {
     var activeEngine: DownloadManagerEngine? = null
 
     fun markStarted(entry: DownloadTaskEntry) {
-        val wasEmpty = _activeDownloads.value.isEmpty()
-        _activeDownloads.update { it + (entry.id to entry) }
-        if (wasEmpty) onStartService?.invoke()
+        val prev = _activeDownloads.getAndUpdate { it + (entry.id to entry) }
+        if (prev.isEmpty()) onStartService?.invoke()
     }
 
     fun updateEntry(entry: DownloadTaskEntry) {
@@ -84,11 +88,29 @@ class DownloadManagerEngine(
         const val PROGRESS_NOTIFY_INTERVAL_MS = 500L
         const val STREAM_COPY_BUF_BYTES = 16_384
         const val MILLIS_PER_SEC = 1_000L
+        const val MAX_TCP_PORT = 65_535
+        const val BYTE_MASK = 0xFF
     }
 
     private val activeJobs = ConcurrentHashMap<String, Job>()
     private val latestEntries = ConcurrentHashMap<String, DownloadTaskEntry>()
     private val fileLocks = Array(32) { Mutex() }
+
+    private fun resolveTargetFile(entry: DownloadTaskEntry): File {
+        val baseDir = downloadsDir.canonicalFile
+        val rawPath = entry.localPath.ifBlank { File(baseDir, entry.filename).absolutePath }
+        val candidate = File(rawPath).canonicalFile
+        val insideBase = candidate.path == baseDir.path || candidate.path.startsWith(baseDir.path + File.separator)
+        require(insideBase) { "Download path escapes downloads directory" }
+        return candidate
+    }
+
+    private fun hashRouteCredentials(proxyUser: String?, proxyPass: String?): String {
+        if (proxyUser.isNullOrEmpty() && proxyPass.isNullOrEmpty()) return ""
+        val digest = MessageDigest.getInstance("SHA-256")
+        digest.update((proxyUser.orEmpty() + "\u0000" + proxyPass.orEmpty()).toByteArray(Charsets.UTF_8))
+        return digest.digest().joinToString("") { "%02x".format(Locale.ROOT, it.toInt() and BYTE_MASK) }
+    }
 
     fun startOrResume(
         entry: DownloadTaskEntry,
@@ -102,49 +124,86 @@ class DownloadManagerEngine(
         allowMobileSegments: Boolean = false,
         checkDestination: ((String) -> Unit)? = null,
     ) {
-        val targetFile = File(entry.localPath.ifBlank { File(downloadsDir, entry.filename).absolutePath })
-        val hasResumeCheckpoint = entry.downloadedBytes > 0L || File("${targetFile.absolutePath}.mbrowser-part.ranges").isFile
+        val targetFile = runCatching { resolveTargetFile(entry) }.getOrElse { err ->
+            emitImmediateFailure(entry, err)
+            return
+        }
         val initialEntry = entry.copy(
             localPath = targetFile.absolutePath,
-            resumable = entry.resumable && hasResumeCheckpoint,
             paused = false,
             completed = false,
             failedMessage = null,
         )
         val job = scope.launch(Dispatchers.Main.immediate, start = CoroutineStart.LAZY) {
-            val runningJob = coroutineContext[Job]
-            try {
-                val options = buildOptions(
-                    initialEntry,
-                    proxyHost,
-                    proxyPort,
-                    isSocks,
-                    proxyUser,
-                    proxyPass,
-                    userAgent,
-                    maxConnections,
-                    allowMobileSegments,
-                ).copy(checkDestination = checkDestination)
-                executeDownloadJob(initialEntry, runningJob, targetFile, options)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: IOException) {
-                publishFailure(initialEntry, runningJob, targetFile, e)
-            } catch (e: IllegalStateException) {
-                publishFailure(initialEntry, runningJob, targetFile, e)
-            }
+            runStartOrResumeJob(
+                initialEntry, coroutineContext[Job], targetFile,
+                proxyHost, proxyPort, isSocks, proxyUser, proxyPass, userAgent,
+                maxConnections, allowMobileSegments, checkDestination,
+            )
         }
-        latestEntries[entry.id] = initialEntry
-        activeJobs.put(entry.id, job)?.cancel()
+        registerActiveJob(entry.id, initialEntry, job)
+    }
+
+    private fun emitImmediateFailure(entry: DownloadTaskEntry, err: Throwable) {
+        val failed = entry.copy(
+            paused = true,
+            completed = false,
+            speedBytesPerSec = 0L,
+            failedMessage = err.message ?: err.javaClass.simpleName,
+        )
+        DownloadRuntimeRegistry.updateEntry(failed)
+        onUpdate(failed)
+    }
+
+    private fun registerActiveJob(id: String, initialEntry: DownloadTaskEntry, job: Job) {
+        latestEntries[id] = initialEntry
+        activeJobs.put(id, job)?.cancel()
         DownloadRuntimeRegistry.activeEngine = this
         DownloadRuntimeRegistry.markStarted(initialEntry)
         job.invokeOnCompletion {
-            if (activeJobs.remove(entry.id, job)) {
-                latestEntries.remove(entry.id)
-                DownloadRuntimeRegistry.remove(entry.id)
+            if (activeJobs.remove(id, job)) {
+                latestEntries.remove(id)
+                DownloadRuntimeRegistry.remove(id)
             }
         }
         job.start()
+    }
+
+    private suspend fun runStartOrResumeJob(
+        initialEntry: DownloadTaskEntry,
+        runningJob: Job?,
+        targetFile: File,
+        proxyHost: String?,
+        proxyPort: Int,
+        isSocks: Boolean,
+        proxyUser: String?,
+        proxyPass: String?,
+        userAgent: String?,
+        maxConnections: Int,
+        allowMobileSegments: Boolean,
+        checkDestination: ((String) -> Unit)?,
+    ) {
+        try {
+            val hasResumeCheckpoint = withContext(Dispatchers.IO) {
+                initialEntry.downloadedBytes > 0L || File("${targetFile.absolutePath}.mbrowser-part.ranges").isFile
+            }
+            val resolvedEntry = initialEntry.copy(resumable = initialEntry.resumable && hasResumeCheckpoint)
+            val options = buildOptions(
+                resolvedEntry, proxyHost, proxyPort, isSocks, proxyUser, proxyPass,
+                userAgent, maxConnections, allowMobileSegments,
+            ).copy(checkDestination = checkDestination)
+            executeDownloadJob(resolvedEntry, runningJob, targetFile, options)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: IOException) {
+            publishFailure(initialEntry, runningJob, targetFile, e)
+        } catch (e: IllegalStateException) {
+            publishFailure(initialEntry, runningJob, targetFile, e)
+        } catch (e: IllegalArgumentException) {
+            publishFailure(initialEntry, runningJob, targetFile, e)
+        } catch (e: SecurityException) {
+            publishFailure(initialEntry, runningJob, targetFile, e)
+        }
     }
 
     private fun buildOptions(
@@ -158,7 +217,8 @@ class DownloadManagerEngine(
         maxConnections: Int,
         allowMobileSegments: Boolean,
     ): HttpFileTransfer.Options {
-        val proxy = if (!proxyHost.isNullOrBlank() && proxyPort > 0) {
+        val proxy = if (!proxyHost.isNullOrBlank()) {
+            require(proxyPort in 1..MAX_TCP_PORT) { "Invalid proxy port: $proxyPort" }
             Proxy(
                 if (isSocks) Proxy.Type.SOCKS else Proxy.Type.HTTP,
                 InetSocketAddress.createUnresolved(proxyHost.trim().removeSurrounding("[", "]"), proxyPort),
@@ -170,11 +230,12 @@ class DownloadManagerEngine(
             ?: "Mozilla/5.0 (Android 15; Mobile; rv:161.0) Gecko/161.0 Firefox/161.0"
         val credentials = proxyUser?.takeIf(String::isNotBlank)
             ?.let { HttpProxyCredentials(it, proxyPass.orEmpty()) }
+        val credHash = hashRouteCredentials(proxyUser, proxyPass)
         return HttpFileTransfer.Options(
             proxy = proxy,
             userAgent = effectiveUa,
             proxyCredentials = credentials,
-            routeKey = "$proxy|$proxyUser|$proxyPass|${entry.notificationPrivate}",
+            routeKey = "$proxy|$credHash|${entry.notificationPrivate}",
             maxConnections = maxConnections,
             allowMobileSegments = allowMobileSegments && !entry.notificationPrivate,
         )
@@ -209,12 +270,14 @@ class DownloadManagerEngine(
                     )
                     if (activeJobs[entry.id] === runningJob) {
                         latestEntries[entry.id] = current
-                        DownloadRuntimeRegistry.updateEntry(current)
                     }
                     val now = System.currentTimeMillis()
                     if (runningJob?.isActive == true && now - lastNotify >= PROGRESS_NOTIFY_INTERVAL_MS) {
                         lastNotify = now
                         val snapshot = current
+                        if (activeJobs[entry.id] === runningJob) {
+                            DownloadRuntimeRegistry.updateEntry(snapshot)
+                        }
                         scope.launch(Dispatchers.Main.immediate) {
                             if (activeJobs[entry.id] === runningJob && runningJob.isActive) onUpdate(snapshot)
                         }
@@ -265,7 +328,18 @@ class DownloadManagerEngine(
         body: InputStream,
         expectedBytes: Long = -1L,
     ) {
-        val targetFile = File(entry.localPath.ifBlank { File(downloadsDir, entry.filename).absolutePath })
+        val targetFile = runCatching { resolveTargetFile(entry) }.getOrElse { err ->
+            runCatching { body.close() }
+            val failed = entry.copy(
+                paused = true,
+                completed = false,
+                speedBytesPerSec = 0L,
+                failedMessage = err.message ?: err.javaClass.simpleName,
+            )
+            DownloadRuntimeRegistry.updateEntry(failed)
+            onUpdate(failed)
+            return
+        }
         val initialEntry = entry.copy(
             localPath = targetFile.absolutePath,
             totalBytes = if (expectedBytes >= 0L) expectedBytes else entry.totalBytes.coerceAtLeast(0L),
@@ -287,6 +361,10 @@ class DownloadManagerEngine(
             } catch (e: CancellationException) {
                 throw e
             } catch (e: IOException) {
+                publishFailure(initialEntry, runningJob, targetFile, e)
+            } catch (e: IllegalStateException) {
+                publishFailure(initialEntry, runningJob, targetFile, e)
+            } catch (e: SecurityException) {
                 publishFailure(initialEntry, runningJob, targetFile, e)
             } finally {
                 withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { closeBodyOnce() }
@@ -352,21 +430,27 @@ class DownloadManagerEngine(
         var lastNotify = 0L
         val startedAt = System.currentTimeMillis()
         val buf = ByteArray(STREAM_COPY_BUF_BYTES)
-        partFile.outputStream().use { output ->
-            while (runningJob?.isActive != false) {
-                val n = body.read(buf)
-                if (n < 0) break
-                if (expectedBytes >= 0L && copied + n > expectedBytes) {
-                    throw IOException(dataStr(R.string.transfer_err_excess_data, "Server sent more data than expected"))
+        var committed = false
+        try {
+            partFile.outputStream().use { output ->
+                while (runningJob?.isActive != false) {
+                    val n = body.read(buf)
+                    if (n < 0) break
+                    if (expectedBytes >= 0L && copied + n > expectedBytes) {
+                        throw IOException(dataStr(R.string.transfer_err_excess_data, "Server sent more data than expected"))
+                    }
+                    output.write(buf, 0, n)
+                    copied += n
+                    lastNotify = emitStreamProgress(entry, runningJob, targetFile, copied, expectedBytes, startedAt, lastNotify)
                 }
-                output.write(buf, 0, n)
-                copied += n
-                lastNotify = emitStreamProgress(entry, runningJob, targetFile, copied, expectedBytes, startedAt, lastNotify)
+                output.flush()
             }
-            output.flush()
+            verifyStreamCompleted(runningJob, partFile, copied, expectedBytes)
+            commitPartFile(partFile, targetFile)
+            committed = true
+        } finally {
+            if (!committed) partFile.delete()
         }
-        verifyStreamCompleted(runningJob, partFile, copied, expectedBytes)
-        commitPartFile(partFile, targetFile)
         return copied
     }
 
@@ -394,9 +478,11 @@ class DownloadManagerEngine(
         )
         if (activeJobs[entry.id] === runningJob) {
             latestEntries[entry.id] = snap
-            DownloadRuntimeRegistry.updateEntry(snap)
         }
         if (now - lastNotify >= PROGRESS_NOTIFY_INTERVAL_MS) {
+            if (activeJobs[entry.id] === runningJob) {
+                DownloadRuntimeRegistry.updateEntry(snap)
+            }
             scope.launch(Dispatchers.Main.immediate) {
                 if (activeJobs[entry.id] === runningJob && runningJob?.isActive == true) onUpdate(snap)
             }
@@ -422,10 +508,24 @@ class DownloadManagerEngine(
     }
 
     private fun commitPartFile(partFile: File, targetFile: File) {
-        if (targetFile.exists()) targetFile.delete()
-        if (!partFile.renameTo(targetFile)) {
-            partFile.copyTo(targetFile, overwrite = true)
-            partFile.delete()
+        val movedAtomically = runCatching {
+            Files.move(
+                partFile.toPath(),
+                targetFile.toPath(),
+                StandardCopyOption.ATOMIC_MOVE,
+                StandardCopyOption.REPLACE_EXISTING,
+            )
+            true
+        }.getOrDefault(false)
+        if (!movedAtomically) {
+            val replaced = runCatching {
+                Files.move(partFile.toPath(), targetFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                true
+            }.getOrDefault(false)
+            if (!replaced) {
+                partFile.copyTo(targetFile, overwrite = true)
+                partFile.delete()
+            }
         }
     }
 
@@ -448,11 +548,21 @@ class DownloadManagerEngine(
         reason: String = dataStr(R.string.transfer_err_interrupted, "Download interrupted"),
     ) {
         val latest = latestEntries[entry.id] ?: entry
-        cancel(entry.id)
-        val targetPath = latest.localPath.ifBlank { File(downloadsDir, latest.filename).absolutePath }
-        File("${targetPath}.mbrowser-part").delete()
+        val job = cancelAndGetJob(entry.id)
+        val targetPath = runCatching { resolveTargetFile(latest).absolutePath }.getOrNull()
+        if (targetPath != null) {
+            val lock = fileLocks[Math.floorMod(targetPath.hashCode(), fileLocks.size)]
+            scope.launch(Dispatchers.IO) {
+                job?.join()
+                lock.withLock {
+                    File("$targetPath.mbrowser-part").delete()
+                    File("$targetPath.mbrowser-part.ranges").delete()
+                    File("$targetPath.mbrowser-part.ranges.new").delete()
+                }
+            }
+        }
         val stopped = latest.copy(
-            localPath = targetPath,
+            localPath = targetPath ?: latest.localPath,
             downloadedBytes = 0L,
             resumable = false,
             paused = true,

@@ -12,6 +12,7 @@ use zip::ZipArchive;
 
 const MAX_PAGES: usize = 4096;
 const MAX_PAGE: u64 = 32 * 1024 * 1024;
+const MAX_RAR_MEMORY: u64 = 32 * 1024 * 1024;
 const MAX_PAGE_CACHE_BYTES: usize = 24 * 1024 * 1024;
 
 #[derive(Clone, Eq, PartialEq, Hash)]
@@ -19,6 +20,7 @@ struct ArchiveFingerprint {
     path: PathBuf,
     len: u64,
     modified_ns: u128,
+    created_ns: u128,
 }
 
 fn fingerprint_for(path: &Path) -> Option<ArchiveFingerprint> {
@@ -29,10 +31,18 @@ fn fingerprint_for(path: &Path) -> Option<ArchiveFingerprint> {
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_nanos())
         .unwrap_or(0);
+    let created_ns = meta
+        .created()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let canon = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     Some(ArchiveFingerprint {
-        path: path.to_path_buf(),
+        path: canon,
         len: meta.len(),
         modified_ns,
+        created_ns,
     })
 }
 
@@ -56,7 +66,7 @@ static PAGE_CACHE: Lazy<Mutex<PageCache>> = Lazy::new(|| {
 });
 
 fn cache_get_page(fp: &ArchiveFingerprint, index: usize) -> Option<Vec<u8>> {
-    let mut guard = PAGE_CACHE.lock().ok()?;
+    let mut guard = PAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
     guard.entries.get(&(fp.clone(), index)).cloned()
 }
 
@@ -64,16 +74,18 @@ fn cache_put_page(fp: ArchiveFingerprint, index: usize, bytes: &[u8]) {
     if bytes.is_empty() || bytes.len() > MAX_PAGE_CACHE_BYTES / 2 {
         return;
     }
-    let Ok(mut guard) = PAGE_CACHE.lock() else {
-        return;
-    };
+    let mut guard = PAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let key = (fp, index);
+    if let Some(old) = guard.entries.pop(&key) {
+        guard.total_bytes = guard.total_bytes.saturating_sub(old.len());
+    }
     while guard.total_bytes.saturating_add(bytes.len()) > MAX_PAGE_CACHE_BYTES {
         let Some((_, evicted)) = guard.entries.pop_lru() else {
             break;
         };
         guard.total_bytes = guard.total_bytes.saturating_sub(evicted.len());
     }
-    if let Some((_, old)) = guard.entries.push((fp, index), bytes.to_vec()) {
+    if let Some((_, old)) = guard.entries.push(key, bytes.to_vec()) {
         guard.total_bytes = guard.total_bytes.saturating_sub(old.len());
     }
     guard.total_bytes = guard.total_bytes.saturating_add(bytes.len());
@@ -89,13 +101,29 @@ type ArchiveError = Box<dyn std::error::Error>;
 
 fn rar(path: &Path) -> Result<Archive<BufReader<File>>, ArchiveError> {
     let mut limits = Limits::default();
+    limits.max_memory = MAX_RAR_MEMORY;
     limits.max_entries = MAX_PAGES as u32;
     limits.max_entry_size = MAX_PAGE;
+    limits.max_total_size = MAX_PAGE;
     limits.max_volumes = 1;
     Ok(Archive::open_path(path, limits)?)
 }
 
+fn is_ignored_archive_entry(name: &str) -> bool {
+    let normalized = name.replace('\\', "/");
+    normalized
+        .split('/')
+        .any(|seg| seg.eq_ignore_ascii_case("__MACOSX"))
+        || Path::new(&normalized)
+            .file_name()
+            .and_then(|f| f.to_str())
+            .is_some_and(|f| f.starts_with("._"))
+}
+
 fn image_name(name: &str) -> bool {
+    if is_ignored_archive_entry(name) {
+        return false;
+    }
     Path::new(name)
         .extension()
         .and_then(|suffix| suffix.to_str())
@@ -106,9 +134,11 @@ fn image_name(name: &str) -> bool {
 pub(crate) fn list(path: &Path, cbr: bool) -> Result<Vec<ComicPage>, ArchiveError> {
     if cbr {
         return Ok(rar(path)?.entries().iter().enumerate().filter_map(|(index, entry)| {
+            if !entry.is_file() || entry.encrypted || entry.size > MAX_PAGE {
+                return None;
+            }
             let name = entry.sanitized_path().ok()?;
-            (entry.is_file() && entry.size <= MAX_PAGE && image_name(&name))
-                .then_some(ComicPage { index, name })
+            image_name(&name).then_some(ComicPage { index, name })
         }).collect());
     }
     let mut zip = ZipArchive::new(File::open(path)?)?;
@@ -117,8 +147,11 @@ pub(crate) fn list(path: &Path, cbr: bool) -> Result<Vec<ComicPage>, ArchiveErro
     }
     let mut pages = Vec::new();
     for index in 0..zip.len() {
-        let entry = zip.by_index(index)?;
-        if !entry.is_file() || entry.size() > MAX_PAGE || entry.enclosed_name().is_none() {
+        let entry = match zip.by_index_raw(index) {
+            Ok(e) => e,
+            Err(_) => continue,
+        };
+        if entry.encrypted() || !entry.is_file() || entry.size() > MAX_PAGE || entry.enclosed_name().is_none() {
             continue;
         }
         let Ok(raw_name) = entry.name() else {
@@ -133,44 +166,50 @@ pub(crate) fn list(path: &Path, cbr: bool) -> Result<Vec<ComicPage>, ArchiveErro
 }
 
 fn read_zip_cached(path: &Path, fp: Option<&ArchiveFingerprint>, index: usize) -> Result<Vec<u8>, ArchiveError> {
-    let mut cache = ZIP_HANDLE_CACHE
-        .lock()
-        .map_err(|_| -> ArchiveError { "Comic zip cache poisoned".into() })?;
-    let mut handle = if let Some(target_fp) = fp {
-        if let Some(pos) = cache.iter().position(|c| &c.fp == target_fp) {
-            cache.swap_remove(pos)
-        } else {
-            CachedZipHandle {
-                fp: target_fp.clone(),
-                zip: ZipArchive::new(File::open(path)?)?,
-            }
-        }
-    } else {
-        CachedZipHandle {
-            fp: ArchiveFingerprint {
+    let taken_handle = fp.and_then(|target_fp| {
+        let mut cache = ZIP_HANDLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        cache
+            .iter()
+            .position(|c| &c.fp == target_fp)
+            .map(|pos| cache.swap_remove(pos))
+    });
+    let mut handle = match taken_handle {
+        Some(existing) => existing,
+        None => CachedZipHandle {
+            fp: fp.cloned().unwrap_or_else(|| ArchiveFingerprint {
                 path: path.to_path_buf(),
                 len: 0,
                 modified_ns: 0,
-            },
+                created_ns: 0,
+            }),
             zip: ZipArchive::new(File::open(path)?)?,
-        }
+        },
     };
     let res = {
         let entry = handle.zip.by_index(index)?;
-        if entry.size() > MAX_PAGE || !entry.is_file() {
+        if entry.encrypted() || entry.size() > MAX_PAGE || !entry.is_file() || entry.enclosed_name().is_none() {
             Err::<Vec<u8>, ArchiveError>(crate::i18n::tr("Invalid page size", "Некорректный размер страницы").into())
         } else {
-            let cap = (entry.size() as usize).min(64 * 1024);
-            let mut bytes = Vec::with_capacity(cap);
-            entry.take(MAX_PAGE + 1).read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MAX_PAGE {
-                Err(crate::i18n::tr("Page exceeds maximum allowed size", "Страница превышает допустимый объём").into())
+            let ok_name = entry
+                .name()
+                .ok()
+                .is_some_and(|raw| image_name(raw.as_ref()));
+            if !ok_name {
+                Err(crate::i18n::tr("Invalid comic page entry", "Некорректная запись страницы комикса").into())
             } else {
-                Ok(bytes)
+                let cap = (entry.size() as usize).min(64 * 1024);
+                let mut bytes = Vec::with_capacity(cap);
+                entry.take(MAX_PAGE + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > MAX_PAGE {
+                    Err(crate::i18n::tr("Page exceeds maximum allowed size", "Страница превышает допустимый объём").into())
+                } else {
+                    Ok(bytes)
+                }
             }
         }
     };
     if fp.is_some() {
+        let mut cache = ZIP_HANDLE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         if cache.len() >= 2 {
             cache.remove(0);
         }
@@ -187,7 +226,22 @@ pub(crate) fn read(path: &Path, cbr: bool, index: usize) -> Result<Vec<u8>, Arch
         }
     }
     let bytes = if cbr {
-        rar(path)?.extract_to_vec(index)?
+        let mut archive = rar(path)?;
+        let Some(entry) = archive.entries().get(index) else {
+            return Err(crate::i18n::tr("Comic page index out of range", "Индекс страницы комикса вне диапазона").into());
+        };
+        if !entry.is_file() || entry.encrypted || entry.size > MAX_PAGE {
+            return Err(crate::i18n::tr("Invalid comic page entry", "Некорректная запись страницы комикса").into());
+        }
+        let name = entry.sanitized_path()?;
+        if !image_name(&name) {
+            return Err(crate::i18n::tr("Unsupported comic page entry", "Неподдерживаемая запись страницы комикса").into());
+        }
+        let bytes = archive.extract_to_vec(index)?;
+        if bytes.len() as u64 > MAX_PAGE {
+            return Err(crate::i18n::tr("Page exceeds maximum allowed size", "Страница превышает допустимый объём").into());
+        }
+        bytes
     } else {
         read_zip_cached(path, fp.as_ref(), index)?
     };
@@ -294,5 +348,27 @@ mod tests {
         // Rewriting with different byte length changes fingerprint even on coarse filesystem timestamps
         write_cbz(b"\x89PNG-v2-modified");
         assert_eq!(read(&cbz_path, false, 0).unwrap(), b"\x89PNG-v2-modified");
+    }
+
+    #[test]
+    fn skips_macos_metadata_entries_and_updates_existing_cache_key_first() {
+        assert!(!image_name("__MACOSX/pages/._001.jpg"));
+        assert!(!image_name("pages/._cover.png"));
+        assert!(image_name("pages/001.jpg"));
+
+        let fp = ArchiveFingerprint {
+            path: PathBuf::from("test_update_cache.cbz"),
+            len: 100,
+            modified_ns: 1,
+            created_ns: 1,
+        };
+        let half = MAX_PAGE_CACHE_BYTES / 2;
+        let payload_a = vec![1u8; half - 1024];
+        let payload_b = vec![2u8; half - 1024];
+        cache_put_page(fp.clone(), 0, &payload_a);
+        cache_put_page(fp.clone(), 1, &payload_b);
+        // Updating key 0 with equal size should not evict key 1
+        cache_put_page(fp.clone(), 0, &payload_a);
+        assert!(cache_get_page(&fp, 1).is_some());
     }
 }

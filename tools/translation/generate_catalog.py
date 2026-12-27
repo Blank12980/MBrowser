@@ -7,10 +7,18 @@ import argparse
 import concurrent.futures
 import hashlib
 import json
+import os
 from pathlib import Path
+import tempfile
 import time
+import urllib.error
+import urllib.parse
 import urllib.request
 import yaml
+
+
+DEFAULT_MAX_FETCH_BYTES = 16 * 1024 * 1024
+_READ_CHUNK_BYTES = 65536
 
 
 TINY_PAIRS = (
@@ -25,12 +33,60 @@ LANGUAGES = dict(zip(
 ))
 
 
-def fetch(url):
+class _HttpsOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _require_https(newurl)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _require_https(url):
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme.lower() != "https" or not parsed.netloc:
+        raise ValueError(f"Refusing non-HTTPS URL: {url!r}")
+
+
+def _read_bounded(response, max_bytes):
+    chunks = []
+    total = 0
+    while True:
+        chunk = response.read(_READ_CHUNK_BYTES)
+        if not chunk:
+            break
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError(f"Response exceeds maximum allowed size of {max_bytes} bytes")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _atomic_write_text(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as stream:
+            stream.write(text)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def fetch(url, max_bytes=DEFAULT_MAX_FETCH_BYTES):
+    _require_https(url)
+    opener = urllib.request.build_opener(_HttpsOnlyRedirectHandler())
     for attempt in range(3):
         try:
-            with urllib.request.urlopen(url, timeout=20) as response:
-                return response.read()
-        except OSError:
+            with opener.open(url, timeout=20) as response:
+                final_url = response.geturl()
+                if final_url:
+                    _require_https(final_url)
+                return _read_bounded(response, max_bytes)
+        except (urllib.error.URLError, OSError):
             if attempt == 2:
                 raise
             time.sleep(1 << attempt)
@@ -106,26 +162,34 @@ def main():
     assets = root / "android/app/src/main/assets"
     catalog = assets / "translation-models.json"
     existing = json.loads(catalog.read_text(encoding="utf-8")) if catalog.exists() else []
+    if not isinstance(existing, list):
+        raise ValueError("Existing catalog must be a JSON array")
+    for pack in existing:
+        if not isinstance(pack, dict):
+            raise ValueError("Existing catalog entry must be a JSON object")
     if args.marian_directory is not None:
-        entries.extend(json.loads(path.read_text(encoding="utf-8"))
-                       for path in sorted(args.marian_directory.glob("marian-*-ru.json")))
+        for path in sorted(args.marian_directory.glob("marian-*-ru.json")):
+            pack = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(pack, dict):
+                raise ValueError(f"Marian manifest must be a JSON object: {path}")
+            entries.append(pack)
     generated_ids = {pack["id"] for pack in entries if isinstance(pack, dict) and pack.get("id")}
     # Preserve external packs (speech, local_llm, offline_agent, slm_gguf, detectors, untouched marian).
     entries.extend(pack for pack in existing if pack.get("id") not in generated_ids)
-    catalog.write_text(
-        json.dumps(entries, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    # Verify OCR inference.yml SHA-256 values before atomically updating the catalog.
     dictionaries = {}
     for entry in entries:
-        if entry["id"] not in {"paddle-v6-rec", "paddle-v5-ko", "paddle-v5-cyrillic"}:
+        if entry.get("id") not in {"paddle-v6-rec", "paddle-v5-ko", "paddle-v5-cyrillic"}:
             continue
         config = next(file for file in entry["files"] if file["name"] == "inference.yml")
         raw = fetch(config["url"])
         if hashlib.sha256(raw).hexdigest() != config["sha256"]:
             raise ValueError(f"Unexpected Paddle configuration for {entry['id']}")
         dictionaries[entry["id"]] = yaml.safe_load(raw)["PostProcess"]["character_dict"]
-    (assets / "translation-ocr-dictionaries.json").write_text(
-        json.dumps(dictionaries, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8"
+    _atomic_write_text(catalog, json.dumps(entries, ensure_ascii=False, indent=2) + "\n")
+    _atomic_write_text(
+        assets / "translation-ocr-dictionaries.json",
+        json.dumps(dictionaries, ensure_ascii=False, separators=(",", ":")) + "\n",
     )
 
 

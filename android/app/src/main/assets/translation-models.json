@@ -1640,12 +1640,12 @@
     "target": "",
     "runtime": "detector",
     "repository": "ogkalu/comic-text-and-bubble-detector",
-    "revision": "f0ab7a5465b6f79406211465cf620565f67b8f5c",
+    "revision": "16e8a622f91fabc6b5b65c96d32d1183f8843546",
     "license": "apache-2.0",
     "files": [
       {
         "name": "detector-v4-s_int8.onnx",
-        "url": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/main/detector-v4-s_int8.onnx",
+        "url": "https://huggingface.co/ogkalu/comic-text-and-bubble-detector/resolve/16e8a622f91fabc6b5b65c96d32d1183f8843546/detector-v4-s_int8.onnx",
         "bytes": 11120765,
         "sha256": "5fe9e4f576e49d4e7e8b0e029d6d3cdc252abd4694113e1cae120e62c931ea79"
       }
@@ -1662,7 +1662,7 @@
     "files": [
       {
         "name": "migan_pipeline_v2.onnx",
-        "url": "https://huggingface.co/andraniksargsyan/migan/resolve/main/migan_pipeline_v2.onnx",
+        "url": "https://huggingface.co/andraniksargsyan/migan/resolve/1538c135034b8cfe7a8472f34d09c8a5a45b17a7/migan_pipeline_v2.onnx",
         "bytes": 28079181,
         "sha256": "6f1f3530a1a2324b19752018ce756088b07973cda8d7d890034ace5c8a48c40b"
       }
@@ -1674,18 +1674,18 @@
     "target": "",
     "runtime": "ocr",
     "repository": "PaddlePaddle/PP-OCRv6_tiny_rec_onnx",
-    "revision": "main",
+    "revision": "2612ab37152ae0a677521bae4e1e3d4fb4cf7c30",
     "license": "apache-2.0",
     "files": [
       {
         "name": "inference.onnx",
-        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.onnx",
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/2612ab37152ae0a677521bae4e1e3d4fb4cf7c30/inference.onnx",
         "bytes": 4462639,
         "sha256": "9ef676d6ed3c88256a2d92c640c44f25b0c40947e111b14b8be8f594091563e6"
       },
       {
         "name": "inference.yml",
-        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/main/inference.yml",
+        "url": "https://huggingface.co/PaddlePaddle/PP-OCRv6_tiny_rec_onnx/resolve/2612ab37152ae0a677521bae4e1e3d4fb4cf7c30/inference.yml",
         "bytes": 55571,
         "sha256": "66170210bad538e83fff3c4a3867e547d6bf20b50d64b20347c4b913f3034ea1"
       }
@@ -1697,12 +1697,12 @@
     "target": "",
     "runtime": "slm_gguf",
     "repository": "tencent/Hy-MT2-1.8B-GGUF",
-    "revision": "main",
+    "revision": "6c541cd9ceb0f6ae60efb2c29fb597a498203db1",
     "license": "apache-2.0",
     "files": [
       {
         "name": "Hy-MT2-1.8B-Q4_K_M.gguf",
-        "url": "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/main/Hy-MT2-1.8B-Q4_K_M.gguf",
+        "url": "https://huggingface.co/tencent/Hy-MT2-1.8B-GGUF/resolve/6c541cd9ceb0f6ae60efb2c29fb597a498203db1/Hy-MT2-1.8B-Q4_K_M.gguf",
         "bytes": 1133080448,
         "sha256": "dc5f44fcf1fa496ee7ad725982c0c8c553a4de00259b53af84c4b89fb0c06699"
       }
@@ -1787,12 +1787,12 @@
     "id": "local-llm-qwen3-4b",
     "runtime": "local_llm",
     "repository": "bartowski/Qwen_Qwen3-4B-GGUF",
-    "revision": "cb76885dc66d50759b207c7e4ab7d09789d697fdac1fc7929f8df4ca3c41bae3",
+    "revision": "cb76885dc66d50759b207c5a48c4e78dfa00c638",
     "license": "apache-2.0",
     "files": [
       {
         "name": "Qwen_Qwen3-4B-Q4_K_M.gguf",
-        "url": "https://huggingface.co/bartowski/Qwen_Qwen3-4B-GGUF/resolve/cb76885dc66d50759b207c7e4ab7d09789d697fdac1fc7929f8df4ca3c41bae3/Qwen_Qwen3-4B-Q4_K_M.gguf",
+        "url": "https://huggingface.co/bartowski/Qwen_Qwen3-4B-GGUF/resolve/cb76885dc66d50759b207c5a48c4e78dfa00c638/Qwen_Qwen3-4B-Q4_K_M.gguf",
         "bytes": 2497280960,
         "sha256": "fbe1d5edd4ce802ae3ae7c7e4ab7d09789d697fdac1fc7929f8df4ca3c41bae3"
       }

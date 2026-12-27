@@ -4,6 +4,8 @@ import android.app.Activity
 import android.content.Context
 import android.os.Bundle
 import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
 import android.print.PageRange
 import android.print.PrintAttributes
@@ -18,6 +20,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.lang.ref.WeakReference
+import java.util.concurrent.ExecutorService
 
 private const val COPY_BUFFER_BYTES = 16_384
 private const val MAX_PRINT_PDF_BYTES = 128L * 1024L * 1024L
@@ -28,8 +31,16 @@ private const val MAX_PRINT_PDF_BYTES = 128L * 1024L * 1024L
  */
 internal class GeckoPrintBridge(
     private val context: Context,
+    private val ioExecutor: ExecutorService? = null,
+    private val mainHandler: Handler = Handler(Looper.getMainLooper()),
     private val activityProvider: () -> Activity?,
 ) {
+    fun sweepTempFiles() {
+        val dir = File(context.cacheDir, "print")
+        if (!dir.isDirectory) return
+        dir.listFiles()?.forEach { file -> if (file.isFile) file.delete() }
+    }
+
     fun buildDelegate(jobTitleProvider: () -> String): GeckoSession.PrintDelegate =
         object : GeckoSession.PrintDelegate {
             override fun onPrint(session: GeckoSession) {
@@ -48,8 +59,11 @@ internal class GeckoPrintBridge(
             }
 
             override fun onPrintWithStatus(pdfStream: InputStream): GeckoResult<Boolean> {
-                val ok = printInputStream(pdfStream, jobTitleProvider())
-                return GeckoResult.fromValue(ok)
+                val result = GeckoResult<Boolean>()
+                printInputStreamAsync(pdfStream, jobTitleProvider()) { ok ->
+                    mainHandler.post { result.complete(ok) }
+                }
+                return result
             }
         }
 
@@ -58,8 +72,59 @@ internal class GeckoPrintBridge(
             runCatching { pdfStream.close() }
             return false
         }
+        val exec = ioExecutor
+        if (exec != null && Looper.myLooper() == Looper.getMainLooper()) {
+            val submitted = runCatching {
+                exec.execute {
+                    val tempPdf = writeTempPrintPdf(pdfStream)
+                    if (tempPdf != null) {
+                        mainHandler.post { startPrintJob(activityProvider() ?: activity, tempPdf, rawTitle) }
+                    }
+                }
+            }.isSuccess
+            if (!submitted) runCatching { pdfStream.close() }
+            return submitted
+        }
+        val tempPdf = writeTempPrintPdf(pdfStream) ?: return false
+        return startPrintJob(activity, tempPdf, rawTitle)
+    }
+
+    private fun printInputStreamAsync(pdfStream: InputStream, rawTitle: String, onDone: (Boolean) -> Unit) {
+        if (activityProvider() == null) {
+            runCatching { pdfStream.close() }
+            onDone(false)
+            return
+        }
+        val exec = ioExecutor
+        if (exec == null) {
+            onDone(printInputStream(pdfStream, rawTitle))
+            return
+        }
+        val submitted = runCatching {
+            exec.execute {
+                val tempPdf = writeTempPrintPdf(pdfStream)
+                if (tempPdf == null) {
+                    onDone(false)
+                } else {
+                    mainHandler.post {
+                        val active = activityProvider()
+                        onDone(if (active != null) startPrintJob(active, tempPdf, rawTitle) else { tempPdf.delete(); false })
+                    }
+                }
+            }
+        }.isSuccess
+        if (!submitted) {
+            runCatching { pdfStream.close() }
+            onDone(false)
+        }
+    }
+
+    private fun writeTempPrintPdf(pdfStream: InputStream): File? {
         val printDir = File(context.cacheDir, "print").apply { mkdirs() }
-        val tempPdf = File.createTempFile("mb_print_", ".pdf", printDir)
+        val tempPdf = runCatching { File.createTempFile("mb_print_", ".pdf", printDir) }.getOrNull() ?: run {
+            runCatching { pdfStream.close() }
+            return null
+        }
         val copied = runCatching {
             pdfStream.use { input ->
                 FileOutputStream(tempPdf).use { out ->
@@ -69,15 +134,24 @@ internal class GeckoPrintBridge(
         }.isSuccess
         if (!copied || !tempPdf.isFile || tempPdf.length() <= 0L) {
             tempPdf.delete()
-            return false
+            return null
         }
+        return tempPdf
+    }
+
+    private fun startPrintJob(activity: Activity, tempPdf: File, rawTitle: String): Boolean {
         val manager = activity.getSystemService(PrintManager::class.java) ?: run {
             tempPdf.delete()
             return false
         }
         val jobName = sanitizePrintJobName(rawTitle)
-        manager.print(jobName, PdfFilePrintDocumentAdapter(tempPdf, jobName), null)
-        return true
+        return runCatching {
+            manager.print(jobName, PdfFilePrintDocumentAdapter(tempPdf, jobName), null)
+            true
+        }.getOrElse {
+            tempPdf.delete()
+            false
+        }
     }
 
     fun saveSessionPdfToFile(
@@ -97,21 +171,38 @@ internal class GeckoPrintBridge(
                     )
                     return@accept
                 }
-                val result = runCatching {
-                    targetFile.parentFile?.mkdirs()
-                    stream.use { input ->
-                        FileOutputStream(targetFile).use { out ->
-                            val bytes = copyBounded(input, out, MAX_PRINT_PDF_BYTES)
-                            check(bytes > 0L) {
-                                appStr(R.string.print_empty_pdf_file, "Created PDF file is empty")
+                val task = Runnable {
+                    val result = runCatching {
+                        targetFile.parentFile?.mkdirs()
+                        stream.use { input ->
+                            FileOutputStream(targetFile).use { out ->
+                                val bytes = copyBounded(input, out, MAX_PRINT_PDF_BYTES)
+                                check(bytes > 0L) {
+                                    appStr(R.string.print_empty_pdf_file, "Created PDF file is empty")
+                                }
+                                out.fd.sync()
                             }
-                            out.fd.sync()
+                        }
+                        targetFile
+                    }
+                    if (result.isFailure) targetFile.delete()
+                    mainHandler.post { onComplete(result) }
+                }
+                val exec = ioExecutor
+                if (exec != null) {
+                    if (runCatching { exec.execute(task) }.isFailure) {
+                        runCatching { stream.close() }
+                        mainHandler.post {
+                            onComplete(
+                                Result.failure(
+                                    IllegalStateException(appStr(R.string.print_save_pdf_error, "Error saving PDF")),
+                                ),
+                            )
                         }
                     }
-                    targetFile
+                } else {
+                    task.run()
                 }
-                if (result.isFailure) targetFile.delete()
-                onComplete(result)
             },
             { error ->
                 onComplete(

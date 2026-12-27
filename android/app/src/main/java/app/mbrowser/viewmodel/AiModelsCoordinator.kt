@@ -504,12 +504,14 @@ class AiModelsCoordinator internal constructor(
         val rt = resolveFeatureModels(AiRoutingFeature.IMAGE_OVERLAY_TRANSLATION).first
             ?: resolveFeatureModels(AiRoutingFeature.AGENT).first?.takeIf { it.model.supportsVision }
             ?: return null
-        val (javaProxy, _) = resolveJavaProxyForRuntime(rt)
+        val (javaProxy, proxyCreds) = resolveJavaProxyForRuntime(rt)
         return XiaomiOcrEngine.EndpointConfig(
             baseUrl = rt.effectiveBaseUrl,
             modelName = rt.model.modelId,
             apiKey = rt.effectiveSecretKey,
             proxy = javaProxy,
+            proxyCredentials = proxyCreds,
+            hasExplicitProxy = rt.effectiveProxyProfileId != "global",
         )
     }
 

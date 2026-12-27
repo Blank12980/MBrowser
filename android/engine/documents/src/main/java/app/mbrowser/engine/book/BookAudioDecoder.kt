@@ -196,13 +196,16 @@ internal class BookAudioDecoder(
             }
             val bytesPerFrame = info.channelCount * PCM_BYTES_PER_SAMPLE
             var bytesToSkip = ((seekOffsetMs * info.sampleRate) / MICROS_PER_MILLI) * bytesPerFrame
+            var remainingDataBytes = info.dataSizeBytes.takeIf { it > 0L } ?: Long.MAX_VALUE
             val buf = ByteArray(WAV_READ_BUFFER_BYTES)
-            while (bytesToSkip > 0L && sink.isSessionActive(gen)) {
-                val n = input.read(buf, 0, minOf(buf.size.toLong(), bytesToSkip).toInt())
+            while (bytesToSkip > 0L && remainingDataBytes > 0L && sink.isSessionActive(gen)) {
+                val maxRead = minOf(buf.size.toLong(), bytesToSkip, remainingDataBytes).toInt()
+                val n = input.read(buf, 0, maxRead)
                 if (n < 0) return
                 bytesToSkip -= n.toLong()
+                if (remainingDataBytes != Long.MAX_VALUE) remainingDataBytes -= n.toLong()
             }
-            if (streamWavPcmLoop(gen, input, info, liveBuffer, buf)) {
+            if (streamWavPcmLoop(gen, input, info, liveBuffer, buf, remainingDataBytes)) {
                 sink.finishPcm(gen)
             }
         }
@@ -214,18 +217,22 @@ internal class BookAudioDecoder(
         info: WavStreamInfo,
         liveBuffer: StreamingAudioBuffer?,
         buf: ByteArray,
+        initialRemainingBytes: Long,
     ): Boolean {
         var carryByte = -1
-        var finished = false
+        var remaining = initialRemainingBytes
+        var finished = remaining <= 0L
         while (!finished && sink.isSessionActive(gen)) {
             if (!sink.waitIfPaused(gen)) return false
             if (liveBuffer != null && !liveBuffer.isCompleted) {
                 sink.checkUnderrunAndEnterRebufferIfNeeded(gen)
             }
-            val n = input.read(buf)
+            val toRead = if (remaining == Long.MAX_VALUE) buf.size else minOf(buf.size.toLong(), remaining).toInt()
+            val n = input.read(buf, 0, toRead)
             if (n < 0) {
                 finished = true
             } else if (n > 0) {
+                if (remaining != Long.MAX_VALUE) remaining -= n.toLong()
                 val combined = prependCarryByte(carryByte, buf, n)
                 val evenLen = combined.size and 1.inv()
                 carryByte = if (evenLen < combined.size) combined[combined.size - 1].toInt() and BYTE_MASK else -1
@@ -233,6 +240,7 @@ internal class BookAudioDecoder(
                     val shorts = PcmBoundaryProcessor.bytesLeToShorts(combined, evenLen)
                     if (!sink.emitPcm(gen, shorts, info.sampleRate, info.channelCount)) return false
                 }
+                if (remaining <= 0L) finished = true
             }
         }
         return true
@@ -284,15 +292,25 @@ internal class BookAudioDecoder(
         is AudioChunkSource.CachedFile -> source.file to null
         is AudioChunkSource.LiveStream -> {
             sink.setBufferingUi(true)
-            source.buffer.waitUntilAvailableOrComplete(Int.MAX_VALUE)
-            sink.setBufferingUi(false)
+            try {
+                source.buffer.waitUntilAvailableOrComplete(Int.MAX_VALUE)
+            } finally {
+                sink.setBufferingUi(false)
+            }
             val bytes = if (sink.isSessionActive(gen)) source.buffer.snapshotBytes() else ByteArray(0)
             if (bytes.isEmpty()) {
                 null
             } else {
-                val tmp = File.createTempFile("mb_tts_stream_", ".${source.fileExtension}", cacheDir)
-                tmp.writeBytes(bytes)
-                tmp to tmp
+                val safeExt = source.fileExtension.filter { it.isLetterOrDigit() }.ifBlank { "mp3" }.take(8)
+                val tmp = File.createTempFile("mb_tts_stream_", ".$safeExt", cacheDir)
+                var ok = false
+                try {
+                    tmp.writeBytes(bytes)
+                    ok = true
+                    tmp to tmp
+                } finally {
+                    if (!ok) tmp.delete()
+                }
             }
         }
     }

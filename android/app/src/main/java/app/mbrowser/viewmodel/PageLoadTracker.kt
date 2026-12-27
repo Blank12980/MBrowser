@@ -92,7 +92,7 @@ internal class PageLoadTracker(
                 tabId = tabId,
                 url = url,
                 host = host,
-                routeLabel = resolveRouteDisplayLabel(url, tab.incognito, st),
+                routeLabel = resolveRouteDisplayLabel(url, tab, st),
                 stageLabel = stageLabel,
                 logMessage = logMessage,
                 existing = st.activePageLoads[tabId],
@@ -119,7 +119,7 @@ internal class PageLoadTracker(
                 offlineEntryId = null,
                 offlineFilePath = null,
                 offlineSourceUrl = null,
-                lastActiveAtMs = now,
+                lastActiveAtMs = if (st.activeTabId == tabId) now else tab.lastActiveAtMs,
             )
             applyUpdatedPageLoadToState(st, tabId, url, nextTab, nextLoad)
         }
@@ -355,12 +355,12 @@ internal class PageLoadTracker(
         }
     }
 
-    private fun resolveRouteDisplayLabel(url: String, incognito: Boolean, st: MBrowserUiState): String {
+    private fun resolveRouteDisplayLabel(url: String, tab: BrowserTabState, st: MBrowserUiState): String {
         val proxy = try {
             proxyPort.resolveEffectiveProxyForUrl(
                 url = url,
-                incognito = incognito,
-                privateProxyEnabled = st.activeTab.incognitoProxyEnabled,
+                incognito = tab.incognito,
+                privateProxyEnabled = tab.incognitoProxyEnabled,
                 state = st,
             )
         } catch (_: ProxyRouteBlocked) {

@@ -26,7 +26,12 @@ object AgentPatchValidator {
         "flex", "gap", "overflow", "filter", "zoom",
     )
     private val UNSAFE_CSS_REGEX = Regex(
-        """(?i)url\s*\(|image-set\s*\(|@import|expression\s*\(|javascript:|vbscript:|behavior\s*:|-moz-binding|\\|<\s*/?\s*style\b""",
+        """(?i)url\s*\(|image-set\s*\(|var\s*\(|@import|expression\s*\(|""" +
+            """javascript:|vbscript:|behavior\s*:|-moz-binding|\\|<\s*/?\s*style\b""",
+    )
+    private val DANGEROUS_TARGET_TAG_REGEX = Regex(
+        """(?i)(?:^|[\s>+~,(])(?:style|script|title|noscript|textarea|iframe|""" +
+            """object|embed|meta|link|base|head|html|:root)(?=$|[\s>+~,.:#\[)])""",
     )
 
     fun validate(css: String?, domOpsJson: String?, js: String?): AgentPatchValidationResult {
@@ -54,23 +59,40 @@ object AgentPatchValidator {
     private fun validateDomOps(rawJson: String): String? {
         val arr = runCatching { JSONArray(rawJson) }.getOrNull()
             ?: return dataStr(R.string.agent_patch_dom_json, "Invalid DOM operations JSON")
-        val count = minOf(arr.length(), MAX_DOM_OPS)
-        return (0 until count).firstNotNullOfOrNull { i -> validateDomOp(arr.optJSONObject(i), i) }
+        if (arr.length() > MAX_DOM_OPS) {
+            return dataStr(
+                R.string.agent_patch_dom_too_many,
+                "DOM operations exceed maximum limit (%1\$d)",
+                MAX_DOM_OPS,
+            )
+        }
+        return (0 until arr.length()).firstNotNullOfOrNull { i -> validateDomOp(arr.optJSONObject(i), i) }
     }
 
     private fun validateDomOp(obj: org.json.JSONObject?, index: Int): String? {
-        val action = obj?.optString("action")?.trim().orEmpty()
-        val selector = obj?.optString("selector")?.trim().orEmpty()
+        if (obj == null) {
+            return dataStr(R.string.agent_patch_dom_op, "Invalid DOM operation #%1\$d", index)
+        }
+        val action = if (obj.isNull("action")) "" else obj.optString("action").trim()
+        val selector = if (obj.isNull("selector")) "" else obj.optString("selector").trim()
+        val selectorBad = selector.isEmpty() || '<' in selector || '>' in selector || '\u0000' in selector
         return when {
-            obj == null -> dataStr(R.string.agent_patch_dom_op, "Invalid DOM operation #%1\$d", index)
             action !in ALLOWED_ACTIONS ->
                 dataStr(R.string.agent_patch_dom_action, "Disallowed DOM action: %1\$s", action)
-            selector.isEmpty() || '<' in selector || '>' in selector || '\u0000' in selector ->
+            selectorBad ->
                 dataStr(R.string.agent_patch_css_selector, "Invalid CSS selector")
-            action == "set_style" -> validateStyleDeclarations(obj.optString("value"))
+            (action == "set_text" || action == "insert_html") && isDangerousTargetSelector(selector) ->
+                dataStr(R.string.agent_patch_unsafe_target, "Disallowed target element selector for %1\$s", action)
+            action == "set_style" -> {
+                val styleVal = if (obj.isNull("value")) "" else obj.optString("value")
+                validateStyleDeclarations(styleVal)
+            }
             else -> null
         }
     }
+
+    private fun isDangerousTargetSelector(selector: String): Boolean =
+        selector == "*" || DANGEROUS_TARGET_TAG_REGEX.containsMatchIn(selector)
 
     private fun validateStyleDeclarations(rawStyle: String): String? = when {
         rawStyle.isBlank() -> dataStr(R.string.agent_patch_style_empty, "Empty set_style value")
@@ -78,11 +100,45 @@ object AgentPatchValidator {
             R.string.agent_patch_style_unsafe,
             "set_style contains disallowed constructs",
         )
-        else -> rawStyle.split(';')
+        else -> splitDeclarationsQuoteAware(rawStyle)
             .asSequence()
             .map(String::trim)
             .filter(String::isNotEmpty)
             .firstNotNullOfOrNull(::validateSingleStyleDecl)
+    }
+
+    private fun splitDeclarationsQuoteAware(raw: String): List<String> {
+        val out = mutableListOf<String>()
+        val buf = StringBuilder()
+        var quote: Char? = null
+        var escaped = false
+        for (ch in raw) {
+            when {
+                escaped -> {
+                    buf.append(ch)
+                    escaped = false
+                }
+                ch == '\\' && quote != null -> {
+                    buf.append(ch)
+                    escaped = true
+                }
+                quote != null && ch == quote -> {
+                    buf.append(ch)
+                    quote = null
+                }
+                quote == null && (ch == '\'' || ch == '"') -> {
+                    buf.append(ch)
+                    quote = ch
+                }
+                quote == null && ch == ';' -> {
+                    out += buf.toString()
+                    buf.setLength(0)
+                }
+                else -> buf.append(ch)
+            }
+        }
+        if (buf.isNotEmpty()) out += buf.toString()
+        return out
     }
 
     private fun validateSingleStyleDecl(clean: String): String? {

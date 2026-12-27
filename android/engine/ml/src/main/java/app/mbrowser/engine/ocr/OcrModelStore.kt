@@ -13,9 +13,12 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
+import java.security.MessageDigest
+import java.util.UUID
 
 data class OcrLanguagePackInfo(
     val code: String,
@@ -103,19 +106,21 @@ class OcrModelStore(
         code: String,
         proxy: Proxy = Proxy.NO_PROXY,
         onProgress: (Float) -> Unit = {},
+        expectedSha256: String? = null,
     ): Result<File> = withContext(Dispatchers.IO) {
         val info = availableTesseractLanguages().firstOrNull { it.code == code }
             ?: return@withContext Result.failure(
                 IllegalArgumentException(mlStr(R.string.ml_ocr_unknown_pack, "Unknown language pack: %1\$s", code)),
             )
         val dest = File(tessdataDir, "$code.traineddata")
-        downloads.withLock { downloadAtomically(info.tesseractUrl, dest, proxy, onProgress = onProgress) }
+        downloads.withLock { downloadAtomically(info.tesseractUrl, dest, proxy, expectedSha256 = expectedSha256, onProgress = onProgress) }
     }
 
     suspend fun downloadPaddleOcrPack(
         languageGroup: String = "cyrillic_latin",
         proxy: Proxy = Proxy.NO_PROXY,
         onProgress: (String, Float) -> Unit = { _, _ -> },
+        expectedSha256s: Map<String, String> = emptyMap(),
     ): Result<PaddlePackStatus> = withContext(Dispatchers.IO) {
         downloads.withLock {
             val repository = "https://huggingface.co/monkt/paddleocr-onnx/resolve/main"
@@ -124,81 +129,132 @@ class OcrModelStore(
                 "english" -> "english"
                 else -> "eslav"
             }
-            val staging = File(paddleDir, ".download-$language")
-            if (!staging.isDirectory && !staging.mkdir()) {
+            val staging = File(paddleDir, ".download-$language-${UUID.randomUUID()}")
+            if (!staging.isDirectory && !staging.mkdirs()) {
                 return@withLock Result.failure(
                     IllegalStateException(mlStr(R.string.ml_ocr_paddle_prep_err, "Failed to prepare PaddleOCR download")),
                 )
             }
-            suspend fun downloadStage(path: String, destination: File, label: String, from: Float, weight: Float): Result<File> {
-                val staged = File(staging, destination.name)
-                if (staged.isFile) return Result.success(staged)
-                onProgress(label, from)
-                return downloadAtomically("$repository/$path", staged, proxy, scratch = paddleDir) {
-                    onProgress(label, from + it * weight)
+            try {
+                suspend fun downloadStage(
+                    path: String,
+                    destination: File,
+                    label: String,
+                    from: Float,
+                    weight: Float,
+                ): Result<File> {
+                    val staged = File(staging, destination.name)
+                    onProgress(label, from)
+                    return downloadAtomically(
+                        url = "$repository/$path",
+                        dest = staged,
+                        proxy = proxy,
+                        expectedSha256 = expectedSha256s[destination.name],
+                    ) {
+                        onProgress(label, from + it * weight)
+                    }
                 }
-            }
-            val detLabel = mlStr(R.string.ml_ocr_step_det, "Text detector (det.onnx)")
-            val det = downloadStage("detection/v5/det.onnx", paddleDetFile, detLabel, 0f, 0.45f)
-                .getOrElse { return@withLock Result.failure(it) }
-            val recLabel = mlStr(R.string.ml_ocr_step_rec, "Recognizer (rec.onnx)")
-            val rec = downloadStage("languages/$language/rec.onnx", paddleRecFile, recLabel, 0.45f, 0.45f)
-                .getOrElse { return@withLock Result.failure(it) }
-            val dictLabel = mlStr(R.string.ml_ocr_step_dict, "Character dictionary (dict.txt)")
-            val dict = downloadStage("languages/$language/dict.txt", paddleDictFile, dictLabel, 0.9f, 0.1f)
-                .getOrElse { return@withLock Result.failure(it) }
-
-            runCatching {
-                for ((staged, destination) in listOf(det to paddleDetFile, rec to paddleRecFile, dict to paddleDictFile)) {
-                    val ready = staged.copyTo(File(staging, ".${staged.name}.install"), overwrite = true)
-                    Files.move(ready.toPath(), destination.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-                }
+                val detLabel = mlStr(R.string.ml_ocr_step_det, "Text detector (det.onnx)")
+                val det = downloadStage("detection/v5/det.onnx", paddleDetFile, detLabel, 0f, 0.45f)
+                    .getOrElse { return@withLock Result.failure(it) }
+                val recLabel = mlStr(R.string.ml_ocr_step_rec, "Recognizer (rec.onnx)")
+                val rec = downloadStage("languages/$language/rec.onnx", paddleRecFile, recLabel, 0.45f, 0.45f)
+                    .getOrElse { return@withLock Result.failure(it) }
+                val dictLabel = mlStr(R.string.ml_ocr_step_dict, "Character dictionary (dict.txt)")
+                val dict = downloadStage("languages/$language/dict.txt", paddleDictFile, dictLabel, 0.9f, 0.1f)
+                    .getOrElse { return@withLock Result.failure(it) }
+                swapPaddlePackAtomically(
+                    listOf(det to paddleDetFile, rec to paddleRecFile, dict to paddleDictFile),
+                    staging,
+                )
+            } finally {
                 staging.deleteRecursively()
-                paddleStatus()
             }
         }
     }
 
-    suspend fun importModelFile(uri: Uri, targetRole: String): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            require(!targetRole.contains("..") && '/' !in targetRole && '\\' !in targetRole) {
-                mlStr(R.string.ml_ocr_bad_role, "Invalid model role name")
+    private fun swapPaddlePackAtomically(
+        pairs: List<Pair<File, File>>,
+        staging: File,
+    ): Result<PaddlePackStatus> = runCatching {
+        val backupDir = File(staging, ".backup").apply { mkdirs() }
+        val replaced = mutableListOf<Pair<File, File>>()
+        var committed = false
+        try {
+            for ((staged, destination) in pairs) {
+                val backup = File(backupDir, destination.name)
+                if (destination.isFile) {
+                    moveAtomicOrReplace(destination, backup)
+                }
+                replaced += destination to backup
+                moveAtomicOrReplace(staged, destination)
             }
-            val dest = when (targetRole) {
-                "paddle_det" -> paddleDetFile
-                "paddle_rec" -> paddleRecFile
-                "paddle_dict" -> paddleDictFile
-                else -> {
-                    val clean = targetRole.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "custom" }
-                    val filename = if (clean.endsWith("_traineddata", true)) {
-                        clean.removeSuffix("_traineddata") + ".traineddata"
+            committed = true
+            paddleStatus()
+        } finally {
+            if (!committed) {
+                replaced.asReversed().forEach { (destination, backup) ->
+                    if (backup.isFile) {
+                        runCatching { moveAtomicOrReplace(backup, destination) }
                     } else {
-                        "$clean.traineddata"
-                    }
-                    File(tessdataDir, filename).also { target ->
-                        require(target.canonicalFile.parentFile == tessdataDir.canonicalFile) {
-                            mlStr(R.string.ml_ocr_tess_escape, "Path escapes tessdata directory")
-                        }
+                        runCatching { destination.delete() }
                     }
                 }
             }
-            val tmp = File(dest.parentFile, "${dest.name}.part")
-            var saved = false
-            try {
-                checkNotNull(context.contentResolver.openInputStream(uri)) {
-                    mlStr(R.string.ml_ocr_open_err, "Failed to open file")
-                }.use { input ->
-                    copyBounded(input, tmp, MAX_IMPORTED_MODEL_BYTES)
+        }
+    }
+
+    private fun moveAtomicOrReplace(src: File, dst: File) {
+        try {
+            Files.move(src.toPath(), dst.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(src.toPath(), dst.toPath(), REPLACE_EXISTING)
+        }
+    }
+
+    suspend fun importModelFile(uri: Uri, targetRole: String): Result<File> = withContext(Dispatchers.IO) {
+        downloads.withLock {
+            runCatching {
+                require(!targetRole.contains("..") && '/' !in targetRole && '\\' !in targetRole) {
+                    mlStr(R.string.ml_ocr_bad_role, "Invalid model role name")
                 }
-                check(tmp.length() > MIN_IMPORTED_MODEL_BYTES) {
-                    mlStr(R.string.ml_ocr_empty_file, "Selected model file is empty")
+                val dest = resolveImportDestination(targetRole)
+                val tmp = File(dest.parentFile, ".${dest.name}.${UUID.randomUUID()}.part")
+                var saved = false
+                try {
+                    checkNotNull(context.contentResolver.openInputStream(uri)) {
+                        mlStr(R.string.ml_ocr_open_err, "Failed to open file")
+                    }.use { input ->
+                        copyBounded(input, tmp, MAX_IMPORTED_MODEL_BYTES)
+                    }
+                    check(tmp.length() > MIN_IMPORTED_MODEL_BYTES) {
+                        mlStr(R.string.ml_ocr_empty_file, "Selected model file is empty")
+                    }
+                    moveAtomicOrReplace(tmp, dest)
+                    saved = true
+                    dest
+                } finally {
+                    if (!saved) tmp.delete()
                 }
-                if (dest.exists()) dest.delete()
-                check(tmp.renameTo(dest)) { mlStr(R.string.ml_ocr_save_err, "Failed to save model") }
-                saved = true
-                dest
-            } finally {
-                if (!saved) tmp.delete()
+            }.onFailure { if (it is CancellationException) throw it }
+        }
+    }
+
+    private fun resolveImportDestination(targetRole: String): File = when (targetRole) {
+        "paddle_det" -> paddleDetFile
+        "paddle_rec" -> paddleRecFile
+        "paddle_dict" -> paddleDictFile
+        else -> {
+            val clean = targetRole.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "custom" }
+            val filename = if (clean.endsWith("_traineddata", true)) {
+                clean.removeSuffix("_traineddata") + ".traineddata"
+            } else {
+                "$clean.traineddata"
+            }
+            File(tessdataDir, filename).also { target ->
+                require(target.canonicalFile.parentFile == tessdataDir.canonicalFile) {
+                    mlStr(R.string.ml_ocr_tess_escape, "Path escapes tessdata directory")
+                }
             }
         }
     }
@@ -236,25 +292,54 @@ class OcrModelStore(
         url: String,
         dest: File,
         proxy: Proxy,
-        scratch: File? = null,
+        expectedSha256: String? = null,
         onProgress: (Float) -> Unit,
     ): Result<File> = runCatching {
         check(validateModelUrl(url)) { mlStr(R.string.ml_ocr_bad_url, "Invalid model URL") }
-        val tmp = File(scratch ?: dest.parentFile, ".${dest.name}.download")
-        if (scratch != null || !tmp.isFile) {
+        val tmp = File(dest.parentFile, ".${dest.name}.${UUID.randomUUID()}.download")
+        var moved = false
+        try {
             transfer.download(url, tmp, transferOptions(url, proxy)) { progress ->
-                if (progress.total > 0) onProgress((progress.bytes.toDouble() / progress.total).toFloat().coerceIn(0f, 1f))
+                if (progress.total > 0) {
+                    onProgress((progress.bytes.toDouble() / progress.total).toFloat().coerceIn(0f, 1f))
+                }
+            }
+            check(tmp.length() > MIN_IMPORTED_MODEL_BYTES) {
+                mlStr(R.string.ml_ocr_empty_dl, "Downloaded file %1\$s is empty", dest.name)
+            }
+            val expected = expectedSha256?.trim()?.takeIf { it.isNotEmpty() }
+            if (expected != null) {
+                check(computeSha256(tmp).equals(expected, ignoreCase = true)) {
+                    mlStr(R.string.ml_ocr_sha_failed, "Integrity check failed for %1\$s", dest.name)
+                }
+            }
+            moveAtomicOrReplace(tmp, dest)
+            moved = true
+            onProgress(1f)
+            dest
+        } finally {
+            if (!moved) {
+                tmp.delete()
+                File(tmp.path + ".mbrowser-part").delete()
+                File(tmp.path + ".mbrowser-part.ranges").delete()
+                File(tmp.path + ".mbrowser-part.ranges.new").delete()
             }
         }
-        if (tmp.length() <= MIN_IMPORTED_MODEL_BYTES) {
-            tmp.delete()
-            error(mlStr(R.string.ml_ocr_empty_dl, "Downloaded file %1\$s is empty", dest.name))
-        }
-        Files.move(tmp.toPath(), dest.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-        onProgress(1f)
-        dest
     }.onFailure { failure ->
         if (failure is CancellationException) throw failure
+    }
+
+    private fun computeSha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(IMPORT_COPY_BUF_BYTES)
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                if (read > 0) digest.update(buf, 0, read)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
     }
 
     companion object {

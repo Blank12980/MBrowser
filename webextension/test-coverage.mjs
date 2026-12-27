@@ -6,9 +6,24 @@ import { run } from "node:test";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const extDir = path.resolve(here, "../android/app/src/main/assets/extensions/mbrowser_ext");
+const manifest = JSON.parse(fs.readFileSync(path.join(extDir, "manifest.json"), "utf8"));
 const TARGETS = [
-  { name: "background.js", filePath: path.join(extDir, "background.js"), minPct: 75 },
-  { name: "content.js", filePath: path.join(extDir, "content.js"), minPct: 65 },
+  {
+    name: "background",
+    files: (manifest.background?.scripts || ["background.js"]).map((rel) => ({
+      rel,
+      filePath: path.join(extDir, rel)
+    })),
+    minPct: 94
+  },
+  {
+    name: "content",
+    files: (manifest.content_scripts?.[0]?.js || ["content.js"]).map((rel) => ({
+      rel,
+      filePath: path.join(extDir, rel)
+    })),
+    minPct: 79
+  }
 ];
 
 function computeLinesIndex(source) {
@@ -33,7 +48,7 @@ function computeLinesIndex(source) {
     lineRanges.push({
       lineNo: i + 1,
       executable: !isCommentOrBraceOnly,
-      sampleOffset: firstNonWs,
+      sampleOffset: firstNonWs
     });
     offset += raw.length + (source[offset + raw.length] === "\r" ? 2 : 1);
   }
@@ -106,24 +121,32 @@ async function main() {
     console.log(`\nWebExtension tests: ${totalTests} passed/run, ${failures} failed`);
     console.log("V8 Precise Line Coverage:");
     for (const target of TARGETS) {
-      const targetUrl = pathToFileURL(target.filePath).href;
-      const entries = byUrl.get(targetUrl) ?? [];
-      const source = fs.readFileSync(target.filePath, "utf8");
-      const lines = computeLinesIndex(source);
-      let executableCount = 0;
-      let coveredCount = 0;
-      for (const line of lines) {
-        if (!line.executable) continue;
-        const status = lineCoveredInScripts(entries, line.sampleOffset);
-        if (!status.seen) continue;
-        executableCount++;
-        if (status.covered) coveredCount++;
+      let groupExecutable = 0;
+      let groupCovered = 0;
+      for (const file of target.files) {
+        const targetUrl = pathToFileURL(file.filePath).href;
+        const entries = byUrl.get(targetUrl) ?? [];
+        const source = fs.readFileSync(file.filePath, "utf8");
+        const lines = computeLinesIndex(source);
+        let executableCount = 0;
+        let coveredCount = 0;
+        for (const line of lines) {
+          if (!line.executable) continue;
+          const status = lineCoveredInScripts(entries, line.sampleOffset);
+          if (!status.seen) continue;
+          executableCount++;
+          if (status.covered) coveredCount++;
+        }
+        groupExecutable += executableCount;
+        groupCovered += coveredCount;
+        const filePct = executableCount > 0 ? (100 * coveredCount) / executableCount : 0;
+        console.log(`    ${file.rel}: ${coveredCount}/${executableCount} (${filePct.toFixed(2)}%)`);
       }
-      const pct = executableCount > 0 ? (100 * coveredCount) / executableCount : 0;
+      const pct = groupExecutable > 0 ? (100 * groupCovered) / groupExecutable : 0;
       const ok = pct >= target.minPct;
       if (!ok) thresholdFailed = true;
       console.log(
-        `  ${target.name}: ${coveredCount}/${executableCount} lines (${pct.toFixed(2)}%, min ${target.minPct}%) -> ${ok ? "PASS" : "FAIL"}`
+        `  ${target.name}: ${groupCovered}/${groupExecutable} lines (${pct.toFixed(2)}%, min ${target.minPct}%) -> ${ok ? "PASS" : "FAIL"}`
       );
     }
 

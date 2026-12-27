@@ -69,3 +69,188 @@ internal fun highlightSyntax(
         }
     }
 }
+
+/**
+ * RFC 8259 token-preserving JSON formatter/minifier:
+ * - preserves duplicate keys, key order, and arbitrary-precision integers verbatim
+ * - does not escape `/`
+ * - accepts root primitives (strings, numbers, booleans, null)
+ */
+internal fun formatJsonPreservingTokens(raw: String, pretty: Boolean): String? {
+    val formatter = JsonTokenFormatter(raw, pretty)
+    return formatter.formatOrNull()
+}
+
+private const val JSON_UNICODE_HEX_LEN = 4
+private const val JSON_MIN_PRINTABLE_ASCII = 0x20
+
+private class JsonTokenFormatter(private val src: String, private val pretty: Boolean) {
+    private var pos = 0
+    private val out = StringBuilder(src.length + if (pretty) 32 else 0)
+
+    fun formatOrNull(): String? {
+        skipWs()
+        if (!writeValue(0)) return null
+        skipWs()
+        return if (pos == src.length) out.toString() else null
+    }
+
+    private fun skipWs() {
+        while (pos < src.length && src[pos] in " \t\r\n") pos++
+    }
+
+    private fun writeIndent(depth: Int) {
+        if (!pretty) return
+        out.append('\n')
+        repeat(depth) { out.append("  ") }
+    }
+
+    private fun peek(expected: Char): Boolean = pos < src.length && src[pos] == expected
+
+    private fun consume(expected: Char): Boolean {
+        val matched = peek(expected)
+        if (matched) pos++
+        return matched
+    }
+
+    private fun writeValue(depth: Int): Boolean {
+        if (pos >= src.length) return false
+        return when (src[pos]) {
+            '{' -> writeObject(depth)
+            '[' -> writeArray(depth)
+            '"' -> writeString()
+            't' -> writeLiteral("true")
+            'f' -> writeLiteral("false")
+            'n' -> writeLiteral("null")
+            '-', in '0'..'9' -> writeNumber()
+            else -> false
+        }
+    }
+
+    private fun writeObject(depth: Int): Boolean {
+        out.append('{')
+        pos++
+        skipWs()
+        if (consume('}')) {
+            out.append('}')
+            return true
+        }
+        var ok = true
+        var done = false
+        while (ok && !done) {
+            writeIndent(depth + 1)
+            skipWs()
+            ok = peek('"') && writeString() && run { skipWs(); consume(':') }
+            if (ok) {
+                out.append(if (pretty) ": " else ":")
+                skipWs()
+                ok = writeValue(depth + 1)
+            }
+            if (ok) {
+                skipWs()
+                if (consume(',')) {
+                    out.append(',')
+                } else {
+                    ok = consume('}')
+                    if (ok) {
+                        writeIndent(depth)
+                        out.append('}')
+                    }
+                    done = true
+                }
+            }
+        }
+        return ok
+    }
+
+    private fun writeArray(depth: Int): Boolean {
+        out.append('[')
+        pos++
+        skipWs()
+        if (consume(']')) {
+            out.append(']')
+            return true
+        }
+        var ok = true
+        var done = false
+        while (ok && !done) {
+            writeIndent(depth + 1)
+            skipWs()
+            ok = writeValue(depth + 1)
+            if (ok) {
+                skipWs()
+                if (consume(',')) {
+                    out.append(',')
+                } else {
+                    ok = consume(']')
+                    if (ok) {
+                        writeIndent(depth)
+                        out.append(']')
+                    }
+                    done = true
+                }
+            }
+        }
+        return ok
+    }
+
+    private fun writeString(): Boolean {
+        val start = pos
+        pos++
+        var valid = false
+        var failed = false
+        while (pos < src.length && !valid && !failed) {
+            val ch = src[pos++]
+            if (ch == '"') {
+                out.append(src, start, pos)
+                valid = true
+            } else {
+                failed = if (ch == '\\') !consumeEscapeSequence() else ch.code < JSON_MIN_PRINTABLE_ASCII
+            }
+        }
+        return valid && !failed
+    }
+
+    private fun consumeEscapeSequence(): Boolean {
+        if (pos >= src.length) return false
+        val esc = src[pos++]
+        if (esc != 'u') return esc in "\"\\/bfnrt"
+        if (pos + JSON_UNICODE_HEX_LEN > src.length) return false
+        val slice = src.substring(pos, pos + JSON_UNICODE_HEX_LEN)
+        pos += JSON_UNICODE_HEX_LEN
+        return slice.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }
+    }
+
+    private fun writeLiteral(lit: String): Boolean {
+        if (!src.startsWith(lit, pos)) return false
+        out.append(lit)
+        pos += lit.length
+        return true
+    }
+
+    private fun consumeDigits(): Boolean {
+        val start = pos
+        while (pos < src.length && src[pos] in '0'..'9') pos++
+        return pos > start
+    }
+
+    private fun consumeFraction(): Boolean {
+        if (!consume('.')) return true
+        return consumeDigits()
+    }
+
+    private fun consumeExponent(): Boolean {
+        if (!consume('e') && !consume('E')) return true
+        if (!consume('+')) consume('-')
+        return consumeDigits()
+    }
+
+    private fun writeNumber(): Boolean {
+        val start = pos
+        consume('-')
+        val intOk = consume('0') || consumeDigits()
+        val ok = intOk && consumeFraction() && consumeExponent()
+        if (ok) out.append(src, start, pos)
+        return ok
+    }
+}

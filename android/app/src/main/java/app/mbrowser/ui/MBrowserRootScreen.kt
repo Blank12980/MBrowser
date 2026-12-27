@@ -59,22 +59,35 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
     val findState by viewModel.mediaFind.findState.collectAsStateWithLifecycle()
     val fullscreenState by viewModel.mediaFind.fullscreenState.collectAsStateWithLifecycle()
     val biometric by viewModel.integrations.biometricState.collectAsStateWithLifecycle()
-    val incognitoLocked = state.activeTab.incognito &&
-        state.customization.biometricLockIncognito &&
-        !biometric.incognitoUnlocked
+    val incognitoLocked = shouldSuppressRootOverlays(
+        activeTabIncognito = state.activeTab.incognito,
+        biometricLockIncognito = state.customization.biometricLockIncognito,
+        incognitoUnlocked = biometric.incognitoUnlocked,
+    )
+
+    LaunchedEffect(incognitoLocked) {
+        if (incognitoLocked) {
+            showMenuSheet.value = false
+            showProxySiteDialog.value = false
+            showTranslatorSheet.value = false
+            showSiteInfoSheet.value = false
+            showReaderSettings.value = false
+            showAiLogOptionsSheet.value = false
+        }
+    }
 
     val screenState = rememberSaveableStateHolder()
     val onBack: () -> Unit = { viewModel.chrome.navigateBack() }
 
     BackHandler(
-        enabled = fullscreenState.isFullscreen || findState.visible ||
-            state.showAgentSheet || state.activeScreen != MBrowserScreen.BROWSER ||
+        enabled = (!incognitoLocked && (fullscreenState.isFullscreen || findState.visible || state.showAgentSheet)) ||
+            state.activeScreen != MBrowserScreen.BROWSER ||
             (!incognitoLocked && (!state.showNewTabHome || state.missingOfflineEntry != null)),
     ) {
         when {
-            fullscreenState.isFullscreen -> viewModel.mediaFind.exitFullScreen()
-            findState.visible -> viewModel.mediaFind.closeFindInPage()
-            state.showAgentSheet -> viewModel.agent.closeAgentSheet()
+            !incognitoLocked && fullscreenState.isFullscreen -> viewModel.mediaFind.exitFullScreen()
+            !incognitoLocked && findState.visible -> viewModel.mediaFind.closeFindInPage()
+            !incognitoLocked && state.showAgentSheet -> viewModel.agent.closeAgentSheet()
             state.activeScreen != MBrowserScreen.BROWSER -> viewModel.chrome.navigateBack()
             !incognitoLocked -> viewModel.tabs.browserBack()
         }
@@ -127,32 +140,42 @@ fun MBrowserRootScreen(viewModel: MBrowserViewModel) {
             }
         }
 
-        RootBottomStatusOverlay(
-            state = state,
-            downloadsFlow = viewModel.downloadsFlow,
-            archiveProgressFlow = viewModel.archiveProgress,
-            modelDownloadFlow = viewModel.translation.modelDownloads,
-            modelImportFlow = viewModel.translation.modelImports,
-            onOpenDownloads = viewModel.downloads::openDownloadsFromNotification,
-            onOpenTranslationModels = viewModel.downloads::openCurrentModelDownloads,
-            onUndo = viewModel.library::performUndo,
-            onDismissUndo = viewModel.library::dismissUndoBanner,
-            onDismissBanner = viewModel.diagnostics::dismissBanner,
-            modifier = Modifier.align(Alignment.BottomCenter),
-        )
+        if (!incognitoLocked) {
+            RootBottomStatusOverlay(
+                state = state,
+                downloadsFlow = viewModel.downloadsFlow,
+                archiveProgressFlow = viewModel.archiveProgress,
+                modelDownloadFlow = viewModel.translation.modelDownloads,
+                modelImportFlow = viewModel.translation.modelImports,
+                onOpenDownloads = viewModel.downloads::openDownloadsFromNotification,
+                onOpenTranslationModels = viewModel.downloads::openCurrentModelDownloads,
+                onUndo = viewModel.library::performUndo,
+                onDismissUndo = viewModel.library::dismissUndoBanner,
+                onDismissBanner = viewModel.diagnostics::dismissBanner,
+                modifier = Modifier.align(Alignment.BottomCenter),
+            )
+        }
     }
 
-    RootOverlaysHost(
-        state = state,
-        viewModel = viewModel,
-        showMenuSheet = showMenuSheet,
-        showProxySiteDialog = showProxySiteDialog,
-        showTranslatorSheet = showTranslatorSheet,
-        showSiteInfoSheet = showSiteInfoSheet,
-        showReaderSettings = showReaderSettings,
-        showAiLogOptionsSheet = showAiLogOptionsSheet,
-    )
+    if (!incognitoLocked) {
+        RootOverlaysHost(
+            state = state,
+            viewModel = viewModel,
+            showMenuSheet = showMenuSheet,
+            showProxySiteDialog = showProxySiteDialog,
+            showTranslatorSheet = showTranslatorSheet,
+            showSiteInfoSheet = showSiteInfoSheet,
+            showReaderSettings = showReaderSettings,
+            showAiLogOptionsSheet = showAiLogOptionsSheet,
+        )
+    }
 }
+
+internal fun shouldSuppressRootOverlays(
+    activeTabIncognito: Boolean,
+    biometricLockIncognito: Boolean,
+    incognitoUnlocked: Boolean,
+): Boolean = activeTabIncognito && biometricLockIncognito && !incognitoUnlocked
 
 @Composable
 private fun DownloadNotificationPermissionEffect(

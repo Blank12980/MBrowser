@@ -137,13 +137,7 @@ class PdfStateStore(private val baseDir: File) {
     @Synchronized
     fun save(state: PdfReadingState) {
         val file = fileFor(state.pdfId)
-        val tmp = File(baseDir, "${file.name}.tmp")
         val payload = json.encodeToString(state.copy(updatedAtMs = System.currentTimeMillis()))
-        tmp.writeText(payload, Charsets.UTF_8)
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) {
-            file.writeText(payload, Charsets.UTF_8)
-            tmp.delete()
-        }
+        writeTextAtomically(file, payload, Charsets.UTF_8)
     }
 }

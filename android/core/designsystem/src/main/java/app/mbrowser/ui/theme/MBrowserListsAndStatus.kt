@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -181,6 +182,7 @@ fun MBrowserToggleRow(
     subtitle: String? = null,
     checked: Boolean,
     showBottomDivider: Boolean = true,
+    enabled: Boolean = true,
     onCheckedChange: (Boolean) -> Unit,
 ) {
     val c = MBrowserColors
@@ -210,7 +212,12 @@ fun MBrowserToggleRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(12.dp))
-                .clickable(role = Role.Switch) { onCheckedChange(!checked) }
+                .toggleable(
+                    value = checked,
+                    enabled = enabled,
+                    role = Role.Switch,
+                    onValueChange = onCheckedChange,
+                )
                 .heightIn(min = 54.dp)
                 .semantics { stateDescription = toggleStateLabel }
                 .padding(horizontal = if (insideGroup) 14.dp else 4.dp, vertical = 8.dp),

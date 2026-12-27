@@ -3,6 +3,7 @@ package app.mbrowser.engine
 import app.mbrowser.core.data.R
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
+import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.EOFException
@@ -39,7 +40,7 @@ class BackupChunkWriter(
     private val targetTree: BackupTree,
     private val maxChunkBytes: Long = DEFAULT_CHUNK_BYTES,
     passphrase: String? = null,
-) {
+) : Closeable {
     private val chunks = mutableListOf<BackupChunkInfo>()
     private val chunkStream = ChunkedOutputStream()
     private val payloadSink: OutputStream = if (!passphrase.isNullOrBlank()) {
@@ -49,6 +50,7 @@ class BackupChunkWriter(
     }
     private val dataOut = DataOutputStream(BufferedOutputStream(payloadSink, IO_BUFFER_BYTES))
     private val copyBuf = ByteArray(IO_BUFFER_BYTES)
+    private var closed = false
 
     init {
         dataOut.write(ARCHIVE_MAGIC)
@@ -93,10 +95,20 @@ class BackupChunkWriter(
     }
 
     fun finish(): List<BackupChunkInfo> {
-        dataOut.writeByte(ENTRY_EOF.toInt())
-        dataOut.flush()
-        dataOut.close()
+        if (!closed) {
+            closed = true
+            dataOut.writeByte(ENTRY_EOF.toInt())
+            dataOut.flush()
+            dataOut.close()
+        }
         return chunks.toList()
+    }
+
+    override fun close() {
+        if (!closed) {
+            closed = true
+            runCatching { dataOut.close() }
+        }
     }
 
     private inner class ChunkedOutputStream : OutputStream() {
@@ -213,7 +225,12 @@ class BackupChunkReader(
         val raw = BufferedInputStream(chunkStream, IO_BUFFER_BYTES)
         raw.mark(ENCRYPTED_STREAM_MAGIC.size)
         val probe = ByteArray(ENCRYPTED_STREAM_MAGIC.size)
-        val n = raw.read(probe)
+        var n = 0
+        while (n < probe.size) {
+            val read = raw.read(probe, n, probe.size - n)
+            if (read < 0) break
+            n += read
+        }
         raw.reset()
         val hasEncryptedMagic = n == ENCRYPTED_STREAM_MAGIC.size && probe.contentEquals(ENCRYPTED_STREAM_MAGIC)
         if (expectedEncrypted) {
@@ -378,13 +395,7 @@ private class EncryptedBackupOutputStream(
     private var closed = false
 
     init {
-        require(passphrase.length >= BackupVaultCrypto.PASSPHRASE_MIN_CHARS) {
-            dataStr(
-                R.string.backup_err_passphrase_min,
-                "Backup passphrase must be at least %1\$d characters.",
-                BackupVaultCrypto.PASSPHRASE_MIN_CHARS,
-            )
-        }
+        BackupVaultCrypto.validateNewPassphrase(passphrase)
         val rng = SecureRandom()
         val salt = ByteArray(BackupVaultCrypto.SALT_BYTES).also(rng::nextBytes)
         rng.nextBytes(baseNonce)
@@ -516,10 +527,15 @@ private class EncryptedBackupInputStream(
 
     private fun readNextFrame() {
         val ctLen = dataIn.readInt()
-        require(ctLen in 1..MAX_FRAME_CIPHERTEXT_BYTES) {
+        val minCtBytes = BackupVaultCrypto.TAG_BITS / Byte.SIZE_BITS
+        require(ctLen in minCtBytes..MAX_FRAME_CIPHERTEXT_BYTES) {
             dataStr(R.string.backup_err_block_size, "Invalid archive block size: %1\$d", ctLen)
         }
-        val isFinal = dataIn.readByte() == 1.toByte()
+        val finalFlag = dataIn.readByte().toInt()
+        require(finalFlag == 0 || finalFlag == 1) {
+            dataStr(R.string.backup_err_frame_flag, "Invalid archive frame flag: %1\$d", finalFlag)
+        }
+        val isFinal = finalFlag == 1
         val ciphertext = ByteArray(ctLen).also(dataIn::readFully)
         val cipher = Cipher.getInstance(BackupVaultCrypto.CIPHER_ALGORITHM)
         val nonce = deriveFrameNonce(baseNonce, frameIndex)

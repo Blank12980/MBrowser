@@ -122,7 +122,7 @@ async fn send_batch(batch: Batch) -> Outcome {
         model_name: model.model_name.clone(),
         role: model.role.clone(),
         status: if error.is_some() { "error" } else { "success" }.into(),
-        proxy_used: if model.proxy_uri.is_some() { "proxy".into() } else { proxy_label(&None) },
+        proxy_used: proxy_label(&model.proxy_uri),
         prompt_text_blocks: Vec::new(),
         prompt_images: Vec::new(),
         provided_tools: Vec::new(),
@@ -242,25 +242,52 @@ fn validate_reply(batch: &Batch, content: &str) -> Result<Vec<TranslatedBlockRes
     }).collect()
 }
 
+fn strip_leading_punct(token: &str) -> &str {
+    token.trim_start_matches(['(', '[', '<', '"', '\''])
+}
+
 fn strip_trailing_url_punct(token: &str) -> &str {
-    token.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '"', '\''])
+    token.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '"', '\''])
+}
+
+fn strip_trailing_placeholder_punct(token: &str) -> &str {
+    token.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '>', '"', '\''])
 }
 
 fn protected_fragments(text: &str) -> Vec<&str> {
-    let parts: Vec<&str> = text.split('`').collect();
-    let paired_count = if parts.len() % 2 == 1 {
-        parts.len()
-    } else {
-        parts.len().saturating_sub(1)
-    };
-    let mut fragments: Vec<_> = parts[..paired_count].iter().copied().skip(1).step_by(2).collect();
+    let mut fragments = Vec::new();
+    let mut in_tick = false;
+    let mut span_start = 0usize;
+    for (idx, ch) in text.char_indices() {
+        if ch == '`' {
+            if in_tick {
+                let inner = &text[span_start..idx];
+                if !inner.is_empty() && !inner.contains('\n') {
+                    fragments.push(inner);
+                }
+                in_tick = false;
+            } else {
+                in_tick = true;
+                span_start = idx + 1;
+            }
+        } else if ch == '\n' && in_tick {
+            // An unpaired backtick must not shift or swallow code spans on subsequent lines.
+            in_tick = false;
+        }
+    }
     fragments.extend(text.split_whitespace().filter_map(|part| {
-        if part.starts_with("https://") || part.starts_with("http://") {
-            Some(strip_trailing_url_punct(part))
-        } else if part.starts_with("{{") && part.ends_with("}}") {
-            Some(part)
+        let stripped_start = strip_leading_punct(part);
+        if stripped_start.starts_with("https://") || stripped_start.starts_with("http://") {
+            Some(strip_trailing_url_punct(stripped_start))
+        } else if let Some(idx) = part.find("](https://").or_else(|| part.find("](http://")) {
+            Some(strip_trailing_url_punct(&part[idx + 2..]))
         } else {
-            None
+            let ph = strip_trailing_placeholder_punct(stripped_start);
+            if ph.starts_with("{{") && ph.ends_with("}}") {
+                Some(ph)
+            } else {
+                None
+            }
         }
     }));
     fragments.sort_unstable();
@@ -354,6 +381,19 @@ mod tests {
         assert_eq!(
             protected_fragments("Visit https://example.com."),
             protected_fragments("Посетите https://example.com!")
+        );
+        // B103: wrapped URLs, trailing punctuation after {{var}}, and stray tick on prior line
+        assert_eq!(
+            protected_fragments("See [docs](https://example.org/doc)."),
+            vec!["https://example.org/doc"]
+        );
+        assert_eq!(
+            protected_fragments("Hello {{name}}, welcome!"),
+            vec!["{{name}}"]
+        );
+        assert_eq!(
+            protected_fragments("don`t forget\nRun `cargo test`"),
+            vec!["cargo test"]
         );
     }
 }

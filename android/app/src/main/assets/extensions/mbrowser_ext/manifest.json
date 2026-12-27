@@ -3,13 +3,14 @@
   "name": "MBrowser Core Extension",
   "version": "1.4.4",
   "description": "MBrowser zero-telemetry privacy, per-site proxy isolation, AdGuard/uBlock network enforcement, DOM translation, and snapshot bridge.",
-  "applications": {
+  "browser_specific_settings": {
     "gecko": {
       "id": "mbrowser-core@mbrowser.app",
       "strict_min_version": "115.0"
     }
   },
   "incognito": "spanning",
+  "content_security_policy": "script-src 'self'; object-src 'none'; base-uri 'none';",
   "permissions": [
     "geckoViewAddons",
     "nativeMessaging",
@@ -17,18 +18,38 @@
     "proxy",
     "webRequest",
     "webRequestBlocking",
-    "tabs",
     "storage",
-    "<all_urls>",
-    "file:///*"
+    "<all_urls>"
   ],
   "background": {
-    "scripts": ["background.js"]
+    "scripts": [
+      "bg/state.js",
+      "bg/url_proxy.js",
+      "bg/adblock.js",
+      "bg/plugins_and_headers.js",
+      "background.js"
+    ]
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>", "file:///*"],
-      "js": ["content.js"],
+      "matches": ["<all_urls>"],
+      "js": [
+        "content/state.js",
+        "content/lifecycle.js",
+        "content/adblock_dom.js",
+        "content/text_translation.js",
+        "content/image_overlays.js",
+        "content/image_cache_and_watch.js",
+        "content/image_fetch_and_discovery.js",
+        "content/archive_fetch_and_css.js",
+        "content/snapshot_css_and_assets.js",
+        "content/snapshot_capture.js",
+        "content/forms_and_credentials.js",
+        "content/agent_patches.js",
+        "content/dubbing_and_media.js",
+        "content/listeners.js",
+        "content.js"
+      ],
       "run_at": "document_start",
       "all_frames": true,
       "match_about_blank": true

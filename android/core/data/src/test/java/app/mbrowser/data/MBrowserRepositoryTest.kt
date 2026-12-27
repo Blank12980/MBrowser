@@ -1,7 +1,15 @@
 package app.mbrowser.data
 
 import android.app.Application
+import android.content.ContentProvider
+import android.content.ContentValues
+import android.content.pm.ProviderInfo
+import android.content.res.AssetFileDescriptor
+import android.database.Cursor
+import android.database.MatrixCursor
 import android.net.Uri
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import androidx.test.core.app.ApplicationProvider
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.rust.PromptImageRefDto
@@ -12,6 +20,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.shadows.ShadowContentResolver
 import java.io.File
 
 @RunWith(RobolectricTestRunner::class)
@@ -118,21 +127,58 @@ class MBrowserRepositoryTest {
         assertTrue(File(memAttachment.localPath).isFile)
 
         val tmpPic = File(app.cacheDir, "sample.png").apply { writeBytes(byteArrayOf(1, 2, 3, 4)) }
-        val uriAttachment = repo.saveAgentAttachmentFromUri(Uri.fromFile(tmpPic), isImage = false)
+        val skillSrc = File(app.cacheDir, "imported_skill.txt").apply { writeText("\uFEFFTone: calm") }
+        val authority = "app.mbrowser.test.provider"
+        val picUri = Uri.parse("content://$authority/sample.png")
+        val skillUri = Uri.parse("content://$authority/imported_skill.txt")
+        val provider = object : ContentProvider() {
+            override fun onCreate(): Boolean = true
+            override fun query(
+                uri: Uri,
+                projection: Array<out String>?,
+                selection: String?,
+                selectionArgs: Array<out String>?,
+                sortOrder: String?,
+            ): Cursor = MatrixCursor(arrayOf(OpenableColumns.DISPLAY_NAME)).apply {
+                addRow(arrayOf(uri.lastPathSegment))
+            }
+            override fun getType(uri: Uri): String =
+                if (uri.lastPathSegment?.endsWith(".png") == true) "image/png" else "text/plain"
+            override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+            override fun delete(uri: Uri, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun update(uri: Uri, values: ContentValues?, selection: String?, selectionArgs: Array<out String>?): Int = 0
+            override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
+                val target = if (uri.lastPathSegment == "sample.png") tmpPic else skillSrc
+                return ParcelFileDescriptor.open(target, ParcelFileDescriptor.MODE_READ_ONLY)
+            }
+            override fun openAssetFile(uri: Uri, mode: String): AssetFileDescriptor =
+                AssetFileDescriptor(openFile(uri, mode), 0L, AssetFileDescriptor.UNKNOWN_LENGTH)
+        }
+        provider.attachInfo(app, ProviderInfo().apply { this.authority = authority })
+        ShadowContentResolver.registerProviderInternal(authority, provider)
+
+        // file:// URIs must be rejected (B163(e)).
+        assertNull(repo.saveAgentAttachmentFromUri(Uri.fromFile(tmpPic), isImage = false))
+        assertNull(repo.saveHomeBackgroundImage(Uri.fromFile(tmpPic)))
+        assertNull(repo.importTtsSkillFromUri(Uri.fromFile(skillSrc)))
+
+        val uriAttachment = repo.saveAgentAttachmentFromUri(picUri, isImage = false)
         assertTrue(uriAttachment?.isImage == true)
         assertTrue(File(uriAttachment!!.localPath).isFile)
 
-        val bgPath = repo.saveHomeBackgroundImage(Uri.fromFile(tmpPic))
+        val bgPath = repo.saveHomeBackgroundImage(picUri)
         assertTrue(bgPath != null && File(bgPath).isFile)
 
         val savedSkillPath = repo.saveTtsSkillText("voice_guide", "Speak slowly.")
         assertTrue(savedSkillPath.endsWith(".md"))
         assertEquals("Speak slowly.", repo.readTtsSkillContent(savedSkillPath))
 
-        val skillSrc = File(app.cacheDir, "imported_skill.txt").apply { writeText("\uFEFFTone: calm") }
-        val imported = repo.importTtsSkillFromUri(Uri.fromFile(skillSrc))
+        val imported = repo.importTtsSkillFromUri(skillUri)
         assertEquals("imported_skill.txt", imported?.first)
         assertEquals("Tone: calm", repo.readTtsSkillContent(imported!!.second))
+
+        // Path traversal outside tts_skills must fall back instead of reading arbitrary files (B150).
+        assertEquals("fallback", repo.readTtsSkillContent(tmpPic.absolutePath, "fallback"))
 
         repo.deleteTtsSkillFile(savedSkillPath)
         assertFalse(File(savedSkillPath).exists())

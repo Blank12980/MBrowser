@@ -36,6 +36,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
@@ -354,7 +356,7 @@ internal fun WebColorPromptSheet(
         ) {
             palette.forEach { swatchHex ->
                 val swatchColor = AccentContrastValidator.parseStrictHex(swatchHex) ?: return@forEach
-                val isSelected = normalizedHex == swatchHex
+                val isSelected = normalizedHex.equals(swatchHex, ignoreCase = true)
                 Box(
                     modifier = Modifier
                         .size(MBrowserTokens.TouchTarget)
@@ -365,6 +367,10 @@ internal fun WebColorPromptSheet(
                             color = if (isSelected) c.accent else c.controlOutline,
                             shape = CircleShape,
                         )
+                        .semantics {
+                            contentDescription = swatchHex
+                            selected = isSelected
+                        }
                         .clickable { hexInput = swatchHex },
                     contentAlignment = Alignment.Center,
                 ) {

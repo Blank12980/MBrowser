@@ -89,6 +89,16 @@
     <string name="backup_err_entry_limit">Backup file exceeds size limit: %1$s</string>
     <string name="backup_err_no_manifest">manifest.json for an MBrowser backup was not found in the selected folder.</string>
     <string name="backup_err_manifest_ver">Unsupported backup format version: %1$d.</string>
+    <string name="backup_err_manifest_enc_missing">Encrypted backup is missing manifest.enc.</string>
+    <string name="backup_err_hash_mismatch">Backup file integrity check failed: %1$s</string>
+    <string name="backup_err_prefs_commit">Failed to save restored preferences: %1$s</string>
+    <string name="backup_err_rollback">Failed to restore %1$s during rollback.</string>
+    <string name="backup_err_frame_flag">Invalid archive frame flag: %1$d</string>
+    <string name="update_err_truncated">Response from GitHub exceeds maximum allowed size.</string>
+    <string name="update_err_sha_conflict">Conflicting SHA-256 entries found for %1$s.</string>
+    <string name="sync_err_url_parts">Sync Worker URL must not contain credentials, query parameters, or fragments.</string>
+    <string name="agent_patch_dom_too_many">DOM operations exceed maximum limit (%1$d)</string>
+    <string name="agent_patch_unsafe_target">Disallowed target element selector for %1$s</string>
     <string name="backup_selected_folder">Selected folder</string>
     <string name="backup_sec_profiles">Profiles, tabs, books, and media</string>
     <string name="backup_sec_vault">Passwords and API keys (%1$d)</string>

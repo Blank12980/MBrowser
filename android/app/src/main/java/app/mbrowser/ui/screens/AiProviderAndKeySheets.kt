@@ -116,7 +116,7 @@ internal fun ApiKeyEditSheet(
     val selectedProvider = state.aiProviders.firstOrNull { it.id == selectedProvId }
     var label by remember(editingKey) { mutableStateOf(editingKey?.label ?: "") }
     var secret by remember(editingKey) { mutableStateOf(editingKey?.secretKey ?: "") }
-    var baseUrlOverride by remember(selectedProvId, editingKey) {
+    var baseUrlOverride by remember(editingKey) {
         mutableStateOf(editingKey?.baseUrlOverride ?: selectedProvider?.baseUrl.orEmpty())
     }
     var proxyOverride by remember(editingKey) { mutableStateOf(editingKey?.proxyProfileIdOverride ?: "") }
@@ -133,10 +133,14 @@ internal fun ApiKeyEditSheet(
     ) {
         MBrowserSelectField(
             label = stringResource(R.string.ai_provider_label),
-            options = state.aiProviders.map { it.name },
-            selected = selectedProvider?.name ?: "",
-            onSelect = { chosen ->
-                state.aiProviders.firstOrNull { it.name == chosen }?.let { selectedProvId = it.id }
+            options = state.aiProviders.map { it.id },
+            selected = selectedProvId,
+            optionLabel = { id -> state.aiProviders.firstOrNull { it.id == id }?.name ?: id },
+            onSelect = { chosenId ->
+                if (chosenId != selectedProvId) {
+                    selectedProvId = chosenId
+                    baseUrlOverride = state.aiProviders.firstOrNull { it.id == chosenId }?.baseUrl.orEmpty()
+                }
             },
         )
         MBrowserTextField(label = stringResource(R.string.ai_key_name_label), value = label, onValueChange = { label = it })

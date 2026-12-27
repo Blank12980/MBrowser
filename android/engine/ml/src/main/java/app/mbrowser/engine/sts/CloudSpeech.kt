@@ -27,6 +27,10 @@ internal class CloudSpeech(private val endpoints: StsCloud, private val options:
         currentCoroutineContext().ensureActive()
         val request = requestBody(phrases, transcripts, limitReasoning)
         val url = llm.baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions") + "/chat/completions"
+        val scheme = runCatching { java.net.URI(url).scheme?.lowercase(java.util.Locale.ROOT) }.getOrNull()
+        require(scheme == "http" || scheme == "https") {
+            "Translator endpoint must use HTTP or HTTPS"
+        }
         val headers = mapOf("Authorization" to "Bearer ${llm.apiKey.trim()}", "Content-Type" to "application/json")
         var retryWithoutReasoning = false
         val result = ProxyHttpExecutor.postStream(

@@ -26,6 +26,7 @@ class TabPreviewStoreTest {
 
         store.put("tab-normal", src, incognito = false)
         store.put("tab-incog", src, incognito = true)
+        store.flushDiskWritesForTest()
 
         val cachedNormal = store.get("tab-normal", incognito = false)
         assertNotNull(cachedNormal)

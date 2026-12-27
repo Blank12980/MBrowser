@@ -165,12 +165,12 @@ internal class GeckoPromptDelegate(
         override fun onSharePrompt(
             session: GeckoSession,
             prompt: GeckoSession.PromptDelegate.SharePrompt,
-        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> = handleSharePrompt(prompt)
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> = handleSharePrompt(tabId, session, prompt)
 
         override fun onFilePrompt(
             session: GeckoSession,
             prompt: GeckoSession.PromptDelegate.FilePrompt,
-        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> = handleFilePrompt(prompt)
+        ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> = handleFilePrompt(tabId, session, prompt)
     }
 
     private fun buildDateTimePromptRequest(
@@ -270,9 +270,17 @@ internal class GeckoPromptDelegate(
             )
         }
 
+    private fun isLiveVisibleTab(tabId: String, session: GeckoSession): Boolean =
+        state.sessions[tabId] === session && (state.visibleTabId == null || state.visibleTabId == tabId)
+
     private fun handleSharePrompt(
+        tabId: String,
+        session: GeckoSession,
         prompt: GeckoSession.PromptDelegate.SharePrompt,
     ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+        if (!isLiveVisibleTab(tabId, session)) {
+            return GeckoResult.fromValue(prompt.confirm(GeckoSession.PromptDelegate.SharePrompt.Result.ABORT))
+        }
         val sharedContent = listOfNotNull(
             prompt.text?.takeIf { it.isNotBlank() },
             prompt.uri?.takeIf { it.isNotBlank() },
@@ -300,9 +308,16 @@ internal class GeckoPromptDelegate(
     }
 
     private fun handleFilePrompt(
+        tabId: String,
+        session: GeckoSession,
         prompt: GeckoSession.PromptDelegate.FilePrompt,
     ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
         val result = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+        val handler = engine.onFilePromptRequest
+        if (handler == null || !isLiveVisibleTab(tabId, session)) {
+            result.complete(prompt.dismiss())
+            return result
+        }
         val completed = AtomicBoolean(false)
         val allowMultiple = prompt.type == GeckoSession.PromptDelegate.FilePrompt.Type.MULTIPLE
         val mimeTypes = normalizeMimeTypesForPicker(prompt.mimeTypes)
@@ -312,17 +327,16 @@ internal class GeckoPromptDelegate(
             } else {
                 appStr(R.string.common_attach_file, "Attach file")
             }
-        val handler = engine.onFilePromptRequest
-        if (handler == null) {
-            result.complete(prompt.dismiss())
-            return result
-        }
         prompt.setDelegate(object : GeckoSession.PromptDelegate.PromptInstanceDelegate {
             override fun onPromptDismiss(p: GeckoSession.PromptDelegate.BasePrompt) {
                 completed.set(true)
             }
         })
         state.mainHandler.post {
+            if (!isLiveVisibleTab(tabId, session)) {
+                if (completed.compareAndSet(false, true) && !prompt.isComplete) result.complete(prompt.dismiss())
+                return@post
+            }
             if (!completed.get() && !prompt.isComplete) {
                 handler(
                     MBrowserGeckoEngine.WebFilePromptRequest(
@@ -349,19 +363,25 @@ internal class GeckoPromptDelegate(
         uris: List<android.net.Uri>?,
     ) {
         if (uris.isNullOrEmpty()) {
-            state.runOnMain { result.complete(prompt.dismiss()) }
+            state.runOnMain { if (!prompt.isComplete) result.complete(prompt.dismiss()) }
             return
         }
-        state.uploadStagingExecutor.execute {
-            val staged = actions.stageUrisForWebUpload(uris)
-            state.runOnMain {
-                val response = when {
-                    staged.isEmpty() -> prompt.dismiss()
-                    !allowMultiple -> prompt.confirm(context, staged.first())
-                    else -> prompt.confirm(context, staged.toTypedArray())
+        val submitted = runCatching {
+            state.uploadStagingExecutor.execute {
+                val staged = actions.stageUrisForWebUpload(uris)
+                state.runOnMain {
+                    if (prompt.isComplete) return@runOnMain
+                    val response = when {
+                        staged.isEmpty() -> prompt.dismiss()
+                        !allowMultiple -> prompt.confirm(context, staged.first())
+                        else -> prompt.confirm(context, staged.toTypedArray())
+                    }
+                    result.complete(response)
                 }
-                result.complete(response)
             }
+        }.isSuccess
+        if (!submitted) {
+            state.runOnMain { if (!prompt.isComplete) result.complete(prompt.dismiss()) }
         }
     }
 

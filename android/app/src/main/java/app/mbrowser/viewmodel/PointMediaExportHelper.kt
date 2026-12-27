@@ -405,7 +405,7 @@ internal object PointMediaExportHelper {
     ): BrowserTabState = BrowserTabState(
         id = tabId,
         profileId = profileId,
-        url = "archive://blob_${System.currentTimeMillis() % BLOB_URL_MOD}.html",
+        url = "archive://blob_${java.util.UUID.randomUUID()}.html",
         title = appStr(R.string.blob_image_tab_title, "Image (blob)"),
         incognito = incognito,
     )
@@ -532,7 +532,6 @@ internal object PointMediaExportHelper {
         return SiteImageCacheCodec.dataUrl("image/png", encoded) to encoded.size.toLong()
     }
 
-    private const val BLOB_URL_MOD = 10_000L
     private const val OCR_PCT = 45
     private const val TRANSLATE_PCT = 70
     private const val COMPOSE_PCT = 88

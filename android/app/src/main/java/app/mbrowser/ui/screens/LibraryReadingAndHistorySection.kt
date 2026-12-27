@@ -123,8 +123,18 @@ internal fun ReadingListSection(
         } else {
             item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
             items(state.readingList, key = { it.id }) { item ->
-                val exists = remember(item.offlineHtmlPath, state.libraryRefreshVersion) {
-                    item.offlineHtmlPath.isNotBlank() && File(item.offlineHtmlPath).exists()
+                val exists by androidx.compose.runtime.produceState(
+                    initialValue = false,
+                    key1 = item.offlineHtmlPath,
+                    key2 = state.libraryRefreshVersion,
+                ) {
+                    value = if (item.offlineHtmlPath.isBlank()) {
+                        false
+                    } else {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                            File(item.offlineHtmlPath).exists()
+                        }
+                    }
                 }
                 val domain = remember(item.url) {
                     runCatching { Uri.parse(item.url).host.orEmpty() }.getOrDefault("").ifBlank { item.url }
@@ -168,7 +178,16 @@ internal fun ReadingListSection(
     }
 
     actionTarget?.let { item ->
-        val exists = item.offlineHtmlPath.isNotBlank() && File(item.offlineHtmlPath).exists()
+        val exists by androidx.compose.runtime.produceState(
+            initialValue = false,
+            key1 = item.offlineHtmlPath,
+            key2 = state.libraryRefreshVersion,
+        ) {
+            value = if (item.offlineHtmlPath.isBlank()) false else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                File(item.offlineHtmlPath).exists()
+            }
+        }
+        var confirmDelete by remember(item.id) { mutableStateOf(false) }
         MBrowserBottomSheet(
             title = stringResource(R.string.offline_sheet_title),
             onDismiss = { actionTarget = null },
@@ -208,12 +227,20 @@ internal fun ReadingListSection(
                 }
                 MBrowserDangerButton(
                     label = stringResource(R.string.common_delete),
-                    onClick = {
-                        viewModel.library.removeReadingItem(item.id)
-                        actionTarget = null
-                    },
+                    onClick = { confirmDelete = true },
                 )
             }
+        }
+        if (confirmDelete) {
+            ConfirmDeleteDialog(
+                title = stringResource(R.string.common_delete),
+                detail = item.title,
+                onConfirm = {
+                    viewModel.library.removeReadingItem(item.id)
+                    actionTarget = null
+                },
+                onDismiss = { confirmDelete = false },
+            )
         }
     }
 }

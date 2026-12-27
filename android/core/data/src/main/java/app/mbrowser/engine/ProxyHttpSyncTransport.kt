@@ -85,10 +85,38 @@ object ProxyHttpSyncTransport {
         }
         val parsedUrl = URL(cleanUrl)
         val (proxy, credentials) = resolveProxy(cleanUrl)
+        val cleanHeaders = LinkedHashMap<String, String>()
+        request.headers.forEach { (k, v) ->
+            try {
+                ProxyHttpExecutor.validateHeaderPair(k, v)
+            } catch (err: IOException) {
+                throw IllegalArgumentException(err.message, err)
+            }
+            val cleanKey = k.trim()
+            if (cleanKey.isNotEmpty()) cleanHeaders[cleanKey] = v.trim()
+        }
+        if (parsedUrl.protocol.equals("https", true) && proxy.type() == Proxy.Type.HTTP) {
+            val tunnelResp = ProxyHttpExecutor.execute(
+                method = method,
+                url = cleanUrl,
+                headers = cleanHeaders,
+                bodyBytes = request.bodyBytes,
+                proxy = proxy,
+                proxyCredentials = credentials,
+                connectTimeoutMs = request.connectTimeoutMs,
+                readTimeoutMs = request.readTimeoutMs,
+                maxResponseBytes = request.maxResponseBytes,
+            )
+            return SyncHttpResponse(
+                statusCode = tunnelResp.statusCode,
+                headers = tunnelResp.headers,
+                bodyBytes = tunnelResp.bodyBytes,
+            )
+        }
         return HttpProxyAuthentication.use(proxy, credentials).use {
             val conn = parsedUrl.openConnection(proxy) as HttpURLConnection
             try {
-                configureConnection(conn, method, parsedUrl, request, proxy, credentials)
+                configureConnection(conn, method, parsedUrl, request, cleanHeaders, proxy, credentials)
                 writeBodyIfPresent(conn, request.bodyBytes)
                 val code = conn.responseCode
                 val stream = if (code in HTTP_OK_START..HTTP_OK_END) conn.inputStream else conn.errorStream
@@ -110,6 +138,7 @@ object ProxyHttpSyncTransport {
         method: String,
         parsedUrl: URL,
         request: SyncHttpRequest,
+        cleanHeaders: Map<String, String>,
         proxy: Proxy,
         credentials: HttpProxyCredentials?,
     ) {
@@ -118,13 +147,7 @@ object ProxyHttpSyncTransport {
         conn.readTimeout = request.readTimeoutMs
         conn.instanceFollowRedirects = false
         conn.setRequestProperty("Accept-Encoding", "gzip")
-        request.headers.forEach { (k, v) ->
-            val hasCrlf = k.any { it == '\r' || it == '\n' } || v.any { it == '\r' || it == '\n' }
-            require(!hasCrlf) { dataStr(R.string.proxy_err_header_bad, "Invalid HTTP header") }
-            val cleanKey = k.trim()
-            val cleanVal = v.trim()
-            if (cleanKey.isNotEmpty()) conn.setRequestProperty(cleanKey, cleanVal)
-        }
+        cleanHeaders.forEach { (k, v) -> conn.setRequestProperty(k, v) }
         if (parsedUrl.protocol.equals("http", true) && proxy.type() == Proxy.Type.HTTP) {
             credentials?.let { conn.setRequestProperty("Proxy-Authorization", it.basicHeader()) }
         }
@@ -149,7 +172,11 @@ object ProxyHttpSyncTransport {
         while (true) {
             val value = conn.getHeaderField(idx) ?: break
             val key = conn.getHeaderFieldKey(idx)
-            if (key != null) put(key.lowercase(Locale.ROOT), value)
+            if (key != null) {
+                val lower = key.lowercase(Locale.ROOT)
+                val existing = this[lower]
+                put(lower, if (existing == null) value else "$existing, $value")
+            }
             idx++
         }
     }

@@ -204,4 +204,37 @@ class BiometricLockSessionTest {
         coord.setBiometricLockPasswords(true)
         assertFalse(state.value.customization.biometricLockPasswords)
     }
+
+    @Test
+    fun shouldSuppressRootOverlaysGatesOverlaysOnlyWhileLockedInIncognito() {
+        assertEquals(
+            true,
+            app.mbrowser.ui.shouldSuppressRootOverlays(
+                activeTabIncognito = true,
+                biometricLockIncognito = true,
+                incognitoUnlocked = false,
+            ),
+        )
+        assertFalse(
+            app.mbrowser.ui.shouldSuppressRootOverlays(
+                activeTabIncognito = true,
+                biometricLockIncognito = true,
+                incognitoUnlocked = true,
+            ),
+        )
+        assertFalse(
+            app.mbrowser.ui.shouldSuppressRootOverlays(
+                activeTabIncognito = false,
+                biometricLockIncognito = true,
+                incognitoUnlocked = false,
+            ),
+        )
+        assertFalse(
+            app.mbrowser.ui.shouldSuppressRootOverlays(
+                activeTabIncognito = true,
+                biometricLockIncognito = false,
+                incognitoUnlocked = false,
+            ),
+        )
+    }
 }

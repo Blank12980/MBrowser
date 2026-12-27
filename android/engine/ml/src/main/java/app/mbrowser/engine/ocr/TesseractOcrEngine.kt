@@ -4,6 +4,7 @@ import android.graphics.Bitmap
 import app.mbrowser.engine.ml.R
 import app.mbrowser.engine.mlStr
 import com.googlecode.tesseract.android.TessBaseAPI
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -50,7 +51,7 @@ class TesseractOcrEngine(
                 runCatching { tess.stop() }
                 runCatching { tess.recycle() }
             }
-        }
+        }.onFailure { if (it is CancellationException) throw it }
     }
 
     private fun extractLines(tess: TessBaseAPI, width: Int, height: Int): List<OcrLine> {
@@ -66,12 +67,14 @@ class TesseractOcrEngine(
                     flushLine(currentWords, currentLineRect, lines)
                     currentWords = mutableListOf()
                     val lr = iterator.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_TEXTLINE)
-                    currentLineRect = NormalizedRect(
-                        left = lr.left / width.toFloat(),
-                        top = lr.top / height.toFloat(),
-                        right = lr.right / width.toFloat(),
-                        bottom = lr.bottom / height.toFloat(),
-                    ).clamped()
+                    currentLineRect = lr?.let {
+                        NormalizedRect(
+                            left = it.left / width.toFloat(),
+                            top = it.top / height.toFloat(),
+                            right = it.right / width.toFloat(),
+                            bottom = it.bottom / height.toFloat(),
+                        ).clamped()
+                    }
                 }
                 readWord(iterator, width, height)?.let { currentWords += it }
                 if (iterator.isAtFinalElement(
@@ -99,7 +102,7 @@ class TesseractOcrEngine(
     ): OcrWord? {
         val wordText = iterator.getUTF8Text(TessBaseAPI.PageIteratorLevel.RIL_WORD).orEmpty().trim()
         if (wordText.isEmpty()) return null
-        val wr = iterator.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD)
+        val wr = iterator.getBoundingRect(TessBaseAPI.PageIteratorLevel.RIL_WORD) ?: return null
         val conf = (iterator.confidence(TessBaseAPI.PageIteratorLevel.RIL_WORD) / MAX_CONFIDENCE_SCALE).coerceIn(0f, 1f)
         return OcrWord(
             text = wordText,

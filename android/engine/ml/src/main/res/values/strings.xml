@@ -112,6 +112,13 @@
     <string name="ml_ocr_tess_missing">No Tesseract 5 language packs installed</string>
     <string name="ml_ocr_tess_init">Failed to initialize Tesseract (%1$s)</string>
     <string name="ml_ocr_xiaomi_url">Enter a valid Xiaomi-OCR-0 server URL (vLLM / Ollama)</string>
+    <string name="ml_ocr_xiaomi_https">Xiaomi-OCR-0 requires HTTPS for remote servers</string>
+    <string name="ml_ocr_xiaomi_resp_large">Xiaomi-OCR-0 response exceeds 4 MB limit</string>
+    <string name="ml_ocr_sha_failed">Integrity check failed for %1$s</string>
+    <string name="ml_llm_no_space">Not enough free space for GGUF model</string>
+    <string name="ml_mlkit_offline">ML Kit downloads are blocked in offline mode</string>
+    <string name="ml_mlkit_proxy_blocked">ML Kit downloads cannot use the active proxy or Kill Switch</string>
+    <string name="ml_som_resp_large">SoM VLM response exceeded size limit</string>
     <string name="ml_ocr_mlkit_cyrillic">For Cyrillic, select PaddleOCR or Tesseract</string>
     <string name="ml_ocr_paddlevl_url">Enter PaddleOCR-VL server URL</string>
     <string name="ml_ocr_paddlevl_http">PaddleOCR-VL requires an HTTP(S) URL</string>

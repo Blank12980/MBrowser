@@ -37,7 +37,7 @@ kover {
         }
         verify {
             rule("Minimum :core:rust line coverage") {
-                minBound(8)
+                minBound(72)
             }
         }
     }

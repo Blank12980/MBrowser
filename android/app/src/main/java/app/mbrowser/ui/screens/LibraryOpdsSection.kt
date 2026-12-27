@@ -17,14 +17,15 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -68,8 +69,9 @@ internal fun LibraryOpdsSection(
     onShowAddSheet: () -> Unit,
     onDismissAddSheet: () -> Unit,
 ) {
-    val opdsState by viewModel.opds.uiState.collectAsState()
+    val opdsState by viewModel.opds.uiState.collectAsStateWithLifecycle()
     var detailEntry by remember { mutableStateOf<OpdsEntry?>(null) }
+    var pendingDeleteCatalog by remember { mutableStateOf<OpdsCatalogEntry?>(null) }
     var searchInput by remember(opdsState.activeCatalog?.id) { mutableStateOf(opdsState.searchQuery) }
 
     BackHandler(enabled = opdsState.activeCatalog != null) {
@@ -97,7 +99,7 @@ internal fun LibraryOpdsSection(
                 OpdsSavedCatalogCard(
                     catalog = catalog,
                     onOpen = { viewModel.opds.openCatalog(catalog) },
-                    onRemove = { viewModel.opds.removeCatalog(catalog.id) },
+                    onRemove = { pendingDeleteCatalog = catalog },
                 )
             }
         } else {
@@ -118,10 +120,13 @@ internal fun LibraryOpdsSection(
             }
             val feed = opdsState.currentFeed
             if (feed != null) {
-                items(
+                itemsIndexed(
                     items = feed.entries,
-                    key = { it.id + "|" + (it.navigationHref ?: it.acquisitionLinks.firstOrNull()?.href.orEmpty()) },
-                ) { entry ->
+                    key = { idx, entry ->
+                        val href = entry.navigationHref ?: entry.acquisitionLinks.firstOrNull()?.href.orEmpty()
+                        "${entry.id}|$href|$idx"
+                    },
+                ) { _, entry ->
                     OpdsFeedEntryCard(
                         entry = entry,
                         onOpenFeed = { href -> viewModel.opds.openFeedUrl(href, pushHistory = true) },
@@ -165,6 +170,15 @@ internal fun LibraryOpdsSection(
             downloadingHref = opdsState.downloadingHref,
             onDownload = viewModel.opds::downloadAcquisition,
             onDismiss = { detailEntry = null },
+        )
+    }
+
+    pendingDeleteCatalog?.let { target ->
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.common_delete),
+            detail = target.title,
+            onConfirm = { viewModel.opds.removeCatalog(target.id) },
+            onDismiss = { pendingDeleteCatalog = null },
         )
     }
 }

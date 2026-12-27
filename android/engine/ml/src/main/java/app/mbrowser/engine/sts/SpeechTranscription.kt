@@ -26,37 +26,59 @@ data class TranscriptResult(
  */
 object TranscriptDeduplicator {
     fun merge(existing: List<TranscriptCue>, incoming: TranscriptCue): List<TranscriptCue> {
-        val trimmed = incoming.text.trim()
-        val previous = existing.lastOrNull()
-        val result: List<TranscriptCue> = when {
-            trimmed.isEmpty() -> existing
-            previous == null -> existing + incoming.copy(text = trimmed)
-            else -> mergeWithPrevious(existing, previous, incoming.copy(text = trimmed))
-        }
-        return result
+        val copy = existing.toMutableList()
+        return if (mergeInto(copy, incoming)) copy else existing
     }
 
-    private fun mergeWithPrevious(
-        existing: List<TranscriptCue>,
+    /** Appends or merges [incoming] into [existing] in O(overlap) time; returns true when [existing] changed. */
+    fun mergeInto(existing: MutableList<TranscriptCue>, incoming: TranscriptCue): Boolean {
+        val trimmed = incoming.text.trim()
+        if (trimmed.isEmpty()) return false
+        val previous = existing.lastOrNull()
+        if (previous == null) {
+            existing += incoming.copy(text = trimmed)
+            return true
+        }
+        return mergeWithPreviousInto(existing, previous, incoming.copy(text = trimmed))
+    }
+
+    private fun mergeWithPreviousInto(
+        existing: MutableList<TranscriptCue>,
         previous: TranscriptCue,
         incoming: TranscriptCue,
-    ): List<TranscriptCue> {
+    ): Boolean {
         val prevWords = splitWords(previous.text)
         val newWords = splitWords(incoming.text)
-        val overlap = if (incoming.startMs <= previous.endMs + OVERLAP_TOLERANCE_MS && prevWords.isNotEmpty() && newWords.isNotEmpty()) {
+        val withinOverlap = incoming.startMs <= previous.endMs + OVERLAP_TOLERANCE_MS
+        val overlap = if (withinOverlap && prevWords.isNotEmpty() && newWords.isNotEmpty()) {
             findWordOverlap(prevWords, newWords)
         } else 0
         return when {
-            overlap == newWords.size && newWords.isNotEmpty() ->
-                existing.dropLast(1) + previous.copy(endMs = maxOf(previous.endMs, incoming.endMs))
+            overlap == newWords.size && newWords.isNotEmpty() -> {
+                val updated = previous.copy(endMs = maxOf(previous.endMs, incoming.endMs))
+                if (updated == previous) false else {
+                    existing[existing.lastIndex] = updated
+                    true
+                }
+            }
             overlap > 0 -> {
                 val remaining = stripLeadingWords(incoming.text, overlap)
-                if (remaining.isBlank()) existing else existing + incoming.copy(text = remaining)
+                if (remaining.isBlank()) false else {
+                    existing += incoming.copy(text = remaining)
+                    true
+                }
             }
-            incoming.startMs <= previous.endMs + OVERLAP_TOLERANCE_MS &&
-                normalizeToken(previous.text) == normalizeToken(incoming.text) ->
-                existing.dropLast(1) + previous.copy(endMs = maxOf(previous.endMs, incoming.endMs))
-            else -> existing + incoming
+            withinOverlap && normalizeToken(previous.text) == normalizeToken(incoming.text) -> {
+                val updated = previous.copy(endMs = maxOf(previous.endMs, incoming.endMs))
+                if (updated == previous) false else {
+                    existing[existing.lastIndex] = updated
+                    true
+                }
+            }
+            else -> {
+                existing += incoming
+                true
+            }
         }
     }
 
@@ -79,43 +101,51 @@ object TranscriptDeduplicator {
         text.split(Regex("\\s+")).map(::normalizeToken).filter { it.isNotEmpty() }
 
     private fun normalizeToken(token: String): String =
-        token.lowercase(Locale.ROOT).replace(Regex("^[\\p{Punct}]+|[\\p{Punct}]+$"), "")
+        token.lowercase(Locale.ROOT).replace(Regex("^[\\p{P}]+|[\\p{P}]+$"), "")
 
     private fun stripLeadingWords(text: String, count: Int): String {
         val matcher = Regex("\\S+")
         var idx = 0
         var seen = 0
-        for (match in matcher.findAll(text)) {
+        for (match in matcher.findAll(text).filter { normalizeToken(it.value).isNotEmpty() }) {
             seen++
             if (seen == count) {
                 idx = match.range.last + 1
                 break
             }
         }
-        return if (idx in text.indices) text.substring(idx).trimStart() else ""
+        return if (seen < count || idx !in text.indices) "" else text.substring(idx).trimStart()
     }
 }
 
 object TranscriptFormatter {
+    private val NEWLINE_REGEX = Regex("[\\r\\n]+")
+
+    fun sanitizeSrtText(raw: String): String =
+        NEWLINE_REGEX.replace(raw, " ").replace("-->", "->").trim()
+
+    fun sanitizeMarkdownLine(raw: String): String =
+        NEWLINE_REGEX.replace(raw, " ").trim()
+
     fun toSrt(cues: List<TranscriptCue>): String = buildString {
         cues.forEachIndexed { idx, cue ->
             appendLine((idx + 1).toString())
             append(formatSrtTime(cue.startMs)).append(" --> ").appendLine(formatSrtTime(cue.endMs))
-            appendLine(cue.text)
+            appendLine(sanitizeSrtText(cue.text))
             appendLine()
         }
     }
 
     fun toMarkdown(title: String, cues: List<TranscriptCue>, detectedLanguage: String): String = buildString {
-        val safeTitle = title.ifBlank { mlStr(R.string.ml_transcript_title, "Audio transcription") }
+        val safeTitle = sanitizeMarkdownLine(title.ifBlank { mlStr(R.string.ml_transcript_title, "Audio transcription") })
         append("# ").appendLine(safeTitle)
         if (detectedLanguage.isNotBlank()) {
             appendLine()
-            appendLine(mlStr(R.string.ml_transcript_lang, "Language: `%1\$s`", detectedLanguage))
+            appendLine(mlStr(R.string.ml_transcript_lang, "Language: `%1\$s`", sanitizeMarkdownLine(detectedLanguage)))
         }
         appendLine()
         cues.forEach { cue ->
-            append("- **[").append(formatClockTime(cue.startMs)).append("]** ").appendLine(cue.text)
+            append("- **[").append(formatClockTime(cue.startMs)).append("]** ").appendLine(sanitizeMarkdownLine(cue.text))
         }
     }
 
@@ -131,8 +161,13 @@ object TranscriptFormatter {
     fun formatClockTime(ms: Long): String {
         val safeMs = ms.coerceAtLeast(0L)
         val totalSeconds = safeMs / MILLIS_PER_SECOND
-        val minutes = totalSeconds / SECONDS_PER_MINUTE
+        val hours = totalSeconds / (SECONDS_PER_MINUTE * SECONDS_PER_MINUTE)
+        val minutes = (totalSeconds / SECONDS_PER_MINUTE) % SECONDS_PER_MINUTE
         val seconds = totalSeconds % SECONDS_PER_MINUTE
-        return String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
+        return if (hours > 0L) {
+            String.format(Locale.ROOT, "%d:%02d:%02d", hours, minutes, seconds)
+        } else {
+            String.format(Locale.ROOT, "%02d:%02d", minutes, seconds)
+        }
     }
 }

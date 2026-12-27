@@ -18,6 +18,9 @@ import androidx.core.graphics.drawable.IconCompat
 import app.mbrowser.R
 import org.mozilla.geckoview.GeckoSession
 import java.io.File
+import java.io.InputStream
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.ExecutorService
 
 private const val EXTRA_SHORTCUT_PROFILE_ID = "app.mbrowser.EXTRA_SHORTCUT_PROFILE_ID"
@@ -26,6 +29,10 @@ private const val EXTRA_SHORTCUT_TOKEN = "app.mbrowser.EXTRA_SHORTCUT_TOKEN"
 private const val STALE_UPLOAD_WINDOW_MS = 2 * 3_600_000L
 private const val MAX_STAGED_NAME_LEN = 64
 private const val MAX_SHORTCUT_LABEL_LEN = 24
+private const val MAX_UPLOAD_FILE_BYTES = 100L * 1024L * 1024L
+private const val MAX_UPLOAD_TOTAL_BYTES = 200L * 1024L * 1024L
+private const val UPLOAD_COPY_BUFFER_BYTES = 16_384
+private const val SHORTCUT_ID_HEX_CHARS = 16
 private const val EXTRA_IS_SENSITIVE_KEY = "android.content.extra.IS_SENSITIVE"
 private val SAFE_UPLOAD_NAME_REGEX = Regex("[^a-zA-Z0-9а-яА-Я._-]")
 private val ALLOWED_OWN_PROVIDER_SEGMENTS = setOf("edited_media", "camera_captures", "picker_staged", "web_uploads")
@@ -120,42 +127,58 @@ class AndroidDeviceActions internal constructor(
         profileId: String? = null,
         incognito: Boolean = false,
     ) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            return
+        }
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
             setClassName(context.packageName, "app.mbrowser.MainActivity")
             setPackage(context.packageName)
             putExtra(EXTRA_SHORTCUT_TOKEN, AppShortcutsManager.internalShortcutToken(context))
             if (!profileId.isNullOrBlank()) putExtra(EXTRA_SHORTCUT_PROFILE_ID, profileId)
             putExtra(EXTRA_SHORTCUT_INCOGNITO, incognito)
         }
-        val shortcut = ShortcutInfoCompat.Builder(context, "mb-${url.hashCode()}")
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest("${profileId.orEmpty()}|$incognito|$trimmed".toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(Locale.ROOT, it) }
+            .take(SHORTCUT_ID_HEX_CHARS)
+        val shortcut = ShortcutInfoCompat.Builder(context, "mb-$digest")
             .setShortLabel(title.take(MAX_SHORTCUT_LABEL_LEN).ifBlank { "MBrowser" })
-            .setLongLabel(title.ifBlank { url })
+            .setLongLabel(title.ifBlank { trimmed })
             .setIcon(IconCompat.createWithResource(context, android.R.drawable.ic_menu_compass))
             .setIntent(intent)
             .build()
-        ShortcutManagerCompat.requestPinShortcut(context, shortcut, null)
+        runCatching { ShortcutManagerCompat.requestPinShortcut(context, shortcut, null) }
     }
 
     fun openInExternalBrowser(url: String) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        context.startActivity(
-            Intent.createChooser(
-                intent,
-                appStr(R.string.device_open_in_external_browser, "Open in another browser"),
+        val trimmed = url.trim()
+        if (!trimmed.startsWith("http://", ignoreCase = true) && !trimmed.startsWith("https://", ignoreCase = true)) {
+            return
+        }
+        runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            context.startActivity(
+                Intent.createChooser(
+                    intent,
+                    appStr(R.string.device_open_in_external_browser, "Open in another browser"),
+                )
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
             )
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-        )
+        }
     }
 
     fun openLocalFile(path: String, mimeType: String = "*/*") {
         val file = File(path)
-        if (!file.exists()) return
-        val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        val intent = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(uri, mimeType)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (!file.isFile) return
+        runCatching {
+            val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, mimeType)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
         }
-        runCatching { context.startActivity(intent) }
     }
 
     fun saveActivePdfToFile(
@@ -194,19 +217,35 @@ class AndroidDeviceActions internal constructor(
         }
     }
 
+    fun sweepWebUploads(maxAgeMs: Long = 0L) {
+        val dir = File(context.cacheDir, "web_uploads")
+        if (!dir.isDirectory) return
+        val cutoff = System.currentTimeMillis() - maxAgeMs.coerceAtLeast(0L)
+        dir.listFiles()?.forEach { file ->
+            if (file.isFile && (maxAgeMs <= 0L || file.lastModified() < cutoff)) {
+                file.delete()
+            }
+        }
+    }
+
     internal fun stageUrisForWebUpload(uris: List<Uri>): List<Uri> {
         val dir = File(context.cacheDir, "web_uploads").apply { mkdirs() }
-        val cutoff = System.currentTimeMillis() - STALE_UPLOAD_WINDOW_MS
-        dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+        sweepWebUploads(STALE_UPLOAD_WINDOW_MS)
         val dirCanonical = runCatching { dir.canonicalPath }.getOrNull()
         val mimeMap = MimeTypeMap.getSingleton()
+        var totalBytes = 0L
         return uris.mapIndexedNotNull { idx, uri ->
+            val remaining = MAX_UPLOAD_TOTAL_BYTES - totalBytes
+            if (remaining <= 0L) return@mapIndexedNotNull null
+            val maxForFile = minOf(MAX_UPLOAD_FILE_BYTES, remaining)
             runCatching {
-                if (uri.scheme.equals("file", ignoreCase = true)) {
-                    stageFileUploadUri(uri, idx, dir, dirCanonical)
+                val staged = if (uri.scheme.equals("file", ignoreCase = true)) {
+                    stageFileUploadUri(uri, idx, dir, dirCanonical, maxForFile)
                 } else {
-                    stageContentUploadUri(uri, idx, dir, mimeMap)
+                    stageContentUploadUri(uri, idx, dir, mimeMap, maxForFile)
                 }
+                if (staged != null) totalBytes += staged.second
+                staged?.first
             }.getOrNull()
         }
     }
@@ -216,10 +255,11 @@ class AndroidDeviceActions internal constructor(
         idx: Int,
         dir: File,
         dirCanonical: String?,
-    ): Uri? {
+        maxBytes: Long,
+    ): Pair<Uri, Long>? {
         val srcPath = uri.path ?: return null
         val src = File(srcPath)
-        if (!src.isFile || src.length() == 0L) return null
+        if (!src.isFile || src.length() <= 0L || src.length() > maxBytes) return null
         val srcCanonical = runCatching { src.canonicalFile }.getOrNull() ?: return null
         val allowedRoots = listOf(
             File(context.cacheDir, "web_uploads"),
@@ -231,14 +271,12 @@ class AndroidDeviceActions internal constructor(
             return null
         }
         if (dirCanonical != null && srcCanonical.parentFile?.path == dirCanonical) {
-            return Uri.fromFile(srcCanonical)
+            return Uri.fromFile(srcCanonical) to srcCanonical.length()
         }
         val clean = srcCanonical.name.replace(SAFE_UPLOAD_NAME_REGEX, "_").take(MAX_STAGED_NAME_LEN).ifBlank { "upload" }
         val dest = File(dir, "${System.currentTimeMillis()}_${idx}_$clean")
-        srcCanonical.inputStream().use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
-        }
-        return if (dest.isFile && dest.length() > 0L) Uri.fromFile(dest) else null
+        val written = copyBoundedOrDelete(srcCanonical::inputStream, dest, maxBytes) ?: return null
+        return Uri.fromFile(dest) to written
     }
 
     private fun stageContentUploadUri(
@@ -246,7 +284,8 @@ class AndroidDeviceActions internal constructor(
         idx: Int,
         dir: File,
         mimeMap: MimeTypeMap,
-    ): Uri? {
+        maxBytes: Long,
+    ): Pair<Uri, Long>? {
         if (uri.authority.equals("${context.packageName}.fileprovider", ignoreCase = true)) {
             val firstSegment = uri.pathSegments.firstOrNull().orEmpty()
             if (firstSegment !in ALLOWED_OWN_PROVIDER_SEGMENTS) return null
@@ -260,10 +299,35 @@ class AndroidDeviceActions internal constructor(
         val clean = rawName.replace(SAFE_UPLOAD_NAME_REGEX, "_").take(MAX_STAGED_NAME_LEN).ifBlank { "upload" }
         val filename = if ('.' !in clean && ext != null) "$clean.$ext" else clean
         val dest = File(dir, "${System.currentTimeMillis()}_${idx}_$filename")
-        context.contentResolver.openInputStream(uri)?.use { input ->
-            dest.outputStream().use { output -> input.copyTo(output) }
+        val written = copyBoundedOrDelete({ context.contentResolver.openInputStream(uri) }, dest, maxBytes) ?: return null
+        return Uri.fromFile(dest) to written
+    }
+
+    private fun copyBoundedOrDelete(streamProvider: () -> InputStream?, dest: File, maxBytes: Long): Long? {
+        val stream = streamProvider() ?: return null
+        val copied = runCatching {
+            stream.use { input ->
+                dest.outputStream().use { output ->
+                    val buf = ByteArray(UPLOAD_COPY_BUFFER_BYTES)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read < 0) break
+                        total += read
+                        check(total <= maxBytes) { "Upload exceeds maximum size" }
+                        output.write(buf, 0, read)
+                    }
+                    output.flush()
+                    total
+                }
+            }
         }
-        return if (dest.isFile && dest.length() > 0L) Uri.fromFile(dest) else null
+        val bytes = copied.getOrNull()
+        if (bytes == null || bytes <= 0L) {
+            dest.delete()
+            return null
+        }
+        return bytes
     }
 
     private fun queryDisplayName(uri: Uri): String? = runCatching {

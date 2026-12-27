@@ -31,142 +31,6 @@ import java.net.URLEncoder
 import java.util.Locale
 import java.util.UUID
 
-internal interface NavigationEnginePort {
-    fun loadUrl(
-        tabId: String,
-        url: String,
-        replaceHistory: Boolean,
-        tabHint: BrowserTabState,
-        fingerprintHint: FingerprintConfig,
-        bypassCache: Boolean = false,
-        forceRecycleSession: Boolean = false,
-    )
-
-    fun stopLoading(tabId: String)
-    fun goBack(tabId: String)
-    fun setTabSuspended(tabId: String, suspended: Boolean)
-    fun suspendAndDiscardSession(tabId: String)
-    fun closeTabSession(tabId: String, incognito: Boolean)
-    fun setDesktopMode(tabId: String, desktop: Boolean)
-    fun setPageFrozen(tabId: String, frozen: Boolean)
-    fun updateTranslationWatch(tabId: String, watchText: Boolean, watchImages: Boolean, visibleOnlyImages: Boolean)
-    fun trimMemory(clearImageCache: Boolean, aggressive: Boolean)
-    suspend fun requestExtractReader(tabId: String): JSONObject?
-    suspend fun requestCaptureCacheSnapshot(tabId: String): JSONObject?
-    fun cachePutPageHtml(host: String, url: String, html: String)
-    fun cacheGetPageHtmlFile(tabId: String, host: String, url: String): File?
-    fun openCachedPage(tabId: String, file: File)
-    fun deleteTabSessionState(profileId: String, tabId: String)
-}
-
-internal class AndroidNavigationEnginePort(
-    private val appContext: Context,
-    private val repo: MBrowserRepository,
-    private val geckoEngine: MBrowserGeckoEngine,
-) : NavigationEnginePort {
-    override fun loadUrl(
-        tabId: String,
-        url: String,
-        replaceHistory: Boolean,
-        tabHint: BrowserTabState,
-        fingerprintHint: FingerprintConfig,
-        bypassCache: Boolean,
-        forceRecycleSession: Boolean,
-    ) = geckoEngine.loadUrl(
-        tabId = tabId,
-        url = url,
-        replaceHistory = replaceHistory,
-        tabHint = tabHint,
-        fingerprintHint = fingerprintHint,
-        bypassCache = bypassCache,
-        forceRecycleSession = forceRecycleSession,
-    )
-
-    override fun stopLoading(tabId: String) = geckoEngine.stopLoading(tabId)
-    override fun goBack(tabId: String) = geckoEngine.goBack(tabId)
-    override fun setTabSuspended(tabId: String, suspended: Boolean) = geckoEngine.setTabSuspended(tabId, suspended)
-    override fun suspendAndDiscardSession(tabId: String) = geckoEngine.suspendAndDiscardSession(tabId)
-    override fun closeTabSession(tabId: String, incognito: Boolean) = geckoEngine.closeTabSession(tabId, incognito)
-    override fun setDesktopMode(tabId: String, desktop: Boolean) = geckoEngine.setDesktopMode(tabId, desktop)
-
-    override fun setPageFrozen(tabId: String, frozen: Boolean) {
-        geckoEngine.sendTabCommand("setPageFrozen", tabId) { put("frozen", frozen) }
-    }
-
-    override fun updateTranslationWatch(
-        tabId: String,
-        watchText: Boolean,
-        watchImages: Boolean,
-        visibleOnlyImages: Boolean,
-    ) {
-        if (watchText) {
-            geckoEngine.sendTabCommand("watchTextTranslation", tabId) { put("enabled", true) }
-        }
-        if (watchImages) {
-            geckoEngine.sendTabCommand("setActiveImageTranslationWatch", tabId) {
-                put("enabled", true)
-                put("visibleOnly", visibleOnlyImages)
-            }
-        }
-    }
-
-    override fun trimMemory(clearImageCache: Boolean, aggressive: Boolean) =
-        geckoEngine.storage.trimMemory(clearImageCache = clearImageCache, aggressive = aggressive)
-
-    override suspend fun requestExtractReader(tabId: String): JSONObject? =
-        geckoEngine.requestTabCommand("extractReader", tabId = tabId, timeoutMs = EXTRACT_READER_TIMEOUT_MS)
-
-    override suspend fun requestCaptureCacheSnapshot(tabId: String): JSONObject? =
-        geckoEngine.requestTabCommand("captureCacheSnapshot", tabId, timeoutMs = SNAPSHOT_TIMEOUT_MS)
-
-    override fun cachePutPageHtml(host: String, url: String, html: String) =
-        RustBridge.cachePut(host, "page:$url", "page_html", html.encodeToByteArray())
-
-    override fun cacheGetPageHtmlFile(tabId: String, host: String, url: String): File? {
-        val bytes = RustBridge.cacheGet(host, "page:$url")
-        if (bytes.isEmpty()) return null
-        return runCatching {
-            OfflinePageFiles.write(File(appContext.cacheDir, "cached-$tabId.html"), bytes.decodeToString())
-        }.getOrNull()
-    }
-
-    override fun openCachedPage(tabId: String, file: File) = geckoEngine.offline.openCachedPage(tabId, file)
-
-    override fun deleteTabSessionState(profileId: String, tabId: String) =
-        repo.deleteTabSessionState(profileId, tabId)
-
-    private companion object {
-        const val EXTRACT_READER_TIMEOUT_MS = 2500L
-        const val SNAPSHOT_TIMEOUT_MS = 3500L
-    }
-}
-
-internal interface NavigationCoordinatorHooks {
-    fun isReady(): Boolean
-    fun queueStartupUrl(url: String, profileId: String?, incognito: Boolean?)
-    fun switchProfile(profileId: String)
-    fun syncEngineConfig()
-    fun restoreChrome()
-    fun navigateBack()
-    fun abortTranslation()
-    fun clearMissingOfflineEntry()
-    fun takeOfflineOrigin(tabId: String): OfflineOrigin?
-    fun prepareRestoredOffline(tab: BrowserTabState, readingList: List<ReadingListEntry>)
-    fun dismissActiveWebPromptIf(predicate: (WebPromptRequest?) -> Boolean)
-    fun cancelSiteImageJobs(tabId: String)
-    fun cancelTabSessionSave(tabId: String)
-    fun clearPrivateTranslationCache(tabId: String)
-    fun clearDiscoveryCacheIfNeeded()
-    fun removePopupParent(tabId: String)
-    fun evictTabPreview(tabId: String) {}
-    fun clearFirstPaint(tabId: String) {}
-    fun onBeforeActiveTabChanged(outgoingTabId: String) {}
-}
-
-/**
- * Owns browser navigation commands, URL normalization, tab CRUD, pinning, sleeping,
- * freezing, reader mode, cached page snapshots, and tab group management.
- */
 class NavigationTabsCoordinator internal constructor(
     private val state: UiStateHolder,
     private val persistence: ProfilePersistencePort,
@@ -223,22 +87,57 @@ class NavigationTabsCoordinator internal constructor(
         navigateToUrl(targetUrl, replaceHistory = state.value.activeTab.isOffline)
     }
 
+    internal var pluginHooks: PluginNavHooks? = null
+
     fun navigateToInput(raw: String = state.value.addressInput, searchEngineOverride: SearchEngineEntry? = null) {
         val st = state.value
-        val normalized = normalizeUrl(raw, searchEngineOverride ?: st.activeSearchEngine)
-        navigateToUrl(normalized, replaceHistory = st.activeTab.isOffline)
+        val engine = searchEngineOverride ?: st.activeSearchEngine
+        if (!handlePluginNavigation(raw, st.activeTab, engine)) {
+            navigateToUrl(normalizeUrl(raw, engine), replaceHistory = st.activeTab.isOffline)
+        }
+    }
+
+    private fun handlePluginNavigation(raw: String, tab: BrowserTabState, engine: SearchEngineEntry): Boolean {
+        val intercepted = pluginHooks?.interceptNavigation(raw, tab.id, tab.incognito) ?: return false
+        if (!intercepted.handled) return false
+        intercepted.banner?.let { state.setStatus(it) }
+        when (intercepted.action) {
+            "open_new_tab" -> intercepted.url
+                ?.takeIf(PluginCommandExecutor::isSafeWebUrl)
+                ?.let { createTab(incognito = tab.incognito || intercepted.incognito, url = it) }
+            "rewrite_url" -> intercepted.url
+                ?.takeIf(PluginCommandExecutor::isSafeWebUrl)
+                ?.let { navigateToUrl(it, replaceHistory = tab.isOffline) }
+            "search_query" -> intercepted.query?.let {
+                navigateToUrl(normalizeUrl(it, engine), replaceHistory = tab.isOffline)
+            }
+            "cancel" -> Unit
+        }
+        return true
     }
 
     fun reloadActivePage() {
         val tab = state.value.activeTab
         if (!tab.isOffline && tab.url.startsWith("http", true)) {
-            val hadError = !tab.lastLoadError.isNullOrBlank() || tab.id in state.value.activePageLoads
-            navigateToUrl(
-                url = tab.url,
-                replaceHistory = tab.lastLoadError == null,
-                bypassCache = true,
-                forceRecycleSession = hadError,
+            hooks.abortTranslation()
+            readerTracker.invalidate(tab.id)
+            pageCache.onNavigationStarted(tab.id)
+            state.update { st ->
+                st.copy(
+                    tabs = st.tabs.map {
+                        if (it.id == tab.id) it.copy(lastLoadError = null, lastErrorIsProxy = false) else it
+                    },
+                    pageProgress = INITIAL_NAV_PROGRESS,
+                    tabPageProgress = st.tabPageProgress + (tab.id to INITIAL_NAV_PROGRESS),
+                )
+            }
+            pageLoadTracker.beginOrUpdatePageLoad(
+                tab.id,
+                tab.url,
+                appStr(R.string.nav_preparing, "Preparing navigation"),
+                appStr(R.string.nav_starting, "Navigating → %1\$s", tab.url),
             )
+            enginePort.reload(tabId = tab.id, bypassCache = true, fallbackUrl = tab.url)
         }
     }
 
@@ -380,18 +279,8 @@ class NavigationTabsCoordinator internal constructor(
         if (cust.openHomepageUrlOnHomeButton && cust.homepageUrl.isNotBlank()) navigateToInput(cust.homepageUrl) else openNewTabHome()
     }
 
-    internal fun normalizeUrl(raw: String, engine: SearchEngineEntry): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return state.value.customization.homepageUrl
-        if (trimmed.startsWith("http://", true) || trimmed.startsWith("https://", true)) return trimmed
-        val host = trimmed.substringBefore('/').substringBefore(':')
-        val looksLikeHost = host.contains('.') || host.equals("localhost", true) || trimmed.startsWith("[")
-        if (trimmed.none(Char::isWhitespace) && looksLikeHost) {
-            return "https://$trimmed"
-        }
-        val encoded = URLEncoder.encode(trimmed, "UTF-8").replace("+", "%20")
-        return engine.buildSearchUrl(trimmed, encoded)
-    }
+    internal fun normalizeUrl(raw: String, engine: SearchEngineEntry): String =
+        NavigationTabsHelpers.normalizeUrl(raw, state.value.customization.homepageUrl, engine)
 
     fun createTab(incognito: Boolean = false, url: String = state.value.customization.homepageUrl, groupId: String? = null) {
         val outgoingId = state.value.activeTabId
@@ -444,6 +333,7 @@ class NavigationTabsCoordinator internal constructor(
             )
         }
         persistence.persistActiveProfile()
+        pluginHooks?.onTabEvent("created", next.id, next.url, next.title, next.incognito)
     }
 
     fun selectTab(tabId: String) {
@@ -495,38 +385,41 @@ class NavigationTabsCoordinator internal constructor(
             )
         }
         persistence.persistActiveProfile()
+        if (changed) pluginHooks?.onTabEvent("activated", woken.id, woken.url, woken.title, woken.incognito)
     }
 
     fun closeTab(tabId: String, offerUndo: Boolean = true) {
-        hooks.dismissActiveWebPromptIf { it?.tabId == tabId }
-        if (state.value.activeTabId == tabId) hooks.abortTranslation()
         val st = state.value
         val target = st.tabs.firstOrNull { it.id == tabId } ?: return
         if (target.pinned && offerUndo) return
+        hooks.dismissActiveWebPromptIf { it?.tabId == tabId }
+        if (st.activeTabId == tabId) hooks.abortTranslation()
         cleanupClosedTabResources(st.activeProfileId, target)
         val closingActive = st.activeTabId == tabId
         if (closingActive) hooks.onBeforeActiveTabChanged(tabId)
-        val remaining = st.tabs.filterNot { it.id == tabId }.ifEmpty {
-            listOf(
-                BrowserTabState(
-                    id = "tab-new-${nowMs()}",
-                    profileId = st.activeProfileId,
-                    url = st.customization.homepageUrl,
-                    isNewTabHome = true,
-                ),
-            )
-        }
-        state.update {
+        state.update { cur ->
+            val currentTarget = cur.tabs.firstOrNull { it.id == tabId } ?: return@update cur
+            val remaining = cur.tabs.filterNot { it.id == tabId }.ifEmpty {
+                listOf(
+                    BrowserTabState(
+                        id = "tab-new-${nowMs()}",
+                        profileId = cur.activeProfileId,
+                        url = cur.customization.homepageUrl,
+                        isNewTabHome = true,
+                    ),
+                )
+            }
             applyCloseTabState(
-                current = it,
-                target = target,
+                current = cur,
+                target = currentTarget,
                 remaining = remaining,
                 offerUndo = offerUndo,
-                undoBanner = resolveCloseUndoBanner(it.undoBanner, offerUndo, target.incognito, target.id),
+                undoBanner = resolveCloseUndoBanner(cur.undoBanner, offerUndo, currentTarget.incognito, currentTarget.id),
             )
         }
         if (target.incognito) hooks.syncEngineConfig()
         persistence.persistActiveProfile()
+        pluginHooks?.onTabEvent("closed", target.id, target.url, target.title, target.incognito)
     }
 
     private fun cleanupClosedTabResources(profileId: String, target: BrowserTabState) {
@@ -550,60 +443,25 @@ class NavigationTabsCoordinator internal constructor(
         offerUndo: Boolean,
         incognito: Boolean,
         tabId: String,
-    ): UndoBannerState? = when {
-        !offerUndo -> current
-        incognito -> UndoBannerState(appStr(R.string.nav_private_tab_closed, "Private tab closed"))
-        else -> UndoBannerState(
-            appStr(R.string.nav_tab_closed, "Tab closed"),
-            appStr(R.string.common_undo, "Undo"),
-            "undo-tab",
-            targetId = tabId,
-        )
-    }
+    ): UndoBannerState? = NavigationTabsHelpers.resolveCloseUndoBanner(current, offerUndo, incognito, tabId)
 
     fun closeUnpinnedTabs() {
         val st = state.value
         val toClose = st.tabs.filterNot { it.pinned || it.incognito }
         val closeIds = toClose.map { it.id }.toSet()
-        val kept = st.tabs.filter { it.pinned || it.incognito }.ifEmpty {
-            listOf(
-                BrowserTabState(
-                    id = "tab-home-${nowMs()}",
-                    profileId = st.activeProfileId,
-                    url = st.customization.homepageUrl,
-                    isNewTabHome = true,
-                ),
-            )
-        }
-        val nextActive = kept.firstOrNull { it.id == st.activeTabId } ?: kept.first()
-        val activeChanged = nextActive.id != st.activeTabId
-        if (activeChanged) {
+        hooks.dismissActiveWebPromptIf { it?.tabId in closeIds }
+        val activeClosing = st.activeTabId in closeIds
+        if (activeClosing) {
             hooks.onBeforeActiveTabChanged(st.activeTabId)
             hooks.abortTranslation()
-            hooks.dismissActiveWebPromptIf { it?.tabId in closeIds }
         }
         toClose.forEach { cleanupClosedTabResources(st.activeProfileId, it) }
-        val nextDisplay = if (activeChanged) resolveTabDisplayState(nextActive, st.customization.homepageUrl) else null
-        state.update {
-            val nextLoads = it.activePageLoads - closeIds
-            val nextTabProgress = it.tabPageProgress - closeIds
-            val nextUndo = if (it.undoBanner?.undoType == "undo-tab") null else it.undoBanner
-            it.copy(
-                tabs = kept,
-                closedTabs = (toClose.map { c -> ClosedTabRecord(c) } + it.closedTabs).take(MAX_CLOSED_TABS),
-                activeTabId = nextActive.id,
-                addressInput = nextDisplay?.addressInput ?: it.addressInput,
-                showNewTabHome = nextDisplay?.showNewTabHome ?: it.showNewTabHome,
-                pageProgress = if (activeChanged) resolveTabPageProgress(nextActive.id, nextLoads, nextTabProgress) else it.pageProgress,
-                activePageLoads = nextLoads,
-                tabPageProgress = nextTabProgress,
-                readerArticlesByTab = it.readerArticlesByTab - closeIds,
-                sessionVersions = it.sessionVersions - closeIds,
-                undoBanner = nextUndo,
-                statusBanner = appStr(R.string.nav_unpinned_closed, "Unpinned regular tabs closed"),
-            )
+        state.update { cur ->
+            applyCloseUnpinnedTabsState(cur, toClose, closeIds, nowMs())
         }
+        hooks.syncEngineConfig()
         persistence.persistActiveProfile()
+        toClose.forEach { tab -> pluginHooks?.onTabEvent("closed", tab.id, tab.url, tab.title, tab.incognito) }
     }
 
     @JvmOverloads
@@ -725,38 +583,10 @@ class NavigationTabsCoordinator internal constructor(
         hooks.syncEngineConfig()
     }
 
-    private suspend fun resolveReaderContent(tab: BrowserTabState): Pair<String, List<String>> {
-        val extracted = if (tab.offlineEntryId == null) enginePort.requestExtractReader(tab.id) else null
-        val arr = extracted?.optJSONArray("blocks")
-        var blocks = if (arr != null) {
-            (0 until arr.length()).mapNotNull { i -> arr.optString(i).trim().takeIf { it.isNotEmpty() } }
-        } else {
-            emptyList()
-        }
-        var title = extracted?.optString("title").orEmpty().ifBlank { tab.title }
-        if (blocks.isEmpty()) {
-            val offlinePath = tab.offlineEntryId?.let { id -> state.value.readingList.firstOrNull { it.id == id }?.offlineHtmlPath }
-            val offlineHtml = offlinePath?.let(::File)?.takeIf { it.exists() }?.let { runCatching { it.readText() }.getOrNull() }
-            if (!offlineHtml.isNullOrBlank()) {
-                val (parsedTitle, parsedBlocks) = ReaderArticleExtractor.extractArticleBlocksFromHtml(offlineHtml)
-                if (parsedTitle.isNotBlank()) title = parsedTitle
-                blocks = parsedBlocks
-            }
-        }
-        if (blocks.isEmpty() && tab.url.startsWith("http")) {
-            val host = hostOf(tab.url)
-            val htmlText = proxyPort.fetchBytesWithProxy(tab.url, tab.incognito)?.first?.let { String(it, Charsets.UTF_8) }
-                ?: if (host.isNotBlank()) enginePort.cacheGetPageHtmlFile(tab.id, host, tab.url)?.readText() else null
-            if (!htmlText.isNullOrBlank()) {
-                val (parsedTitle, parsedBlocks) = ReaderArticleExtractor.extractArticleBlocksFromHtml(htmlText)
-                if (parsedTitle.isNotBlank()) title = parsedTitle
-                blocks = parsedBlocks
-            }
-        }
-        return title to blocks
-    }
+    private suspend fun resolveReaderContent(tab: BrowserTabState): Pair<String, List<String>> =
+        resolveReaderContentHelper(tab, state, enginePort, proxyPort, pluginHooks)
 
-    private fun hostOf(url: String): String = runCatching { URI(url).host.orEmpty() }.getOrDefault("")
+    private fun hostOf(url: String): String = NavigationTabsHelpers.hostOf(url)
 
     private companion object {
         const val INITIAL_NAV_PROGRESS = 5

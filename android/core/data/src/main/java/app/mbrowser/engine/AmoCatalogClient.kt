@@ -123,19 +123,24 @@ object AmoCatalogClient {
         )
 
     fun buildAddonDetailUrl(slug: String): String {
-        val cleanSlug = URLEncoder.encode(slug.trim(), "UTF-8")
+        val raw = slug.trim()
+        require(raw.isNotEmpty() && ".." !in raw && '/' !in raw && '\\' !in raw) {
+            "Invalid AMO addon slug"
+        }
+        val cleanSlug = URLEncoder.encode(raw, "UTF-8")
         val lang = AppLocaleManager.effectiveLanguageCode()
         return "$AMO_API_BASE/addon/$cleanSlug/?lang=$lang"
     }
 
     fun buildSearchUrl(query: String): String {
         val cleanQuery = URLEncoder.encode(query.trim(), "UTF-8")
-        return "$AMO_API_BASE/search/?q=$cleanQuery&app=android&type=extension&page_size=$AMO_PAGE_SIZE&lang=ru"
+        val lang = AppLocaleManager.effectiveLanguageCode()
+        return "$AMO_API_BASE/search/?q=$cleanQuery&app=android&type=extension&page_size=$AMO_PAGE_SIZE&lang=$lang"
     }
 
     fun isTrustedAmoXpiUrl(url: String): Boolean {
         val parsed = runCatching { URL(url.trim()) }.getOrNull() ?: return false
-        if (!parsed.protocol.equals("https", ignoreCase = true)) return false
+        if (!parsed.protocol.equals("https", ignoreCase = true) || parsed.userInfo != null) return false
         val host = parsed.host.orEmpty().lowercase(Locale.ROOT)
         val path = parsed.path.orEmpty().lowercase(Locale.ROOT)
         return host in trustedAmoHosts && path.endsWith(".xpi")
@@ -144,7 +149,7 @@ object AmoCatalogClient {
     fun isAllowedCustomXpiUrl(url: String): Boolean {
         val parsed = runCatching { URL(url.trim()) }.getOrNull() ?: return false
         val httpsOk = parsed.protocol.equals("https", ignoreCase = true)
-        val hostOk = !parsed.host.isNullOrBlank()
+        val hostOk = !parsed.host.isNullOrBlank() && parsed.userInfo == null
         return httpsOk && hostOk
     }
 
@@ -171,7 +176,8 @@ object AmoCatalogClient {
         val versionStr = currentVersion?.optStr("version").orEmpty()
         val fileObj = currentVersion?.get("file") as? JsonObject
         val downloadUrl = fileObj?.optStr("url").orEmpty()
-        val homepageUrl = extractLocalizedString(obj, "homepage")
+        val rawHomepage = extractLocalizedString(obj, "homepage")
+        val homepageUrl = rawHomepage.takeIf(::isSafeHttpUrlNoUserInfo).orEmpty()
         val ratings = obj["ratings"] as? JsonObject
         val avgRating = (ratings?.get("average") as? JsonPrimitive)?.doubleOrNull?.takeIf { !it.isNaN() } ?: 0.0
         val usersCount = (obj["average_daily_users"] as? JsonPrimitive)?.longOrNull ?: 0L
@@ -192,11 +198,21 @@ object AmoCatalogClient {
     private fun JsonObject.optStr(key: String): String =
         (this[key] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
 
+    private fun isSafeHttpUrlNoUserInfo(url: String): Boolean {
+        val parsed = runCatching { URL(url.trim()) }.getOrNull() ?: return false
+        val proto = parsed.protocol.lowercase(Locale.ROOT)
+        return (proto == "https" || proto == "http") && !parsed.host.isNullOrBlank() && parsed.userInfo == null
+    }
+
     private fun extractLocalizedString(obj: JsonObject, key: String): String {
         val raw = obj[key] ?: return ""
         if (raw is JsonPrimitive) return raw.contentOrNull?.trim().orEmpty()
         val map = raw as? JsonObject ?: return ""
-        val preferred = listOf("ru", "en-US", "en")
+        val preferred = if (AppLocaleManager.isRussian()) {
+            listOf("ru", "en-US", "en")
+        } else {
+            listOf("en-US", "en", "ru")
+        }
         return preferred.firstNotNullOfOrNull { lang ->
             map.optStr(lang).takeIf(String::isNotEmpty)
         } ?: map.keys.asSequence()

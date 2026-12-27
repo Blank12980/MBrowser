@@ -83,8 +83,11 @@ fun MBrowserTheme(
             primaryContainer = ext.accentQuiet,
             onPrimaryContainer = ext.accent,
             secondary = ext.positive,
+            onSecondary = ext.onAccent,
             tertiary = ext.warning,
+            onTertiary = ext.onAccent,
             error = ext.error,
+            onError = ext.onAccent,
             background = ext.canvas,
             surface = ext.surface,
             surfaceVariant = ext.surfaceQuiet,
@@ -101,8 +104,11 @@ fun MBrowserTheme(
             primaryContainer = ext.accentQuiet,
             onPrimaryContainer = ext.accent,
             secondary = ext.positive,
+            onSecondary = ext.onAccent,
             tertiary = ext.warning,
+            onTertiary = ext.onAccent,
             error = ext.error,
+            onError = ext.onAccent,
             background = ext.canvas,
             surface = ext.surface,
             surfaceVariant = ext.surfaceQuiet,
@@ -209,6 +215,7 @@ fun SubScreenTopBar(
 ) {
     MBrowserCompactTopBar(
         title = title,
+        subtitle = subtitle,
         onBack = onBack,
         trailing = if (trailing != null) {
             { trailing() }

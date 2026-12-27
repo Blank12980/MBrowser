@@ -71,6 +71,7 @@ import app.mbrowser.ui.theme.MBrowserSecondaryButton
 import app.mbrowser.ui.theme.MBrowserTextField
 import app.mbrowser.ui.theme.RuleListRow
 import app.mbrowser.ui.theme.SubheadTitle
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -94,36 +95,23 @@ internal suspend fun sharePdfDocument(
     onNotify: (String) -> Unit,
 ) {
     val file = withContext(Dispatchers.IO) {
-        runCatching {
-            val shareDir = File(context.cacheDir, "shared")
-            val dest = safeChildFile(shareDir, source.name.ifBlank { "document.pdf" }, "document.pdf")
-            val sessionFile = activeSession?.activeFile
-            when {
-                sessionFile != null && sessionFile.isFile -> {
-                    sessionFile.inputStream().use { input ->
-                        dest.outputStream().use { output -> input.copyTo(output) }
-                    }
-                    dest
-                }
-                source.bytes != null -> {
-                    dest.writeBytes(source.bytes!!)
-                    dest
-                }
-                source.uri != null -> {
-                    context.contentResolver.openInputStream(source.uri!!)?.use { input ->
-                        dest.outputStream().use { output -> input.copyTo(output) }
-                    } ?: return@runCatching null
-                    dest
-                }
-                else -> null
-            }
-        }.getOrNull()
+        try {
+            copyPdfForShare(context, activeSession, source)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (_: java.io.IOException) {
+            null
+        } catch (_: SecurityException) {
+            null
+        } catch (_: IllegalArgumentException) {
+            null
+        }
     }
     if (file == null || !file.isFile) {
         onNotify(appStr(R.string.pdf_share_failed, "Failed to prepare PDF for sharing"))
         return
     }
-    runCatching {
+    try {
         val uri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         val intent = Intent(Intent.ACTION_SEND).apply {
             type = "application/pdf"
@@ -131,7 +119,9 @@ internal suspend fun sharePdfDocument(
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
         context.startActivity(Intent.createChooser(intent, file.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-    }.onFailure {
+    } catch (_: IllegalArgumentException) {
+        onNotify(appStr(R.string.pdf_share_failed, "Failed to prepare PDF for sharing"))
+    } catch (_: android.content.ActivityNotFoundException) {
         onNotify(appStr(R.string.pdf_share_failed, "Failed to prepare PDF for sharing"))
     }
 }
@@ -182,23 +172,44 @@ private fun buildPdfPrintAdapter(
         cancellationSignal: CancellationSignal?,
         callback: WriteResultCallback?,
     ) {
+        if (cancellationSignal?.isCanceled == true) {
+            callback?.onWriteCancelled()
+            return
+        }
         if (destination == null) {
             callback?.onWriteFailed(appStr(R.string.pdf_print_no_fd, "Missing print file descriptor"))
             return
         }
+        var cancelled = false
         runCatching {
             FileOutputStream(destination.fileDescriptor).use { out ->
                 val srcBytes = source.bytes
                 val srcUri = source.uri
                 when {
-                    file != null && file.isFile -> file.inputStream().use { it.copyTo(out) }
-                    srcBytes != null -> out.write(srcBytes)
-                    srcUri != null -> context.contentResolver.openInputStream(srcUri)?.use { it.copyTo(out) }
+                    file != null && file.isFile -> file.inputStream().use {
+                        cancelled = !copyStreamWithCancellation(it, out, cancellationSignal)
+                    }
+                    srcBytes != null -> cancelled = !copyStreamWithCancellation(
+                        srcBytes.inputStream(),
+                        out,
+                        cancellationSignal,
+                    )
+                    srcUri != null -> context.contentResolver.openInputStream(srcUri)?.use {
+                        cancelled = !copyStreamWithCancellation(it, out, cancellationSignal)
+                    }
                 }
             }
-            callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+            if (cancelled || cancellationSignal?.isCanceled == true) {
+                callback?.onWriteCancelled()
+            } else {
+                callback?.onWriteFinished(arrayOf(PageRange.ALL_PAGES))
+            }
         }.onFailure { err ->
-            callback?.onWriteFailed(err.message ?: appStr(R.string.pdf_print_failed, "Print error"))
+            if (cancellationSignal?.isCanceled == true) {
+                callback?.onWriteCancelled()
+            } else {
+                callback?.onWriteFailed(err.message ?: appStr(R.string.pdf_print_failed, "Print error"))
+            }
         }
     }
 }

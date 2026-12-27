@@ -10,6 +10,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,6 +40,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SheetValue
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
@@ -112,12 +114,13 @@ fun MBrowserBottomSheet(
     onDismiss: () -> Unit,
     extraHeaderActions: (@Composable RowScope.() -> Unit)? = null,
     scrollableBody: Boolean = true,
+    dismissible: Boolean = true,
     footer: (@Composable ColumnScope.() -> Unit)? = null,
     body: @Composable ColumnScope.() -> Unit,
 ) {
     val c = MBrowserColors
     val overlayKeyboard = LocalKeyboardOverlaysContent.current
-    MBrowserModalSheet(onDismiss, overlayKeyboard) {
+    MBrowserModalSheet(onDismiss, overlayKeyboard, dismissible = dismissible) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -169,15 +172,20 @@ fun MBrowserBottomSheet(
 fun MBrowserModalSheet(
     onDismiss: () -> Unit,
     overlayKeyboard: Boolean,
+    dismissible: Boolean = true,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = MBrowserColors
+    val safeDismiss: () -> Unit = { if (dismissible) onDismiss() }
     CompositionLocalProvider(LocalInsideSheet provides true) {
         if (!overlayKeyboard) {
             ModalBottomSheet(
-                onDismissRequest = onDismiss,
+                onDismissRequest = safeDismiss,
                 modifier = Modifier.statusBarsPadding().padding(top = 12.dp),
-                sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+                sheetState = rememberModalBottomSheetState(
+                    skipPartiallyExpanded = true,
+                    confirmValueChange = { target -> target != SheetValue.Hidden || dismissible },
+                ),
                 containerColor = c.surface,
                 scrimColor = c.scrim,
                 shape = MBrowserTokens.SheetTopShape,
@@ -195,7 +203,7 @@ fun MBrowserModalSheet(
         } else {
             // Material's sheet applies IME padding to its outer layout.
             Dialog(
-                onDismissRequest = onDismiss,
+                onDismissRequest = safeDismiss,
                 properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false),
             ) {
                 SheetRefreshRate(disableWindowAnimation = true)
@@ -210,7 +218,11 @@ fun MBrowserModalSheet(
                     Box(
                         Modifier.matchParentSize()
                             .drawBehind { drawRect(c.scrim.copy(alpha = c.scrim.alpha * opening.value)) }
-                            .clickable(onClick = onDismiss),
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null,
+                                onClick = safeDismiss,
+                            ),
                     )
                     Surface(
                         modifier = Modifier.align(Alignment.BottomCenter).statusBarsPadding().padding(top = 12.dp)

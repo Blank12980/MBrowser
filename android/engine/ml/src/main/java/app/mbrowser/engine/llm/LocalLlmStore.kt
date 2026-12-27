@@ -12,6 +12,7 @@ import app.mbrowser.engine.HttpFileTransfer
 import app.mbrowser.engine.NetworkAddressPolicy
 import app.mbrowser.engine.ml.R
 import app.mbrowser.engine.mlStr
+import app.mbrowser.engine.translation.OfflineMlRuntimePool
 import app.mbrowser.engine.translation.TranslationModelPackage
 import app.mbrowser.engine.translation.TranslationModelStore
 import app.mbrowser.rust.RustBridge
@@ -25,18 +26,31 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.encodeToString
+import java.io.BufferedInputStream
+import java.io.EOFException
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.net.InetAddress
+import java.net.InetSocketAddress
 import java.net.Proxy
+import java.net.Socket
 import java.net.URI
+import java.nio.file.AtomicMoveNotSupportedException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption.ATOMIC_MOVE
 import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.security.MessageDigest
 import java.util.Locale
 import java.util.UUID
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SNIHostName
+import javax.net.ssl.SSLPeerUnverifiedException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
 
 @Serializable
 internal data class LocalLlmCatalogOverride(
@@ -97,25 +111,31 @@ class LocalLlmStore(
         val sourceInfo = queryUriMeta(uri)
         val rawName = customDisplayName?.trim().takeIf { !it.isNullOrBlank() } ?: sourceInfo.first
         val cleanName = sanitizeDisplayName(rawName)
-        mutex.withLock {
-            weightsDir.mkdirs()
-            val staging = File(weightsDir, ".import-${UUID.randomUUID()}.gguf")
-            try {
-                val (sizeBytes, sha256) = copyFromUri(uri, staging, sourceInfo.second, onProgress)
-                registerValidatedGgufFile(
-                    staging = staging,
-                    meta = PendingGgufMeta(
-                        id = "custom-${UUID.randomUUID().toString().take(ID_SUFFIX_LEN)}",
-                        displayName = cleanName,
-                        fileName = cleanFileName(sourceInfo.first),
-                        sizeBytes = sizeBytes,
-                        sha256 = sha256,
-                        source = LocalLlmSource.IMPORTED,
-                    ),
-                )
-            } finally {
-                if (staging.exists()) staging.delete()
+        if (sourceInfo.second > 0L) {
+            check(sourceInfo.second <= MAX_GGUF_BYTES) {
+                mlStr(R.string.ml_llm_size_limit, "GGUF file exceeds allowed limit")
             }
+        }
+        weightsDir.mkdirs()
+        val requiredBytes = sourceInfo.second.takeIf { it > 0L } ?: MIN_GGUF_BYTES
+        check(weightsDir.usableSpace >= requiredBytes) {
+            mlStr(R.string.ml_llm_no_space, "Not enough free space for GGUF model")
+        }
+        val staging = File(weightsDir, ".import-${UUID.randomUUID()}.gguf")
+        try {
+            val (sizeBytes, sha256) = copyFromUri(uri, staging, sourceInfo.second, onProgress)
+            val meta = PendingGgufMeta(
+                id = "custom-${UUID.randomUUID().toString().take(ID_SUFFIX_LEN)}",
+                displayName = cleanName,
+                fileName = cleanFileName(sourceInfo.first),
+                sizeBytes = sizeBytes,
+                sha256 = sha256,
+                source = LocalLlmSource.IMPORTED,
+            )
+            val inspection = GgufHeaderInspector.inspect(staging).getOrThrow()
+            mutex.withLock { registerValidatedGgufFileLocked(staging, meta, inspection) }
+        } finally {
+            if (staging.exists()) staging.delete()
         }
     }
 
@@ -144,40 +164,75 @@ class LocalLlmStore(
                 priorCheck?.invoke(hopUrl)
             },
         )
-        mutex.withLock {
-            weightsDir.mkdirs()
-            val staging = File(weightsDir, ".download-${UUID.randomUUID()}.gguf")
-            try {
-                transfer.download(
-                    source = parsed.toASCIIString(),
-                    destination = staging,
-                    options = hardenedOptions,
-                    onProgress = { progress ->
-                        check(progress.bytes <= MAX_GGUF_BYTES && (progress.total <= 0L || progress.total <= MAX_GGUF_BYTES)) {
-                            mlStr(R.string.ml_llm_size_limit, "GGUF file exceeds allowed limit")
-                        }
-                        onProgress(progress.bytes, progress.total)
-                    },
-                )
-                val sha256 = computeSha256(staging)
-                if (expectedHex != null) {
-                    check(sha256 == expectedHex) { mlStr(R.string.ml_llm_sha_mismatch, "SHA-256 checksum mismatch") }
-                }
-                registerValidatedGgufFile(
-                    staging = staging,
-                    meta = PendingGgufMeta(
-                        id = "dl-${UUID.randomUUID().toString().take(ID_SUFFIX_LEN)}",
-                        displayName = cleanName,
-                        fileName = cleanFileName(urlFile),
-                        sizeBytes = staging.length(),
-                        sha256 = sha256,
-                        source = LocalLlmSource.DOWNLOADED,
-                    ),
-                )
-            } finally {
-                if (staging.exists()) staging.delete()
-            }
+        weightsDir.mkdirs()
+        check(weightsDir.usableSpace >= MIN_GGUF_BYTES) {
+            mlStr(R.string.ml_llm_no_space, "Not enough free space for GGUF model")
         }
+        val staging = File(weightsDir, ".download-${UUID.randomUUID()}.gguf")
+        try {
+            performDownloadTransfer(parsed, staging, hardenedOptions, transfer, onProgress)
+            val sha256 = computeSha256(staging)
+            if (expectedHex != null) {
+                check(sha256 == expectedHex) { mlStr(R.string.ml_llm_sha_mismatch, "SHA-256 checksum mismatch") }
+            }
+            val meta = PendingGgufMeta(
+                id = "dl-${UUID.randomUUID().toString().take(ID_SUFFIX_LEN)}",
+                displayName = cleanName,
+                fileName = cleanFileName(urlFile),
+                sizeBytes = staging.length(),
+                sha256 = sha256,
+                source = LocalLlmSource.DOWNLOADED,
+            )
+            val inspection = GgufHeaderInspector.inspect(staging).getOrThrow()
+            mutex.withLock { registerValidatedGgufFileLocked(staging, meta, inspection) }
+        } finally {
+            cleanupDownloadArtifacts(staging)
+        }
+    }
+
+    private suspend fun performDownloadTransfer(
+        parsed: URI,
+        staging: File,
+        hardenedOptions: HttpFileTransfer.Options,
+        transfer: HttpFileTransfer,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        if (hardenedOptions.proxy == Proxy.NO_PROXY) {
+            PinnedHttpsDownloader.download(
+                startUrl = parsed.toASCIIString(),
+                destination = staging,
+                userAgent = hardenedOptions.userAgent,
+                checkDestination = hardenedOptions.checkDestination,
+                onProgress = onProgress,
+            )
+            return
+        }
+        transfer.download(
+            source = parsed.toASCIIString(),
+            destination = staging,
+            options = hardenedOptions,
+            onProgress = { progress ->
+                check(progress.bytes <= MAX_GGUF_BYTES && (progress.total <= 0L || progress.total <= MAX_GGUF_BYTES)) {
+                    mlStr(R.string.ml_llm_size_limit, "GGUF file exceeds allowed limit")
+                }
+                if (progress.total > progress.bytes) {
+                    check(weightsDir.usableSpace >= progress.total - progress.bytes) {
+                        mlStr(R.string.ml_llm_no_space, "Not enough free space for GGUF model")
+                    }
+                }
+                onProgress(progress.bytes, progress.total)
+            },
+        )
+    }
+
+    private fun cleanupDownloadArtifacts(staging: File) {
+        if (staging.exists()) staging.delete()
+        val part = File(staging.parentFile, "${staging.name}.mbrowser-part")
+        val ranges = File(part.path + ".ranges")
+        val rangesNew = File(ranges.path + ".new")
+        if (part.exists()) part.delete()
+        if (ranges.exists()) ranges.delete()
+        if (rangesNew.exists()) rangesNew.delete()
     }
 
     suspend fun updateConfig(modelId: String, config: LocalLlmConfig) = withContext(Dispatchers.IO) {
@@ -197,24 +252,44 @@ class LocalLlmStore(
 
     suspend fun toggleEnabled(modelId: String) = withContext(Dispatchers.IO) {
         val id = LocalLlmEntry.stripRoutingPrefix(modelId)
+        var disabledPath: String? = null
         mutex.withLock {
             val state = readRegistry()
             val updated = if (isCatalogId(id)) {
                 val prev = state.catalogOverrides[id] ?: LocalLlmCatalogOverride()
-                state.copy(catalogOverrides = state.catalogOverrides + (id to prev.copy(enabled = !prev.enabled)))
+                val nextEnabled = !prev.enabled
+                if (!nextEnabled) disabledPath = translationModels.installedPath(id)?.absolutePath
+                state.copy(catalogOverrides = state.catalogOverrides + (id to prev.copy(enabled = nextEnabled)))
             } else {
-                state.copy(entries = state.entries.map { if (it.id == id) it.copy(enabled = !it.enabled) else it })
+                state.copy(entries = state.entries.map {
+                    if (it.id == id) {
+                        val nextEnabled = !it.enabled
+                        if (!nextEnabled) disabledPath = it.localPath
+                        it.copy(enabled = nextEnabled)
+                    } else it
+                })
             }
             writeRegistry(updated)
+        }
+        val activePath = OfflineMlRuntimePool.activeLocalLlmPath
+        if (disabledPath != null && activePath != null && activePath.startsWith(disabledPath)) {
+            OfflineMlRuntimePool.clearLocalSlm()
         }
     }
 
     suspend fun deleteCustomModel(modelId: String) = withContext(Dispatchers.IO) {
         val id = LocalLlmEntry.stripRoutingPrefix(modelId)
+        OfflineMlRuntimePool.tryEvictIdle()
         mutex.withLock {
             val state = readRegistry()
             val target = state.entries.firstOrNull { it.id == id } ?: return@withLock
-            File(target.localPath).delete()
+            val targetFile = File(target.localPath)
+            check(!OfflineMlRuntimePool.isFileInUse(targetFile)) {
+                mlStr(R.string.ml_store_wait_tr, "Wait for translation to finish")
+            }
+            check(!targetFile.exists() || targetFile.delete()) {
+                mlStr(R.string.ml_store_delete_err, "Failed to delete model")
+            }
             writeRegistry(state.copy(entries = state.entries.filterNot { it.id == id }))
         }
     }
@@ -251,16 +326,16 @@ class LocalLlmStore(
         val source: LocalLlmSource,
     )
 
-    private fun registerValidatedGgufFile(
+    private fun registerValidatedGgufFileLocked(
         staging: File,
         meta: PendingGgufMeta,
+        inspection: GgufInspectionResult,
     ): LocalLlmEntry {
         require(meta.sizeBytes in MIN_GGUF_BYTES..MAX_GGUF_BYTES) {
             mlStr(R.string.ml_llm_bad_size, "Invalid GGUF file size")
         }
-        val inspection = GgufHeaderInspector.inspect(staging).getOrThrow()
         val dest = File(weightsDir, "${meta.id}.gguf")
-        Files.move(staging.toPath(), dest.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        moveAtomicOrReplace(staging, dest)
         val entry = LocalLlmEntry(
             id = meta.id,
             displayName = meta.displayName,
@@ -279,11 +354,19 @@ class LocalLlmStore(
             } else {
                 mlStr(R.string.ml_llm_src_https, "HTTPS download")
             },
-            config = LocalLlmConfig(ctxSize = inspection.contextLength.coerceIn(MIN_CTX_SIZE, DEFAULT_MAX_CTX)),
+            config = sanitizeConfig(LocalLlmConfig(ctxSize = inspection.contextLength.coerceIn(MIN_CTX_SIZE, DEFAULT_MAX_CTX))),
         )
         val cur = readRegistry()
         writeRegistry(cur.copy(entries = cur.entries.filterNot { it.id == meta.id } + entry))
         return entry
+    }
+
+    private fun moveAtomicOrReplace(src: File, dst: File) {
+        try {
+            Files.move(src.toPath(), dst.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        } catch (_: AtomicMoveNotSupportedException) {
+            Files.move(src.toPath(), dst.toPath(), REPLACE_EXISTING)
+        }
     }
 
     private suspend fun copyFromUri(
@@ -292,10 +375,14 @@ class LocalLlmStore(
         expectedBytes: Long,
         onProgress: (Long, Long) -> Unit,
     ): Pair<Long, String> {
-        val stream: InputStream = appContext.contentResolver.openInputStream(uri)
-            ?: error(mlStr(R.string.ml_llm_open_err, "Failed to open selected GGUF file"))
+        val stream: InputStream = try {
+            appContext.contentResolver.openInputStream(uri)
+        } catch (se: SecurityException) {
+            throw IllegalStateException(mlStr(R.string.ml_llm_open_err, "Failed to open selected GGUF file"), se)
+        } ?: error(mlStr(R.string.ml_llm_open_err, "Failed to open selected GGUF file"))
         val digest = MessageDigest.getInstance("SHA-256")
         var total = 0L
+        var lastEmitMs = 0L
         stream.use { input ->
             dest.outputStream().use { out ->
                 val buf = ByteArray(COPY_BUF_SIZE)
@@ -310,11 +397,16 @@ class LocalLlmStore(
                         out.write(buf, 0, n)
                         digest.update(buf, 0, n)
                     }
-                    onProgress(total, expectedBytes)
+                    val now = System.nanoTime() / NANOS_PER_MS
+                    if (lastEmitMs == 0L || now - lastEmitMs >= PROGRESS_THROTTLE_MS) {
+                        lastEmitMs = now
+                        onProgress(total, expectedBytes)
+                    }
                     n = input.read(buf)
                 }
             }
         }
+        onProgress(total, expectedBytes.takeIf { it > 0L } ?: total)
         return total to digest.digest().joinToString("") { "%02x".format(it) }
     }
 
@@ -322,53 +414,28 @@ class LocalLlmStore(
         var name = uri.lastPathSegment ?: "model.gguf"
         var size = -1L
         if (uri.scheme == "content") {
-            appContext.contentResolver.query(
-                uri,
-                arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
-                null,
-                null,
-                null,
-            )?.use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
-                    if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
-                    if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+            runCatching {
+                appContext.contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                        val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                        if (nameIdx >= 0 && !cursor.isNull(nameIdx)) name = cursor.getString(nameIdx)
+                        if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) size = cursor.getLong(sizeIdx)
+                    }
                 }
             }
         }
         return name to size
     }
 
-    internal fun validatePublicHttpsUrl(rawUrl: String, proxy: Proxy = Proxy.NO_PROXY): URI {
-        val parsed = runCatching { URI(rawUrl.trim()).parseServerAuthority() }.getOrNull()
-            ?: error(mlStr(R.string.ml_llm_bad_url, "Invalid download URL"))
-        val host = NetworkAddressPolicy.normalizeHost(parsed.host.orEmpty())
-        requirePublicHttpsShape(parsed, host)
-        val literalAddr = NetworkAddressPolicy.parseIpLiteralOrNull(host)
-        if (literalAddr != null) {
-            require(!NetworkAddressPolicy.isNonPublicAddress(literalAddr)) {
-                mlStr(R.string.ml_llm_private_ip, "Local and private network addresses are not allowed")
-            }
-            return parsed
-        }
-        if (proxy != Proxy.NO_PROXY) return parsed
-        val addrs = runCatching { InetAddress.getAllByName(host) }.getOrNull()
-            ?: error(mlStr(R.string.ml_llm_dns_err, "Failed to resolve host %1\$s", host))
-        require(addrs.isNotEmpty() && addrs.none(NetworkAddressPolicy::isNonPublicAddress)) {
-            mlStr(R.string.ml_llm_private_ip, "Local and private network addresses are not allowed")
-        }
-        return parsed
-    }
-
-    private fun requirePublicHttpsShape(parsed: URI, host: String) {
-        val isHttps = parsed.scheme.equals("https", ignoreCase = true)
-        val hasUserInfo = parsed.rawUserInfo != null
-        val isDisallowed = NetworkAddressPolicy.isDisallowedHostName(host)
-        require(isHttps && !hasUserInfo && !isDisallowed) {
-            mlStr(R.string.ml_llm_https_only, "Only public HTTPS links are allowed")
-        }
-    }
+    internal fun validatePublicHttpsUrl(rawUrl: String, proxy: Proxy = Proxy.NO_PROXY): URI =
+        PinnedHttpsDownloader.validatePublicHttpsUrl(rawUrl, proxy)
 
     internal fun isNonPublicAddress(addr: InetAddress): Boolean =
         NetworkAddressPolicy.isNonPublicAddress(addr)
@@ -389,14 +456,23 @@ class LocalLlmStore(
     private fun isCatalogId(id: String): Boolean =
         translationModels.localLlmPackages().any { it.id == id }
 
-    private fun sanitizeConfig(cfg: LocalLlmConfig): LocalLlmConfig = cfg.copy(
-        ctxSize = cfg.ctxSize.coerceIn(MIN_CTX_SIZE, MAX_CFG_CTX),
-        threads = cfg.threads.coerceIn(0, MAX_THREADS),
-        maxTokens = cfg.maxTokens.coerceIn(MIN_TOKENS, MAX_CFG_TOKENS),
-        temperature = cfg.temperature.coerceIn(0f, MAX_TEMP),
-        topP = cfg.topP.coerceIn(MIN_TOP_P, 1f),
-        repeatPenalty = cfg.repeatPenalty.coerceIn(1f, MAX_REPEAT_PENALTY),
-    )
+    internal fun sanitizeConfig(cfg: LocalLlmConfig): LocalLlmConfig {
+        val boundedCtx = cfg.ctxSize.coerceIn(MIN_CTX_SIZE, MAX_CFG_CTX)
+        val maxAllowedTokens = (boundedCtx * MAX_TOKENS_CTX_NUM / MAX_TOKENS_CTX_DEN).coerceAtLeast(MIN_TOKENS)
+        return cfg.copy(
+            ctxSize = boundedCtx,
+            threads = cfg.threads.coerceIn(0, MAX_THREADS),
+            maxTokens = cfg.maxTokens.coerceIn(MIN_TOKENS, minOf(MAX_CFG_TOKENS, maxAllowedTokens)),
+            temperature = finiteOr(cfg.temperature, DEFAULT_TEMP, 0f, MAX_TEMP),
+            topP = finiteOr(cfg.topP, DEFAULT_TOP_P, MIN_TOP_P, 1f),
+            repeatPenalty = finiteOr(cfg.repeatPenalty, DEFAULT_REPEAT_PENALTY, 1f, MAX_REPEAT_PENALTY),
+            systemPrompt = cfg.systemPrompt.take(MAX_SYSTEM_PROMPT_LEN),
+            chatTemplateOverride = cfg.chatTemplateOverride.take(MAX_CHAT_TEMPLATE_LEN),
+        )
+    }
+
+    private fun finiteOr(value: Float, fallback: Float, min: Float, max: Float): Float =
+        if (value.isFinite()) value.coerceIn(min, max) else fallback
 
     private fun sanitizeDisplayName(raw: String): String =
         raw.removeSuffix(".gguf").removeSuffix(".GGUF").trim().take(MAX_NAME_LEN).ifBlank { "Local LLM" }
@@ -407,11 +483,22 @@ class LocalLlmStore(
 
     private fun readRegistry(): LocalLlmRegistryState {
         if (!registryFile.isFile) return LocalLlmRegistryState()
-        return runCatching {
+        return try {
             AtomicFile(registryFile).openRead().use { stream ->
                 RustBridge.json.decodeFromString<LocalLlmRegistryState>(stream.readBytes().toString(Charsets.UTF_8))
             }
-        }.getOrDefault(LocalLlmRegistryState())
+        } catch (_: SerializationException) {
+            quarantineCorruptRegistry()
+            LocalLlmRegistryState()
+        } catch (_: IOException) {
+            quarantineCorruptRegistry()
+            LocalLlmRegistryState()
+        }
+    }
+
+    private fun quarantineCorruptRegistry() {
+        val quarantine = File(rootDir, "registry.json.corrupt.${System.currentTimeMillis()}")
+        runCatching { registryFile.renameTo(quarantine) }
     }
 
     private fun writeRegistry(state: LocalLlmRegistryState) {
@@ -439,10 +526,20 @@ class LocalLlmStore(
         const val MAX_THREADS = 16
         const val MIN_TOKENS = 32
         const val MAX_CFG_TOKENS = 4096
+        const val MAX_TOKENS_CTX_NUM = 3
+        const val MAX_TOKENS_CTX_DEN = 4
+        const val DEFAULT_TEMP = 0.7f
+        const val DEFAULT_TOP_P = 0.9f
+        const val DEFAULT_REPEAT_PENALTY = 1.05f
         const val MAX_TEMP = 2.0f
         const val MIN_TOP_P = 0.05f
         const val MAX_REPEAT_PENALTY = 1.5f
+        const val MAX_SYSTEM_PROMPT_LEN = 4_000
+        const val MAX_CHAT_TEMPLATE_LEN = 8_192
         const val MAX_NAME_LEN = 80
+        const val NANOS_PER_MS = 1_000_000L
+        const val PROGRESS_THROTTLE_MS = 100L
         val SHA256_REGEX = Regex("^[0-9a-f]{64}$")
     }
 }
+

@@ -91,6 +91,8 @@ enum class MBrowserScreen(
     STORAGE(R.string.screen_storage, "Limits & Threads"),
     MODELS(R.string.screen_models, "AI Models"),
     EXTENSIONS(R.string.screen_extensions, "AMO Extensions"),
+    PLUGINS(R.string.screen_plugins, "Rust Plugins"),
+    PLUGIN_DETAIL(R.string.screen_plugin_detail, "Plugin Details"),
     AI_STATS(R.string.screen_ai_stats, "AI Stats"),
     AI_REQUEST_DETAIL(R.string.screen_ai_request_detail, "AI Request Details"),
     HELP_FAQ(R.string.screen_help_faq, "Help"),

@@ -5,6 +5,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.pdf.PdfRenderer
+import android.net.Uri
+import android.os.Handler
+import android.os.HandlerThread
 import android.os.ParcelFileDescriptor
 import android.os.ProxyFileDescriptorCallback
 import android.os.storage.StorageManager
@@ -12,12 +15,16 @@ import android.util.LruCache
 import androidx.core.content.getSystemService
 import app.mbrowser.engine.documents.R
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
+import com.tom_roush.pdfbox.io.MemoryUsageSetting
 import com.tom_roush.pdfbox.pdmodel.PDDocument
 import com.tom_roush.pdfbox.pdmodel.encryption.InvalidPasswordException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.File
 import java.util.AbstractList
@@ -58,7 +65,11 @@ class PdfViewerSession(
     val effectivePassword: String?,
     private val decryptionTempFile: File?,
     private val tempFilesToDelete: List<File> = emptyList(),
+    val originalSourceFile: File? = null,
+    val originalSourceUri: Uri? = null,
+    private val proxyHandlerThread: HandlerThread? = null,
 ) : Closeable {
+    val isDecryptedCopy: Boolean get() = decryptionTempFile != null
     val pageCount: Int = renderer.pageCount
 
     val pageAspectRatios: List<Float> = object : AbstractList<Float>() {
@@ -84,7 +95,10 @@ class PdfViewerSession(
         context: Context,
         source: LocalDocumentSource,
     ): PdfTextSession = textSessionMutex.withLock {
-        cachedTextSession?.let { return@withLock it }
+        synchronized(lifecycleLock) {
+            check(!closed && !pendingClose) { docStr(R.string.doc_pdf_open_failed, "PDF session is closed") }
+            cachedTextSession?.let { return@withLock it }
+        }
         val file = activeFile?.takeIf { it.isFile }
         val opened = if (file != null) {
             val pw = if (decryptionTempFile != null) null else effectivePassword
@@ -92,7 +106,18 @@ class PdfViewerSession(
         } else {
             PdfTextExtractor.openSession(context, source, effectivePassword)
         }
-        cachedTextSession = opened
+        val accepted = synchronized(lifecycleLock) {
+            if (closed || pendingClose) {
+                false
+            } else {
+                cachedTextSession = opened
+                true
+            }
+        }
+        if (!accepted) {
+            runCatching { opened.close() }
+            error(docStr(R.string.doc_pdf_open_failed, "PDF session is closed"))
+        }
         opened
     }
 
@@ -116,8 +141,13 @@ class PdfViewerSession(
             renderMutex.withLock {
                 if (cache) bitmapCache.get(key)?.takeIf { !it.isRecycled }?.let { return@withLock it }
                 renderer.openPage(index).use { page ->
-                    val aspect = page.width.toFloat() / page.height.coerceAtLeast(1)
-                    aspectRatioCache.putIfAbsent(index, aspect.coerceIn(MIN_PAGE_ASPECT_RATIO, MAX_PAGE_ASPECT_RATIO))
+                    val rawAspect = page.width.toFloat() / page.height.coerceAtLeast(1)
+                    val aspect = if (rawAspect.isFinite()) {
+                        rawAspect.coerceIn(MIN_PAGE_ASPECT_RATIO, MAX_PAGE_ASPECT_RATIO)
+                    } else {
+                        DEFAULT_PAGE_ASPECT_RATIO
+                    }
+                    aspectRatioCache.putIfAbsent(index, aspect)
                     val maxWidth = targetWidthPx.coerceIn(MIN_BOUND_WIDTH_PX, MAX_BOUND_WIDTH_PX)
                     val maxHeight = (maxWidth / aspect).roundToInt().coerceIn(MIN_BOUND_WIDTH_PX, MAX_BOUND_HEIGHT_PX)
                     val finalW: Int
@@ -168,6 +198,7 @@ class PdfViewerSession(
         cachedTextSession = null
         runCatching { renderer.close() }
         runCatching { pfd.close() }
+        runCatching { proxyHandlerThread?.quitSafely() }
         runCatching { decryptionTempFile?.delete() }
         tempFilesToDelete.forEach { runCatching { it.delete() } }
     }
@@ -180,42 +211,74 @@ suspend fun openPdfViewer(
 ): PdfViewerSession = withContext(Dispatchers.IO) {
     val existingFile = source.path?.let(::File)?.takeIf { it.isFile }
     if (existingFile != null && password == null) {
-        try {
-            return@withContext createSessionFromFile(existingFile, null, null)
-        } catch (sec: SecurityException) {
-            throw PdfPasswordRequiredException(wrongPassword = false, cause = sec)
-        }
+        return@withContext openPlainFileSession(existingFile, source.uri)
     }
-
-    var streamedUriTempFile: File? = null
-    val sessionFile: File? = when {
-        existingFile != null -> existingFile
-        source.bytes == null && source.uri != null -> {
-            streamedUriTempFile = copyPdfUriToTempFile(context, source.uri)
-            streamedUriTempFile
-        }
-        else -> null
-    }
+    val streamedUriTempFile = resolveStreamedTempFile(context, existingFile, source)
     val extraTempFiles = listOfNotNull(streamedUriTempFile)
-
+    val sessionFile = existingFile ?: streamedUriTempFile
     var opened: PdfViewerSession? = null
+    var committed = false
     try {
-        opened = if (password != null) {
-            openEncryptedPdfSession(context, sessionFile, source.bytes, password, extraTempFiles)
-        } else if (sessionFile != null) {
-            createSessionFromFile(sessionFile, null, null, extraTempFiles)
-        } else {
-            val rawBytes = source.bytes
-            checkNotNull(rawBytes) { docStr(R.string.doc_pdf_open_failed, "Failed to open PDF") }
-            check(rawBytes.isNotEmpty()) { docStr(R.string.doc_pdf_empty, "PDF file is empty") }
-            val pfd = openInMemoryPdfDescriptor(context, rawBytes)
-            openDescriptorSession(pfd, null, effectivePassword = null, decryptionTempFile = null, extraTempFiles)
-        }
+        opened = openResolvedPdfSession(context, source, sessionFile, password, extraTempFiles)
+        currentCoroutineContext().ensureActive()
+        committed = true
         opened
     } finally {
-        if (opened == null) {
-            runCatching { streamedUriTempFile?.delete() }
+        if (!committed) {
+            if (opened != null) runCatching { opened.close() } else runCatching { streamedUriTempFile?.delete() }
         }
+    }
+}
+
+private suspend fun openPlainFileSession(existingFile: File, uri: Uri?): PdfViewerSession {
+    check(existingFile.length() <= MAX_PDF_FILE_BYTES) {
+        docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
+    }
+    try {
+        return createSessionFromFile(existingFile, null, null, emptyList(), existingFile, uri).also {
+            currentCoroutineContext().ensureActive()
+        }
+    } catch (sec: SecurityException) {
+        throw PdfPasswordRequiredException(wrongPassword = false, cause = sec)
+    }
+}
+
+private fun resolveStreamedTempFile(context: Context, existingFile: File?, source: LocalDocumentSource): File? {
+    if (existingFile != null) {
+        check(existingFile.length() <= MAX_PDF_FILE_BYTES) {
+            docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
+        }
+        return null
+    }
+    return if (source.bytes == null && source.uri != null) copyPdfUriToTempFile(context, source.uri) else null
+}
+
+private fun openResolvedPdfSession(
+    context: Context,
+    source: LocalDocumentSource,
+    sessionFile: File?,
+    password: String?,
+    extraTempFiles: List<File>,
+): PdfViewerSession = when {
+    password != null -> openEncryptedPdfSession(context, sessionFile, source.bytes, password, extraTempFiles, sessionFile, source.uri)
+    sessionFile != null -> createSessionFromFile(sessionFile, null, null, extraTempFiles, sessionFile, source.uri)
+    else -> {
+        val rawBytes = checkNotNull(source.bytes) { docStr(R.string.doc_pdf_open_failed, "Failed to open PDF") }
+        check(rawBytes.isNotEmpty()) { docStr(R.string.doc_pdf_empty, "PDF file is empty") }
+        check(rawBytes.size.toLong() <= MAX_PDF_FILE_BYTES) {
+            docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
+        }
+        val (pfd, thread) = openInMemoryPdfDescriptor(context, rawBytes)
+        openDescriptorSession(
+            pfd = pfd,
+            activeFile = null,
+            effectivePassword = null,
+            decryptionTempFile = null,
+            extraTempFiles = extraTempFiles,
+            originalSourceFile = null,
+            originalSourceUri = source.uri,
+            proxyHandlerThread = thread,
+        )
     }
 }
 
@@ -258,14 +321,28 @@ private fun openEncryptedPdfSession(
     rawBytes: ByteArray?,
     password: String,
     extraTempFiles: List<File>,
+    originalSourceFile: File?,
+    originalSourceUri: Uri?,
 ): PdfViewerSession {
     PDFBoxResourceLoader.init(context.applicationContext)
+    if (sourceFile != null) {
+        check(sourceFile.length() <= MAX_PDF_FILE_BYTES) {
+            docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
+        }
+    }
+    if (rawBytes != null) {
+        check(rawBytes.size.toLong() <= MAX_PDF_FILE_BYTES) {
+            docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
+        }
+    }
     val tmpDecrypted = File(context.cacheDir, "pdf_dec_${UUID.randomUUID()}.pdf")
     var session: PdfViewerSession? = null
     try {
         val doc = when {
-            sourceFile != null -> PDDocument.load(sourceFile, password)
-            rawBytes != null -> PDDocument.load(rawBytes, password)
+            sourceFile != null -> PDDocument.load(sourceFile, password, MemoryUsageSetting.setupTempFileOnly())
+            rawBytes != null -> ByteArrayInputStream(rawBytes).use {
+                PDDocument.load(it, password, MemoryUsageSetting.setupTempFileOnly())
+            }
             else -> error(docStr(R.string.doc_pdf_open_failed, "Failed to open PDF"))
         }
         doc.use {
@@ -274,7 +351,14 @@ private fun openEncryptedPdfSession(
             }
             it.save(tmpDecrypted)
         }
-        session = createSessionFromFile(tmpDecrypted, password, tmpDecrypted, extraTempFiles)
+        session = createSessionFromFile(
+            file = tmpDecrypted,
+            effectivePassword = password,
+            decryptionTempFile = tmpDecrypted,
+            extraTempFiles = extraTempFiles,
+            originalSourceFile = originalSourceFile,
+            originalSourceUri = originalSourceUri,
+        )
         return session
     } catch (invalid: InvalidPasswordException) {
         throw PdfPasswordRequiredException(wrongPassword = true, cause = invalid)
@@ -288,9 +372,22 @@ private fun createSessionFromFile(
     effectivePassword: String?,
     decryptionTempFile: File?,
     extraTempFiles: List<File> = emptyList(),
+    originalSourceFile: File? = file,
+    originalSourceUri: Uri? = null,
 ): PdfViewerSession {
+    check(file.length() <= MAX_PDF_FILE_BYTES) {
+        docStr(R.string.doc_pdf_too_large, "PDF exceeds 150 MB limit")
+    }
     val pfd = ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
-    return openDescriptorSession(pfd, file, effectivePassword, decryptionTempFile, extraTempFiles)
+    return openDescriptorSession(
+        pfd = pfd,
+        activeFile = file,
+        effectivePassword = effectivePassword,
+        decryptionTempFile = decryptionTempFile,
+        extraTempFiles = extraTempFiles,
+        originalSourceFile = originalSourceFile,
+        originalSourceUri = originalSourceUri,
+    )
 }
 
 private fun openDescriptorSession(
@@ -299,16 +396,24 @@ private fun openDescriptorSession(
     effectivePassword: String?,
     decryptionTempFile: File?,
     extraTempFiles: List<File> = emptyList(),
+    originalSourceFile: File? = null,
+    originalSourceUri: Uri? = null,
+    proxyHandlerThread: HandlerThread? = null,
 ): PdfViewerSession {
     var session: PdfViewerSession? = null
+    var renderer: PdfRenderer? = null
     try {
-        val renderer = PdfRenderer(pfd)
+        renderer = PdfRenderer(pfd)
         val ratios = ConcurrentHashMap<Int, Float>()
         var defaultAspect = DEFAULT_PAGE_ASPECT_RATIO
         if (renderer.pageCount > 0) {
             renderer.openPage(0).use { page ->
-                val r = (page.width.toFloat() / page.height.coerceAtLeast(1))
-                    .coerceIn(MIN_PAGE_ASPECT_RATIO, MAX_PAGE_ASPECT_RATIO)
+                val rawAspect = page.width.toFloat() / page.height.coerceAtLeast(1)
+                val r = if (rawAspect.isFinite()) {
+                    rawAspect.coerceIn(MIN_PAGE_ASPECT_RATIO, MAX_PAGE_ASPECT_RATIO)
+                } else {
+                    DEFAULT_PAGE_ASPECT_RATIO
+                }
                 ratios[0] = r
                 defaultAspect = r
             }
@@ -322,29 +427,45 @@ private fun openDescriptorSession(
             effectivePassword = effectivePassword,
             decryptionTempFile = decryptionTempFile,
             tempFilesToDelete = extraTempFiles,
+            originalSourceFile = originalSourceFile,
+            originalSourceUri = originalSourceUri,
+            proxyHandlerThread = proxyHandlerThread,
         )
         return session
     } catch (sec: SecurityException) {
         throw PdfPasswordRequiredException(wrongPassword = effectivePassword != null, cause = sec)
     } finally {
-        if (session == null) runCatching { pfd.close() }
+        if (session == null) {
+            runCatching { renderer?.close() }
+            runCatching { pfd.close() }
+            runCatching { proxyHandlerThread?.quitSafely() }
+        }
     }
 }
 
-private fun openInMemoryPdfDescriptor(context: Context, bytes: ByteArray): ParcelFileDescriptor {
+private fun openInMemoryPdfDescriptor(context: Context, bytes: ByteArray): Pair<ParcelFileDescriptor, HandlerThread> {
     val storage = checkNotNull(context.getSystemService<StorageManager>()) { "StorageManager unavailable" }
-    return storage.openProxyFileDescriptor(
-        ParcelFileDescriptor.MODE_READ_ONLY,
-        object : ProxyFileDescriptorCallback() {
-            override fun onGetSize(): Long = bytes.size.toLong()
-            override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
-                if (offset < 0 || offset >= bytes.size) return 0
-                val n = min(size, bytes.size - offset.toInt())
-                bytes.copyInto(data, 0, offset.toInt(), offset.toInt() + n)
-                return n
-            }
-            override fun onRelease() {}
-        },
-        android.os.Handler(android.os.Looper.getMainLooper()),
-    )
+    val thread = HandlerThread("mbrowser-pdf-pfd").apply { start() }
+    val pfd = try {
+        storage.openProxyFileDescriptor(
+            ParcelFileDescriptor.MODE_READ_ONLY,
+            object : ProxyFileDescriptorCallback() {
+                override fun onGetSize(): Long = bytes.size.toLong()
+                override fun onRead(offset: Long, size: Int, data: ByteArray): Int {
+                    if (offset < 0 || offset >= bytes.size) return 0
+                    val n = min(size, bytes.size - offset.toInt())
+                    bytes.copyInto(data, 0, offset.toInt(), offset.toInt() + n)
+                    return n
+                }
+                override fun onRelease() {
+                    thread.quitSafely()
+                }
+            },
+            Handler(thread.looper),
+        )
+    } catch (ex: java.io.IOException) {
+        thread.quitSafely()
+        throw ex
+    }
+    return pfd to thread
 }

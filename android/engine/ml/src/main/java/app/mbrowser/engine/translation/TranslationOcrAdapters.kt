@@ -6,6 +6,8 @@ import ai.onnxruntime.OrtSession
 import ai.onnxruntime.TensorInfo
 import android.graphics.Bitmap
 import android.graphics.Rect
+import app.mbrowser.engine.HttpProxyCredentials
+import app.mbrowser.engine.ProxyHttpExecutor
 import app.mbrowser.engine.ml.R
 import app.mbrowser.engine.mlStr
 import com.google.mlkit.vision.common.InputImage
@@ -22,13 +24,13 @@ import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.net.HttpURLConnection
 import java.net.Proxy
 import java.net.URL
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
 
 suspend fun mlKitOcr(bitmap: Bitmap, language: String): List<OcrLine> {
+    if (bitmap.width <= 0 || bitmap.height <= 0) return emptyList()
     val recognizer = when (language.substringBefore('-')) {
         "ja" -> TextRecognition.getClient(JapaneseTextRecognizerOptions.Builder().build())
         "ko" -> TextRecognition.getClient(KoreanTextRecognizerOptions.Builder().build())
@@ -89,7 +91,12 @@ private val HTTP_SUCCESS_RANGE = 200..299
 private val SKIPPED_LAYOUT_LABELS = setOf("image", "chart", "formula", "seal")
 private val SKIPPED_MANGA_TOKENS = setOf("[UNK]", "[CLS]", "[SEP]", "[PAD]", "<unk>")
 
-suspend fun paddleVlOcr(bitmap: Bitmap, baseUrl: String, proxy: Proxy): List<OcrLine> {
+suspend fun paddleVlOcr(
+    bitmap: Bitmap,
+    baseUrl: String,
+    proxy: Proxy,
+    proxyCredentials: HttpProxyCredentials? = null,
+): List<OcrLine> {
     check(baseUrl.isNotBlank()) { mlStr(R.string.ml_ocr_paddlevl_url, "Enter PaddleOCR-VL server URL") }
     val endpoint = baseUrl.trimEnd('/').let { if (it.endsWith("/layout-parsing")) it else "$it/layout-parsing" }
     val url = URL(endpoint)
@@ -102,38 +109,34 @@ suspend fun paddleVlOcr(bitmap: Bitmap, baseUrl: String, proxy: Proxy): List<Ocr
         }
         it.toByteArray()
     }
-    val address = url.openConnection(proxy) as HttpURLConnection
-    try {
-        address.instanceFollowRedirects = false
-        address.requestMethod = "POST"
-        address.doOutput = true
-        address.connectTimeout = PADDLE_VL_CONNECT_TIMEOUT_MS
-        address.readTimeout = PADDLE_VL_READ_TIMEOUT_MS
-        address.setRequestProperty("Content-Type", "application/json")
-        val request = JSONObject().put("file", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
-            .put("fileType", 1).toString().encodeToByteArray()
-        address.setFixedLengthStreamingMode(request.size)
-        address.outputStream.use { it.write(request) }
-        check(address.responseCode in HTTP_SUCCESS_RANGE) {
-            mlStr(R.string.ml_ocr_paddlevl_http_err, "PaddleOCR-VL returned HTTP %1\$d", address.responseCode)
+    val request = JSONObject().put("file", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+        .put("fileType", 1).toString().encodeToByteArray()
+    return ProxyHttpExecutor.postStream(
+        url = endpoint,
+        headers = mapOf("Content-Type" to "application/json"),
+        bodyBytes = request,
+        proxy = proxy,
+        proxyCredentials = proxyCredentials,
+        connectTimeoutMs = PADDLE_VL_CONNECT_TIMEOUT_MS,
+        readTimeoutMs = PADDLE_VL_READ_TIMEOUT_MS,
+    ).use { resp ->
+        check(resp.statusCode in HTTP_SUCCESS_RANGE) {
+            mlStr(R.string.ml_ocr_paddlevl_http_err, "PaddleOCR-VL returned HTTP %1\$d", resp.statusCode)
         }
-        val payload = address.inputStream.use { stream ->
-            JSONObject(stream.readBounded(PADDLE_VL_MAX_RESPONSE_BYTES).decodeToString())
-        }
+        val payload = JSONObject(resp.bodyStream.readBounded(PADDLE_VL_MAX_RESPONSE_BYTES).decodeToString())
         val page = payload.getJSONObject("result").getJSONArray("layoutParsingResults").getJSONObject(0)
         val blocks = page.getJSONObject("prunedResult").getJSONArray("parsing_res_list")
         currentCoroutineContext().ensureActive()
-        return buildList {
+        buildList {
             for (i in 0 until blocks.length()) {
                 parsePaddleVlBlock(blocks.getJSONObject(i), bitmap.width, bitmap.height)?.let { add(it) }
             }
         }
-    } finally {
-        address.disconnect()
     }
 }
 
 private fun parsePaddleVlBlock(block: JSONObject, imageWidth: Int, imageHeight: Int): OcrLine? {
+    if (imageWidth <= 0 || imageHeight <= 0) return null
     val label = block.optString("block_label")
     val text = block.optString("block_content").trim()
     val rect = block.optJSONArray("block_bbox")
@@ -157,8 +160,8 @@ suspend fun detectComicRegions(bitmap: Bitmap, directory: File): List<ComicDetec
         val env = OrtEnvironment.getEnvironment()
         val imageKey = session.inputNames.first { !it.contains("size") }
         val shape = (session.inputInfo.getValue(imageKey).info as TensorInfo).shape
-        val height = shape[SHAPE_HEIGHT_INDEX].toInt().takeIf { it > 0 } ?: COMIC_DETECTOR_DEFAULT_SIZE
-        val width = shape[SHAPE_WIDTH_INDEX].toInt().takeIf { it > 0 } ?: COMIC_DETECTOR_DEFAULT_SIZE
+        val height = shape.getOrNull(SHAPE_HEIGHT_INDEX)?.toInt()?.takeIf { it > 0 } ?: COMIC_DETECTOR_DEFAULT_SIZE
+        val width = shape.getOrNull(SHAPE_WIDTH_INDEX)?.toInt()?.takeIf { it > 0 } ?: COMIC_DETECTOR_DEFAULT_SIZE
         val tensor = imageTensor(bitmap, width, height) { p -> p / RGB_BYTE_MASK.toFloat() }
         tensor.use {
             OnnxTensor.createTensor(env, LongBuffer.wrap(longArrayOf(1, 1)), longArrayOf(1, 2)).use { target ->
@@ -179,8 +182,10 @@ private fun decodeComicOutputs(outputs: OrtSession.Result): List<ComicDetection>
     if (logits != null) {
         val boxes = (outputs.get("pred_boxes").orElseThrow() as OnnxTensor).floatBuffer
         val scores = logits.floatBuffer
-        val classes = (logits.info as TensorInfo).shape.last().toInt()
-        return List(boxes.remaining() / BBOX_COORD_COUNT) { i ->
+        val classes = (logits.info as TensorInfo).shape.lastOrNull()?.toInt() ?: return emptyList()
+        if (classes <= 0) return emptyList()
+        val count = minOf(boxes.remaining() / BBOX_COORD_COUNT, scores.remaining() / classes)
+        return List(count) { i ->
             val label = (0 until minOf(classes, ComicDetectionKind.entries.size)).maxBy { scores[i * classes + it] }
             val logit = scores[i * classes + label]
             if (logit < LOGIT_MIN_SCORE) null else {
@@ -200,7 +205,8 @@ private fun decodeComicOutputs(outputs: OrtSession.Result): List<ComicDetection>
     val boxes = (outputs.get("boxes").orElseThrow() as OnnxTensor).floatBuffer
     val labels = (outputs.get("labels").orElseThrow() as OnnxTensor).longBuffer
     val scores = (outputs.get("scores").orElseThrow() as OnnxTensor).floatBuffer
-    return List(scores.remaining()) { i ->
+    val count = minOf(scores.remaining(), labels.remaining(), boxes.remaining() / BBOX_COORD_COUNT)
+    return List(count) { i ->
         if (labels[i] !in 0L..MAX_COMIC_LABEL_ID || scores[i] < BOX_MIN_SCORE) null else {
             val base = i * BBOX_COORD_COUNT
             val rect = NormalizedRect(
@@ -274,21 +280,25 @@ private suspend fun decodeMangaTokenIds(
 ): List<Long> {
     val ids = mutableListOf(start.toLong())
     var step = 0
-    while (step < MANGA_MAX_TOKENS) {
+    var stop = false
+    while (step < MANGA_MAX_TOKENS && !stop) {
         currentCoroutineContext().ensureActive()
         val shape = longArrayOf(1, ids.size.toLong())
         val next = OnnxTensor.createTensor(env, LongBuffer.wrap(ids.toLongArray()), shape).use { input ->
             decoder.run(mapOf("input_ids" to input, "encoder_hidden_states" to hidden)).use { output ->
                 val logits = (output.get("logits").orElseThrow() as OnnxTensor).floatBuffer
                 val offset = logits.remaining() - vocabSize
-                (0 until vocabSize).maxBy { logits[offset + it] }
+                if (vocabSize <= 0 || offset < 0) -1 else (0 until vocabSize).maxBy { logits[offset + it] }
             }
         }
-        if (next == end) return ids
-        ids += next.toLong()
-        val generated = ids.drop(1).map { it.toInt() }
-        if (hasRepetitionLoop(generated)) return ids
-        step++
+        if (next < 0 || next == end) {
+            stop = true
+        } else {
+            ids += next.toLong()
+            val generated = ids.drop(1).map { it.toInt() }
+            if (hasRepetitionLoop(generated)) stop = true
+            step++
+        }
     }
     return ids
 }
@@ -338,6 +348,7 @@ fun cropImage(bitmap: Bitmap, bounds: NormalizedRect): Bitmap {
 }
 
 fun imagePixelBounds(bitmap: Bitmap, bounds: NormalizedRect): Rect {
+    if (bitmap.width <= 0 || bitmap.height <= 0) return Rect(0, 0, 0, 0)
     val x = (bounds.left * bitmap.width).toInt().coerceIn(0, bitmap.width - 1)
     val y = (bounds.top * bitmap.height).toInt().coerceIn(0, bitmap.height - 1)
     val right = (bounds.right * bitmap.width).toInt().coerceIn(x + 1, bitmap.width)

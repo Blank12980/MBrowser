@@ -43,6 +43,7 @@ object TtsSynthesisClient {
     private const val READ_TIMEOUT_MS = 90_000
     private const val INITIAL_AUDIO_BUFFER_BYTES = 32 * 1024
     private const val AUDIO_READ_CHUNK_BYTES = 4096
+    private const val MAX_TTS_AUDIO_BYTES = 32 * 1024 * 1024
     private const val ERROR_TEXT_LIMIT_BYTES = 64 * 1024
     private const val ERROR_READ_CHUNK_BYTES = 2048
     private val HTTP_SUCCESS_RANGE = HTTP_OK_START..HTTP_OK_END
@@ -247,9 +248,7 @@ object TtsSynthesisClient {
         var activeStream = executePostStream(spec, params.config)
         if (activeStream.statusCode in HTTP_SUCCESS_RANGE) return StreamAttempt(spec, usedFormat, activeStream)
 
-        val firstStatus = activeStream.statusCode
-        val firstErrBody = readBoundedText(activeStream)
-        activeStream.close()
+        val (firstStatus, firstErrBody) = activeStream.use { it.statusCode to readBoundedText(it) }
         val firstWasFishMissingInput = usedFormat == "fish_audio" &&
             !params.isDirectFish &&
             TtsRequestSpecBuilder.isRetryableSchemaCode(firstStatus) &&
@@ -275,9 +274,7 @@ object TtsSynthesisClient {
         activeStream = executePostStream(spec, params.config)
         if (activeStream.statusCode in HTTP_SUCCESS_RANGE) return StreamAttempt(spec, usedFormat, activeStream)
 
-        val secondStatus = activeStream.statusCode
-        val secondErrBody = readBoundedText(activeStream)
-        activeStream.close()
+        val (secondStatus, secondErrBody) = activeStream.use { it.statusCode to readBoundedText(it) }
         val secondSpec = TtsRequestSpecBuilder.resolveSecondRetrySpec(
             usedFormat = usedFormat,
             firstWasFishMissingInput = firstWasFishMissingInput,
@@ -333,6 +330,9 @@ object TtsSynthesisClient {
                 throw InterruptedIOException(docStr(R.string.doc_tts_err_cancelled, "Speech synthesis cancelled"))
             }
             if (readCount > 0) {
+                check(readCount <= MAX_TTS_AUDIO_BYTES - out.size()) {
+                    docStr(R.string.doc_doc_too_large, "File exceeds built-in viewer limit")
+                }
                 onFirstByteMs((System.currentTimeMillis() - started).coerceAtLeast(1L))
                 out.write(buf, 0, readCount)
                 onAudioChunk(buf, readCount)

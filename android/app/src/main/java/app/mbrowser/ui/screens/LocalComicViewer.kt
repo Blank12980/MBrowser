@@ -64,6 +64,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -83,6 +84,8 @@ internal fun LocalComicViewer(
     onTranslate: suspend (Bitmap) -> Result<Bitmap>,
     onExit: () -> Unit,
     isInLibrary: Boolean = false,
+    isIncognito: Boolean = false,
+    targetLang: String = "",
     onAddToLibrary: (() -> Unit)? = null,
     onPageProgressChanged: ((currentPage: Int, totalPages: Int) -> Unit)? = null,
 ) {
@@ -122,36 +125,41 @@ internal fun LocalComicViewer(
     }
 
     LaunchedEffect(source) {
-        runCatching {
+        var prepared: File? = null
+        try {
             val file = withContext(Dispatchers.IO) { prepareComicArchiveFile(context, source) }
+            prepared = file
             val loadedPages = withContext(Dispatchers.IO) { loadSortedComicPages(file, cbr) }
             val cid = computeComicId(source.name, source.path ?: source.uri?.toString(), loadedPages.size)
-            val saved = withContext(Dispatchers.IO) { stateStore.load(cid, source.name) }
-            archive = file
-            pages = loadedPages
-            comicId = cid
-            readingMode = ComicReadingMode.fromWire(saved.readingModeWire)
-            current = saved.lastPageIndex.coerceIn(0, (loadedPages.size - 1).coerceAtLeast(0))
-        }.onFailure { failure ->
-            if (failure is CancellationException) throw failure
+            val saved = if (isIncognito) null else withContext(Dispatchers.IO) { stateStore.load(cid, source.name) }
+            if (!isActive) {
+                if (source.path == null) file.delete()
+                return@LaunchedEffect
+            }
+            archive = file; prepared = null; pages = loadedPages; comicId = cid
+            if (saved != null) {
+                readingMode = ComicReadingMode.fromWire(saved.readingModeWire)
+                current = saved.lastPageIndex.coerceIn(0, (loadedPages.size - 1).coerceAtLeast(0))
+            }
+        } catch (cancelled: CancellationException) {
+            if (source.path == null) prepared?.delete()
+            throw cancelled
+        } catch (failure: java.io.IOException) {
+            if (source.path == null) prepared?.delete()
+            message = failure.message ?: appStr(R.string.comic_open_failed, "Failed to open comic")
+        } catch (failure: IllegalStateException) {
+            if (source.path == null) prepared?.delete()
             message = failure.message ?: appStr(R.string.comic_open_failed, "Failed to open comic")
         }
     }
 
     fun persistState(pageIdx: Int, mode: ComicReadingMode) {
+        if (isIncognito) return
         val cid = comicId ?: return
         val total = pages.size
         onPageProgressChanged?.invoke(pageIdx, total)
         scope.launch(Dispatchers.IO) {
-            stateStore.save(
-                ComicReadingState(
-                    comicId = cid,
-                    title = source.name,
-                    lastPageIndex = pageIdx,
-                    totalPages = total,
-                    readingModeWire = mode.wire,
-                ),
-            )
+            stateStore.save(ComicReadingState(cid, source.name, pageIdx, total, mode.wire))
         }
     }
 
@@ -174,8 +182,8 @@ internal fun LocalComicViewer(
                 val bmp = loadOrFetchPageBitmap(current)
                 original = bmp
                 val cid = comicId
-                if (cid != null) {
-                    val cachedTr = withContext(Dispatchers.IO) { translatedCache.get(cid, current) }
+                if (cid != null && !isIncognito) {
+                    val cachedTr = withContext(Dispatchers.IO) { translatedCache.get(cid, current, targetLang) }
                     if (cachedTr != null) translated = cachedTr else showTranslation = false
                 }
             }.onFailure { failure ->
@@ -205,18 +213,13 @@ internal fun LocalComicViewer(
         val cid = comicId
         if (uri != null && file != null && job == null) {
             job = scope.launch {
-                runCatching {
+                try {
                     withContext(Dispatchers.IO) {
                         exportTranslatedComicCbz(
-                            context = context,
-                            file = file,
-                            cbr = cbr,
-                            comicId = cid,
-                            cache = translatedCache,
-                            pages = pages,
-                            format = pendingExportFormat,
-                            uri = uri,
-                            onTranslate = onTranslate,
+                            context = context, file = file, cbr = cbr,
+                            comicId = if (isIncognito) null else cid,
+                            targetLang = targetLang, cache = translatedCache,
+                            pages = pages, format = pendingExportFormat, uri = uri, onTranslate = onTranslate,
                             onProgress = { done, total ->
                                 exportStatus = appStr(R.string.comic_export_progress, "Export CBZ: %1\$d / %2\$d", done, total)
                             },
@@ -224,12 +227,18 @@ internal fun LocalComicViewer(
                     }
                     exportStatus = null
                     message = appStr(R.string.comic_export_saved, "Translated CBZ saved (%1\$s)", pendingExportFormat.name)
-                }.onFailure { failure ->
+                } catch (cancelled: CancellationException) {
                     exportStatus = null
-                    if (failure is CancellationException) throw failure
+                    throw cancelled
+                } catch (failure: java.io.IOException) {
+                    exportStatus = null
                     message = failure.message ?: appStr(R.string.comic_save_failed, "Failed to save CBZ")
+                } catch (failure: IllegalStateException) {
+                    exportStatus = null
+                    message = failure.message ?: appStr(R.string.comic_save_failed, "Failed to save CBZ")
+                } finally {
+                    job = null
                 }
-                job = null
             }
         }
     }
@@ -314,8 +323,10 @@ internal fun LocalComicViewer(
                                 job = scope.launch {
                                     try {
                                         onTranslate(image).onSuccess { resultBmp ->
-                                            if (cid != null) {
-                                                withContext(Dispatchers.IO) { translatedCache.put(cid, targetIdx, resultBmp) }
+                                            if (cid != null && !isIncognito) {
+                                                withContext(Dispatchers.IO) {
+                                                    translatedCache.put(cid, targetIdx, resultBmp, targetLang)
+                                                }
                                             }
                                             if (current == targetIdx) {
                                                 translated = resultBmp
@@ -352,8 +363,9 @@ internal fun LocalComicViewer(
                     composeFilter = composeFilter,
                     loadPage = { idx -> loadOrFetchPageBitmap(idx) },
                     loadTranslatedPage = { idx ->
-                        val cid = comicId ?: return@ComicWebtoonStrip null
-                        withContext(Dispatchers.IO) { translatedCache.get(cid, idx) }
+                        val cid = if (isIncognito) null else comicId
+                        if (cid == null) return@ComicWebtoonStrip null
+                        withContext(Dispatchers.IO) { translatedCache.get(cid, idx, targetLang) }
                     },
                     onVisiblePageChanged = { idx ->
                         if (idx != current && idx in pages.indices) current = idx
@@ -544,6 +556,7 @@ private suspend fun exportTranslatedComicCbz(
     file: File,
     cbr: Boolean,
     comicId: String?,
+    targetLang: String,
     cache: ComicTranslatedPageCache,
     pages: List<ComicPageDto>,
     format: ComicExportFormat,
@@ -551,28 +564,32 @@ private suspend fun exportTranslatedComicCbz(
     onTranslate: suspend (Bitmap) -> Result<Bitmap>,
     onProgress: (done: Int, total: Int) -> Unit,
 ) {
-    checkNotNull(context.contentResolver.openOutputStream(uri)).use { out ->
-        ComicCbzExporter.export(
-            outputStream = out,
-            pageCount = pages.size,
-            format = format,
-            loadPage = { idx ->
-                val cached = comicId?.let { cache.get(it, idx) }
-                if (cached != null) {
-                    cached
-                } else {
-                    val original = readComicPageBitmap(file, cbr, pages[idx])
-                    val translated = try {
-                        onTranslate(original).getOrThrow()
-                    } finally {
-                        original.recycle()
+    val tmp = File.createTempFile("comic-export-", ".cbz", context.cacheDir)
+    try {
+        tmp.outputStream().use { out ->
+            ComicCbzExporter.export(
+                outputStream = out, pageCount = pages.size, format = format,
+                loadPage = { idx ->
+                    val cached = comicId?.let { cache.get(it, idx, targetLang) }
+                    if (cached != null) cached else {
+                        val original = readComicPageBitmap(file, cbr, pages[idx])
+                        val translated = try {
+                            onTranslate(original).getOrThrow()
+                        } finally {
+                            original.recycle()
+                        }
+                        if (comicId != null) cache.put(comicId, idx, translated, targetLang)
+                        translated
                     }
-                    if (comicId != null) cache.put(comicId, idx, translated)
-                    translated
-                }
-            },
-            onProgress = onProgress,
-        )
+                },
+                onProgress = onProgress,
+            )
+        }
+        checkNotNull(context.contentResolver.openOutputStream(uri, "wt")).use { dest ->
+            tmp.inputStream().use { input -> input.copyTo(dest) }
+        }
+    } finally {
+        tmp.delete()
     }
 }
 

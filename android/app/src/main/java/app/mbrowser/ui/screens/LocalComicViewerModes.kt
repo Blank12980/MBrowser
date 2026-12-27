@@ -206,11 +206,25 @@ internal fun ComicWebtoonStrip(
     ) {
         items(pageCount, key = { it }) { idx ->
             var bmp by remember(idx, showTranslated) { mutableStateOf<Bitmap?>(null) }
+            var failed by remember(idx, showTranslated) { mutableStateOf(false) }
             LaunchedEffect(idx, showTranslated) {
-                bmp = if (showTranslated) {
-                    loadTranslatedPage(idx) ?: loadPage(idx)
-                } else {
-                    loadPage(idx)
+                failed = false
+                bmp = try {
+                    val loaded = if (showTranslated) {
+                        loadTranslatedPage(idx) ?: loadPage(idx)
+                    } else {
+                        loadPage(idx)
+                    }
+                    if (loaded == null) failed = true
+                    loaded
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (_: java.io.IOException) {
+                    failed = true
+                    null
+                } catch (_: IllegalStateException) {
+                    failed = true
+                    null
                 }
             }
             val currentBmp = bmp
@@ -228,7 +242,15 @@ internal fun ComicWebtoonStrip(
                     modifier = Modifier.fillMaxWidth().height(WEBTOON_PLACEHOLDER_HEIGHT_DP.dp).background(c.surfaceQuiet),
                     contentAlignment = Alignment.Center,
                 ) {
-                    CircularProgressIndicator(color = c.accent)
+                    if (failed) {
+                        Text(
+                            text = stringResource(R.string.comic_open_page_failed, (idx + 1).toString()),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = c.inkSecondary,
+                        )
+                    } else {
+                        CircularProgressIndicator(color = c.accent)
+                    }
                 }
             }
         }

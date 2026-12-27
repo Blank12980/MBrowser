@@ -5,10 +5,12 @@ import app.mbrowser.data.LocalLlmConfig
 import app.mbrowser.engine.agent.OfflineAgentNative
 import app.mbrowser.engine.ml.R
 import app.mbrowser.engine.mlStr
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.File
+import java.util.Locale
 
 data class MangaOcrBundle(
     val encoder: OrtSession,
@@ -28,34 +30,80 @@ data class MangaOcrBundle(
  */
 object OfflineMlRuntimePool {
     private val mutex = Mutex()
+    private val activeDirLock = Any()
+    private val activeDirCounts = mutableMapOf<String, Int>()
 
     private var comicDetectorKey: String? = null
+    private var comicDetectorDir: File? = null
     private var comicDetectorSession: OrtSession? = null
 
     private var mangaOcrKey: String? = null
+    private var mangaOcrDir: File? = null
     private var mangaOcrBundle: MangaOcrBundle? = null
 
     private var translatorKey: String? = null
     private var translatorInstance: ModelTranslator? = null
 
     private var lamaKey: String? = null
+    private var lamaDir: File? = null
     private var lamaSession: OrtSession? = null
 
     private var miganKey: String? = null
+    private var miganDir: File? = null
     private var miganSession: OrtSession? = null
 
     @Volatile
     private var slmKey: String? = null
+    @Volatile
+    private var slmDir: File? = null
+    @Volatile
+    private var slmFile: File? = null
     @Volatile
     private var slmHandle: Long = 0L
 
     val activeLocalLlmPath: String?
         get() = slmKey?.substringBefore('|')
 
+    private fun canonicalDirPath(dir: File): String =
+        runCatching { dir.canonicalPath }.getOrDefault(dir.absolutePath)
+
+    private fun markDirActive(dir: File?) {
+        if (dir == null) return
+        val path = canonicalDirPath(dir)
+        synchronized(activeDirLock) {
+            activeDirCounts[path] = (activeDirCounts[path] ?: 0) + 1
+        }
+    }
+
+    private fun markDirInactive(dir: File?) {
+        if (dir == null) return
+        val path = canonicalDirPath(dir)
+        synchronized(activeDirLock) {
+            val count = activeDirCounts[path] ?: return
+            if (count <= 1) activeDirCounts.remove(path) else activeDirCounts[path] = count - 1
+        }
+    }
+
+    fun isDirectoryInUse(directory: File): Boolean {
+        val target = canonicalDirPath(directory)
+        val prefix = target + File.separator
+        return synchronized(activeDirLock) {
+            activeDirCounts.keys.any { active -> active == target || active.startsWith(prefix) }
+        }
+    }
+
+    fun isFileInUse(file: File): Boolean {
+        val target = canonicalDirPath(file)
+        val activeFile = slmFile?.let(::canonicalDirPath)
+        return activeFile == target
+    }
+
     private fun closeComicDetector() {
         comicDetectorKey = null
         runCatching { comicDetectorSession?.close() }
         comicDetectorSession = null
+        markDirInactive(comicDetectorDir)
+        comicDetectorDir = null
     }
 
     private fun closeMangaOcr() {
@@ -65,6 +113,8 @@ object OfflineMlRuntimePool {
             runCatching { bundle.decoder.close() }
         }
         mangaOcrBundle = null
+        markDirInactive(mangaOcrDir)
+        mangaOcrDir = null
     }
 
     private fun closeTranslator() {
@@ -77,12 +127,16 @@ object OfflineMlRuntimePool {
         lamaKey = null
         runCatching { lamaSession?.close() }
         lamaSession = null
+        markDirInactive(lamaDir)
+        lamaDir = null
     }
 
     private fun closeMigan() {
         miganKey = null
         runCatching { miganSession?.close() }
         miganSession = null
+        markDirInactive(miganDir)
+        miganDir = null
     }
 
     private fun closeSlm() {
@@ -91,6 +145,9 @@ object OfflineMlRuntimePool {
             runCatching { OfflineAgentNative.close(slmHandle) }
             slmHandle = 0L
         }
+        markDirInactive(slmDir)
+        slmDir = null
+        slmFile = null
     }
 
     suspend fun clearLocalSlm() {
@@ -123,6 +180,8 @@ object OfflineMlRuntimePool {
                 closeComicDetector()
                 ortSession(modelFile).also {
                     comicDetectorKey = key
+                    comicDetectorDir = directory
+                    markDirActive(directory)
                     comicDetectorSession = it
                 }
             }
@@ -158,6 +217,8 @@ object OfflineMlRuntimePool {
                 }
                 MangaOcrBundle(encoder, decoder, vocab, start, end).also {
                     mangaOcrKey = key
+                    mangaOcrDir = directory
+                    markDirActive(directory)
                     mangaOcrBundle = it
                 }
             }
@@ -181,7 +242,16 @@ object OfflineMlRuntimePool {
         closeLama()
         closeMigan()
         closeSlm()
-        val key = "${kind.name}|${preferredId.trim()}|${target.substringBefore('-').lowercase()}"
+        val targetBase = target.substringBefore('-').lowercase(Locale.ROOT)
+        val revision = store.packages.firstOrNull {
+            when (kind) {
+                TranslationEngineKind.NLLB -> it.runtime == "nllb"
+                TranslationEngineKind.MARIAN -> it.runtime in setOf("tflite", "marian") &&
+                    it.id == preferredId.trim() && it.target == targetBase
+                else -> false
+            }
+        }?.revision.orEmpty()
+        val key = "${kind.name}|${preferredId.trim()}|$targetBase|$revision"
         val translator = if (translatorKey == key && translatorInstance != null) {
             translatorInstance!!
         } else {
@@ -213,6 +283,8 @@ object OfflineMlRuntimePool {
                 closeLama()
                 ortSession(File(directory, "lama_fp32.onnx")).also {
                     lamaKey = key
+                    lamaDir = directory
+                    markDirActive(directory)
                     lamaSession = it
                 }
             }
@@ -240,6 +312,8 @@ object OfflineMlRuntimePool {
                 closeMigan()
                 ortSession(file).also {
                     miganKey = key
+                    miganDir = directory
+                    markDirActive(directory)
                     miganSession = it
                 }
             }
@@ -286,10 +360,16 @@ object OfflineMlRuntimePool {
                 kvQuantized = config.kvQuantized,
                 cancellation = cancellation,
             )
+            if (opened == 0L && !cancellation.active()) {
+                throw CancellationException("Local model load cancelled")
+            }
             check(opened != 0L) {
                 mlStr(R.string.ml_pool_slm_start_err, "Failed to start local model %1\$s", modelFile.name)
             }
             slmKey = key
+            slmDir = modelFile.parentFile
+            slmFile = modelFile
+            markDirActive(slmDir)
             slmHandle = opened
             opened
         }

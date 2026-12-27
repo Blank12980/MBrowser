@@ -20,6 +20,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 internal const val MAX_CLOSED_TABS = 25
@@ -121,6 +122,10 @@ internal fun applyRestoredClosedTabState(
         tabs = listOf(restored) + updatedExisting.filterNot { it.id == restored.id },
         closedTabs = st.closedTabs.filterNot { it.tab.id == restored.id },
         activeTabId = restored.id,
+        activeTabsCollection = if (restored.incognito) 1 else 0,
+        agentPendingAttachments = if (st.activeTab.incognito != restored.incognito) emptyList() else st.agentPendingAttachments,
+        pendingQuote = if (st.activeTab.incognito != restored.incognito) null else st.pendingQuote,
+        pendingAttachment = if (st.activeTab.incognito != restored.incognito) null else st.pendingAttachment,
         addressInput = display.addressInput,
         showNewTabHome = display.showNewTabHome,
         pageProgress = resolveTabPageProgress(restored.id, st.activePageLoads, st.tabPageProgress),
@@ -219,10 +224,10 @@ internal class TabPageCacheTracker(
         const val SNAPSHOT_DELAY_MS = 5000L
     }
 
-    private val cachedPageTabs = mutableSetOf<String>()
-    private val lastCachedPageUrls = mutableMapOf<String, String>()
-    private val pendingPageSnapshots = mutableMapOf<String, Job>()
-    private var navigationsSinceMemoryTrim = 0
+    private val cachedPageTabs = ConcurrentHashMap.newKeySet<String>()
+    private val lastCachedPageUrls = ConcurrentHashMap<String, String>()
+    private val pendingPageSnapshots = ConcurrentHashMap<String, Job>()
+    private val navigationsSinceMemoryTrim = AtomicInteger(0)
 
     fun isCachedPageTab(tabId: String): Boolean = tabId in cachedPageTabs
 
@@ -266,9 +271,8 @@ internal class TabPageCacheTracker(
             }
         }
         hooks.clearDiscoveryCacheIfNeeded()
-        navigationsSinceMemoryTrim += 1
-        if (navigationsSinceMemoryTrim >= NAVIGATIONS_PER_MEMORY_TRIM) {
-            navigationsSinceMemoryTrim = 0
+        if (navigationsSinceMemoryTrim.incrementAndGet() >= NAVIGATIONS_PER_MEMORY_TRIM) {
+            navigationsSinceMemoryTrim.set(0)
             enginePort.trimMemory(clearImageCache = false, aggressive = false)
         }
     }
@@ -309,6 +313,7 @@ internal data class PendingPasswordUndo(
     val profileId: String,
     val entryId: String,
     val previousEntry: PasswordVaultEntry?,
+    val savedUpdatedAtMs: Long = 0L,
 )
 
 internal fun restoreDeletedBookmarksSnapshot(
@@ -331,8 +336,12 @@ internal fun applyPasswordUndoEntries(
     existing: List<PasswordVaultEntry>,
     undo: PendingPasswordUndo,
 ): List<PasswordVaultEntry> {
+    val current = existing.firstOrNull { it.id == undo.entryId }
+    if (undo.savedUpdatedAtMs > 0L && current != null && current.updatedAtMs != undo.savedUpdatedAtMs) {
+        return existing
+    }
     val prev = undo.previousEntry ?: return existing.filterNot { it.id == undo.entryId }
-    return if (existing.any { it.id == undo.entryId }) {
+    return if (current != null) {
         existing.map { if (it.id == undo.entryId) prev else it }
     } else {
         listOf(prev) + existing

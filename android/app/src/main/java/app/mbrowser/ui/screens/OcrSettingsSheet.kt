@@ -15,13 +15,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,6 +31,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import app.mbrowser.R
 import app.mbrowser.data.OcrSettings
@@ -55,14 +56,14 @@ import app.mbrowser.ui.theme.RuleListRow
 import app.mbrowser.ui.theme.SemanticTone
 import app.mbrowser.ui.theme.StatusBox
 import app.mbrowser.ui.theme.SubheadTitle
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.util.UUID
 
 @Composable
 internal fun OcrSettingsSheet(
     settings: OcrSettings,
     ocrManager: OcrEngineManager,
+    downloadController: OcrDownloadController,
     hasVisionFallback: Boolean,
     onUpdate: (OcrSettings) -> Unit,
     onDismiss: () -> Unit,
@@ -71,30 +72,40 @@ internal fun OcrSettingsSheet(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
-    var refreshTick by remember { mutableIntStateOf(0) }
+    val refreshTick = downloadController.refreshTick
     val paddleStatus = remember(refreshTick) { ocrManager.store.paddleStatus() }
     val tesseractPacks = remember(refreshTick) { ocrManager.store.availableTesseractLanguages() }
     val installedTess = remember(refreshTick) { ocrManager.store.installedTesseractCodes() }
 
-    var downloadLabel by remember { mutableStateOf<String?>(null) }
-    var downloadProgress by remember { mutableFloatStateOf(0f) }
-    var downloadError by remember { mutableStateOf<String?>(null) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
+    val downloadLabel = downloadController.downloadLabel
+    val downloadProgress = downloadController.downloadProgress
+    val downloadError = downloadController.downloadError
     var paddlePackGroup by remember { mutableStateOf("cyrillic_latin") }
     var importRole by remember { mutableStateOf("custom") }
 
     var baseUrlInput by remember(settings.xiaomiBaseUrl) { mutableStateOf(settings.xiaomiBaseUrl) }
     var modelInput by remember(settings.xiaomiModel) { mutableStateOf(settings.xiaomiModel) }
     var apiKeyInput by remember(settings.xiaomiApiKey) { mutableStateOf(settings.xiaomiApiKey) }
+    val isDownloading = downloadLabel != null
+
+    val commitAndDismiss: () -> Unit = {
+        val nextBase = baseUrlInput.trim()
+        val nextModel = modelInput.trim().ifBlank { "xiaomi-ocr-0" }
+        val nextKey = apiKeyInput.trim()
+        if (nextBase != settings.xiaomiBaseUrl || nextModel != settings.xiaomiModel || nextKey != settings.xiaomiApiKey) {
+            onUpdate(settings.copy(xiaomiBaseUrl = nextBase, xiaomiModel = nextModel, xiaomiApiKey = nextKey))
+        }
+        onDismiss()
+    }
 
     val fileImporter = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri == null) return@rememberLauncherForActivityResult
+        if (uri == null || isDownloading) return@rememberLauncherForActivityResult
         scope.launch {
             val role = importRole
             ocrManager.store.importModelFile(uri, role)
                 .onSuccess { file ->
                     ocrManager.clearCache()
-                    refreshTick++
+                    downloadController.bumpRefresh()
                     Toast.makeText(
                         context,
                         appStr(R.string.ocr_model_imported, "Model imported: %1\$s", file.name),
@@ -102,14 +113,14 @@ internal fun OcrSettingsSheet(
                     ).show()
                 }
                 .onFailure { err ->
-                    downloadError = err.message ?: appStr(R.string.ocr_model_import_err, "Failed to import model")
+                    downloadController.setImportError(err.message ?: appStr(R.string.ocr_model_import_err, "Failed to import model"))
                 }
         }
     }
 
     MBrowserBottomSheet(
         title = stringResource(R.string.ocr_sheet_title),
-        onDismiss = onDismiss,
+        onDismiss = commitAndDismiss,
         footer = {
             Row(
                 modifier = Modifier
@@ -120,16 +131,7 @@ internal fun OcrSettingsSheet(
                 MBrowserPrimaryButton(
                     label = stringResource(R.string.common_done),
                     modifier = Modifier.fillMaxWidth(),
-                    onClick = {
-                        onUpdate(
-                            settings.copy(
-                                xiaomiBaseUrl = baseUrlInput.trim(),
-                                xiaomiModel = modelInput.trim().ifBlank { "xiaomi-ocr-0" },
-                                xiaomiApiKey = apiKeyInput.trim(),
-                            )
-                        )
-                        onDismiss()
-                    },
+                    onClick = commitAndDismiss,
                 )
             }
         },
@@ -186,11 +188,7 @@ internal fun OcrSettingsSheet(
                     MBrowserDangerButton(
                         label = stringResource(R.string.common_stop),
                         icon = MBrowserIcons.Stop,
-                        onClick = {
-                            downloadJob?.cancel()
-                            downloadJob = null
-                            downloadLabel = null
-                        },
+                        onClick = downloadController::cancel,
                     )
                 }
             }
@@ -199,7 +197,7 @@ internal fun OcrSettingsSheet(
         if (!downloadError.isNullOrBlank()) {
             StatusBox(
                 title = stringResource(R.string.ocr_download_err_title),
-                detail = downloadError!!,
+                detail = downloadError,
                 tone = SemanticTone.ERROR,
             )
         }
@@ -246,60 +244,32 @@ internal fun OcrSettingsSheet(
                     if (paddleStatus.ready) R.string.ocr_paddle_redownload else R.string.ocr_paddle_download,
                 ),
                 icon = MBrowserIcons.Download,
-                enabled = downloadLabel == null,
-                onClick = {
-                    downloadError = null
-                    downloadLabel = appStr(R.string.ocr_paddle_preparing, "Preparing PaddleOCR...")
-                    downloadProgress = 0.02f
-                    downloadJob = scope.launch {
-                        try {
-                            ocrManager.store.downloadPaddleOcrPack(paddlePackGroup) { stage, prog ->
-                                downloadLabel = stage
-                                downloadProgress = prog
-                            }.onSuccess {
-                                downloadLabel = null
-                                ocrManager.paddle.releaseSessions()
-                                ocrManager.clearCache()
-                                refreshTick++
-                            }.onFailure { err ->
-                                downloadLabel = null
-                                downloadError = err.message ?: appStr(
-                                    R.string.ocr_paddle_failed,
-                                    "Failed to download PaddleOCR",
-                                )
-                            }
-                        } catch (cancelled: CancellationException) {
-                            downloadLabel = null
-                            throw cancelled
-                        } finally {
-                            downloadJob = null
-                        }
-                    }
-                },
+                enabled = !isDownloading,
+                onClick = { downloadController.startPaddleDownload(paddlePackGroup) },
             )
             if (paddleStatus.detInstalled || paddleStatus.recInstalled || paddleStatus.dictInstalled) {
                 MBrowserDangerButton(
                     label = stringResource(R.string.common_delete),
-                    enabled = downloadLabel == null,
+                    enabled = !isDownloading,
                     onClick = {
                         ocrManager.paddle.releaseSessions()
                         ocrManager.store.clearPaddleModels()
                         ocrManager.clearCache()
-                        refreshTick++
+                        downloadController.bumpRefresh()
                     },
                 )
             }
         }
         MBrowserActionsRow {
-            MBrowserTextButton(stringResource(R.string.ocr_import_det), onClick = {
+            MBrowserTextButton(stringResource(R.string.ocr_import_det), enabled = !isDownloading, onClick = {
                 importRole = "paddle_det"
                 fileImporter.launch(arrayOf("*/*"))
             })
-            MBrowserTextButton(stringResource(R.string.ocr_import_rec), onClick = {
+            MBrowserTextButton(stringResource(R.string.ocr_import_rec), enabled = !isDownloading, onClick = {
                 importRole = "paddle_rec"
                 fileImporter.launch(arrayOf("*/*"))
             })
-            MBrowserTextButton(stringResource(R.string.ocr_import_dict), onClick = {
+            MBrowserTextButton(stringResource(R.string.ocr_import_dict), enabled = !isDownloading, onClick = {
                 importRole = "paddle_dict"
                 fileImporter.launch(arrayOf("*/*"))
             })
@@ -337,49 +307,24 @@ internal fun OcrSettingsSheet(
                         if (pack.tesseractInstalled) {
                             MBrowserTextButton(
                                 label = stringResource(R.string.common_delete),
+                                enabled = !isDownloading,
                                 onClick = {
                                     ocrManager.store.deleteTesseractLanguage(pack.code)
                                     ocrManager.clearCache()
-                                    refreshTick++
+                                    downloadController.bumpRefresh()
                                 },
                             )
                         } else {
                             MBrowserTextButton(
                                 label = stringResource(R.string.common_download),
-                                enabled = downloadLabel == null,
+                                enabled = !isDownloading,
                                 onClick = {
-                                    downloadError = null
-                                    downloadLabel = appStr(
-                                        R.string.ocr_downloading_pack,
-                                        "Downloading %1\$s...",
-                                        pack.label,
+                                    downloadController.startTesseractDownload(
+                                        code = pack.code,
+                                        label = pack.label,
+                                        currentSettings = settings,
+                                        onUpdateSettings = onUpdate,
                                     )
-                                    downloadProgress = 0.05f
-                                    downloadJob = scope.launch {
-                                        try {
-                                            ocrManager.store.downloadTesseractLanguage(pack.code) { p ->
-                                                downloadProgress = p
-                                            }.onSuccess {
-                                                downloadLabel = null
-                                                if (pack.code !in settings.languages) {
-                                                    onUpdate(settings.copy(languages = settings.languages + pack.code))
-                                                }
-                                                ocrManager.clearCache()
-                                                refreshTick++
-                                            }.onFailure { err ->
-                                                downloadLabel = null
-                                                downloadError = err.message ?: appStr(
-                                                    R.string.ocr_download_failed_title,
-                                                    "Download failed",
-                                                )
-                                            }
-                                        } catch (cancelled: CancellationException) {
-                                            downloadLabel = null
-                                            throw cancelled
-                                        } finally {
-                                            downloadJob = null
-                                        }
-                                    }
                                 },
                             )
                         }
@@ -409,8 +354,9 @@ internal fun OcrSettingsSheet(
         MBrowserSecondaryButton(
             label = stringResource(R.string.ocr_import_traineddata),
             icon = MBrowserIcons.File,
+            enabled = !isDownloading,
             onClick = {
-                importRole = "custom_${System.currentTimeMillis() % 10000}.traineddata"
+                importRole = "custom_${UUID.randomUUID().toString().take(8)}.traineddata"
                 fileImporter.launch(arrayOf("*/*"))
             },
         )
@@ -423,7 +369,7 @@ internal fun OcrSettingsSheet(
             color = c.inkSecondary,
         )
         MBrowserTextField(
-            label = "API URL (v1)",
+            label = stringResource(R.string.ocr_api_url_label),
             value = baseUrlInput,
             onValueChange = { baseUrlInput = it },
             placeholder = "http://127.0.0.1:8000/v1",
@@ -439,6 +385,11 @@ internal fun OcrSettingsSheet(
             value = apiKeyInput,
             onValueChange = { apiKeyInput = it },
             placeholder = stringResource(R.string.ocr_optional_hint),
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+            ),
         )
         MBrowserRuleList {
             MBrowserToggleRow(

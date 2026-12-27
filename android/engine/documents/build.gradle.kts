@@ -57,7 +57,7 @@ kover {
         }
         verify {
             rule("Minimum :engine:documents line coverage") {
-                minBound(61)
+                minBound(67)
             }
         }
     }

@@ -77,6 +77,9 @@ fun ModelsScreen(
     var voicePreselectedModelId by remember { mutableStateOf<String?>(null) }
     var pendingSelectedVoiceForModel by remember { mutableStateOf<Pair<String, String>?>(null) }
     var editingRouteFeature by remember { mutableStateOf<AiRoutingFeature?>(null) }
+    var pendingDeleteModel by remember { mutableStateOf<AiModelConfig?>(null) }
+    var pendingDeleteKey by remember { mutableStateOf<AiApiKey?>(null) }
+    var pendingDeleteProvider by remember { mutableStateOf<AiProvider?>(null) }
     var configuringLocalEntry by remember { mutableStateOf<LocalLlmEntry?>(null) }
     var showLocalImportSheet by remember { mutableStateOf(false) }
 
@@ -138,7 +141,7 @@ fun ModelsScreen(
                                         MBrowserIconButton(
                                             icon = MBrowserIcons.Close,
                                             contentDescription = stringResource(R.string.mod_delete_desc),
-                                            onClick = { viewModel.aiModels.deleteAiModel(model.id) },
+                                            onClick = { pendingDeleteModel = model },
                                         )
                                     }
                                 },
@@ -204,6 +207,7 @@ fun ModelsScreen(
                         editingKey = key
                         showKeyDialog = true
                     },
+                    onDeleteKey = { key -> pendingDeleteKey = key },
                     onNeedProvider = { activeTab = TAB_PROVIDERS },
                 )
 
@@ -215,6 +219,7 @@ fun ModelsScreen(
                         editingProvider = prov
                         showProviderDialog = true
                     },
+                    onDeleteProvider = { prov -> pendingDeleteProvider = prov },
                 )
             }
         }
@@ -295,15 +300,47 @@ fun ModelsScreen(
             onDismiss = { showLocalImportSheet = false },
         )
     }
+    pendingDeleteModel?.let { target ->
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.mod_delete_desc),
+            detail = target.displayName,
+            onConfirm = { viewModel.aiModels.deleteAiModel(target.id) },
+            onDismiss = { pendingDeleteModel = null },
+        )
+    }
+    pendingDeleteKey?.let { target ->
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.mod_delete_key_desc),
+            detail = target.label,
+            onConfirm = { viewModel.aiModels.deleteApiKey(target.id) },
+            onDismiss = { pendingDeleteKey = null },
+        )
+    }
+    pendingDeleteProvider?.let { target ->
+        ConfirmDeleteDialog(
+            title = stringResource(R.string.mod_delete_provider_desc),
+            detail = target.name,
+            onConfirm = { viewModel.aiModels.deleteProvider(target.id) },
+            onDismiss = { pendingDeleteProvider = null },
+        )
+    }
 }
 
 private const val LAST_KEY_CHARS = 4
+private const val MIN_KEY_LEN_FOR_TAIL = 9
+
+internal fun maskApiKeyForDisplay(secretKey: String): String = when {
+    secretKey.isBlank() -> ""
+    secretKey.length < MIN_KEY_LEN_FOR_TAIL -> "••••••••"
+    else -> "•••• ${secretKey.takeLast(LAST_KEY_CHARS)}"
+}
 
 private fun androidx.compose.foundation.lazy.LazyListScope.keysTabItems(
     state: MBrowserUiState,
     viewModel: MBrowserViewModel,
     c: MBrowserExtendedColors,
     onEditKey: (AiApiKey?) -> Unit,
+    onDeleteKey: (AiApiKey) -> Unit,
     onNeedProvider: () -> Unit,
 ) {
     if (state.aiApiKeys.isEmpty()) {
@@ -318,10 +355,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.keysTabItems(
         item { HorizontalDivider(thickness = 1.dp, color = c.divider) }
         items(state.aiApiKeys, key = { it.id }) { k ->
             val prov = state.aiProviders.firstOrNull { it.id == k.providerId }
-            val tail = if (k.secretKey.isBlank()) {
+            val tail = maskApiKeyForDisplay(k.secretKey).ifEmpty {
                 appStr(R.string.mod_empty_value, "empty")
-            } else {
-                "•••• ${k.secretKey.takeLast(LAST_KEY_CHARS)}"
             }
             RuleListRow(
                 title = k.label,
@@ -332,7 +367,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.keysTabItems(
                     MBrowserIconButton(
                         icon = MBrowserIcons.Close,
                         contentDescription = stringResource(R.string.mod_delete_key_desc),
-                        onClick = { viewModel.aiModels.deleteApiKey(k.id) },
+                        onClick = { onDeleteKey(k) },
                     )
                 },
             )
@@ -360,6 +395,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.providersTabItems(
     viewModel: MBrowserViewModel,
     c: MBrowserExtendedColors,
     onEditProvider: (AiProvider?) -> Unit,
+    onDeleteProvider: (AiProvider) -> Unit,
 ) {
     if (state.aiProviders.isEmpty()) {
         item {
@@ -390,7 +426,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.providersTabItems(
                     MBrowserIconButton(
                         icon = MBrowserIcons.Close,
                         contentDescription = stringResource(R.string.mod_delete_provider_desc),
-                        onClick = { viewModel.aiModels.deleteProvider(p.id) },
+                        onClick = { onDeleteProvider(p) },
                     )
                 },
             )

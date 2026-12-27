@@ -60,9 +60,18 @@ fun AiRequestDetailScreen(
 ) {
     val c = MBrowserColors
     val vis = state.logVisibility
-    val log = state.visibleAiLogs.firstOrNull { it.id == state.selectedAiLogId } ?: state.visibleAiLogs.firstOrNull()
-    val timeFmt = remember { SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.US) }
+    val log = state.visibleAiLogs.firstOrNull { it.id == state.selectedAiLogId }
     val locale = LocalLocale.current.platformLocale
+    val timeFmt = remember(locale) {
+        java.text.DateFormat.getDateTimeInstance(java.text.DateFormat.SHORT, java.text.DateFormat.MEDIUM, locale)
+    }
+    val currencyFmt = remember(locale) {
+        java.text.NumberFormat.getCurrencyInstance(locale).apply {
+            currency = java.util.Currency.getInstance("USD")
+            minimumFractionDigits = 6
+            maximumFractionDigits = 6
+        }
+    }
 
     MBrowserSectionScaffold(
         onBack = onBack,
@@ -109,8 +118,8 @@ fun AiRequestDetailScreen(
             if (vis.showProviderAndProxy) add(stringResource(R.string.ai_provider_label) to log.provider.ifBlank { "—" })
             if (vis.showModel) add(stringResource(R.string.ag_model_label) to log.modelName.ifBlank { "—" })
             if (vis.showProxy) add(stringResource(R.string.loader_route) to log.proxyUsed.ifBlank { "—" })
-            if (vis.showCost) add(stringResource(R.string.stat_cost) to String.format(locale, "%.6f $", log.costUsd))
-            if (vis.showSavings) add(stringResource(R.string.stat_savings) to String.format(locale, "%.6f $", log.decisionSavingsUsd))
+            if (vis.showCost) add(stringResource(R.string.stat_cost) to currencyFmt.format(log.costUsd))
+            if (vis.showSavings) add(stringResource(R.string.stat_savings) to currencyFmt.format(log.decisionSavingsUsd))
             if (vis.showTokens && vis.showInputTokens) add(stringResource(R.string.stat_input_short) to "${log.inputTokens}")
             if (vis.showTokens && vis.showCachedTokens) add(stringResource(R.string.stat_cached_short) to "${log.cachedTokens}")
             if (vis.showTokens && vis.showOutputTokens) add(stringResource(R.string.stat_output_short) to "${log.outputTokens}")
@@ -169,7 +178,7 @@ fun AiRequestDetailScreen(
                 item { Text(stringResource(R.string.stat_private_payload, PRIVATE_AI_PAYLOAD), color = c.inkSecondary) }
             }
 
-            if (vis.showErrorMessages && !log.errorMessage.isNullOrBlank()) {
+            if (!log.redacted && vis.showErrorMessages && !log.errorMessage.isNullOrBlank()) {
                 item {
                     StatusBox(title = stringResource(R.string.stat_request_error), detail = log.errorMessage, tone = SemanticTone.ERROR)
                 }
@@ -246,7 +255,7 @@ fun AiRequestDetailScreen(
                 }
             }
 
-            if (vis.showPromptTextBlocks) {
+            if (!log.redacted && vis.showPromptTextBlocks) {
                 item {
                     val promptCount = log.promptTextBlocks.size
                     MBrowserControlledDisclosure(
@@ -336,7 +345,7 @@ fun AiRequestDetailScreen(
                 }
             }
 
-            if (vis.showResponse) {
+            if (!log.redacted && vis.showResponse) {
                 item {
                     MBrowserControlledDisclosure(
                         title = stringResource(R.string.stat_model_response),

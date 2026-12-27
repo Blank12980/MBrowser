@@ -47,13 +47,6 @@ import java.io.File
 import java.util.Locale
 import java.util.UUID
 
-internal data class OfflineOrigin(
-    val tabId: String,
-    val screen: MBrowserScreen,
-    val stack: List<MBrowserScreen>,
-    val wasHome: Boolean,
-    val libraryTab: LibrarySubTab,
-)
 
 class ArchiveDownloadsCoordinator internal constructor(
     private val appContext: Context,
@@ -104,22 +97,35 @@ class ArchiveDownloadsCoordinator internal constructor(
         state.update { it.copy(archiveProgress = it.archiveProgress - progress.id) }
     }
 
+    internal fun activeArchiveDownloadIds(): Set<String> = synchronized(this) {
+        state.value.downloads.filter { it.kind == "archive" && archiveTracker.isTracked(it.id) }.mapTo(HashSet()) { it.id }
+    }
+
+    internal fun isArchiveInProgress(id: String): Boolean = archiveTracker.isTracked(id)
+
     private fun archivePage(tab: BrowserTabState, retry: DownloadTaskEntry? = null) {
         val progress = beginArchive(tab)
         val safeTitle = tab.title.replace(Regex("[^a-zA-Z0-9а-яА-Я_-]"), "_").take(MAX_TITLE_CHARS).ifBlank { "page" }
         val filename = "${safeTitle}_${System.currentTimeMillis()}.zip"
         val archivingMsg = appStr(R.string.archive_bg_phase, "Archiving page in background…")
-        val pending = retry?.copy(failedMessage = null, paused = false, summary = archivingMsg) ?: DownloadTaskEntry(
-            id = "arch-${UUID.randomUUID()}",
-            filename = filename,
-            sourceUrl = tab.offlineSourceUrl ?: tab.url,
-            localPath = File(repo.archivesDirectory(), filename).absolutePath,
-            kind = "archive",
-            summary = archivingMsg,
-        )
+        val targetDir = if (tab.incognito) {
+            File(appContext.cacheDir, "incognito_archives").apply { mkdirs() }
+        } else {
+            repo.archivesDirectory()
+        }
+        val pending = retry?.copy(failedMessage = null, paused = false, summary = archivingMsg, notificationPrivate = tab.incognito)
+            ?: DownloadTaskEntry(
+                id = "arch-${UUID.randomUUID()}",
+                filename = filename,
+                sourceUrl = tab.offlineSourceUrl ?: tab.url,
+                localPath = File(targetDir, filename).absolutePath,
+                kind = "archive",
+                summary = archivingMsg,
+                notificationPrivate = tab.incognito,
+            )
         archiveTracker.markStarted(pending.id, progress.id)
         state.update { it.copy(downloads = listOf(pending) + it.downloads.filterNot { entry -> entry.id == pending.id }) }
-        persistence.persistActiveProfile()
+        if (!tab.incognito) persistence.persistActiveProfile()
 
         val job = scope.launch(ioDispatcher) { runArchiveJob(tab, progress, pending) }
         archiveTracker.registerJob(pending.id, job)
@@ -132,9 +138,15 @@ class ArchiveDownloadsCoordinator internal constructor(
             throw e
         } catch (e: IllegalStateException) {
             failArchive(tab, pending, e.message)
+        } catch (e: IllegalArgumentException) {
+            failArchive(tab, pending, e.message)
+        } catch (e: SecurityException) {
+            failArchive(tab, pending, e.message)
         } catch (e: org.json.JSONException) {
             failArchive(tab, pending, e.message)
         } catch (e: java.io.IOException) {
+            failArchive(tab, pending, e.message)
+        } catch (e: kotlinx.serialization.SerializationException) {
             failArchive(tab, pending, e.message)
         } finally {
             cleanupCancelledArchiveRun(archiveTracker, pending, repo, ioDispatcher, ::cancelArchiveWork)
@@ -228,106 +240,18 @@ class ArchiveDownloadsCoordinator internal constructor(
         snapshot: JSONObject,
         pending: JSONArray,
         extractImagesSeparately: Boolean,
-    ) {
-        val sourceUrl = tab.offlineSourceUrl ?: snapshot.optString("url").ifBlank { tab.url }
-        val host = runCatching { Uri.parse(sourceUrl).host.orEmpty().lowercase(Locale.ROOT) }.getOrDefault("")
-        val ttlMs = state.value.concurrencySettings.cacheTtlHours.coerceAtLeast(1).toLong() * MILLIS_PER_HOUR
-        val sem = Semaphore(ASSET_FETCH_CONCURRENCY)
-        val entries = (0 until pending.length()).mapNotNull { i ->
-            pending.optJSONObject(i)?.let { obj ->
-                val token = obj.optString("token")
-                val url = obj.optString("url")
-                val refPolicy = obj.optString("referrerPolicy")
-                if (token.isNotBlank() && url.isNotBlank()) Triple(token, url, refPolicy) else null
-            }
-        }
-        val fetchedResults = coroutineScope {
-            entries.map { (token, url, refPolicy) ->
-                async(ioDispatcher) { sem.withPermit { fetchSnapshotAsset(tab, host, ttlMs, sourceUrl, token, url, refPolicy) } }
-            }.awaitAll()
-        }
-        applyResolvedSnapshotAssets(snapshot, fetchedResults, extractImagesSeparately)
-    }
-
-    private fun isAllowedSnapshotAssetUrl(tab: BrowserTabState, sourceUrl: String, url: String): Boolean {
-        val parsed = runCatching { java.net.URL(url) }.getOrNull() ?: return false
-        if (parsed.protocol !in setOf("http", "https")) return false
-        val route = runCatching {
-            state.value.proxyRouting().resolve(url, tab.incognito, tab.incognitoProxyEnabled, sourceUrl)
-        }.getOrNull() ?: return false
-        if (route.blocked) return false
-        return route.profile != null || app.mbrowser.engine.NetworkAddressPolicy.isLexicallyPublicHost(parsed.host)
-    }
-
-    private fun fetchSnapshotAsset(
-        tab: BrowserTabState,
-        host: String,
-        ttlMs: Long,
-        sourceUrl: String,
-        token: String,
-        url: String,
-        refPolicy: String,
-    ): Pair<String, Pair<ByteArray, String>?> {
-        if (!isAllowedSnapshotAssetUrl(tab, sourceUrl, url)) return token to null
-        val fromCache = if (!tab.incognito && host.isNotBlank()) {
-            runCatching {
-                val raw = RustBridge.cacheGet(host, SiteImageCacheCodec.cacheKey(url), ttlMs)
-                if (raw.isNotEmpty()) SiteImageCacheCodec.decode(raw)?.let { it.second to it.first } else null
-            }.getOrNull()
-        } else null
-        val fetched = fromCache ?: proxyPort.fetchBytesWithProxy(
-            url = url,
-            incognito = tab.incognito,
-            imageDocumentUrl = sourceUrl,
-            imageReferrerPolicy = refPolicy,
-            maxBytes = MAX_ASSET_BYTES,
-        ) ?: return token to null
-        val bytes = fetched.first
-        if (bytes.isEmpty()) return token to null
-        val detectedMime = OfflinePageFiles.detectOfflineImageMime(bytes, fetched.second) ?: run {
-            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            bounds.outMimeType?.takeIf { it.startsWith("image/", ignoreCase = true) }
-        } ?: return token to null
-        return token to (bytes to detectedMime)
-    }
-
-    private fun applyResolvedSnapshotAssets(
-        snapshot: JSONObject,
-        fetchedResults: List<Pair<String, Pair<ByteArray, String>?>>,
-        extractImagesSeparately: Boolean,
-    ) {
-        val replacements = linkedMapOf<String, String>()
-        val unresolved = linkedSetOf<String>()
-        val imagesArr = snapshot.optJSONArray("images") ?: JSONArray()
-        var nextImgIndex = imagesArr.length()
-        var fallbackBytes = 0L
-        for ((token, payload) in fetchedResults) {
-            if (payload == null || fallbackBytes + payload.first.size > MAX_FALLBACK_BUDGET) {
-                unresolved += token
-                continue
-            }
-            val (bytes, mime) = payload
-            fallbackBytes += bytes.size
-            val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-            if (extractImagesSeparately) {
-                val name = "img_${nextImgIndex++}"
-                imagesArr.put(JSONObject().put("filename", name).put("data", b64))
-                replacements[token] = "assets/$name.asset"
-            } else {
-                replacements[token] = "data:$mime;base64,$b64"
-            }
-        }
-        snapshot.put(
-            "htmlSnapshot",
-            OfflinePageFiles.applyPendingAssetsToHtml(snapshot.getString("htmlSnapshot"), replacements, unresolved),
-        )
-        snapshot.put("images", imagesArr)
-        snapshot.put("skippedResources", snapshot.optInt("skippedResources") + unresolved.size)
-    }
+    ) = ArchiveSnapshotHelper.resolvePendingSnapshotAssets(
+        state.value, proxyPort, ioDispatcher, tab, snapshot, pending, extractImagesSeparately,
+    )
 
     fun saveActivePageToReadingList() {
         val tab = state.value.activeTab
+        if (tab.incognito) {
+            state.setStatus(
+                appStr(R.string.archive_incognito_blocked, "Incognito pages cannot be saved to Offline Reading List"),
+            )
+            return
+        }
         val progress = beginArchive(tab)
         scope.launch {
             try {
@@ -336,7 +260,10 @@ class ArchiveDownloadsCoordinator internal constructor(
                     updateArchive(progress, appStr(R.string.archive_writing_offline_copy, "Writing offline copy"), READING_WRITE_PROGRESS)
                     buildReadingListEntry(snapshot, tab, repo.archivesDirectory())
                 }
-                if (state.value.activeProfileId != tab.profileId) return@launch
+                if (state.value.activeProfileId != tab.profileId) {
+                    withContext(ioDispatcher) { File(item.offlineHtmlPath).delete() }
+                    return@launch
+                }
                 val msg = if (skipped == 0) appStr(R.string.archive_saved_to_offline, "Saved to Offline")
                 else appStr(R.string.archive_saved_to_offline_missed, "Copy saved · skipped resources: %1\$d", skipped)
                 state.update { it.copy(readingList = listOf(item) + it.readingList, statusBanner = msg) }
@@ -446,9 +373,14 @@ class ArchiveDownloadsCoordinator internal constructor(
         state.update { st ->
             val outgoingId = st.activeTabId
             val updated = st.tabs.map { if (it.id == outgoingId) it.copy(lastActiveAtMs = now) else it }
+            val clearPrivateContext = st.activeTab.incognito
             st.copy(
                 tabs = listOf(tab) + updated,
                 activeTabId = tabId,
+                activeTabsCollection = 0,
+                agentPendingAttachments = if (clearPrivateContext) emptyList() else st.agentPendingAttachments,
+                pendingQuote = if (clearPrivateContext) null else st.pendingQuote,
+                pendingAttachment = if (clearPrivateContext) null else st.pendingAttachment,
                 addressInput = sourceUrl,
                 missingOfflineEntry = null,
                 showNewTabHome = false,
@@ -519,6 +451,8 @@ class ArchiveDownloadsCoordinator internal constructor(
             .forEach(downloadNotifications::show)
     }
 
+    internal var downloadInterceptHook: ((String, String, String, Boolean) -> PluginDownloadResult)? = null
+
     fun startDownload(
         url: String,
         filenameHint: String? = null,
@@ -526,41 +460,27 @@ class ArchiveDownloadsCoordinator internal constructor(
         responseBody: java.io.InputStream? = null,
         expectedBytes: Long = -1L,
     ) {
-        val uri = Uri.parse(url)
-        if (uri.scheme?.lowercase(Locale.ROOT) !in setOf("http", "https") || uri.host.isNullOrBlank()) {
+        val originHint = sourceTab ?: state.value.activeTab
+        val hookRes = downloadInterceptHook?.invoke(url, filenameHint.orEmpty(), originHint.url, originHint.incognito)
+        if (hookRes?.blocked == true) {
             runCatching { responseBody?.close() }
-            state.setStatus(appStr(R.string.download_enter_http_url, "Enter an HTTP or HTTPS file URL"))
+            state.setStatus(hookRes.reason ?: "Download blocked by plugin")
             return
         }
-        val fallbackName = "download_${System.currentTimeMillis()}.bin"
-        val name = (filenameHint?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment ?: fallbackName)
-            .substringAfterLast('/').substringAfterLast('\\').replace(Regex("[\\p{Cntrl}:*?\"<>|]"), "_")
-            .takeLast(MAX_FILENAME_CHARS).trim().takeUnless { it == "." || it == ".." }.orEmpty().ifBlank { fallbackName }
-        val id = "dl-${UUID.randomUUID()}"
-        val st = state.value
-        val origin = sourceTab ?: st.activeTab
-        val route = if (sourceTab != null) st.proxyRouting().downloadRoute(url, sourceTab)
-        else st.proxyRouting().resolve(url, origin.incognito, origin.incognitoProxyEnabled)
-        if (route.blocked) {
-            runCatching { responseBody?.close() }
-            return state.setStatus(app.mbrowser.engine.PROXY_BLOCKED_MESSAGE)
-        }
-        val entry = DownloadTaskEntry(
-            id = id,
-            filename = name,
-            sourceUrl = url,
-            localPath = File(File(repo.downloadsDirectory(), id), name).absolutePath,
-            totalBytes = expectedBytes.coerceAtLeast(0L),
-            resumable = responseBody == null,
-            notificationPrivate = origin.incognito,
-            requiredProxyId = route.profile?.id?.takeIf { st.proxyKillSwitch },
+        val effectiveUrl = hookRes?.url ?: url
+        val effectiveHint = hookRes?.filename ?: filenameHint
+        prepareAndDispatchDownload(
+            args = DownloadStartArgs(effectiveUrl, effectiveHint, responseBody, expectedBytes, sourceTab),
+            state = state,
+            downloadsDirectory = repo.downloadsDirectory(),
+            downloadManager = downloadManager,
+            onUpsertDownload = ::upsertDownload,
+            onResumeDownload = ::resumeFileDownload,
+            onValidateUrl = { candidate ->
+                val uri = Uri.parse(candidate)
+                uri.scheme?.lowercase(Locale.ROOT) in setOf("http", "https") && !uri.host.isNullOrBlank()
+            },
         )
-        if (responseBody != null) {
-            upsertDownload(entry)
-            downloadManager.saveDirectStream(entry, responseBody, expectedBytes)
-        } else {
-            resumeFileDownload(entry, origin.incognitoProxyEnabled)
-        }
     }
 
     fun retryDownload(item: DownloadTaskEntry) {
@@ -578,43 +498,8 @@ class ArchiveDownloadsCoordinator internal constructor(
         resumeFileDownload(current)
     }
 
-    private fun resumeFileDownload(item: DownloadTaskEntry, privateEnabled: Boolean = true) {
-        if (downloadManager.isRunning(item.id)) return
-        val reset = item.copy(
-            downloadedBytes = if (item.resumable) item.downloadedBytes else 0L,
-            failedMessage = null,
-            paused = false,
-            speedBytesPerSec = 0L,
-        )
-        val st = state.value
-        val policy = st.proxyRouting()
-        val proxy = try {
-            item.requiredProxyId?.takeIf { st.proxyKillSwitch }?.let { policy.route(it).checkedProfile() }
-                ?: proxyPort.resolveEffectiveProxyForUrl(
-                    url = item.sourceUrl,
-                    incognito = item.notificationPrivate,
-                    privateProxyEnabled = privateEnabled,
-                    state = st,
-                )
-        } catch (error: ProxyRouteBlocked) {
-            upsertDownload(reset.copy(failedMessage = error.message, paused = true))
-            state.setStatus(error.message)
-            return
-        }
-        upsertDownload(reset)
-        downloadManager.startOrResume(
-            entry = reset,
-            proxyHost = proxy?.host,
-            proxyPort = proxy?.port ?: 0,
-            isSocks = proxy?.protocol == ProxyProtocol.SOCKS5,
-            proxyUser = proxy?.username,
-            proxyPass = proxy?.password,
-            userAgent = state.value.fingerprintConfig.customUserAgent,
-            maxConnections = state.value.concurrencySettings.downloadConnections,
-            allowMobileSegments = st.concurrencySettings.downloadOverWifiAndMobile,
-            checkDestination = if (proxy != null) null else policy.checkDirectDestination(item.notificationPrivate, privateEnabled),
-        )
-    }
+    private fun resumeFileDownload(item: DownloadTaskEntry, privateEnabled: Boolean = false) =
+        resumeFileDownloadHelper(item, privateEnabled, state, proxyPort, downloadManager, ::upsertDownload)
 
     @Synchronized
     fun removeDownload(id: String) {
@@ -657,38 +542,12 @@ class ArchiveDownloadsCoordinator internal constructor(
         geckoEngine.actions.shareLocalFile(file, mimeTypeForFilename(item.filename), item.filename)
     }
 
-    internal fun restoreFileDownload(item: DownloadTaskEntry): DownloadTaskEntry {
-        if (item.kind != "file" || item.completed || downloadManager.isRunning(item.id)) return item
-        val published = File(item.localPath)
-        if (published.parentFile?.name == item.id && published.isFile) {
-            val bytes = published.length()
-            return item.copy(downloadedBytes = bytes, totalBytes = bytes, completed = true, paused = false, failedMessage = null)
-        }
-        return item.copy(paused = true)
-    }
+    internal fun restoreFileDownload(item: DownloadTaskEntry): DownloadTaskEntry =
+        restoreFileDownloadHelper(item, downloadManager)
 
     @Synchronized
-    internal fun upsertDownload(entry: DownloadTaskEntry) {
-        downloadNotifications.show(entry)
-        val previous = state.value.downloads.firstOrNull { it.id == entry.id }
-        state.update { st ->
-            val exists = st.downloads.any { it.id == entry.id }
-            val list = if (exists) st.downloads.map { if (it.id == entry.id) entry else it } else listOf(entry) + st.downloads
-            st.copy(downloads = list)
-        }
-        val now = SystemClock.elapsedRealtime()
-        val stateChanged = previous == null || previous.paused != entry.paused ||
-            previous.completed != entry.completed
-        val transition = stateChanged || previous.failedMessage != entry.failedMessage
-        val running = !entry.paused && !entry.completed && entry.failedMessage == null
-        if (!running) downloadCheckpointAt.remove(entry.id)
-        val lastCheckpoint = downloadCheckpointAt[entry.id]
-        val checkpointDue = lastCheckpoint == null || now - lastCheckpoint >= CHECKPOINT_INTERVAL_MS
-        if (transition || (running && checkpointDue)) {
-            if (running) downloadCheckpointAt[entry.id] = now
-            persistence.persistActiveProfile()
-        }
-    }
+    internal fun upsertDownload(entry: DownloadTaskEntry) =
+        upsertDownloadHelper(entry, state, downloadCheckpointAt, downloadNotifications::show, persistence::persistActiveProfile)
 
     private companion object {
         const val MAX_TITLE_CHARS = 32
@@ -704,29 +563,8 @@ class ArchiveDownloadsCoordinator internal constructor(
         const val EXCERPT_LIMIT = 220
         const val BYTES_PER_KB = 1024
         const val MAX_PCT = 100
-        const val MAX_FILENAME_CHARS = 150
-        const val CHECKPOINT_INTERVAL_MS = 15_000L
     }
 }
 
-private const val READING_EXCERPT_LIMIT = 220
-private const val READING_BYTES_PER_KB = 1024
-
-private fun buildReadingListEntry(
-    snapshot: JSONObject,
-    tab: BrowserTabState,
-    archivesDirectory: File,
-): Pair<ReadingListEntry, Int> {
-    val id = "rl-${UUID.randomUUID()}"
-    val file = OfflinePageFiles.write(File(archivesDirectory, "snapshot-$id.html"), snapshot.getString("htmlSnapshot"))
-    val plain = snapshot.optString("excerpt")
-    return ReadingListEntry(
-        id = id,
-        url = tab.offlineSourceUrl ?: tab.url,
-        title = snapshot.optString("title").ifBlank { tab.title },
-        excerpt = plain.take(READING_EXCERPT_LIMIT),
-        offlineHtmlPath = file.absolutePath,
-        offlineText = plain,
-        offlineSizeKb = (file.length() / READING_BYTES_PER_KB).toInt().coerceAtLeast(1),
-    ) to snapshot.optInt("skippedResources")
-}
+internal const val READING_EXCERPT_LIMIT = 220
+internal const val READING_BYTES_PER_KB = 1024

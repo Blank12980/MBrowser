@@ -175,12 +175,16 @@ internal fun BookParagraphActionsSheet(
                         translating = true
                         translateError = null
                         scope.launch {
-                            onTranslateSnippet(target.paragraph.text)
-                                .onSuccess { translatedText = it }
-                                .onFailure {
-                                    translateError = it.message ?: appStr(R.string.para_translate_failed, "Failed to translate")
-                                }
-                            translating = false
+                            try {
+                                onTranslateSnippet(target.paragraph.text)
+                                    .onSuccess { translatedText = it }
+                                    .onFailure {
+                                        if (it is kotlinx.coroutines.CancellationException) throw it
+                                        translateError = it.message ?: appStr(R.string.para_translate_failed, "Failed to translate")
+                                    }
+                            } finally {
+                                translating = false
+                            }
                         }
                     },
                 )

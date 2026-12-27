@@ -102,6 +102,27 @@ fun ExtensionsScreen(
 
             if (activeTab == 0) {
                 item {
+                    HairlineCard {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = stringResource(R.string.screen_plugins),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MBrowserColors.ink,
+                            )
+                            Text(
+                                text = stringResource(R.string.settings_plugins_sub),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MBrowserColors.inkSecondary,
+                            )
+                            MBrowserSecondaryButton(
+                                label = stringResource(R.string.plugins_open_manager),
+                                icon = MBrowserIcons.Settings,
+                                onClick = { viewModel.chrome.navigateScreen(app.mbrowser.viewmodel.MBrowserScreen.PLUGINS) },
+                            )
+                        }
+                    }
+                }
+                item {
                     ExtensionsCustomInstallCard(
                         customUrl = customXpiUrl,
                         allowPrivate = allowPrivateInstall,
@@ -335,10 +356,19 @@ private fun InstalledExtensionCard(
                         onClick = onOpenOptions,
                     )
                 }
+                var confirmUninstall by remember(info.id) { mutableStateOf(false) }
                 MBrowserDangerButton(
                     label = stringResource(R.string.common_delete),
-                    onClick = onUninstall,
+                    onClick = { confirmUninstall = true },
                 )
+                if (confirmUninstall) {
+                    ConfirmDeleteDialog(
+                        title = stringResource(R.string.common_delete),
+                        detail = info.name,
+                        onConfirm = onUninstall,
+                        onDismiss = { confirmUninstall = false },
+                    )
+                }
             }
         }
     }

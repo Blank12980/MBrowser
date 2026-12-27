@@ -40,6 +40,7 @@ internal class UiStateHolder(initial: MBrowserUiState = MBrowserUiState()) {
 internal interface ProfilePersistencePort {
     var suppressPersistenceForPendingRestart: Boolean
     fun persistActiveProfile(immediate: Boolean = false)
+    suspend fun flushActiveProfileAndWait(): Boolean = true
     fun cancelPendingPersist()
     fun saveProfiles(profiles: List<BrowserProfile>, activeProfileId: String)
     fun loadLatestProfileState(profile: BrowserProfile): PersistedProfileState

@@ -49,16 +49,26 @@ data class OpdsFeed(
  * with safe relative URI resolution and acquisition format classification.
  */
 object OpdsParser {
+    private const val MAX_JSON_PREFIX_BYTES = 512
+    private const val MAX_OPDS_ENTRIES = 1_000
+    private const val MAX_OPDS_LINKS = 256
     private val opds2ContentHints = listOf("opds+json", "webpub+json")
 
     fun parse(bytes: ByteArray, contentType: String, baseUrl: String): OpdsFeed {
-        val text = decodeText(bytes).trim()
-        val isJson = opds2ContentHints.any { contentType.contains(it, ignoreCase = true) } || text.startsWith("{")
+        val isJson = opds2ContentHints.any { contentType.contains(it, ignoreCase = true) } ||
+            looksLikeJsonObjectPrefix(bytes)
         return if (isJson) {
-            parseOpds2Json(text, baseUrl)
+            parseOpds2Json(decodeText(bytes).trim(), baseUrl)
         } else {
             parseOpds1Atom(bytes, baseUrl)
         }
+    }
+
+    private fun looksLikeJsonObjectPrefix(bytes: ByteArray): Boolean {
+        if (bytes.isEmpty()) return false
+        val prefixLen = minOf(bytes.size, MAX_JSON_PREFIX_BYTES)
+        val prefix = decodeText(bytes.copyOfRange(0, prefixLen)).trimStart()
+        return prefix.startsWith("{")
     }
 
     fun parseOpenSearchTemplate(bytes: ByteArray, baseUrl: String): String? {
@@ -120,12 +130,16 @@ object OpdsParser {
         val searchLink = feedLinks.firstOrNull { it.rel == "search" }
         val entries = mutableListOf<OpdsEntry>()
         val navArray = root.optJSONArray("navigation") ?: JSONArray()
-        entries += (0 until navArray.length()).mapNotNull { i ->
-            buildOpds2NavEntry(navArray.optJSONObject(i), i, baseUrl)
+        val navLimit = minOf(navArray.length(), MAX_OPDS_ENTRIES)
+        for (i in 0 until navLimit) {
+            if (entries.size >= MAX_OPDS_ENTRIES) break
+            buildOpds2NavEntry(navArray.optJSONObject(i), i, baseUrl)?.let(entries::add)
         }
         val pubs = root.optJSONArray("publications") ?: JSONArray()
-        entries += (0 until pubs.length()).mapNotNull { i ->
-            pubs.optJSONObject(i)?.let { parseOpds2Publication(it, i, baseUrl) }
+        val pubLimit = minOf(pubs.length(), MAX_OPDS_ENTRIES - entries.size)
+        for (i in 0 until pubLimit) {
+            if (entries.size >= MAX_OPDS_ENTRIES) break
+            pubs.optJSONObject(i)?.let { parseOpds2Publication(it, i, baseUrl) }?.let(entries::add)
         }
         return OpdsFeed(
             title = title,
@@ -188,7 +202,8 @@ object OpdsParser {
 
     private fun parseOpds2Links(arr: JSONArray?, baseUrl: String): List<OpdsLink> {
         if (arr == null) return emptyList()
-        return (0 until arr.length()).mapNotNull { i ->
+        val limit = minOf(arr.length(), MAX_OPDS_LINKS)
+        return (0 until limit).mapNotNull { i ->
             val obj = arr.optJSONObject(i) ?: return@mapNotNull null
             val href = resolveHref(baseUrl, obj.optString("href")) ?: return@mapNotNull null
             OpdsLink(
@@ -202,6 +217,11 @@ object OpdsParser {
 }
 
 private class AtomParseState(private val baseUrl: String) {
+    private companion object {
+        const val MAX_ATOM_TEXT_CHARS = 64 * 1024
+        const val MAX_ATOM_ENTRIES = 1_000
+    }
+
     var feedTitle: String = ""
     var feedSubtitle: String = ""
     var selfUrl: String? = null
@@ -210,9 +230,11 @@ private class AtomParseState(private val baseUrl: String) {
     var openSearchUrl: String? = null
     val entries = mutableListOf<OpdsEntry>()
 
-    private var inEntry = false
-    private var inAuthor = false
+    private val elementStack = ArrayDeque<String>()
+    private var ignoredDepth = 0
+    private var entryDepth = 0
     private var activeTextTag: String? = null
+    private var activeTextDepth = -1
     private val textBuf = StringBuilder()
 
     private var entryId = ""
@@ -225,24 +247,49 @@ private class AtomParseState(private val baseUrl: String) {
     fun onEvent(tag: XmlPullParser, event: Int) {
         when (event) {
             XmlPullParser.START_TAG -> handleStart(tag)
-            XmlPullParser.TEXT -> if (activeTextTag != null) textBuf.append(tag.text)
+            XmlPullParser.TEXT -> appendBoundedText(tag.text)
             XmlPullParser.END_TAG -> handleEnd(tag.name)
         }
     }
 
+    private fun appendBoundedText(chunk: String?) {
+        if (activeTextTag == null || ignoredDepth > 0 || chunk.isNullOrEmpty()) return
+        val remaining = MAX_ATOM_TEXT_CHARS - textBuf.length
+        if (remaining > 0) textBuf.append(chunk, 0, minOf(chunk.length, remaining))
+    }
+
     private fun handleStart(tag: XmlPullParser) {
-        when (tag.name) {
-            "entry" -> resetEntry()
-            "author" -> inAuthor = true
-            "link" -> handleLink(tag)
-            "title", "subtitle", "id", "updated", "summary", "content", "name" -> {
-                activeTextTag = tag.name
-                textBuf.clear()
+        val name = tag.name
+        val parent = elementStack.lastOrNull()
+        elementStack.addLast(name)
+        if (name == "source" || name == "contributor") {
+            ignoredDepth++
+            return
+        }
+        if (ignoredDepth > 0) return
+        when (name) {
+            "entry" -> {
+                if (entryDepth == 0) resetEntry()
+                entryDepth++
             }
+            "link" -> handleLink(tag, parent)
+            "title", "subtitle", "id", "updated", "summary", "content", "name" ->
+                maybeBeginTextCapture(name, parent)
         }
     }
 
-    private fun handleLink(tag: XmlPullParser) {
+    private fun maybeBeginTextCapture(name: String, parent: String?) {
+        val isFeedField = entryDepth == 0 && parent == "feed" && (name == "title" || name == "subtitle")
+        val isEntryField = entryDepth == 1 && parent == "entry" && name != "subtitle" && name != "name"
+        val isAuthorName = entryDepth == 1 && parent == "author" && name == "name"
+        if (isFeedField || isEntryField || isAuthorName) {
+            activeTextTag = name
+            activeTextDepth = elementStack.size
+            textBuf.clear()
+        }
+    }
+
+    private fun handleLink(tag: XmlPullParser, parent: String?) {
         val rawHref = tag.attr("href")?.takeIf { it.isNotBlank() } ?: return
         val resolved = resolveHref(baseUrl, rawHref) ?: return
         val link = OpdsLink(
@@ -251,9 +298,9 @@ private class AtomParseState(private val baseUrl: String) {
             type = tag.attr("type").orEmpty(),
             title = tag.attr("title").orEmpty(),
         )
-        if (inEntry) {
+        if (entryDepth == 1 && parent == "entry") {
             entryLinks += link
-        } else {
+        } else if (entryDepth == 0 && parent == "feed") {
             classifyFeedLink(link)
         }
     }
@@ -274,10 +321,25 @@ private class AtomParseState(private val baseUrl: String) {
     }
 
     private fun handleEnd(name: String) {
-        val text = textBuf.toString().trim()
-        if (inEntry) handleEntryEnd(name, text) else handleFeedEnd(name, text)
-        if (name == "author") inAuthor = false
-        if (name == activeTextTag) activeTextTag = null
+        val closingDepth = elementStack.size
+        if (elementStack.isNotEmpty()) elementStack.removeLast()
+        if (ignoredDepth > 0) {
+            if (name == "source" || name == "contributor") ignoredDepth--
+            return
+        }
+        val parent = elementStack.lastOrNull()
+        val captured = if (activeTextTag == name && activeTextDepth == closingDepth) {
+            activeTextTag = null
+            activeTextDepth = -1
+            textBuf.toString().trim()
+        } else {
+            null
+        }
+        if (entryDepth > 0) {
+            handleEntryEnd(name, parent, captured)
+        } else if (captured != null && parent == "feed") {
+            handleFeedEnd(name, captured)
+        }
     }
 
     private fun handleFeedEnd(name: String, text: String) {
@@ -287,20 +349,34 @@ private class AtomParseState(private val baseUrl: String) {
         }
     }
 
-    private fun handleEntryEnd(name: String, text: String) {
+    private fun handleEntryEnd(name: String, parent: String?, captured: String?) {
+        if (name == "entry") {
+            entryDepth--
+            if (entryDepth == 0) commitEntry()
+            return
+        }
+        if (captured == null) return
+        if (parent == "author" && name == "name") {
+            if (captured.isNotBlank()) entryAuthors += captured
+        } else if (parent == "entry") {
+            applyEntryField(name, captured)
+        }
+    }
+
+    private fun applyEntryField(name: String, captured: String) {
         when (name) {
-            "id" -> if (entryId.isBlank()) entryId = text
-            "title" -> if (entryTitle.isBlank()) entryTitle = readableHtmlText(text)
-            "updated" -> if (entryUpdated.isBlank()) entryUpdated = text
-            "name" -> if (inAuthor && text.isNotBlank()) entryAuthors += text
-            "summary" -> if (text.isNotBlank()) entrySummary = readableHtmlText(text)
-            "content" -> if (entrySummary.isBlank() && text.isNotBlank()) entrySummary = readableHtmlText(text)
-            "entry" -> commitEntry()
+            "id" -> if (entryId.isBlank()) entryId = captured
+            "title" -> if (entryTitle.isBlank()) entryTitle = readableHtmlText(captured)
+            "updated" -> if (entryUpdated.isBlank()) entryUpdated = captured
+            "summary" -> if (captured.isNotBlank()) entrySummary = readableHtmlText(captured)
+            "content" -> if (entrySummary.isBlank() && captured.isNotBlank()) {
+                entrySummary = readableHtmlText(captured)
+            }
         }
     }
 
     private fun commitEntry() {
-        if (entryTitle.isNotBlank()) {
+        if (entryTitle.isNotBlank() && entries.size < MAX_ATOM_ENTRIES) {
             val cover = entryLinks.firstOrNull {
                 val r = it.rel.lowercase(Locale.ROOT)
                 "image" in r && "thumbnail" !in r
@@ -324,12 +400,9 @@ private class AtomParseState(private val baseUrl: String) {
                 acquisitionLinks = acquisitions,
             )
         }
-        inEntry = false
     }
 
     private fun resetEntry() {
-        inEntry = true
-        inAuthor = false
         entryId = ""
         entryTitle = ""
         entrySummary = ""
@@ -355,16 +428,39 @@ private fun isAcquisitionRel(rel: String): Boolean {
     return "acquisition" in lower
 }
 
+private const val MIN_PRINTABLE_ASCII = 0x20
+private const val ASCII_DEL = 0x7F
+
 private fun resolveHref(baseUrl: String, rawHref: String): String? {
     val trimmed = rawHref.trim()
-    if (trimmed.isEmpty()) return null
+    val hasControl = trimmed.isEmpty() || trimmed.any { it.code < MIN_PRINTABLE_ASCII || it.code == ASCII_DEL }
+    if (hasControl) return null
     return runCatching {
-        URI(baseUrl)
-        when {
-            trimmed.startsWith("?") -> "${baseUrl.substringBefore('#').substringBefore('?')}$trimmed"
-            trimmed.startsWith("#") -> "${baseUrl.substringBefore('#')}$trimmed"
-            '{' in trimmed || '}' in trimmed -> URL(URL(baseUrl), trimmed).toString()
-            else -> URI(baseUrl).resolve(trimmed).toString()
+        val baseUri = URI(baseUrl)
+        val baseScheme = baseUri.scheme?.lowercase(Locale.ROOT)
+        if (baseScheme != "http" && baseScheme != "https") {
+            null
+        } else {
+            val resolved = when {
+                trimmed.startsWith("?") -> "${baseUrl.substringBefore('#').substringBefore('?')}$trimmed"
+                trimmed.startsWith("#") -> "${baseUrl.substringBefore('#')}$trimmed"
+                '{' in trimmed || '}' in trimmed -> URL(URL(baseUrl), trimmed).toString()
+                else -> baseUri.resolve(trimmed).toString()
+            }
+            resolved.takeIf { isAllowedResolvedScheme(baseScheme, resolveCandidateScheme(it)) }
         }
     }.getOrNull()
 }
+
+private fun isAllowedResolvedScheme(baseScheme: String, targetScheme: String?): Boolean {
+    val httpOrHttps = targetScheme == "http" || targetScheme == "https"
+    val isDowngrade = baseScheme == "https" && targetScheme == "http"
+    return httpOrHttps && !isDowngrade
+}
+
+private fun resolveCandidateScheme(url: String): String? =
+    if ('{' in url || '}' in url) {
+        runCatching { URL(url).protocol.lowercase(Locale.ROOT) }.getOrNull()
+    } else {
+        runCatching { URI(url).scheme?.lowercase(Locale.ROOT) }.getOrNull()
+    }

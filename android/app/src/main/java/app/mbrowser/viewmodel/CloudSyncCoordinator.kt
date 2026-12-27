@@ -29,6 +29,8 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 
 private const val PASSPHRASE_MIN_CHARS = 12
+private const val MAX_SYNC_OFFLINE_TEXT_PER_ITEM = 2_000
+private const val MAX_SYNC_OFFLINE_TEXT_TOTAL = 200_000
 
 data class CloudSyncUiState(
     val isBusy: Boolean = false,
@@ -56,10 +58,15 @@ class CloudSyncCoordinator internal constructor(
     private val _syncState = MutableStateFlow(CloudSyncUiState())
     val syncState: StateFlow<CloudSyncUiState> = _syncState.asStateFlow()
 
+    fun clearTransientState() {
+        _syncState.value = CloudSyncUiState()
+    }
+
     fun refreshSecretsStatus() {
         val profileId = state.value.activeProfileId
         scope.launch(ioDispatcher) {
             val (token, pass) = persistence.loadCloudSyncSecrets(profileId)
+            if (state.value.activeProfileId != profileId) return@launch
             _syncState.update {
                 it.copy(
                     hasSavedToken = token.isNotBlank(),
@@ -93,6 +100,7 @@ class CloudSyncCoordinator internal constructor(
         scope.launch(ioDispatcher) {
             persistence.saveCloudSyncSecrets(profileId, cleanToken, passphrase)
             val (effectiveToken, effectivePass) = persistence.loadCloudSyncSecrets(profileId)
+            if (state.value.activeProfileId != profileId) return@launch
             _syncState.update {
                 it.copy(
                     hasSavedToken = effectiveToken.isNotBlank(),
@@ -111,6 +119,7 @@ class CloudSyncCoordinator internal constructor(
         val profileId = state.value.activeProfileId
         scope.launch(ioDispatcher) {
             persistence.clearCloudSyncSecrets(profileId)
+            if (state.value.activeProfileId != profileId) return@launch
             _syncState.update {
                 it.copy(
                     hasSavedToken = false,
@@ -123,32 +132,41 @@ class CloudSyncCoordinator internal constructor(
     }
 
     fun testConnection() {
+        if (_syncState.value.isBusy) return
         val snapshot = state.value
+        val profileId = snapshot.activeProfileId
         val endpoint = snapshot.cloudSyncConfig.endpointUrl
         _syncState.update { it.copy(isBusy = true, errorMessage = null, healthSummary = null) }
         scope.launch(ioDispatcher) {
-            val result = E2eeSyncEngine.checkHealth(
-                endpointUrl = endpoint,
-                resolveProxy = { targetUrl -> resolveJavaProxy(targetUrl, snapshot) },
-                allowLoopbackHttp = BuildConfig.DEBUG,
-            )
-            result.fold(
-                onSuccess = { msg ->
-                    _syncState.update { it.copy(isBusy = false, healthSummary = msg, errorMessage = null) }
-                },
-                onFailure = { err ->
-                    _syncState.update {
-                        it.copy(
-                            isBusy = false,
-                            healthSummary = null,
-                            errorMessage = err.message ?: appStr(
-                                R.string.sync_worker_connect_failed,
-                                "Could not connect to Sync Worker",
-                            ),
-                        )
-                    }
-                },
-            )
+            try {
+                val result = E2eeSyncEngine.checkHealth(
+                    endpointUrl = endpoint,
+                    resolveProxy = { targetUrl -> resolveJavaProxy(targetUrl, snapshot) },
+                    allowLoopbackHttp = BuildConfig.DEBUG,
+                )
+                if (state.value.activeProfileId != profileId) return@launch
+                result.fold(
+                    onSuccess = { msg ->
+                        _syncState.update { it.copy(isBusy = false, healthSummary = msg, errorMessage = null) }
+                    },
+                    onFailure = { err ->
+                        _syncState.update {
+                            it.copy(
+                                isBusy = false,
+                                healthSummary = null,
+                                errorMessage = err.message ?: appStr(
+                                    R.string.sync_worker_connect_failed,
+                                    "Could not connect to Sync Worker",
+                                ),
+                            )
+                        }
+                    },
+                )
+            } finally {
+                if (state.value.activeProfileId == profileId) {
+                    _syncState.update { it.copy(isBusy = false) }
+                }
+            }
         }
     }
 
@@ -232,42 +250,62 @@ class CloudSyncCoordinator internal constructor(
             }
             return
         }
+        val profileId = snapshot.activeProfileId
         _syncState.update { it.copy(isBusy = true, errorMessage = null, lastStatus = null) }
         scope.launch(ioDispatcher) {
-            val (token, passphrase) = persistence.loadCloudSyncSecrets(snapshot.activeProfileId)
-            if (token.isBlank() || passphrase.length < PASSPHRASE_MIN_CHARS) {
-                _syncState.update {
-                    it.copy(
-                        isBusy = false,
-                        errorMessage = appStr(
-                            R.string.sync_save_token_and_key_first,
-                            "Save the Bearer token and E2EE key first (min. %1\$d chars).",
-                            PASSPHRASE_MIN_CHARS,
-                        ),
-                    )
+            try {
+                val (token, passphrase) = persistence.loadCloudSyncSecrets(profileId)
+                val request = buildSyncRequestOrReport(snapshot, profileId, token, passphrase) ?: return@launch
+                val cfg = snapshot.cloudSyncConfig
+                val baselinePasswords = if (cfg.includePasswords) persistence.loadPasswords(profileId) else emptyList()
+                val localPayload = buildLocalPayload(snapshot, baselinePasswords)
+                val result = block(snapshot, baselinePasswords, request, localPayload)
+                if (state.value.activeProfileId == profileId) {
+                    _syncState.update {
+                        it.copy(
+                            isBusy = false,
+                            lastStatus = result.statusMessage,
+                            errorMessage = result.errorMessage,
+                        )
+                    }
                 }
-                return@launch
+            } finally {
+                if (state.value.activeProfileId == profileId) {
+                    _syncState.update { it.copy(isBusy = false) }
+                }
             }
-            val cfg = snapshot.cloudSyncConfig
-            val request = CloudSyncRequest(
-                endpointUrl = cfg.endpointUrl,
-                slotId = cfg.slotId,
-                bearerToken = token,
-                passphrase = passphrase,
-                expectedRevision = cfg.lastRevision,
-                allowLoopbackHttp = BuildConfig.DEBUG,
-            )
-            val baselinePasswords = if (cfg.includePasswords) persistence.loadPasswords(snapshot.activeProfileId) else emptyList()
-            val localPayload = buildLocalPayload(snapshot, baselinePasswords)
-            val result = block(snapshot, baselinePasswords, request, localPayload)
+        }
+    }
+
+    private fun buildSyncRequestOrReport(
+        snapshot: MBrowserUiState,
+        profileId: String,
+        token: String,
+        passphrase: String,
+    ): CloudSyncRequest? {
+        if (state.value.activeProfileId != profileId) return null
+        if (token.isBlank() || passphrase.length < PASSPHRASE_MIN_CHARS) {
             _syncState.update {
                 it.copy(
                     isBusy = false,
-                    lastStatus = result.statusMessage,
-                    errorMessage = result.errorMessage,
+                    errorMessage = appStr(
+                        R.string.sync_save_token_and_key_first,
+                        "Save the Bearer token and E2EE key first (min. %1\$d chars).",
+                        PASSPHRASE_MIN_CHARS,
+                    ),
                 )
             }
+            return null
         }
+        val cfg = snapshot.cloudSyncConfig
+        return CloudSyncRequest(
+            endpointUrl = cfg.endpointUrl,
+            slotId = cfg.slotId,
+            bearerToken = token,
+            passphrase = passphrase,
+            expectedRevision = cfg.lastRevision,
+            allowLoopbackHttp = BuildConfig.DEBUG,
+        )
     }
 
     private fun buildLocalPayload(
@@ -280,7 +318,17 @@ class CloudSyncCoordinator internal constructor(
             deviceLabel = Build.MODEL.orEmpty(),
             bookmarks = if (cfg.includeBookmarks) st.bookmarks else emptyList(),
             readingList = if (cfg.includeReadingList) {
-                st.readingList.map { it.copy(offlineHtmlPath = "", offlineSizeKb = 0) }
+                var remainingChars = MAX_SYNC_OFFLINE_TEXT_TOTAL
+                st.readingList.map { item ->
+                    val budgeted = if (remainingChars > 0 && item.offlineText.isNotEmpty()) {
+                        val slice = item.offlineText.take(minOf(MAX_SYNC_OFFLINE_TEXT_PER_ITEM, remainingChars))
+                        remainingChars -= slice.length
+                        slice
+                    } else {
+                        ""
+                    }
+                    item.copy(offlineHtmlPath = "", offlineSizeKb = 0, offlineText = budgeted)
+                }
             } else emptyList(),
             opdsCatalogs = if (cfg.includeOpdsCatalogs) st.opdsCatalogs else emptyList(),
             tabGroups = if (cfg.includeBookmarks) st.tabGroups else emptyList(),
@@ -400,7 +448,7 @@ internal fun reconcileStateWithSyncedPayload(
         ) { l, r -> E2eeSyncEngine.mergePayloads(CloudSyncPayload(opdsCatalogs = l), CloudSyncPayload(opdsCatalogs = r)).opdsCatalogs }
     } else live.opdsCatalogs,
     siteProxyRules = if (cfg.includeProxyAndZoomRules) {
-        reconcileByKey(live.siteProxyRules, baseline.siteProxyRules, merged.siteProxyRules) { it.domainPattern.lowercase() }
+        reconcileByKey(live.siteProxyRules, baseline.siteProxyRules, merged.siteProxyRules, E2eeSyncEngine::siteProxyRuleMergeKey)
     } else live.siteProxyRules,
     siteZoomLevels = if (cfg.includeProxyAndZoomRules) {
         reconcileMap(live.siteZoomLevels, baseline.siteZoomLevels, merged.siteZoomLevels)
@@ -430,7 +478,7 @@ internal fun reconcilePasswordEntries(
     baseline = baseline,
     merged = merged,
     idOf = { it.id },
-    keyOf = { "${it.domain.lowercase()}|${it.username.lowercase()}" },
+    keyOf = E2eeSyncEngine::passwordMergeKey,
     mergePair = { l, r -> E2eeSyncEngine.mergePayloads(CloudSyncPayload(passwords = l), CloudSyncPayload(passwords = r)).passwords },
 )
 

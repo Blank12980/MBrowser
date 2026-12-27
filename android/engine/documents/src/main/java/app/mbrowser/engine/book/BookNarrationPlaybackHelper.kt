@@ -6,10 +6,12 @@ import app.mbrowser.engine.docStr
 import app.mbrowser.engine.documents.R
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 internal class BookNarrationPlaybackHelper(
     private val appContext: Context,
@@ -25,6 +27,7 @@ internal class BookNarrationPlaybackHelper(
     private val onActiveSectionChanged: (Int) -> Unit,
     private val onPersistAudioPosition: (Int, Int, Long, Float) -> Unit,
     private val onAfterChunkStarted: (sectionIndex: Int) -> Unit,
+    private val isIncognito: Boolean = false,
 ) {
     companion object {
         private const val MARKUP_BATCH_SIZE = 4
@@ -156,7 +159,7 @@ internal class BookNarrationPlaybackHelper(
                 onPhaseHint = { phase ->
                     if (!fromGaplessHandoff) {
                         state.update { it.copy(phase = phase) }
-                        BookNarrationMediaSync.sync(appContext, bookTitle, sections, state.value)
+                        BookNarrationMediaSync.sync(appContext, bookTitle, sections, state.value, isIncognito)
                     }
                 },
                 onMarkupReady = { markup ->
@@ -179,7 +182,7 @@ internal class BookNarrationPlaybackHelper(
                     )
                 }
                 if (!fromGaplessHandoff) player.playSource(handle.source, state.value.playbackSpeed, startOffsetMs = startOffsetMs)
-                BookNarrationMediaSync.sync(appContext, bookTitle, sections, state.value)
+                BookNarrationMediaSync.sync(appContext, bookTitle, sections, state.value, isIncognito)
                 onAfterChunkStarted(sectionIndex)
             }.onFailure { err ->
                 if (err is CancellationException) throw err
@@ -250,14 +253,6 @@ internal class BookNarrationPlaybackHelper(
         val nextPlan = nextPlans.getOrNull(nextChunk) ?: return
         val profKey = orchestrator.profileKeyFor(pipeline, st.useSkillMarkup)
         val markupKey = orchestrator.markupKeyFor(pipeline, st.useSkillMarkup)
-        val cachedMeta = chunkStore.getChunkFile(bookId, profKey, nextPlan)?.second
-        val activeMarkup = orchestrator.findActiveStream(profKey, nextPlan)?.markup
-            ?: chunkStore.getMarkup(bookId, markupKey, nextPlan)
-        val marked = cachedMeta?.markedText?.takeIf { it.isNotBlank() }
-            ?: activeMarkup?.markedText?.takeIf { it.isNotBlank() }
-            ?: nextPlan.text
-        val emotion = cachedMeta?.emotionSummary?.takeIf { it.isNotBlank() } ?: activeMarkup?.emotionSummary.orEmpty()
-
         onActiveSectionChanged(nextSec)
         onPersistAudioPosition(nextSec, nextChunk, 0L, st.playbackSpeed)
         state.update {
@@ -270,11 +265,31 @@ internal class BookNarrationPlaybackHelper(
                 totalChunksInSection = nextPlans.size,
                 activeParagraphRange = nextPlan.startParagraphIndex..nextPlan.endParagraphIndex,
                 currentChunkRawText = nextPlan.text,
-                currentChunkMarkedText = marked,
-                currentChunkEmotion = emotion,
+                currentChunkMarkedText = nextPlan.text,
+                currentChunkEmotion = "",
             )
         }
-        BookNarrationMediaSync.sync(appContext, bookTitle, sections, state.value)
+        BookNarrationMediaSync.sync(appContext, bookTitle, sections, state.value, isIncognito)
         onAfterChunkStarted(nextSec)
+        scope.launch {
+            val (marked, emotion) = withContext(Dispatchers.IO) {
+                val cachedMeta = chunkStore.getChunkFile(bookId, profKey, nextPlan)?.second
+                val activeMarkup = orchestrator.findActiveStream(profKey, nextPlan)?.markup
+                    ?: chunkStore.getMarkup(bookId, markupKey, nextPlan)
+                val resolvedMarked = cachedMeta?.markedText?.takeIf { it.isNotBlank() }
+                    ?: activeMarkup?.markedText?.takeIf { it.isNotBlank() }
+                    ?: nextPlan.text
+                val resolvedEmotion = cachedMeta?.emotionSummary?.takeIf { it.isNotBlank() }
+                    ?: activeMarkup?.emotionSummary.orEmpty()
+                resolvedMarked to resolvedEmotion
+            }
+            state.update {
+                if (it.sectionIndex == nextSec && it.chunkIndex == nextChunk) {
+                    it.copy(currentChunkMarkedText = marked, currentChunkEmotion = emotion)
+                } else {
+                    it
+                }
+            }
+        }
     }
 }

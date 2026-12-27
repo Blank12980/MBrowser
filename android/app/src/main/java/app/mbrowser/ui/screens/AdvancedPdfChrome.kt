@@ -29,6 +29,9 @@ import app.mbrowser.engine.PdfViewerSession
 import app.mbrowser.engine.book.ResolvedBookTtsPipeline
 import app.mbrowser.rust.AiRequestTelemetryDto
 import app.mbrowser.ui.theme.MBrowserColors
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import app.mbrowser.ui.theme.MBrowserIconButton
 import app.mbrowser.ui.theme.MBrowserIcons
 import app.mbrowser.ui.theme.MBrowserPrimaryButton
@@ -277,6 +280,11 @@ internal fun PdfPasswordGate(
             value = passwordInput,
             onValueChange = onPasswordInputChange,
             placeholder = stringResource(R.string.pdf_enter_password_hint),
+            visualTransformation = PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(
+                keyboardType = KeyboardType.Password,
+                autoCorrectEnabled = false,
+            ),
         )
         MBrowserPrimaryButton(
             label = stringResource(R.string.pdf_open_document),

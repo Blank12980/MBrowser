@@ -236,8 +236,9 @@ class CameraMetadataEngineTest {
     }
 
     @Test
-    fun mp4SanitizerCanPreserveDeviceMetaWhenStripDisabled() {
+    fun mp4SanitizerCanPreserveValidDeviceMetaWhenStripDisabledAndDropsUnparseableMeta() {
         val (mp4, _) = buildSyntheticMp4(moovBeforeMdat = true)
+        // B282: unparseable raw `meta` box must fail closed and be dropped even when stripDeviceMetadata = false.
         val out = CameraMetadataEngine.sanitizeMp4Bytes(
             mp4,
             CameraPrivacyConfig(
@@ -246,7 +247,25 @@ class CameraMetadataEngineTest {
             ),
         )
         assertNull(CameraMetadataEngine.extractMp4Location(out))
-        assertTrue(String(out, Charsets.UTF_8).contains("Google Pixel 9"))
+        assertFalse(String(out, Charsets.UTF_8).contains("Google Pixel 9"))
+
+        // Valid `meta/keys/ilst` with non-location device info is preserved while location keys are stripped.
+        val ftyp = box("ftyp", "isom\u0000\u0000\u0002\u0000isommp41".toByteArray(Charsets.ISO_8859_1))
+        val key1 = box("mdta", "com.apple.quicktime.make".toByteArray(Charsets.UTF_8))
+        val key2 = box("mdta", "com.apple.quicktime.location.ISO6709".toByteArray(Charsets.UTF_8))
+        val keysBox = box("keys", ByteArray(4) + int32Be(2) + key1 + key2)
+        val makeItem = box("\u0000\u0000\u0000\u0001", box("data", ByteArray(8) + "Google Pixel 9".toByteArray(Charsets.UTF_8)))
+        val locItem = box("\u0000\u0000\u0000\u0002", box("data", ByteArray(8) + "+55.7558+037.6173/".toByteArray(Charsets.UTF_8)))
+        val metaBox = box("meta", ByteArray(4) + keysBox + box("ilst", makeItem + locItem))
+        val moovBox = box("moov", box("mvhd", ByteArray(16)) + metaBox)
+        val validMp4 = ftyp + moovBox + box("mdat", byteArrayOf(1, 2, 3, 4))
+        val preserved = CameraMetadataEngine.sanitizeMp4Bytes(
+            validMp4,
+            CameraPrivacyConfig(locationMode = CameraLocationMode.NONE, stripDeviceMetadata = false),
+        )
+        val preservedText = String(preserved, Charsets.UTF_8)
+        assertTrue(preservedText.contains("Google Pixel 9"))
+        assertFalse(preservedText.contains("+55.7558+037.6173/"))
     }
 
     @Test

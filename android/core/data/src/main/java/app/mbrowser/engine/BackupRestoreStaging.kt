@@ -1,8 +1,13 @@
 package app.mbrowser.engine
 
 import android.content.Context
+import android.util.Log
 import app.mbrowser.core.data.R
+import app.mbrowser.data.SecureVault
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.IOException
 import java.io.InputStream
 import java.nio.file.Files
 
@@ -18,8 +23,13 @@ object BackupRestoreStaging {
     const val PENDING_RESTORE_DIR = "pending_data_restore"
     const val READY_MARKER = ".ready"
     const val MLKIT_MODELS_DIR = "com.google.mlkit.translate.models"
+    internal const val STAGED_STATIC_DIR = "files_static"
+    internal const val STAGED_NO_BACKUP_DIR = "no_backup"
+    internal const val STAGED_PREFS_FILE = "prefs.staged.json"
+    internal const val STAGED_MANIFEST_FILE = "manifest.staged.json"
     private const val STAGING_SUFFIX = ".restore_tmp"
-    private const val MAX_JSON_REWRITE_BYTES = 32L * 1024L * 1024L
+    private const val TAG = "BackupRestoreStaging"
+    private val stagingJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
     private val alwaysExportDirs = listOf(
         "profiles",
         "archives",
@@ -94,18 +104,19 @@ object BackupRestoreStaging {
         input: InputStream,
         copyBuf: ByteArray,
     ) {
-        val destFile = resolveStagedTargetFile(context, pendingDir, rootKind, relativePath)
+        val destFile = resolveStagedTargetFile(pendingDir, rootKind, relativePath)
         destFile.parentFile?.mkdirs()
-        val rewriteJson = sizeBytes <= MAX_JSON_REWRITE_BYTES && BackupPathRewriter.shouldRewriteJsonPath(relativePath)
-        if (rewriteJson) {
-            val rawText = input.readBytes().decodeToString()
-            val rewritten = BackupPathRewriter.rewritePackagePaths(
-                rawText,
-                manifest.sourcePackageName,
-                manifest.sourceFilesDir,
-                context.filesDir.absolutePath,
-            )
-            destFile.writeText(rewritten, Charsets.UTF_8)
+        if (BackupPathRewriter.shouldRewriteJsonPath(relativePath)) {
+            destFile.outputStream().use { output ->
+                BackupPathRewriter.rewritePackagePathsStream(
+                    input = input,
+                    output = output,
+                    sizeBytes = sizeBytes,
+                    sourcePackageName = manifest.sourcePackageName,
+                    sourceFilesDir = manifest.sourceFilesDir,
+                    targetFilesDir = context.filesDir.absolutePath,
+                )
+            }
             return
         }
         destFile.outputStream().use { output ->
@@ -120,7 +131,6 @@ object BackupRestoreStaging {
     }
 
     private fun resolveStagedTargetFile(
-        context: Context,
         pendingDir: File,
         rootKind: Byte,
         relativePath: String,
@@ -136,7 +146,7 @@ object BackupRestoreStaging {
             require(topDir == MLKIT_MODELS_DIR && subPath.isNotEmpty()) {
                 dataStr(R.string.backup_err_nobackup_dir, "Forbidden noBackup directory in backup: %1\$s", topDir)
             }
-            return File(File(context.noBackupFilesDir, "$topDir$STAGING_SUFFIX"), subPath)
+            return File(pendingDir, "$STAGED_NO_BACKUP_DIR/$topDir/$subPath")
         }
         if (clean == "profiles_registry.json") {
             return File(pendingDir, clean)
@@ -147,11 +157,20 @@ object BackupRestoreStaging {
         return if (topDir == "profiles" || topDir == "mozilla") {
             File(pendingDir, clean)
         } else {
-            File(File(context.filesDir, "$topDir$STAGING_SUFFIX"), subPath)
+            File(pendingDir, "$STAGED_STATIC_DIR/$topDir/$subPath")
         }
     }
 
+    fun stagePrefsPayload(pendingDir: File, payload: BackupPrefsPayload, manifest: BackupManifest) {
+        pendingDir.mkdirs()
+        File(pendingDir, STAGED_PREFS_FILE).writeText(stagingJson.encodeToString(payload), Charsets.UTF_8)
+        File(pendingDir, STAGED_MANIFEST_FILE).writeText(stagingJson.encodeToString(manifest), Charsets.UTF_8)
+    }
+
     fun commitStaticStaging(filesDir: File, noBackupDir: File) {
+        val pendingDir = File(filesDir, PENDING_RESTORE_DIR)
+        applyStaticGroup(File(pendingDir, STAGED_STATIC_DIR), filesDir)
+        applyStaticGroup(File(pendingDir, STAGED_NO_BACKUP_DIR), noBackupDir)
         for (parent in listOf(filesDir, noBackupDir)) {
             val staged = parent.listFiles()?.filter { it.isDirectory && it.name.endsWith(STAGING_SUFFIX) }.orEmpty()
             for (src in staged) {
@@ -161,8 +180,16 @@ object BackupRestoreStaging {
         }
     }
 
+    private fun applyStaticGroup(stagedRoot: File, liveParent: File) {
+        if (!stagedRoot.isDirectory) return
+        stagedRoot.listFiles()?.filter { it.isDirectory }?.forEach { src ->
+            swapDirectory(src, File(liveParent, src.name))
+        }
+    }
+
     fun cleanStagedTempDirs(filesDir: File, noBackupDir: File) {
         File(filesDir, PENDING_RESTORE_DIR).deleteRecursively()
+        File(noBackupDir, SecureVault.PENDING_VAULT_FILE_NAME).delete()
         for (parent in listOf(filesDir, noBackupDir)) {
             parent.listFiles()
                 ?.filter { it.name.endsWith(STAGING_SUFFIX) }
@@ -170,16 +197,40 @@ object BackupRestoreStaging {
         }
     }
 
+    fun applyPendingRestoreDir(context: Context): Boolean {
+        val filesDir = context.filesDir
+        val pendingDir = File(filesDir, PENDING_RESTORE_DIR)
+        if (!File(pendingDir, READY_MARKER).isFile) return false
+        commitStaticStaging(filesDir, context.noBackupFilesDir)
+        applyStagedPrefsIfPresent(context, pendingDir)
+        SecureVault(context).applyPendingRestoreIfPresent()
+        applyPendingCoreFiles(pendingDir, filesDir)
+        pendingDir.deleteRecursively()
+        return true
+    }
+
     fun applyPendingRestoreDir(filesDir: File): Boolean {
         val pendingDir = File(filesDir, PENDING_RESTORE_DIR)
         if (!File(pendingDir, READY_MARKER).isFile) return false
+        applyStaticGroup(File(pendingDir, STAGED_STATIC_DIR), filesDir)
+        applyPendingCoreFiles(pendingDir, filesDir)
+        pendingDir.deleteRecursively()
+        return true
+    }
+
+    private fun applyStagedPrefsIfPresent(context: Context, pendingDir: File) {
+        val prefsFile = File(pendingDir, STAGED_PREFS_FILE)
+        val manifestFile = File(pendingDir, STAGED_MANIFEST_FILE)
+        if (!prefsFile.isFile || !manifestFile.isFile) return
+        val prefs = stagingJson.decodeFromString<BackupPrefsPayload>(prefsFile.readText(Charsets.UTF_8))
+        val manifest = stagingJson.decodeFromString<BackupManifest>(manifestFile.readText(Charsets.UTF_8))
+        BackupPrefsCodec.applyPrefsPayload(context, prefs, manifest)
+    }
+
+    private fun applyPendingCoreFiles(pendingDir: File, filesDir: File) {
         val stagedRegistry = File(pendingDir, "profiles_registry.json")
         if (stagedRegistry.isFile) {
-            val targetRegistry = File(filesDir, "profiles_registry.json")
-            targetRegistry.delete()
-            if (!stagedRegistry.renameTo(targetRegistry)) {
-                stagedRegistry.copyTo(targetRegistry, overwrite = true)
-            }
+            replaceFileAtomically(stagedRegistry, File(filesDir, "profiles_registry.json"))
         }
         val stagedProfiles = File(pendingDir, "profiles")
         if (stagedProfiles.isDirectory) swapDirectory(stagedProfiles, File(filesDir, "profiles"))
@@ -191,11 +242,35 @@ object BackupRestoreStaging {
                 if (f.name == "lock" || f.name == ".parentlock") f.delete()
             }
         }
-        pendingDir.deleteRecursively()
-        return true
     }
 
-    @Suppress("TooGenericExceptionCaught") // Roll back target directory from backup on copy/rename failure.
+    private fun replaceFileAtomically(staged: File, target: File) {
+        val backup = File(target.parentFile, "${target.name}.old_bak")
+        val hadTarget = target.exists()
+        if (backup.exists()) backup.delete()
+        if (hadTarget && !target.renameTo(backup)) {
+            target.copyTo(backup, overwrite = true)
+        }
+        try {
+            if (!staged.renameTo(target)) {
+                staged.copyTo(target, overwrite = true)
+                staged.delete()
+            }
+            if (hadTarget) backup.delete()
+        } catch (err: IOException) {
+            rollbackFile(backup, target, hadTarget)
+            throw err
+        }
+    }
+
+    private fun rollbackFile(backup: File, target: File, hadTarget: Boolean) {
+        if (!hadTarget || !backup.exists()) return
+        if (!backup.renameTo(target)) {
+            runCatching { backup.copyTo(target, overwrite = true) }
+            Log.e(TAG, "Rollback renameTo failed for ${target.name}")
+        }
+    }
+
     private fun swapDirectory(staged: File, target: File) {
         val backup = File(target.parentFile, "${target.name}.old_bak")
         if (backup.exists()) backup.deleteRecursively()
@@ -214,10 +289,26 @@ object BackupRestoreStaging {
                 staged.deleteRecursively()
             }
             if (movedToBackup) backup.deleteRecursively()
-        } catch (err: Exception) {
-            if (target.exists()) target.deleteRecursively()
-            if (movedToBackup && backup.exists()) backup.renameTo(target)
+        } catch (err: IOException) {
+            rollbackDirectory(backup, target, movedToBackup)
             throw err
+        } catch (err: SecurityException) {
+            rollbackDirectory(backup, target, movedToBackup)
+            throw err
+        }
+    }
+
+    private fun rollbackDirectory(backup: File, target: File, movedToBackup: Boolean) {
+        if (target.exists()) target.deleteRecursively()
+        if (!movedToBackup || !backup.exists()) return
+        if (!backup.renameTo(target)) {
+            val copied = runCatching { backup.copyRecursively(target, overwrite = true) }.getOrDefault(false)
+            if (!copied) {
+                throw IOException(
+                    dataStr(R.string.backup_err_rollback, "Failed to restore %1\$s during rollback.", target.name),
+                )
+            }
+            Log.e(TAG, "Rollback renameTo fell back to copy for ${target.name}")
         }
     }
 
