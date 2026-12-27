@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+## [1.5.0] - 2026-12-27
+
 ### Добавлено
 
 - **Гибридная система плагинов на Rust (`wasmi 2.0.6` + нативный trait SDK):**
@@ -18,6 +20,7 @@
 - **Полномасштабная декомпозиция кодовой базы (лимит `<= 600` строк на production-файл):**
   - Декомпозированы все 55 крупных production-файлов во всех 5 подсистемах без изменения поведения, публичных API и JNI-сигнатур: Cloudflare Sync Gateway (`workers/sync-gateway/src/`), нативный C++ JNI-движок (`offline_llm.cpp`, `offline_llm_session.cpp`, `offline_llm_inference.cpp`), встроенное расширение `mbrowser_ext` (`bg/` и `content/`), Rust-ядро и Plugin SDK (`rust/mbrowser-core/src/{jni_bridge,proxy_and_adblock,cache_and_archive,bookmarks_and_privacy,ai_orchestrator,russian_g2p}/`, `rust/mbrowser-plugin-sdk/src/events/`), а также все 7 Gradle-модулей Android (`:core:model`, `:core:rust`, `:core:data`, `:engine:documents`, `:engine:ml`, `:app`).
   - В [`android/build.gradle.kts`](android/build.gradle.kts) и [`.github/workflows/build-apk.yml`](.github/workflows/build-apk.yml) добавлена общерепозиторная проверка `verifyCodeModularity` (`<= 600` строк для Kotlin, Rust, JS/TS, C++/H и Python, конфигурационно-кэшируемая, с узким allowlist для 2 статических таблиц словарей: `rust/mbrowser-core/src/russian_g2p/lexicon_data.rs` и `android/engine/documents/src/main/java/app/mbrowser/engine/book/OfflineWordLexiconData.kt`).
+- **Покрытие тестами `> 50%` во всех подсистемах:** расширены тесты и усилены пороги покрытия во всех 7 Android-модулях (корневой порог Kover поднят до `minBound(58)` с индивидуальными порогами для `:core:rust`, `:core:model`, `:core:data`, `:core:designsystem`, `:engine:documents`, `:engine:ml`, `:app`), в WebExtension (`background` `>= 94%`, `content` `>= 79%`), в Sync Gateway, в Rust и в Python-утилитах (`tools/translation`, `tools/sbom`, `tools/plugins`).
 
 ### Исправлено
 

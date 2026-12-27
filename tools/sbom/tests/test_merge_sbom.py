@@ -208,7 +208,7 @@ def test_merge_sbom_local_cargo_null_files_duplicate_merge_cmake_and_serial(tmp_
         "--out", str(out),
     ]) == 0
     bom = json.loads(out.read_text(encoding="utf-8"))
-    assert bom["metadata"]["component"]["version"] == "1.4.4"
+    assert bom["metadata"]["component"]["version"] == "1.5.0"
     refs = {c["bom-ref"]: c for c in bom["components"]}
     assert "local-cargo:mbrowser-local@1.0.0" in refs
     assert "pkg:cargo/serde@1.0.219" in refs

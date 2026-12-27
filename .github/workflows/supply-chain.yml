@@ -126,7 +126,7 @@ jobs:
             fi
           done
           python tools/sbom/merge_sbom.py \
-            --version 1.4.4 \
+            --version 1.5.0 \
             --android "$android_bom" \
             "${cargo_args[@]}" \
             --cmake-file android/app/src/main/cpp/CMakeLists.txt \

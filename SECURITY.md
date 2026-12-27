@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.4.x` | Yes |
-| `< 1.4.0` | No (upgrade to latest release) |
+| `1.5.x` | Yes |
+| `< 1.5.0` | No (upgrade to latest release) |
 
 ## Security Architecture Highlights
 
