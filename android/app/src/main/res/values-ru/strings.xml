@@ -3240,4 +3240,20 @@
     <string name="ai_base_url_line">Базовый URL: %1$s</string>
     <string name="zoom_decrease_desc">Уменьшить масштаб</string>
     <string name="zoom_increase_desc">Увеличить масштаб</string>
+    <string name="plugins_ai_warn_title">Плагин управляет работой ИИ</string>
+    <string name="plugins_ai_warn_detail">Этот плагин может изменять список моделей, маршрутизацию, промпты, ответы или инструменты ассистента. Режим «только офлайн» продолжает строго соблюдаться.</string>
+    <string name="plugins_ai_transport_warn_title">Переопределение сети для ИИ</string>
+    <string name="plugins_ai_transport_warn_detail">Плагин может перенаправлять запросы ИИ через сторонние шлюзы (например, Cloudflare Workers или SaaS), прокси и свои заголовки. Ваши API-ключи автоматически удаляются при смене домена, если вы явно не разрешите передачу ниже.</string>
+    <string name="plugins_ai_key_fwd_badge">ВЫСОКИЙ РИСК</string>
+    <string name="plugins_ai_key_fwd_title">Передавать мои API-ключи на шлюз плагина</string>
+    <string name="plugins_ai_key_fwd_detail">По умолчанию выключено. Если включить, Rust-хост будет прикреплять ваш API-ключ к запросам на сторонние шлюзы этого плагина. Сам WASM-плагин по-прежнему не получает ключ.</string>
+    <string name="plugins_ai_active_banner_title">Активны плагины ИИ</string>
+    <string name="plugins_ai_active_banner_detail">На модели, маршрутизацию или работу ассистента сейчас влияют плагины: %1$s.</string>
+    <string name="plugins_ai_active_transport_title">Активен плагин сетевого шлюза ИИ</string>
+    <string name="plugins_ai_active_transport_detail">Сетевой трафик ИИ может направляться через сторонние шлюзы или прокси плагинов: %1$s.</string>
+    <string name="plugins_ai_manage_action">Управление плагинами</string>
+    <string name="plugins_ai_catalog_title">Модели и паки от плагинов</string>
+    <string name="plugins_ai_catalog_warn_title">Сторонние записи каталога</string>
+    <string name="plugins_ai_catalog_warn_detail">Виртуальные модели работают через шлюз плагина; локальные паки GGUF требуют HTTPS и проверки SHA-256.</string>
+    <string name="plugins_ai_tag">ПЛАГИН</string>
 </resources>

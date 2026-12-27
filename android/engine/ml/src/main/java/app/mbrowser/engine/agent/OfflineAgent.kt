@@ -15,9 +15,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.Json
 import java.io.File
-import java.security.SecureRandom
 
 
 const val OFFLINE_AGENT_ID = "offline-agent-qwen35"
@@ -78,7 +76,12 @@ data class OfflineCommand(val action: String, val text: String? = null, val id: 
         }
         return tool.takeIf { valid }
     }
+
+    fun validatedPluginTool(allowedNames: Set<String>): String? =
+        action.takeIf { it in allowedNames && id == null && text != null && text.length <= MAX_CMD_TEXT_LEN }
 }
+
+private const val MAX_CMD_TEXT_LEN = 3_200
 
 data class OfflineObservation(val text: String, val terminal: Boolean = false)
 
@@ -108,16 +111,8 @@ internal val OFFLINE_TIMEOUT_LOG: String
     get() = mlStr(R.string.ml_offline_timeout_log, "Timed out")
 private const val OFFLINE_TURN_TIMEOUT_MS = 90_000L
 private const val OFFLINE_TURN_TIMEOUT_NS = 90_000_000_000L
-private const val MIN_SLM_THREADS = 2
-private const val MAX_SLM_THREADS = 4
 private const val NANOS_PER_MILLISECOND = 1_000_000L
 private const val MAX_AGENT_STEPS = 6
-private const val STATS_ARRAY_SIZE = 5
-private const val STAT_PROMPT_TOKENS = 0
-private const val STAT_COMPLETION_TOKENS = 1
-private const val STAT_PREFILL_MS = 2
-private const val STAT_DECODE_MS = 3
-private const val STAT_TOTAL_MS = 4
 private const val OBSERVATION_LOG_CHARS = 750
 
 /** The model emits one typed command at a time. Only the browser can execute it. */
@@ -135,14 +130,21 @@ class OfflineAgent {
         onStream: (text: String, outputTokens: Int, ttftMs: Long) -> Unit = { _, _, _ -> },
         config: LocalLlmConfig = LocalLlmConfig(),
         freeChatOnly: Boolean = false,
+        pluginTools: List<OfflinePluginToolSpec> = emptyList(),
+        executePluginTool: suspend (String, String, T) -> OfflineObservation = { _, _, _ ->
+            OfflineObservation("Plugin tool unavailable", false)
+        },
+        onPluginTool: (String, String, OfflineObservation) -> Unit = { _, _, _ -> },
     ): String = withContext(Dispatchers.Default) {
+        val validPluginTools = sanitizeOfflinePluginTools(pluginTools)
+        val grammar = buildOfflineGrammar(validPluginTools)
+        val pluginToolNames = validPluginTools.mapTo(mutableSetOf()) { it.qualifiedName }
         // The turn timeout cancels the coroutine before the step can log itself, so the
         // pending record is emitted after the timeout instead.
         var unfinished: (() -> Unit)? = null
         withTimeoutOrNull(OFFLINE_TURN_TIMEOUT_MS) {
             val job = checkNotNull(currentCoroutineContext()[Job])
-            val deadline = System.nanoTime() + OFFLINE_TURN_TIMEOUT_NS
-            val cancellation = OfflineAgentNative.Cancellation(job, deadline)
+            val cancellation = OfflineAgentNative.Cancellation(job, System.nanoTime() + OFFLINE_TURN_TIMEOUT_NS)
             val direct = if (freeChatOnly) null else directOfflineCommand(goal.takeIf { mode == "chat" }.orEmpty())
             if (direct != null) {
                 val action = checkNotNull(direct.validated())
@@ -153,45 +155,54 @@ class OfflineAgent {
             onPhase(mlStr(R.string.ml_offline_loading_model, "Loading local model"))
             val loadStarted = System.nanoTime()
             OfflineMlRuntimePool.withLocalSlm(model, cancellation, config) { handle ->
-                // The load belongs to the first completion of the turn only.
                 val initialLoadMs = (System.nanoTime() - loadStarted) / NANOS_PER_MILLISECOND
-                if (freeChatOnly) {
-                    runFreeChatSession(
-                        req = FreeChatRequest(
-                            handle = handle,
-                            modelName = model.name,
-                            config = config,
-                            cancellation = cancellation,
-                            initialLoadMs = initialLoadMs,
-                            goal = goal,
-                            history = history,
-                            snapshotData = context(true).promptData,
-                        ),
-                        onPhase = onPhase,
-                        onInference = onInference,
-                        onStream = onStream,
-                    )
-                } else {
-                    runAgentLoop(
-                        handle = handle,
-                        modelName = model.name,
-                        config = config,
-                        cancellation = cancellation,
-                        initialLoadMs = initialLoadMs,
-                        goal = goal,
-                        mode = mode,
-                        history = history,
-                        context = context,
-                        execute = execute,
-                        onTool = onTool,
-                        onPhase = onPhase,
-                        onInference = onInference,
-                        onStream = onStream,
-                        setUnfinished = { unfinished = it },
-                    )
-                }
+                runSelectedMode(
+                    handle, model.name, config, cancellation, initialLoadMs, goal, mode, history,
+                    context, execute, onTool, onPhase, onInference, onStream,
+                    freeChatOnly, validPluginTools, pluginToolNames, grammar,
+                    executePluginTool, onPluginTool, { unfinished = it },
+                )
             }
         } ?: OFFLINE_TIMEOUT.also { unfinished?.invoke() }
+    }
+
+    private suspend fun <T : OfflineAgentContext> runSelectedMode(
+        handle: Long,
+        modelName: String,
+        config: LocalLlmConfig,
+        cancellation: OfflineAgentNative.Cancellation,
+        initialLoadMs: Long,
+        goal: String,
+        mode: String,
+        history: String,
+        context: suspend (includePage: Boolean) -> T,
+        execute: suspend (OfflineAction, OfflineCommand, T) -> OfflineObservation,
+        onTool: (OfflineAction, OfflineCommand, OfflineObservation) -> Unit,
+        onPhase: (String) -> Unit,
+        onInference: (OfflineInference) -> Unit,
+        onStream: (text: String, outputTokens: Int, ttftMs: Long) -> Unit,
+        freeChatOnly: Boolean,
+        pluginTools: List<OfflinePluginToolSpec>,
+        pluginToolNames: Set<String>,
+        grammar: String,
+        executePluginTool: suspend (String, String, T) -> OfflineObservation,
+        onPluginTool: (String, String, OfflineObservation) -> Unit,
+        setUnfinished: ((() -> Unit)?) -> Unit,
+    ): String = if (freeChatOnly) {
+        runFreeChatSession(
+            req = FreeChatRequest(
+                handle, modelName, config, cancellation, initialLoadMs, goal, history, context(true).promptData,
+            ),
+            onPhase = onPhase,
+            onInference = onInference,
+            onStream = onStream,
+        )
+    } else {
+        runAgentLoop(
+            handle, modelName, config, cancellation, initialLoadMs, goal, mode, history,
+            context, execute, onTool, onPhase, onInference, onStream, setUnfinished,
+            pluginTools, pluginToolNames, grammar, executePluginTool, onPluginTool,
+        )
     }
 
     private suspend fun <T : OfflineAgentContext> runAgentLoop(
@@ -210,6 +221,11 @@ class OfflineAgent {
         onInference: (OfflineInference) -> Unit,
         onStream: (text: String, outputTokens: Int, ttftMs: Long) -> Unit,
         setUnfinished: ((() -> Unit)?) -> Unit,
+        pluginTools: List<OfflinePluginToolSpec>,
+        pluginToolNames: Set<String>,
+        grammar: String,
+        executePluginTool: suspend (String, String, T) -> OfflineObservation,
+        onPluginTool: (String, String, OfflineObservation) -> Unit,
     ): String {
         currentCoroutineContext().ensureActive()
         if (!cancellation.active()) return OFFLINE_TIMEOUT
@@ -239,6 +255,11 @@ class OfflineAgent {
                 onLoadConsumed = { loadMs = 0L },
                 observations = observations,
                 seen = seen,
+                pluginTools = pluginTools,
+                pluginToolNames = pluginToolNames,
+                grammar = grammar,
+                executePluginTool = executePluginTool,
+                onPluginTool = onPluginTool,
             )
             stepIndex++
         }
@@ -268,185 +289,97 @@ class OfflineAgent {
         onLoadConsumed: () -> Unit,
         observations: MutableList<String>,
         seen: MutableSet<Pair<String, OfflineCommand>>,
+        pluginTools: List<OfflinePluginToolSpec>,
+        pluginToolNames: Set<String>,
+        grammar: String,
+        executePluginTool: suspend (String, String, T) -> OfflineObservation,
+        onPluginTool: (String, String, OfflineObservation) -> Unit,
     ): String? {
         val snapshot = context(true)
         onPhase(mlStr(R.string.ml_offline_thinking, "Thinking on device"))
         val step = completeAgentStep(
-            handle = handle,
-            modelName = modelName,
-            config = config,
-            cancellation = cancellation,
-            goal = goal,
-            mode = mode,
-            history = history,
-            snapshotPromptData = snapshot.promptData,
-            observations = observations,
-            loadMs = loadMs,
-            onInference = onInference,
-            onStream = onStream,
-            setUnfinished = setUnfinished,
-            onLoadConsumed = onLoadConsumed,
+            AgentStepRequest(
+                handle, modelName, config, cancellation, goal, mode, history,
+                snapshot.promptData, observations, loadMs, onInference, onStream,
+                setUnfinished, onLoadConsumed, pluginTools, pluginToolNames, grammar,
+            ),
         )
         val parsed = step.command
+        val pluginName = step.pluginToolName
         val action = step.action
         return when {
             step.terminalMessage != null -> step.terminalMessage
+            parsed != null && pluginName != null -> dispatchPluginToolStep(
+                step, pluginName, parsed, snapshot, observations, seen, onPhase, executePluginTool, onPluginTool,
+            )
             parsed == null || action == null -> step.terminalMessage
             action == OfflineAction.DONE || action == OfflineAction.ASK_USER -> {
                 step.logSuccess(null)
                 parsed.text.orEmpty()
             }
-            !seen.add(snapshot.scope to parsed) -> {
-                step.logError(mlStr(R.string.ml_offline_repeat_err, "Repeated action"))
-                mlStr(
-                    R.string.ml_offline_repeat_stop,
-                    "Assistant stopped repeated action. %1\$s",
-                    observations.lastOrNull().orEmpty(),
-                )
-            }
-            else -> {
-                onPhase(mlStr(R.string.ml_offline_running_cmd, "Running browser command"))
-                val observation = runCommandChecked(action, parsed, snapshot, execute, step.logError)
-                step.logSuccess(observation.text)
-                onTool(action, parsed, observation)
-                observations += "${action.wire}: ${observation.text.take(OBSERVATION_LOG_CHARS)}"
-                if (observation.terminal) observation.text else null
-            }
+            else -> dispatchBuiltinActionStep(
+                step, action, parsed, snapshot, observations, seen, onPhase, execute, onTool,
+            )
         }
     }
 
-    private suspend fun completeAgentStep(
-        handle: Long,
-        modelName: String,
-        config: LocalLlmConfig,
-        cancellation: OfflineAgentNative.Cancellation,
-        goal: String,
-        mode: String,
-        history: String,
-        snapshotPromptData: String,
-        observations: List<String>,
-        loadMs: Long,
-        onInference: (OfflineInference) -> Unit,
-        onStream: (text: String, outputTokens: Int, ttftMs: Long) -> Unit,
-        setUnfinished: ((() -> Unit)?) -> Unit,
-        onLoadConsumed: () -> Unit,
-    ): AgentStepOutcome {
-        val turnNonce = generateTurnNonce()
-        var prompt = offlinePrompt(goal, mode, history, snapshotPromptData, observations, compact = false, nonce = turnNonce)
-        var stats = LongArray(STATS_ARRAY_SIZE)
-        var text = ""
-        var command: OfflineCommand? = null
-        fun log(error: String? = null, observation: String? = null) {
-            setUnfinished(null)
-            onInference(
-                OfflineInference(
-                    prompt = prompt,
-                    output = text,
-                    promptTokens = stats[STAT_PROMPT_TOKENS].toInt(),
-                    outputTokens = stats[STAT_COMPLETION_TOKENS].toInt(),
-                    loadMs = loadMs,
-                    prefillMs = stats[STAT_PREFILL_MS],
-                    ttftMs = stats[STAT_DECODE_MS],
-                    inferenceMs = stats[STAT_TOTAL_MS],
-                    command = command,
-                    observation = observation,
-                    error = error,
-                ),
-            )
-            onLoadConsumed()
+    private suspend fun <T : OfflineAgentContext> dispatchPluginToolStep(
+        step: AgentStepOutcome,
+        pluginName: String,
+        parsed: OfflineCommand,
+        snapshot: T,
+        observations: MutableList<String>,
+        seen: MutableSet<Pair<String, OfflineCommand>>,
+        onPhase: (String) -> Unit,
+        executePluginTool: suspend (String, String, T) -> OfflineObservation,
+        onPluginTool: (String, String, OfflineObservation) -> Unit,
+    ): String? {
+        if (!seen.add(snapshot.scope to parsed)) {
+            return stopRepeatedAction(step, observations)
         }
+        onPhase(mlStr(R.string.ml_offline_running_cmd, "Running browser command"))
+        val argsText = parsed.text.orEmpty()
+        val observation = runCatching { executePluginTool(pluginName, argsText, snapshot) }.getOrElse { f ->
+            if (f !is CancellationException) {
+                step.logError(f.message ?: mlStr(R.string.ml_offline_cmd_failed, "Browser command failed"))
+            }
+            throw f
+        }
+        step.logSuccess(observation.text)
+        onPluginTool(pluginName, argsText, observation)
+        observations += "$pluginName: ${observation.text.take(OBSERVATION_LOG_CHARS)}"
+        return if (observation.terminal) observation.text else null
+    }
 
-        fun complete(): ByteArray? {
-            val started = System.nanoTime()
-            setUnfinished {
-                onInference(
-                    OfflineInference(
-                        prompt, "", 0, 0, loadMs, 0L, 0L,
-                        (System.nanoTime() - started) / NANOS_PER_MILLISECOND,
-                        error = OFFLINE_TIMEOUT_LOG,
-                    ),
-                )
-            }
-            val output = try {
-                val extractor = OfflineJsonStreamExtractor()
-                val sink = OfflineAgentNative.TokenSink { piece, generated, ttftMs ->
-                    extractor.feed(piece)?.let { liveText -> onStream(liveText, generated, ttftMs) }
-                }
-                val formatted = formatPromptWithNativeTemplate(
-                    handle = handle,
-                    modelName = modelName,
-                    config = config,
-                    prompt = prompt,
-                    thinkDisabled = true,
-                )
-                OfflineAgentNative.completeStreaming(
-                    handle,
-                    formatted.encodeToByteArray(),
-                    offlineGrammar,
-                    cancellation,
-                    sink,
-                    stats,
-                )
-            } catch (failure: IllegalStateException) {
-                log(error = failure.message ?: mlStr(R.string.ml_offline_model_err, "Local model error"))
-                throw failure
-            }
-            if (output != null) setUnfinished { log(error = OFFLINE_TIMEOUT_LOG) }
-            return output
+    private suspend fun <T : OfflineAgentContext> dispatchBuiltinActionStep(
+        step: AgentStepOutcome,
+        action: OfflineAction,
+        parsed: OfflineCommand,
+        snapshot: T,
+        observations: MutableList<String>,
+        seen: MutableSet<Pair<String, OfflineCommand>>,
+        onPhase: (String) -> Unit,
+        execute: suspend (OfflineAction, OfflineCommand, T) -> OfflineObservation,
+        onTool: (OfflineAction, OfflineCommand, OfflineObservation) -> Unit,
+    ): String? {
+        if (!seen.add(snapshot.scope to parsed)) {
+            return stopRepeatedAction(step, observations)
         }
+        onPhase(mlStr(R.string.ml_offline_running_cmd, "Running browser command"))
+        val observation = runCommandChecked(action, parsed, snapshot, execute, step.logError)
+        step.logSuccess(observation.text)
+        onTool(action, parsed, observation)
+        observations += "${action.wire}: ${observation.text.take(OBSERVATION_LOG_CHARS)}"
+        return if (observation.terminal) observation.text else null
+    }
 
-        var output = complete()
-        if (output?.isEmpty() == true) {
-            log(
-                error = mlStr(
-                    R.string.ml_offline_compact_retry,
-                    "Context exceeded model window. Retrying with trimmed page data.",
-                ),
-            )
-            prompt = offlinePrompt(goal, mode, history, snapshotPromptData, observations, compact = true, nonce = turnNonce)
-            stats = LongArray(STATS_ARRAY_SIZE)
-            output = complete()
-        }
-        currentCoroutineContext().ensureActive()
-        return when {
-            output == null -> {
-                log(error = OFFLINE_TIMEOUT_LOG)
-                AgentStepOutcome(terminalMessage = OFFLINE_TIMEOUT)
-            }
-            output.isEmpty() -> {
-                log(error = mlStr(R.string.ml_offline_ctx_exceeded, "Context exceeds local model limit"))
-                AgentStepOutcome(
-                    terminalMessage = mlStr(
-                        R.string.ml_offline_ctx_too_long,
-                        "Request and page data exceed the local model context. " +
-                            "Shorten your prompt or disable page context.",
-                    ),
-                )
-            }
-            else -> {
-                text = output.decodeToString()
-                command = runCatching { Json.decodeFromString<OfflineCommand>(text) }.getOrNull()
-                val parsed = command
-                val action = parsed?.validated()
-                if (parsed == null || action == null) {
-                    log(error = mlStr(R.string.ml_offline_incomplete_cmd, "Model returned an incomplete command"))
-                    AgentStepOutcome(
-                        terminalMessage = mlStr(
-                            R.string.ml_offline_incomplete_msg,
-                            "Local model returned an incomplete response. " +
-                                "Refine your request or split it into steps.",
-                        ),
-                    )
-                } else {
-                    AgentStepOutcome(
-                        command = parsed,
-                        action = action,
-                        logSuccess = { obs -> log(observation = obs) },
-                        logError = { err -> log(error = err) },
-                    )
-                }
-            }
-        }
+    private fun stopRepeatedAction(step: AgentStepOutcome, observations: List<String>): String {
+        step.logError(mlStr(R.string.ml_offline_repeat_err, "Repeated action"))
+        return mlStr(
+            R.string.ml_offline_repeat_stop,
+            "Assistant stopped repeated action. %1\$s",
+            observations.lastOrNull().orEmpty(),
+        )
     }
 
     private suspend fun <T : OfflineAgentContext> runCommandChecked(
@@ -463,13 +396,5 @@ class OfflineAgent {
         }
         throw failure
     }
-
-    private class AgentStepOutcome(
-        val command: OfflineCommand? = null,
-        val action: OfflineAction? = null,
-        val terminalMessage: String? = null,
-        val logSuccess: (String?) -> Unit = {},
-        val logError: (String) -> Unit = {},
-    )
 }
 

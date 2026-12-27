@@ -10,7 +10,11 @@ pub fn caps_allow_hook(granted: &BTreeSet<PluginCapability>, hook: PluginHookKin
     if required.is_empty() {
         return true;
     }
-    required.iter().any(|c| granted.contains(c))
+    if hook.requires_all_capabilities() {
+        required.iter().all(|c| granted.contains(c))
+    } else {
+        required.iter().any(|c| granted.contains(c))
+    }
 }
 
 fn contains_func_call_ci(lower: &str, name: &str) -> bool {

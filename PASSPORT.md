@@ -14,7 +14,7 @@
 | **JDK / Bytecode target** | JDK `21` (CI, Temurin) / `JVM_17` (`sourceCompatibility` и `targetCompatibility`) | [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml), [android/app/build.gradle.kts](android/app/build.gradle.kts) |
 | **Android SDK / NDK / CMake** | `compileSdk 37` (`minorApiLevel = 2`, `platforms;android-37.2`), `targetSdk 36`, `minSdk 26`, `build-tools 37.0.0`, NDK `27.2.12479018`, CMake `3.22.1` | [android/app/build.gradle.kts](android/app/build.gradle.kts), [.github/workflows/build-apk.yml](.github/workflows/build-apk.yml) |
 | **Jetpack Compose BOM** | `2026.11.01` (Material 3, Activity Compose `1.9.3`, Lifecycle `2.8.6`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [android/app/build.gradle.kts](android/app/build.gradle.kts) |
-| **Mozilla GeckoView** | `162.0.20261214154921` + встроенный WebExtension `mbrowser-core@mbrowser.app` (`1.5.0`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [manifest.json](android/app/src/main/assets/extensions/mbrowser_ext/manifest.json) |
+| **Mozilla GeckoView** | `162.0.20261214154921` + встроенный WebExtension `mbrowser-core@mbrowser.app` (`1.6.0`) | [android/gradle/libs.versions.toml](android/gradle/libs.versions.toml), [manifest.json](android/app/src/main/assets/extensions/mbrowser_ext/manifest.json) |
 | **Речевой перевод и TTS** | Android MediaCodec/MediaMuxer, Web Audio, ONNX Runtime, Apache Commons Compress `1.27.1` и нативный русский G2P в Rust (`russian_g2p/` / `RustSpeechBridge`) | [engine/sts](android/engine/ml/src/main/java/app/mbrowser/engine/sts/), [russian_g2p](rust/mbrowser-core/src/russian_g2p/mod.rs), [каталог](android/app/src/main/assets/translation-models.json) |
 | **Облачный E2EE Sync Gateway** | Опциональный шаблон Cloudflare Workers + KV (`TypeScript`, Node `24` `node:test`, `compatibility_date: 2026-12-13`, шифротекст `MBVK`) | [workers/sync-gateway](workers/sync-gateway/src/index.ts), [wrangler.jsonc](workers/sync-gateway/wrangler.jsonc) |
 | **Rust Core (`mbrowser-core`)** | Rust `edition = "2021"` (`rust-version = "1.86"`), `libmbrowser_core.so` (`cdylib` + `rlib`), `cargo-ndk 4.1.2` (Linux/macOS/CI); ключевые крейты: `jni 0.21`, `tokio 1.42`, `reqwest 0.12`, `adblock 0.13`, `image 0.25`, `zip 9`, `sentencepiece-rs 0.2.2`, `rar-reader 0.1.0`, `wasmi 2.0.6`, `mbrowser-plugin-sdk` | [Cargo.toml](rust/mbrowser-core/Cargo.toml), [Cargo.lock](rust/mbrowser-core/Cargo.lock), [docs/plugins.md](docs/plugins.md) |
@@ -25,7 +25,7 @@
 | **WebExtension-тесты и линт** | Node.js `22`, ESLint `10` (`eslint ^10.17.0`, `globals ^17.15.0`), `node:test` + `jsdom ^31.3.0`, V8-покрытие (`node:inspector`: `background.js >= 94%`, `content.js >= 79%`) | [webextension/package.json](webextension/package.json), [test-coverage.mjs](webextension/test-coverage.mjs) |
 | **Утилиты моделей, плагинов и SBOM** | Python 3 (`tools/translation/`: `export_marian.py`, `verify_marian.py`, `generate_catalog.py`; `tools/plugins/build_plugins.py`; `tools/sbom/merge_sbom.py` для CycloneDX 1.5) + `pytest` (`tools/translation/tests`, `tools/sbom/tests`, `tools/plugins/tests`) | [tools/translation/export_marian.py](tools/translation/export_marian.py), [tools/sbom/merge_sbom.py](tools/sbom/merge_sbom.py) |
 
-Текущая версия приложения в коде: `versionCode = 20`, `versionName = "1.5.0"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
+Текущая версия приложения в коде: `versionCode = 21`, `versionName = "1.6.0"`, `applicationId = "app.mbrowser"` (в `debug`-сборке добавляется суффикс `.debug`).
 
 ---
 
@@ -188,7 +188,7 @@ python -m pytest tools/translation/tests tools/sbom/tests tools/plugins/tests -v
 # Генерация CycloneDX BOM Gradle и сборка объединённого CycloneDX 1.5 SBOM:
 cd android && ./gradlew cyclonedxBom -PmbrowserAbis=arm64-v8a
 cd .. && python tools/sbom/merge_sbom.py \
-  --version 1.5.0 \
+  --version 1.6.0 \
   --android android/build/reports/cyclonedx/bom.json \
   --cargo-lock rust/mbrowser-core/Cargo.lock \
   --cargo-lock rust/mbrowser-plugin-sdk/Cargo.lock \

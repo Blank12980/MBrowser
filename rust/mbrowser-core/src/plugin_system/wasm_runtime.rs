@@ -63,6 +63,7 @@ pub struct WasmHostState {
     pub limits: StoreLimits,
     pub is_incognito: bool,
     pub browser_snapshot: Option<Value>,
+    pub snapshot_store: Option<Arc<RwLock<super::browser_snapshot::PluginBrowserSnapshot>>>,
     pub network_policy: Arc<RwLock<PluginNetworkPolicy>>,
     pub in_guest_alloc: bool,
     pub http_fetches_remaining: u8,
@@ -169,9 +170,9 @@ impl WasmPluginInstance {
         let abi_version = fn_abi
             .call(&mut store, ())
             .map_err(|e| format!("mb_abi_version trapped: {e}"))?;
-        if abi_version != PLUGIN_API_VERSION as i32 {
+        if !(1..=PLUGIN_API_VERSION as i32).contains(&abi_version) {
             return Err(format!(
-                "Unsupported plugin ABI version {abi_version} (expected {PLUGIN_API_VERSION})"
+                "Unsupported plugin ABI version {abi_version} (expected 1..={PLUGIN_API_VERSION})"
             ));
         }
 

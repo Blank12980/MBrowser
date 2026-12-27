@@ -24,6 +24,11 @@ object PluginHookMask {
     const val UI_RENDER = 1L shl 15
     const val UI_ACTION = 1L shl 16
     const val SETTINGS_CHANGED = 1L shl 17
+    const val AI_MODEL_CATALOG = 1L shl 18
+    const val AI_ROUTE_SELECT = 1L shl 19
+    const val AI_LIST_TOOLS = 1L shl 20
+    const val AI_TRANSPORT_RESOLVE = 1L shl 21
+    const val AI_TOOL_INTERCEPT = 1L shl 22
 }
 
 @Serializable
@@ -110,6 +115,7 @@ data class InstalledPluginDto(
     val sourceLabel: String = "",
     val installedAtMs: Long = 0L,
     val updatedAtMs: Long = 0L,
+    val allowApiKeyForwarding: Boolean = false,
     val telemetry: PluginTelemetryDto = PluginTelemetryDto(),
 )
 
@@ -145,6 +151,7 @@ data class PluginStatePatchDto(
     val allowIncognito: Boolean? = null,
     val priority: Int? = null,
     val grantedCapabilities: List<String>? = null,
+    val allowApiKeyForwarding: Boolean? = null,
 )
 
 @Serializable
@@ -327,6 +334,35 @@ object RustPluginBridge {
         }.getOrDefault(emptyList())
     }
 
+    fun updateBrowserSnapshot(snapshotJson: String) {
+        val h = handleOrZero()
+        if (h == 0L || snapshotJson.isBlank()) return
+        runCatching { nativePluginUpdateBrowserSnapshot(h, snapshotJson) }
+    }
+
+    fun listAiTools(
+        mode: String,
+        pageHost: String,
+        isIncognito: Boolean,
+        isOffline: Boolean,
+    ): List<PluginListedAiToolDto> {
+        val h = handleOrZero()
+        if (h == 0L) return emptyList()
+        return runCatching {
+            json.decodeFromString<List<PluginListedAiToolDto>>(
+                nativePluginListAiTools(h, mode, pageHost, isIncognito, isOffline),
+            )
+        }.getOrDefault(emptyList())
+    }
+
+    fun getAiCatalog(isIncognito: Boolean): PluginAiCatalogDto {
+        val h = handleOrZero()
+        if (h == 0L || !hasHook(PluginHookMask.AI_MODEL_CATALOG)) return PluginAiCatalogDto()
+        return runCatching {
+            json.decodeFromString<PluginAiCatalogDto>(nativePluginGetAiCatalog(h, isIncognito))
+        }.getOrDefault(PluginAiCatalogDto())
+    }
+
     private external fun nativePluginInitDir(handle: Long, pluginsDir: String, profileId: String)
     private external fun nativePluginActiveMask(handle: Long): Long
     private external fun nativePluginStateVersion(handle: Long): Long
@@ -347,4 +383,13 @@ object RustPluginBridge {
     private external fun nativePluginClearStorage(handle: Long, pluginId: String): Boolean
     private external fun nativePluginDispatchHook(handle: Long, hookName: String, payloadJson: String): String
     private external fun nativePluginLogs(handle: Long, pluginId: String): String
+    private external fun nativePluginUpdateBrowserSnapshot(handle: Long, snapshotJson: String)
+    private external fun nativePluginListAiTools(
+        handle: Long,
+        mode: String,
+        pageHost: String,
+        isIncognito: Boolean,
+        isOffline: Boolean,
+    ): String
+    private external fun nativePluginGetAiCatalog(handle: Long, isIncognito: Boolean): String
 }

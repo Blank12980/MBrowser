@@ -1,9 +1,12 @@
+pub mod browser_snapshot;
 pub mod builtin_plugins;
 pub mod jni;
 pub mod package;
 pub mod pipeline;
 pub mod storage;
 pub mod wasm_runtime;
+mod hooks_ai_ext;
+mod hooks_ai_ext_validators;
 mod hooks_dispatch;
 mod hooks_navigation_ai;
 mod hooks_network;
@@ -12,6 +15,12 @@ mod manager_lifecycle;
 mod wasm_host_imports;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_ai_ext;
+#[cfg(test)]
+mod tests_ai_ext_wasm;
+
+pub use browser_snapshot::PluginBrowserSnapshot;
 
 use builtin_plugins::builtin_native_plugins;
 use mbrowser_plugin_sdk::{
@@ -72,10 +81,13 @@ pub fn active_plugin_manager() -> Option<Arc<PluginManager>> {
 }
 
 pub(super) struct NativeHostAdapter {
+    pub(super) plugin_id: String,
+    pub(super) is_incognito: bool,
     pub(super) granted: BTreeSet<PluginCapability>,
     pub(super) settings: BTreeMap<String, Value>,
     pub(super) kv: Arc<Mutex<IsolatedKvStore>>,
     pub(super) stats: Arc<Mutex<PluginRuntimeStats>>,
+    pub(super) snapshot_store: Arc<RwLock<PluginBrowserSnapshot>>,
 }
 
 impl HostApi for NativeHostAdapter {
@@ -139,8 +151,17 @@ impl HostApi for NativeHostAdapter {
         }
     }
 
-    fn browser_query(&self, _query: &str, _arg_json: &str) -> Option<Value> {
-        None
+    fn browser_query(&self, query: &str, arg_json: &str) -> Option<Value> {
+        self.snapshot_store.read().ok().and_then(|snap| {
+            browser_snapshot::query_browser_snapshot(
+                &snap,
+                &self.plugin_id,
+                &self.granted,
+                self.is_incognito,
+                query,
+                arg_json,
+            )
+        })
     }
 }
 
@@ -202,6 +223,7 @@ impl LoadedPlugin {
             source_label: self.record.source_label.clone(),
             installed_at_ms: self.record.installed_at_ms,
             updated_at_ms: self.record.updated_at_ms,
+            allow_api_key_forwarding: self.record.allow_api_key_forwarding,
             telemetry,
         }
     }
@@ -234,6 +256,9 @@ pub struct PluginManager {
     pub(super) probe_engine: Engine,
     pub(super) state: RwLock<PluginManagerState>,
     pub(super) network_policy: Arc<RwLock<PluginNetworkPolicy>>,
+    pub(super) browser_snapshot: Arc<RwLock<PluginBrowserSnapshot>>,
+    pub(super) catalog_cache:
+        Mutex<Option<(u64, bool, mbrowser_plugin_sdk::AiModelCatalogContribution)>>,
     pub(super) active_hook_mask: AtomicU64,
     pub(super) state_version: AtomicU64,
 }

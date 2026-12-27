@@ -191,11 +191,13 @@ pub(super) async fn execute_turn(
     let user_index = messages.len();
     messages.push(json!({"role":"user","content":prompt}));
 
+    let max_rounds = req.max_rounds_override.unwrap_or(5).clamp(1, 8) as usize;
+    let max_tool_calls = (max_rounds + 3).min(12);
     let mut model = &req.primary_model;
     let mut vision = req.primary_vision;
     let mut remaining_retries = req.max_retries.min(3);
     let mut tools_used = 0usize;
-    for step in 0..=5 {
+    for step in 0..=max_rounds {
         let (round, definitions, started) = loop {
             if is_native_decision_model(model) {
                 return Err(crate::i18n::tr(
@@ -203,8 +205,13 @@ pub(super) async fn execute_turn(
                     "Выберите чат-модель в настройках ассистента",
                 ).into());
             }
-            let mut tools = if step < 5 {
-                tool_definitions(req, model, &mode, sec.dual_zone_tainted())
+            let mut tools = if step < max_rounds {
+                tool_definitions(
+                    req,
+                    model,
+                    &mode,
+                    sec.dual_zone_tainted() || req.disable_server_web_tools,
+                )
             } else {
                 Vec::new()
             };
@@ -215,7 +222,16 @@ pub(super) async fn execute_turn(
                 json!({"kind":"phase","text":crate::i18n::tr("Waiting for model", "Ожидание модели"),"model":model.model_name}),
             )?;
             let started = Instant::now();
-            match chat_round(model, &messages, &mut tools, sink).await {
+            match chat_round(
+                model,
+                &messages,
+                &mut tools,
+                req.max_tokens_override,
+                req.temperature_override,
+                sink,
+            )
+            .await
+            {
                 Ok(round) => break (round, tools, started),
                 Err(error) if error != STOPPED && step == 0 && remaining_retries > 0 => {
                     remaining_retries -= 1;
@@ -302,15 +318,27 @@ pub(super) async fn execute_turn(
         let elapsed = started.elapsed().as_millis().max(1) as u64;
         let ttft_stage = round.ttft.min(elapsed);
         let decode_stage = elapsed.saturating_sub(ttft_stage);
+        let base_provider = effective_provider_label(model, &bench);
+        let provider_label = if let Some(ref lbl) = round.gateway_label {
+            format!("{base_provider} [Plugin: {lbl}]")
+        } else if let Some(ref pid) = round.plugin_id {
+            format!("{base_provider} [Plugin: {pid}]")
+        } else {
+            base_provider
+        };
         let mut log = AiRequestTelemetry {
             id: now_id("agent"),
             timestamp_ms: crate::utc_time::now_millis(),
             feature: "agent".into(),
-            provider: effective_provider_label(model, &bench),
+            provider: provider_label,
             model_name: model.model_name.clone(),
             role: model.role.clone(),
             status: "success".into(),
-            proxy_used: proxy_label(&model.proxy_uri),
+            proxy_used: if round.proxy_used.is_empty() {
+                proxy_label(&model.proxy_uri)
+            } else {
+                round.proxy_used.clone()
+            },
             prompt_text_blocks: vec![format!("[{mode}] {}", redact_secrets(&req.prompt))],
             prompt_images: if vision {
                 req.attachment_images.clone()
@@ -379,13 +407,14 @@ pub(super) async fn execute_turn(
             }
             if let Some(pm) = crate::plugin_system::active_plugin_manager() {
                 if pm.has_hook(mbrowser_plugin_sdk::PluginHookKind::AiResponse) {
-                    let r_dec = pm.dispatch_ai_response(&mbrowser_plugin_sdk::AiResponseHookEvent {
-                        mode: mode.clone(),
-                        answer_text: result.answer_text.clone(),
-                        page_url: req.page_url.clone(),
-                        is_incognito: req.is_incognito,
-                        is_offline: false,
-                    });
+                    let (r_dec, attributed_cmds) =
+                        pm.dispatch_ai_response_attributed(&mbrowser_plugin_sdk::AiResponseHookEvent {
+                            mode: mode.clone(),
+                            answer_text: result.answer_text.clone(),
+                            page_url: req.page_url.clone(),
+                            is_incognito: req.is_incognito,
+                            is_offline: false,
+                        });
                     if let Some(ans) = r_dec.answer_override {
                         result.answer_text = ans;
                     }
@@ -400,11 +429,19 @@ pub(super) async fn execute_turn(
                             result.dom_ops_json = r_dec.dom_ops_json;
                         }
                     }
-                    if !r_dec.commands.is_empty() {
-                        let _ = emit(
-                            sink,
-                            json!({"kind":"pluginCommands","commands": r_dec.commands}),
-                        );
+                    if !attributed_cmds.is_empty() {
+                        let mut by_plugin: std::collections::BTreeMap<String, Vec<mbrowser_plugin_sdk::HostCommand>> =
+                            std::collections::BTreeMap::new();
+                        for (pid, cmd) in attributed_cmds {
+                            by_plugin.entry(pid).or_default().push(cmd);
+                        }
+                        let tainted = sec.dual_zone_tainted();
+                        for (pid, cmds) in by_plugin {
+                            let _ = emit(
+                                sink,
+                                json!({"kind":"pluginCommands","pluginId":pid,"commands":cmds,"tainted":tainted}),
+                            );
+                        }
                     }
                 }
             }
@@ -449,7 +486,7 @@ pub(super) async fn execute_turn(
                 json!({"kind":"tool","id":id,"name":name,"state":"running","text":tool_detail}),
             )?;
             let outcome = match args {
-                Some(args) if provided && tools_used < 8 => {
+                Some(args) if provided && tools_used < max_tool_calls => {
                     tools_used += 1;
                     execute_tool(name, &args, req, &mode, model, &mut sec, result, sink).await
                 }

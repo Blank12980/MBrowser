@@ -90,4 +90,5 @@ data class LocalLlmCatalogItem(
     val license: String,
     val defaultCtxSize: Int = 4096,
     val capabilities: Set<LocalLlmCapability> = setOf(LocalLlmCapability.AGENT, LocalLlmCapability.CHAT),
+    val pluginSourceId: String? = null,
 )

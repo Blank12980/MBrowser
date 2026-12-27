@@ -418,7 +418,7 @@ class Wave4CoreDataSecurityTest {
 
     @Test
     fun updateEngineAdBlockStoreMemoryMeterAmoAndDownloadValidation() {
-        assertEquals("1.5.0", DEFAULT_APP_VERSION_NAME)
+        assertEquals("1.6.0", DEFAULT_APP_VERSION_NAME)
         assertFalse(AppUpdateEngine.isTrustedGitHubUrl("https://evil.example/app.apk"))
         assertTrue(AppUpdateEngine.isTrustedGitHubUrl("https://github.com/Blank12980/MBrowser/releases/download/v1.4.4/a.apk"))
 

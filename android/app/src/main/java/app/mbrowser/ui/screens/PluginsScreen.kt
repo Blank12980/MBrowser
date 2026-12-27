@@ -93,6 +93,12 @@ fun PluginsScreen(
                 )
             }
             item { PluginsStatusBanner(ui) }
+            item {
+                ActiveAiPluginsBanner(
+                    installedPlugins = ui.installed,
+                    isIncognito = false,
+                )
+            }
 
             if (activeTab == 0) {
                 item {
@@ -152,6 +158,7 @@ fun PluginsScreen(
             pending = pending,
             previouslyGranted = existing?.grantedCapabilities?.toSet().orEmpty(),
             previouslyAllowIncognito = existing?.allowIncognito == true,
+            previouslyAllowApiKeyForwarding = existing?.allowApiKeyForwarding == true,
             onDismiss = viewModel.plugins::dismissPendingInstall,
             onConfirm = viewModel.plugins::confirmInstall,
         )

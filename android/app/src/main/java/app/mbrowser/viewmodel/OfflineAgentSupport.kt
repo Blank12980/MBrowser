@@ -255,7 +255,99 @@ internal fun applyOfflinePromptPluginHook(mode: String, prompt: String, tab: Bro
 
 private const val MAX_OFFLINE_PLUGIN_TEXT = 2048
 
-internal fun applyOfflineResponsePluginHook(mode: String, reply: String, tab: BrowserTabState): String {
+private const val MAX_PLUGIN_TOOL_OUTPUT_CHARS = 2048
+private const val MAX_LOOP_TOOL_PREVIEW_CHARS = 750
+private val OFFLINE_OUTBOUND_COMMANDS = setOf("open_tab", "navigate_tab", "start_download")
+
+internal suspend fun executeOfflineAgentLoop(
+    entry: LocalLlmEntry,
+    prompt: String,
+    mode: String,
+    history: String,
+    tab: BrowserTabState,
+    logs: MutableList<AiRequestTelemetryDto>,
+    security: OfflineTurnSecurityState,
+    buildContext: suspend (Boolean) -> OfflineBrowserContext,
+    executeAction: suspend (OfflineAction, OfflineCommand, OfflineBrowserContext) -> OfflineObservation,
+    approve: suspend (String, String, Job, BrowserTabState) -> Boolean,
+    currentLive: () -> AgentLiveReply,
+    updateLive: (AgentLiveReply) -> Unit,
+    onStream: (String, Int, Long) -> Unit,
+    offlineModelTitle: () -> String,
+    commandExecutor: PluginCommandExecutor?,
+): String = OfflineAgent().run(
+    model = File(entry.localPath),
+    goal = prompt,
+    mode = mode,
+    history = history,
+    context = buildContext,
+    execute = executeAction,
+    onTool = { action, _, result ->
+        val cur = currentLive()
+        val ev = AgentToolEventDto(
+            "offline-${cur.tools.size + 1}", action.wire, "done",
+            result.text.take(MAX_LOOP_TOOL_PREVIEW_CHARS),
+        )
+        updateLive(cur.copy(tools = cur.tools + ev))
+    },
+    onPhase = { phase -> updateLive(currentLive().copy(phase = phase)) },
+    onInference = { logs += buildOfflineAgentTelemetry(it, mode, entry.displayName.ifBlank { offlineModelTitle() }) },
+    onStream = onStream,
+    config = entry.config,
+    freeChatOnly = mode == "chat" && LocalLlmCapability.AGENT !in entry.capabilities,
+    pluginTools = loadOfflinePluginTools(mode, tab),
+    executePluginTool = { name, arg, snapshot ->
+        val job = checkNotNull(currentCoroutineContext()[Job])
+        executeOfflinePluginTool(
+            name, arg, snapshot.tab, commandExecutor,
+            tainted = security.sensitiveReadOccurred || security.untrustedContextLoaded,
+            approve = { t, d -> approve(t, d, job, snapshot.tab) },
+        )
+    },
+    onPluginTool = { name, _, result ->
+        val cur = currentLive()
+        val ev = AgentToolEventDto(
+            "offline-${cur.tools.size + 1}", name, "done",
+            result.text.take(MAX_LOOP_TOOL_PREVIEW_CHARS),
+        )
+        updateLive(cur.copy(tools = cur.tools + ev))
+    },
+)
+
+private suspend fun executeOfflinePluginCommands(
+    commands: org.json.JSONArray?,
+    tab: BrowserTabState,
+    commandExecutor: PluginCommandExecutor?,
+    tainted: Boolean,
+    approve: suspend (String, String) -> Boolean,
+) {
+    if (commands == null || commands.length() == 0 || commandExecutor == null) return
+    val allowed = org.json.JSONArray()
+    for (i in 0 until commands.length()) {
+        val cmd = commands.optJSONObject(i)
+        if (cmd != null) {
+            val kind = cmd.optString("kind")
+            val needsConfirm = tainted && kind in OFFLINE_OUTBOUND_COMMANDS
+            val ok = !needsConfirm || approve(
+                appStr(R.string.offline_confirm_external_nav, "Open external link after reading data?"),
+                "$kind: ${cmd.optString("url")}",
+            )
+            if (ok) allowed.put(cmd)
+        }
+    }
+    if (allowed.length() > 0) {
+        commandExecutor.executeJsonCommands(allowed, sourceIncognito = tab.incognito)
+    }
+}
+
+internal suspend fun applyOfflineResponsePluginHook(
+    mode: String,
+    reply: String,
+    tab: BrowserTabState,
+    commandExecutor: PluginCommandExecutor? = null,
+    tainted: Boolean = false,
+    approve: suspend (String, String) -> Boolean = { _, _ -> false },
+): String {
     if (!app.mbrowser.rust.RustPluginBridge.hasHook(app.mbrowser.rust.PluginHookMask.AI_RESPONSE)) return reply
     val payload = JSONObject()
         .put("mode", mode)
@@ -265,5 +357,49 @@ internal fun applyOfflineResponsePluginHook(mode: String, reply: String, tab: Br
         .put("isOffline", true)
         .toString()
     val raw = app.mbrowser.rust.RustPluginBridge.dispatchHook("ai_response", payload)
-    return runCatching { JSONObject(raw).optStringOrNull("answerOverride") }.getOrNull() ?: reply
+    val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return reply
+    executeOfflinePluginCommands(obj.optJSONArray("commands"), tab, commandExecutor, tainted, approve)
+    return obj.optStringOrNull("answerOverride") ?: reply
+}
+
+internal fun loadOfflinePluginTools(
+    mode: String,
+    tab: BrowserTabState,
+): List<app.mbrowser.engine.agent.OfflinePluginToolSpec> {
+    val host = runCatching { java.net.URI(tab.url).host.orEmpty() }.getOrDefault("")
+    return app.mbrowser.rust.RustPluginBridge.listAiTools(
+        mode = mode,
+        pageHost = host,
+        isIncognito = tab.incognito,
+        isOffline = true,
+    ).mapNotNull { t ->
+        app.mbrowser.engine.agent.OfflinePluginToolSpec(t.qualifiedName, t.description)
+            .takeIf { it.isValid }
+    }
+}
+
+internal suspend fun executeOfflinePluginTool(
+    qualifiedName: String,
+    textArg: String,
+    tab: BrowserTabState,
+    commandExecutor: PluginCommandExecutor?,
+    tainted: Boolean = false,
+    approve: suspend (String, String) -> Boolean = { _, _ -> false },
+): OfflineObservation {
+    val payload = JSONObject()
+        .put("toolName", qualifiedName)
+        .put("argumentsJson", JSONObject().put("text", textArg).toString())
+        .put("pageUrl", tab.url)
+        .put("pageTitle", tab.title)
+        .put("isIncognito", tab.incognito)
+        .toString()
+    val raw = app.mbrowser.rust.RustPluginBridge.dispatchHook("ai_tool_call", payload)
+    val obj = runCatching { JSONObject(raw) }.getOrNull()
+        ?: return OfflineObservation("Plugin tool returned invalid response.", false)
+    executeOfflinePluginCommands(obj.optJSONArray("commands"), tab, commandExecutor, tainted, approve)
+    return if (obj.optBoolean("ok", false)) {
+        OfflineObservation(obj.optString("output").take(MAX_PLUGIN_TOOL_OUTPUT_CHARS), terminal = false)
+    } else {
+        OfflineObservation(obj.optStringOrNull("error") ?: "Plugin tool failed.", terminal = false)
+    }
 }

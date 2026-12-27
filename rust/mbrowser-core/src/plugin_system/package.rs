@@ -81,9 +81,9 @@ fn validate_manifest(manifest: &PluginManifest) -> Result<(), String> {
     if manifest.version.trim().is_empty() {
         return Err("Plugin manifest version must not be empty".into());
     }
-    if manifest.api_version != PLUGIN_API_VERSION {
+    if !(1..=PLUGIN_API_VERSION).contains(&manifest.api_version) {
         return Err(format!(
-            "Unsupported plugin API version {} (expected {PLUGIN_API_VERSION})",
+            "Unsupported plugin API version {} (expected 1..={PLUGIN_API_VERSION})",
             manifest.api_version
         ));
     }
@@ -104,29 +104,35 @@ fn validate_manifest(manifest: &PluginManifest) -> Result<(), String> {
         ));
     }
     for tool in &manifest.ai_tools {
-        if tool.name.trim().is_empty()
-            || !tool
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
-        {
-            return Err(format!("Invalid AI tool name '{}'", tool.name));
-        }
-        if !tool.parameters_schema.is_object() {
-            return Err(format!(
-                "AI tool '{}' parameters_schema must be a JSON object",
-                tool.name
-            ));
-        }
-        let schema_len = serde_json::to_vec(&tool.parameters_schema)
-            .map(|b| b.len())
-            .unwrap_or(usize::MAX);
-        if schema_len > MAX_TOOL_SCHEMA_BYTES {
-            return Err(format!(
-                "AI tool '{}' parameters_schema exceeds 16 KiB limit",
-                tool.name
-            ));
-        }
+        validate_ai_tool_decl(tool)?;
+    }
+    Ok(())
+}
+
+pub(super) fn validate_ai_tool_decl(tool: &mbrowser_plugin_sdk::PluginAiToolDecl) -> Result<(), String> {
+    if tool.name.trim().is_empty()
+        || tool.name.len() > 48
+        || !tool
+            .name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return Err(format!("Invalid AI tool name '{}'", tool.name));
+    }
+    if !tool.parameters_schema.is_object() {
+        return Err(format!(
+            "AI tool '{}' parameters_schema must be a JSON object",
+            tool.name
+        ));
+    }
+    let schema_len = serde_json::to_vec(&tool.parameters_schema)
+        .map(|b| b.len())
+        .unwrap_or(usize::MAX);
+    if schema_len > MAX_TOOL_SCHEMA_BYTES {
+        return Err(format!(
+            "AI tool '{}' parameters_schema exceeds 16 KiB limit",
+            tool.name
+        ));
     }
     Ok(())
 }
@@ -321,6 +327,7 @@ pub fn extract_and_validate_package(
         limits: build_store_limits(PROBE_MEMORY_BYTES),
         is_incognito: false,
         browser_snapshot: None,
+        snapshot_store: None,
         network_policy: Arc::new(RwLock::new(PluginNetworkPolicy::default())),
         in_guest_alloc: false,
         http_fetches_remaining: 0,

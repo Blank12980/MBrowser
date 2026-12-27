@@ -158,10 +158,13 @@ impl PluginManager {
             LoadedBackend::Native(plugin) => {
                 let start = std::time::Instant::now();
                 let adapter = NativeHostAdapter {
+                    plugin_id: entry.record.manifest.id.clone(),
+                    is_incognito,
                     granted: granted.clone(),
                     settings: entry.record.settings.clone(),
                     kv: active_kv,
                     stats: entry.stats.clone(),
+                    snapshot_store: self.browser_snapshot.clone(),
                 };
                 let ctx = PluginContext::new(&adapter);
                 let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -202,6 +205,7 @@ impl PluginManager {
                             )),
                             is_incognito,
                             browser_snapshot: None,
+                            snapshot_store: Some(self.browser_snapshot.clone()),
                             network_policy: self.network_policy.clone(),
                             in_guest_alloc: false,
                             http_fetches_remaining: 0,

@@ -291,7 +291,17 @@ pub(super) fn tool_definitions(
             &["prompt"]));
     }
     if let Some(pm) = crate::plugin_system::active_plugin_manager() {
-        for desc in pm.get_registered_ai_tools(req.is_incognito) {
+        let page_host = reqwest::Url::parse(&req.page_url)
+            .ok()
+            .and_then(|u| u.host_str().map(str::to_owned))
+            .unwrap_or_default();
+        let tools_list = pm.dispatch_ai_list_tools(&mbrowser_plugin_sdk::AiListToolsEvent {
+            mode: mode.to_string(),
+            page_host,
+            is_incognito: req.is_incognito,
+            is_offline: false,
+        });
+        for desc in tools_list {
             tools.push(json!({
                 "type": "function",
                 "function": {

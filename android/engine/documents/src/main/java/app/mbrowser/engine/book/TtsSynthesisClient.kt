@@ -23,6 +23,7 @@ data class TtsEndpointConfig(
     val proxy: Proxy = Proxy.NO_PROXY,
     val proxyCredentials: HttpProxyCredentials? = null,
     val proxyLabel: String = "direct",
+    val extraHeaders: Map<String, String> = emptyMap(),
 )
 
 data class TtsSynthesisResult(

@@ -339,6 +339,14 @@ pub struct AgentRequestPayload {
     pub max_retries: u32,
     #[serde(default)]
     pub is_incognito: bool,
+    #[serde(default)]
+    pub max_rounds_override: Option<u32>,
+    #[serde(default)]
+    pub max_tokens_override: Option<u32>,
+    #[serde(default)]
+    pub temperature_override: Option<f32>,
+    #[serde(default)]
+    pub disable_server_web_tools: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

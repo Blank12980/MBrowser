@@ -184,6 +184,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         gateway = RepoAiModelsGateway(repo),
         scope = viewModelScope,
         localTtsSynthesizer = PiperLocalTtsSynthesizer(translationModelStore),
+        pluginAiCatalogProvider = { plugins.pluginsState.value.aiCatalog },
     )
 
     internal val siteImageCache = SiteImageCacheCoordinator(
@@ -238,6 +239,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         captureHelper = webCaptureHelper,
         abortWebTranslation = { pageTranslation.abortTranslation() },
         scope = viewModelScope,
+        pluginAiCatalogProvider = { plugins.pluginsState.value.aiCatalog },
     )
 
     val pageTranslation: WebPageTranslationCoordinator = createWebPageTranslationCoordinator(
@@ -392,6 +394,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         offlineModelTitle = { translation.offlineAgentPack.displayTitle },
         scope = viewModelScope,
         onLocalLlmActivity = { maintenance.markLocalLlmActivity() },
+        pluginCommandExecutor = { plugins.cmdExecutor },
     )
 
     val agent: AiAgentCoordinator = AiAgentCoordinator(
@@ -408,6 +411,7 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
         scope = viewModelScope,
         resolveLocalLlm = { id -> translation.localLlms.resolveModel(id) },
         defaultLocalLlm = { translation.localLlms.defaultAgentModel() },
+        pluginCommandExecutor = { plugins.cmdExecutor },
     )
 
     val mediaFind: BrowserMediaFindCoordinator = createMediaFindCoordinator(stateHolder, geckoEngine)
@@ -505,19 +509,14 @@ class MBrowserViewModel(application: Application) : AndroidViewModel(application
                     }
                     if (switchedTab) mediaFind.onActiveTabChanged(nextTabId)
                     previousTabId = nextTabId
+                    PluginAiBridgeHelper.pushBrowserSnapshotIfNeeded(
+                        stateHolder.value,
+                        plugins.pluginsState.value.installed.any { it.enabled },
+                    )
                 }
         }
         engineBinder.wireCallbacks()
-        tabs.pluginHooks = object : PluginNavHooks {
-            override fun interceptNavigation(input: String, tabId: String, incognito: Boolean) =
-                plugins.interceptNavigation(input, tabId, incognito)
-            override fun onTabEvent(kind: String, tabId: String, url: String, title: String, incognito: Boolean) =
-                plugins.onTabEvent(kind, tabId, url, title, incognito)
-            override fun hookDocumentText(kind: String, title: String, urlOrPath: String, text: String, incognito: Boolean) =
-                plugins.hookDocumentText(kind, title, urlOrPath, text, incognito)
-        }
-        downloads.downloadInterceptHook = plugins::interceptDownload
-        pageTranslation.pluginTranslateBlocksHook = plugins::hookTranslateBlocks
+        wirePluginHooksIntoCoordinators(plugins, tabs, downloads, pageTranslation)
         viewModelScope.launch { loadStartupProfile() }
     }
 

@@ -443,6 +443,7 @@ fn fault_isolation_auto_disables_after_five_faults_and_recovers_on_reset() {
             updated_at_ms: 0,
             fault_disabled: false,
             last_error: None,
+            allow_api_key_forwarding: false,
         };
         st.loaded.insert(
             manifest.id.clone(),
@@ -753,6 +754,7 @@ fn b02_b03_b06_b11_b12_b19_b27_b50_b52_b53_b62_regressions() {
                 updated_at_ms: 0,
                 fault_disabled: false,
                 last_error: None,
+                allow_api_key_forwarding: false,
             };
             st.loaded.insert(
                 m1.id.clone(),
@@ -805,6 +807,7 @@ fn b02_b03_b06_b11_b12_b19_b27_b50_b52_b53_b62_regressions() {
                 updated_at_ms: 0,
                 fault_disabled: false,
                 last_error: None,
+                allow_api_key_forwarding: false,
             };
             st.loaded.insert(
                 m2.id.clone(),
@@ -925,6 +928,7 @@ fn wave1_b17e_merges_dom_ops_and_banners_across_plugins() {
                 updated_at_ms: 0,
                 fault_disabled: false,
                 last_error: None,
+                allow_api_key_forwarding: false,
             };
             st.loaded.insert(
                 m.id.clone(),

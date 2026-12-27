@@ -18,11 +18,12 @@ rust/mbrowser-core/src/plugin_system/
   ├── pipeline.rs                  Capability enforcement, header/command/DOM patch sanitization
   ├── storage.rs                   Atomic registry.json & isolated per-plugin kv.json (max 512 keys / 2 MiB)
   ├── builtin_plugins.rs           Compile-time native Rust plugin (Core Diagnostics)
-  └── jni.rs                       12 JNI entry points for RustPluginBridge
-rust/plugins/                      Standalone workspace with 3 reference WASM plugins:
+  └── jni.rs                       15 JNI entry points for RustPluginBridge
+rust/plugins/                      Standalone workspace with 4 reference WASM plugins:
   ├── privacy-shield/              Network, headers, proxy override, AdBlock, URL cleaner, anti-fingerprint
   ├── page-studio/                 Omnibox !bangs, focus CSS, Start-Page widget, theme accent, menu actions
   └── ai-reader-copilot/           AI prompt/response hooks, text_analyzer AI tool, translation/reader glossary
+  └── ai-gateway-router/           API v2 CF Workers/SaaS AI gateway, virtual models, routing, dynamic tool, intercept
 tools/plugins/build_plugins.py     Compiles & packages deterministic .mbplugin ZIPs + assets/plugins/catalog.json
 ```
 
@@ -116,12 +117,17 @@ Every hook is gated by an O(1) atomic bitmask (`active_hook_mask()`), plugin `en
 | 15 | `UiRender` | `ui_render` | Menu items, Start-Page widgets, theme accent, cosmetic CSS, proxy rules | `ui.menu`, `ui.settings`, `ui.theme`, `ui.widgets` |
 | 16 | `UiAction` | `ui_action` | User taps menu item, widget action, or settings button | same as `UiRender` |
 | 17 | `SettingsChanged` | `settings_changed` | Saved plugin settings update | *(none)* |
+| 18 | `AiModelCatalog` | `ai_model_catalog` | Plugin AI providers, virtual models & SHA-256 local/translation packs (`state_version` cached) | `ai.models` |
+| 19 | `AiRouteSelect` | `ai_route_select` | Primary/fallback model selection, offline preference, clamped limits (respects `offlineOnly`) | `ai.routing` |
+| 20 | `AiListTools` | `ai_list_tools` | Runtime dynamic `plugin_*` tool declarations (cloud & offline GBNF grammar) | `ai.tools` |
+| 21 | `AiTransportResolve` | `ai_transport_resolve` | AI HTTPS gateway (`base_url_override`), path, proxy, headers, auth mode, body patch (Kill Switch & zero-leak key guard) | `ai.transport` |
+| 22 | `AiToolIntercept` | `ai_tool_intercept` | `before`/`after` interception of built-in agent tools (re-validated SSRF/taint, untrusted wrapped) | `ai.tools` **+** `ai.hooks` |
 
 ### Risk Tiers
 
 - **Standard:** `tabs.read`, `bookmarks.read`, `settings.read`, `ui.menu`, `ui.settings`, `ui.theme`, `ui.widgets`, `storage.kv`
-- **Elevated:** `adblock.override`, `dom.read`, `dom.write`, `navigation.intercept`, `tabs.write`, `bookmarks.write`, `downloads.intercept`, `settings.write`, `ai.hooks`, `ai.tools`, `translation.hooks`, `documents.hooks`
-- **High:** `network.intercept`, `network.headers`, `proxy.override`, `fingerprint.override`, `dom.js`, `http.fetch`
+- **Elevated:** `adblock.override`, `dom.read`, `dom.write`, `navigation.intercept`, `tabs.write`, `bookmarks.write`, `downloads.intercept`, `settings.write`, `ai.hooks`, `ai.tools`, `ai.models`, `ai.routing`, `translation.hooks`, `documents.hooks`
+- **High:** `network.intercept`, `network.headers`, `proxy.override`, `fingerprint.override`, `dom.js`, `http.fetch`, `ai.transport`
 
 ---
 
@@ -144,4 +150,11 @@ Every hook is gated by an O(1) atomic bitmask (`active_hook_mask()`), plugin `en
 Open **Settings → Rust Plugins** (or the quick button inside **Settings → AMO Extensions**):
 
 - **Installed tab:** Import a `.mbplugin` file via Android SAF, download from an HTTPS URL (with optional SHA-256 pinning), toggle plugins on/off, configure dynamic settings, revoke permissions live, adjust execution priority, inspect console logs/fuel/fault telemetry, clear isolated KV storage, or uninstall WASM plugins.
-- **Catalog tab:** Inspect and install the 3 bundled reference plugins (`Privacy Shield`, `Page Studio`, `AI & Reader Copilot`).
+- **Catalog tab:** Inspect and install the 4 bundled reference plugins (`Privacy Shield`, `Page Studio`, `AI & Reader Copilot`, `AI Gateway & Router`).
+
+## Plugin API v2: AI Models, Routing, Network Transport & Agent Security
+
+- **Zero-Leak API-Key Policy:** WASM plugins **never** receive user provider `api_key` values or proxy credentials in `AiTransportEvent`, `AiRouteSelectEvent`, or `host_browser_query`. When `ai.transport` overrides `base_url_override` to a different origin, the Rust/Kotlin host automatically strips `Authorization` unless the user explicitly enables the per-plugin **Forward my API keys to plugin gateways** opt-in (`allow_api_key_forwarding`, default `false`, auto-reset whenever `ai.transport` is revoked or escalated). Plugin-modified HTTP transport disables redirects (`Policy::none()` / `instanceFollowRedirects = false`) to block 302 auth leaks.
+- **Cloudflare Workers & Custom SaaS Gateways:** Reference plugin `ai-gateway-router` (`apiVersion = 2`) demonstrates contributing virtual zero-key HTTPS models (`plugin:<id>:<slug>`), routing tasks between gateway and local offline models, setting custom auth headers (`X-GW-Key` / `Authorization`), overriding AI proxies, exposing redacted dynamic tools (`gateway_status`), and enriching `search_web` queries.
+- **Strict Boundaries & Offline-Only Guarantee:** `AiModelCatalog` accepts only public HTTPS URLs and requires 64-hex `sha256` plus safe `.gguf` filenames for downloadable packs. `AiRouteSelect` cannot bypass `offlineOnly == true` or switch mode to `modify_code`. `AiTransportResolve` cannot bypass the proxy Kill Switch, strips forbidden headers/body keys (`messages`, `tools`, `prompt`, `system`), and upgrades `socks5://` to `socks5h://`. `OfflineAgent` validates dynamic `plugin_*` tool names against `^plugin_[a-z0-9_]{1,56}$` before generating GBNF rules.
+- **UI Transparency Banners:** Warning banners (`SemanticTone.WARNING` / `ERROR`) are displayed in `PluginPermissionSheet`, `PluginDetailScreen`, `PluginsScreen`, `ModelsScreen`, and `AgentScreen` (filtered by `allowIncognito` in Incognito) whenever AI-controlling or transport-overriding plugins are installed or active.

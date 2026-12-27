@@ -1,9 +1,11 @@
 pub mod ai_docs;
+pub mod ai_ext;
 pub mod navigation;
 pub mod network;
 pub mod ui;
 
 pub use ai_docs::*;
+pub use ai_ext::*;
 pub use navigation::*;
 pub use network::*;
 pub use ui::*;

@@ -12,9 +12,11 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.test.core.app.ApplicationProvider
 import app.mbrowser.R
+import app.mbrowser.data.PluginCapabilities
 import app.mbrowser.data.PluginUiMenuItem
 import app.mbrowser.data.PluginUiWidgetCard
 import app.mbrowser.data.ThemePreference
+import app.mbrowser.rust.InstalledPluginDto
 import app.mbrowser.rust.PluginManifestDto
 import app.mbrowser.rust.PluginPackageInspectionDto
 import app.mbrowser.ui.theme.MBrowserTheme
@@ -87,7 +89,7 @@ class PluginsAndWidgetsUiTest {
                     previouslyGranted = setOf("storage.kv"),
                     previouslyAllowIncognito = false,
                     onDismiss = { dismissed = true },
-                    onConfirm = { caps, incog ->
+                    onConfirm = { caps, incog, _ ->
                         confirmedCaps = caps
                         confirmedIncog = incog
                     },
@@ -104,5 +106,140 @@ class PluginsAndWidgetsUiTest {
         assertEquals(listOf("storage.kv"), confirmedCaps)
         assertEquals(false, confirmedIncog)
         assertTrue(pending.packageBytes.isNotEmpty())
+    }
+
+    @Test
+    fun pluginPermissionSheetShowsAiTransportWarningsAndDefaultsKeyForwardingOff() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        var confirmedCaps: List<String>? = null
+        var confirmedFwd: Boolean? = null
+        val pending = PendingPluginInstall(
+            packageBytes = byteArrayOf(4, 5, 6),
+            inspection = PluginPackageInspectionDto(
+                valid = true,
+                manifest = PluginManifestDto(
+                    id = "com.example.gateway",
+                    name = "CF AI Gateway",
+                    version = "1.0.0",
+                    apiVersion = 2,
+                    capabilities = listOf("ai.models", PluginCapabilities.AI_TRANSPORT_CAPABILITY),
+                ),
+                packageSha256 = "0123456789abcdef0123456789abcdef",
+                isUpdate = false,
+            ),
+            sourceLabel = "Bundled catalog",
+        )
+
+        composeRule.setContent {
+            MBrowserTheme(preference = ThemePreference.LIGHT) {
+                PluginPermissionSheet(
+                    pending = pending,
+                    onDismiss = {},
+                    onConfirm = { caps, _, fwd ->
+                        confirmedCaps = caps
+                        confirmedFwd = fwd
+                    },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(ctx.getString(R.string.plugins_ai_warn_title)).performScrollTo().assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.plugins_ai_transport_warn_title))
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.plugins_ai_key_fwd_title))
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_install)).performClick()
+
+        assertEquals(setOf("ai.models", PluginCapabilities.AI_TRANSPORT_CAPABILITY), confirmedCaps?.toSet())
+        assertEquals(false, confirmedFwd)
+    }
+
+    @Test
+    fun pluginPermissionSheetAllowsExplicitApiKeyForwardingOptIn() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        var confirmedFwd: Boolean? = null
+        val pending = PendingPluginInstall(
+            packageBytes = byteArrayOf(7, 8, 9),
+            inspection = PluginPackageInspectionDto(
+                valid = true,
+                manifest = PluginManifestDto(
+                    id = "com.example.gateway",
+                    name = "CF AI Gateway",
+                    version = "1.0.0",
+                    apiVersion = 2,
+                    capabilities = listOf(PluginCapabilities.AI_TRANSPORT_CAPABILITY),
+                ),
+                packageSha256 = "fedcba9876543210fedcba9876543210",
+                isUpdate = false,
+            ),
+            sourceLabel = "Bundled catalog",
+        )
+
+        composeRule.setContent {
+            MBrowserTheme(preference = ThemePreference.LIGHT) {
+                PluginPermissionSheet(
+                    pending = pending,
+                    onDismiss = {},
+                    onConfirm = { _, _, fwd -> confirmedFwd = fwd },
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(ctx.getString(R.string.plugins_ai_key_fwd_title)).performScrollTo().performClick()
+        composeRule.onNodeWithText(ctx.getString(R.string.common_install)).performClick()
+
+        assertEquals(true, confirmedFwd)
+    }
+
+    @Test
+    fun activeAiPluginsBannerHidesNonIncognitoPluginInIncognito() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val plugin = InstalledPluginDto(
+            id = "com.example.models",
+            name = "Model Pack",
+            enabled = true,
+            allowIncognito = false,
+            grantedCapabilities = listOf("ai.models"),
+        )
+
+        composeRule.setContent {
+            MBrowserTheme(preference = ThemePreference.LIGHT) {
+                ActiveAiPluginsBanner(
+                    installedPlugins = listOf(plugin),
+                    isIncognito = true,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(ctx.getString(R.string.plugins_ai_active_banner_title)).assertDoesNotExist()
+        composeRule.onNodeWithText(ctx.getString(R.string.plugins_ai_active_transport_title)).assertDoesNotExist()
+    }
+
+    @Test
+    fun activeAiPluginsBannerShowsAllowedTransportPluginInIncognito() {
+        val ctx = ApplicationProvider.getApplicationContext<Application>()
+        val plugin = InstalledPluginDto(
+            id = "com.example.gateway",
+            name = "CF Gateway",
+            enabled = true,
+            allowIncognito = true,
+            grantedCapabilities = listOf(PluginCapabilities.AI_TRANSPORT_CAPABILITY),
+        )
+
+        composeRule.setContent {
+            MBrowserTheme(preference = ThemePreference.DARK) {
+                ActiveAiPluginsBanner(
+                    installedPlugins = listOf(plugin),
+                    isIncognito = true,
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(ctx.getString(R.string.plugins_ai_active_transport_title)).assertIsDisplayed()
+        composeRule.onNodeWithText(
+            ctx.getString(R.string.plugins_ai_active_transport_detail, "CF Gateway"),
+        ).assertIsDisplayed()
     }
 }

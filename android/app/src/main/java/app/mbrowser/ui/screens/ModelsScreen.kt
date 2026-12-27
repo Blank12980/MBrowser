@@ -18,6 +18,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.mbrowser.data.PluginCapabilities
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -65,6 +67,7 @@ fun ModelsScreen(
     onBack: () -> Unit,
 ) {
     val c = MBrowserColors
+    val pluginsUi by viewModel.plugins.pluginsState.collectAsStateWithLifecycle()
     var activeTab by remember { mutableIntStateOf(TAB_MODELS) }
     var showProviderDialog by remember { mutableStateOf(false) }
     var editingProvider by remember { mutableStateOf<AiProvider?>(null) }
@@ -93,6 +96,14 @@ fun ModelsScreen(
         ) {
             item { SectionIntroHeader(stringResource(R.string.screen_models)) }
             item {
+                ActiveAiPluginsBanner(
+                    installedPlugins = pluginsUi.installed,
+                    isIncognito = state.activeTab.incognito,
+                    filterCaps = PluginCapabilities.AI_MODEL_ROUTING_CAPABILITIES,
+                    onOpenPlugins = { viewModel.chrome.navigateScreen(MBrowserScreen.PLUGINS) },
+                )
+            }
+            item {
                 ActionTabRow(
                     tabs = listOf(
                         stringResource(R.string.mod_tab_models),
@@ -110,6 +121,15 @@ fun ModelsScreen(
             when (activeTab) {
                 TAB_MODELS -> {
                     item(key = "offline-agent") { OfflineAgentModelCard(state, viewModel) }
+                    item(key = "plugin-ai-catalog") {
+                        PluginAiCatalogSection(
+                            catalog = pluginsUi.aiCatalog,
+                            onDownloadLocalPack = { url, title, sha ->
+                                viewModel.translation.localLlms.downloadFromHttpsUrl(url, title, sha)
+                            },
+                            onOpenPlugins = { viewModel.chrome.navigateScreen(MBrowserScreen.PLUGINS) },
+                        )
+                    }
                     if (state.aiModels.isEmpty()) {
                         item {
                             EmptyStateView(

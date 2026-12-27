@@ -71,6 +71,54 @@ private fun directRegexCommand(cleaned: String): OfflineCommand? {
     }
 }
 
+private val PLUGIN_TOOL_NAME_REGEX = Regex("^plugin_[a-z0-9_]{1,56}$")
+private const val MAX_OFFLINE_PLUGIN_TOOLS = 8
+
+data class OfflinePluginToolSpec(
+    val qualifiedName: String,
+    val description: String,
+) {
+    val isValid: Boolean get() = PLUGIN_TOOL_NAME_REGEX.matches(qualifiedName)
+}
+
+internal fun sanitizeOfflinePluginTools(tools: List<OfflinePluginToolSpec>): List<OfflinePluginToolSpec> =
+    tools.asSequence()
+        .filter { it.isValid }
+        .distinctBy { it.qualifiedName }
+        .take(MAX_OFFLINE_PLUGIN_TOOLS)
+        .toList()
+
+internal fun buildOfflineGrammar(pluginTools: List<OfflinePluginToolSpec> = emptyList()): String {
+    val validTools = sanitizeOfflinePluginTools(pluginTools)
+    if (validTools.isEmpty()) return offlineGrammar
+    return buildString {
+        val baseRules = OfflineAction.entries.map { it.wire.replace('_', '-') }
+        val pluginRules = validTools.indices.map { "plugin-tool-$it" }
+        val allRules = (baseRules + pluginRules).joinToString(" | ")
+        appendLine("""root ::= "{" ws ($allRules) ws "}"""")
+        OfflineAction.entries.forEach { action ->
+            val name = action.wire.replace('_', '-')
+            append("""$name ::= "\"action\"" ws ":" ws "\"${action.wire}\"""")
+            when (action.argument) {
+                AgentArgument.NONE -> Unit
+                AgentArgument.TEXT -> append(""" ws "," ws "\"text\"" ws ":" ws string""")
+                AgentArgument.ID -> append(""" ws "," ws "\"id\"" ws ":" ws number""")
+            }
+            appendLine()
+        }
+        validTools.forEachIndexed { idx, spec ->
+            append("""plugin-tool-$idx ::= "\"action\"" ws ":" ws "\"${spec.qualifiedName}\"""")
+            appendLine(""" ws "," ws "\"text\"" ws ":" ws string""")
+        }
+        appendLine("""ws ::= [ \t\n\r]*""")
+        appendLine("""number ::= "100" | [1-9] [0-9]?""")
+        appendLine(
+            """string ::= "\"" ([^"\\\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F] [0-9a-fA-F]))* "\"" """
+                .trimEnd(),
+        )
+    }
+}
+
 internal val offlineGrammar by lazy {
     buildString {
         // Nothing may follow the closing brace, so the end-of-turn token is the only continuation.
@@ -153,6 +201,7 @@ fun offlinePrompt(
     observations: List<String>,
     compact: Boolean,
     nonce: String = generateTurnNonce(),
+    pluginTools: List<OfflinePluginToolSpec> = emptyList(),
 ): OfflinePrompt {
     val payload = buildString {
         append("User goal (mode ").append(mode).appendLine("):")
@@ -178,6 +227,16 @@ fun offlinePrompt(
         tabs, new_tab, back, forward, show_history, scroll_up, scroll_down, summarize_document, translate_page, reader_mode, toggle_proxy take no argument.
         history, saved, bookmarks ("*" for list), search_book, find (in page), search (web), navigate (HTTP URL), theme (light/dark/system) take "text".
         select_tab, close_tab, open_saved, click_link, download_link take a listed numeric "id". Use saved before open_saved if no ID is listed. Network navigation, translation, proxy toggle and settings can require user confirmation. Do not repeat a tool that already gave the needed answer.
-    """.trimIndent()
+    """.trimIndent().let { base ->
+        val validTools = sanitizeOfflinePluginTools(pluginTools)
+        if (validTools.isEmpty()) base else buildString {
+            appendLine(base)
+            appendLine("Plugin tools (accept JSON string argument \"text\"):")
+            validTools.forEach { spec ->
+                val desc = spec.description.replace('\n', ' ').take(120)
+                append("- ").append(spec.qualifiedName).append(": ").appendLine(desc)
+            }
+        }.trimEnd()
+    }
     return OfflinePrompt(system, payload)
 }

@@ -14,6 +14,7 @@ mod image_redraw;
 mod media_and_search;
 mod reasoning_and_parse;
 mod text_translation;
+mod transport_hook;
 mod types;
 mod url_and_redaction;
 
@@ -32,6 +33,7 @@ pub use types::*;
 
 pub(crate) use http_client::*;
 use image_api::*;
+pub(crate) use transport_hook::*;
 pub(crate) use url_and_redaction::*;
 
 pub(super) type OpenRouterModelsCacheEntry = Option<(Instant, Vec<Value>)>;

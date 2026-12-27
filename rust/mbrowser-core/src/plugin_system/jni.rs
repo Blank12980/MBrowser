@@ -200,20 +200,29 @@ pub extern "system" fn Java_app_mbrowser_rust_RustPluginBridge_nativePluginSetSt
             allow_incognito: Option<bool>,
             priority: Option<i32>,
             granted_capabilities: Option<Vec<PluginCapability>>,
+            allow_api_key_forwarding: Option<bool>,
         }
         let pid = jni_get_str(&mut env, plugin_id);
         let raw = jni_get_str(&mut env, payload_json);
         let json = match (get_kernel_arc(handle), serde_json::from_str::<StatePatch>(&raw)) {
-            (Some(k), Ok(patch)) => match k.plugins.set_plugin_state(
-                &pid,
-                patch.enabled,
-                patch.allow_incognito,
-                patch.priority,
-                patch.granted_capabilities,
-            ) {
-                Ok(info) => serde_json::json!({ "ok": true, "plugin": info }).to_string(),
-                Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
-            },
+            (Some(k), Ok(patch)) => {
+                let mut res = k.plugins.set_plugin_state(
+                    &pid,
+                    patch.enabled,
+                    patch.allow_incognito,
+                    patch.priority,
+                    patch.granted_capabilities,
+                );
+                if res.is_ok() {
+                    if let Some(allow_fwd) = patch.allow_api_key_forwarding {
+                        res = k.plugins.set_allow_api_key_forwarding(&pid, allow_fwd);
+                    }
+                }
+                match res {
+                    Ok(info) => serde_json::json!({ "ok": true, "plugin": info }).to_string(),
+                    Err(err) => serde_json::json!({ "ok": false, "error": err }).to_string(),
+                }
+            }
             (None, _) => serde_json::json!({ "ok": false, "error": "Kernel unavailable" }).to_string(),
             (_, Err(e)) => serde_json::json!({ "ok": false, "error": format!("Invalid patch: {e}") }).to_string(),
         };
@@ -307,6 +316,85 @@ pub extern "system" fn Java_app_mbrowser_rust_RustPluginBridge_nativePluginLogs(
         let out = get_kernel_arc(handle)
             .and_then(|k| serde_json::to_string(&k.plugins.get_plugin_logs(&pid)).ok())
             .unwrap_or_else(|| "[]".into());
+        jni_to_jstring(&mut env, &out)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustPluginBridge_nativePluginUpdateBrowserSnapshot(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    snapshot_json: JString,
+) {
+    plugin_jni_guard!((), {
+        let raw = jni_get_str(&mut env, snapshot_json);
+        if raw.len() > 2 * 1024 * 1024 {
+            return;
+        }
+        if let (Some(k), Ok(snap)) = (
+            get_kernel_arc(handle),
+            serde_json::from_str::<super::PluginBrowserSnapshot>(&raw),
+        ) {
+            k.plugins.update_browser_snapshot(snap);
+        }
+    });
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustPluginBridge_nativePluginListAiTools(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    mode: JString,
+    page_host: JString,
+    is_incognito: jboolean,
+    is_offline: jboolean,
+) -> jstring {
+    plugin_jni_guard!(std::ptr::null_mut(), {
+        let mode_str = jni_get_str(&mut env, mode);
+        let host_str = jni_get_str(&mut env, page_host);
+        let out = get_kernel_arc(handle)
+            .and_then(|k| {
+                let list: Vec<_> = k
+                    .plugins
+                    .dispatch_ai_list_tools(&mbrowser_plugin_sdk::AiListToolsEvent {
+                        mode: mode_str,
+                        page_host: host_str,
+                        is_incognito: is_incognito != 0,
+                        is_offline: is_offline != 0,
+                    })
+                    .into_iter()
+                    .map(|d| {
+                        serde_json::json!({
+                            "pluginId": d.plugin_id,
+                            "toolName": d.tool_name,
+                            "qualifiedName": d.qualified_name,
+                            "description": d.decl.description,
+                            "parametersSchema": d.decl.parameters_schema,
+                        })
+                    })
+                    .collect();
+                serde_json::to_string(&list).ok()
+            })
+            .unwrap_or_else(|| "[]".into());
+        jni_to_jstring(&mut env, &out)
+    })
+}
+
+#[no_mangle]
+pub extern "system" fn Java_app_mbrowser_rust_RustPluginBridge_nativePluginGetAiCatalog(
+    mut env: JNIEnv,
+    _class: JClass,
+    handle: jlong,
+    is_incognito: jboolean,
+) -> jstring {
+    plugin_jni_guard!(std::ptr::null_mut(), {
+        let out = get_kernel_arc(handle)
+            .and_then(|k| {
+                serde_json::to_string(&k.plugins.dispatch_ai_model_catalog(is_incognito != 0)).ok()
+            })
+            .unwrap_or_else(|| "{}".into());
         jni_to_jstring(&mut env, &out)
     })
 }

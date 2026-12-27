@@ -147,6 +147,21 @@ pub fn dispatch_plugin_hook(
         PluginHookKind::AiToolCall => {
             run_hook_json(ctx, hook, payload, |ev| plugin.on_ai_tool_call(ctx, ev))
         }
+        PluginHookKind::AiModelCatalog => {
+            run_hook_json(ctx, hook, payload, |ev| plugin.on_ai_model_catalog(ctx, ev))
+        }
+        PluginHookKind::AiRouteSelect => {
+            run_hook_json(ctx, hook, payload, |ev| plugin.on_ai_route_select(ctx, ev))
+        }
+        PluginHookKind::AiListTools => {
+            run_hook_json(ctx, hook, payload, |ev| plugin.on_ai_list_tools(ctx, ev))
+        }
+        PluginHookKind::AiTransportResolve => {
+            run_hook_json(ctx, hook, payload, |ev| plugin.on_ai_transport_resolve(ctx, ev))
+        }
+        PluginHookKind::AiToolIntercept => {
+            run_hook_json(ctx, hook, payload, |ev| plugin.on_ai_tool_intercept(ctx, ev))
+        }
         PluginHookKind::TranslateBlocks => {
             run_hook_json(ctx, hook, payload, |ev| plugin.on_translate_blocks(ctx, ev))
         }

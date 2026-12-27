@@ -32,7 +32,7 @@ def test_build_all_with_stub_wasm(tmp_path: pathlib.Path) -> None:
         (rel_dir / wasm_name).write_bytes(b"\x00asm\x01\x00\x00\x00")
     out_dir = tmp_path / "assets"
     catalog = build_plugins.build_all(repo, out_dir, skip_cargo=True)
-    assert len(catalog) == 3
+    assert len(catalog) == 4
     assert (out_dir / "catalog.json").is_file()
     for entry in catalog:
         asset_name = pathlib.Path(entry["assetFile"]).name
@@ -166,7 +166,7 @@ def test_build_plugins_atomic_cleanup_symlink_cargo_and_cli(monkeypatch, tmp_pat
     monkeypatch.setattr(subprocess, "run", fake_run)
     out_cargo = tmp_path / "out_cargo"
     catalog = build_plugins.build_all(repo, out_cargo, skip_cargo=False)
-    assert len(catalog) == 3
+    assert len(catalog) == 4
     assert len(calls) == 1
     assert calls[0][0] == ["cargo", "build", "--release", "--locked", "--target", "wasm32-unknown-unknown"]
     assert calls[0][1] == repo / "rust" / "plugins"

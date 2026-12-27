@@ -63,6 +63,7 @@ class AiAgentCoordinator internal constructor(
     private val scope: CoroutineScope,
     private val resolveLocalLlm: (String?) -> LocalLlmEntry? = { null },
     private val defaultLocalLlm: () -> LocalLlmEntry? = { null },
+    private val pluginCommandExecutor: () -> PluginCommandExecutor? = { null },
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val elapsedRealtimeMs: () -> Long = { SystemClock.elapsedRealtime() },
@@ -326,15 +327,21 @@ class AiAgentCoordinator internal constructor(
         val tab = stNow.activeTab
         val explicitId = stNow.agentSelectedModelId
         val routedId = stNow.aiFeatureRouting[AiRoutingFeature.AGENT.wire]
-        val requestedLocalId = when {
-            LocalLlmEntry.isLocalRoutingId(explicitId) -> explicitId
-            explicitId == null && LocalLlmEntry.isLocalRoutingId(routedId) -> routedId
-            else -> null
+        val routeRes = PluginAiBridgeHelper.resolveAgentLaunchRoute(
+            stNow, tab, userPrompt, explicitMode, explicitId, routedId,
+            collectRequestAttachments(stNow, tab, retry), defaultLocalLlm(),
+        )
+        if (routeRes.cancelReason != null) {
+            state.update { it.copy(agentLastError = routeRes.cancelReason) }
+            return
         }
+        val routeDec = routeRes.decision
+        val effectiveMode = routeRes.effectiveMode
+        val requestedLocalId = routeRes.requestedLocalId
         val useOfflineAgent = requestedLocalId != null
         val offlineEntry = resolveOfflineEntryOrNotify(requestedLocalId)
         if (useOfflineAgent && offlineEntry == null) return
-        val (llm, fallbackLlm) = if (useOfflineAgent) null to null else resolveAgentModelPair(stNow)
+        val (llm, fallbackLlm) = if (useOfflineAgent) null to null else resolveAgentModelPair(stNow, routeDec)
         if (llm == null && offlineEntry == null) {
             showNoModelError()
             return
@@ -354,7 +361,7 @@ class AiAgentCoordinator internal constructor(
             return
         }
         dispatchResolvedAgentTask(
-            userPrompt, explicitMode, retry, started, stNow, tab, offlineEntry, llm, fallbackLlm, quote, allAttachments,
+            userPrompt, effectiveMode, retry, started, stNow, tab, offlineEntry, llm, fallbackLlm, quote, allAttachments, routeDec,
         )
     }
 
@@ -396,6 +403,7 @@ class AiAgentCoordinator internal constructor(
         fallbackLlm: ResolvedAiModelRuntime?,
         quote: AgentChatQuote?,
         allAttachments: List<AgentAttachment>,
+        routeDec: app.mbrowser.rust.PluginAiRouteDecisionDto? = null,
     ) {
         val cfg = stNow.concurrencySettings
         val userMsg = retry ?: AgentChatMessage(
@@ -434,36 +442,21 @@ class AiAgentCoordinator internal constructor(
             }
             return
         }
-        val decision = if (explicitMode == "chat" && cfg.enableDecisionModelOptimization) {
+        val decision = if (explicitMode == "chat" && (routeDec?.useDecisionGate ?: cfg.enableDecisionModelOptimization)) {
             aiResolver.resolveFeatureModels(AiRoutingFeature.DECISION_GATE, stNow).first
         } else null
         val imgGen = aiResolver.resolveFeatureModels(AiRoutingFeature.IMAGE_GENERATION, stNow).first
         launchCloudAgentTurn(
-            llm = requireNotNull(llm),
-            fallbackLlm = fallbackLlm,
-            decision = decision,
-            imgGen = imgGen,
-            cfg = cfg,
-            stNow = stNow,
-            tab = tab,
-            convId = convId,
-            userPrompt = userPrompt,
-            explicitMode = explicitMode,
-            quote = quote,
-            allAttachments = allAttachments,
-            includePageContext = includePageContext,
-            retry = retry,
-            started = started,
+            requireNotNull(llm), fallbackLlm, decision, imgGen, cfg, stNow, tab, convId, userPrompt,
+            explicitMode, quote, allAttachments, includePageContext, retry, started, routeDec,
         )
     }
 
-    private fun resolveAgentModelPair(stNow: MBrowserUiState): Pair<ResolvedAiModelRuntime?, ResolvedAiModelRuntime?> {
-        val override = stNow.agentSelectedModelId
-            ?.let { id -> stNow.aiModels.firstOrNull { it.id == id && it.enabled } }
-            ?.let { aiResolver.resolveModelRuntime(it, stNow) }
-        val (primary, fallback) = aiResolver.resolveFeatureModels(AiRoutingFeature.AGENT, stNow)
-        return (override ?: primary) to fallback
-    }
+    private fun resolveAgentModelPair(
+        stNow: MBrowserUiState,
+        routeDec: app.mbrowser.rust.PluginAiRouteDecisionDto? = null,
+    ): Pair<ResolvedAiModelRuntime?, ResolvedAiModelRuntime?> =
+        PluginAiBridgeHelper.resolveAgentModelPairWithRoute(stNow, aiResolver, routeDec)
 
     private fun showNoModelError() {
         val hasLocal = defaultLocalLlm() != null || isOfflineModelInstalled()
@@ -505,6 +498,7 @@ class AiAgentCoordinator internal constructor(
         includePageContext: Boolean,
         retry: AgentChatMessage?,
         started: Long,
+        routeDec: app.mbrowser.rust.PluginAiRouteDecisionDto? = null,
     ) {
         activeAgentJob = scope.launch(ioDispatcher) {
             val job = currentCoroutineContext()[Job]!!
@@ -513,7 +507,7 @@ class AiAgentCoordinator internal constructor(
             try {
                 finished = executeCloudAgentTurn(
                     job, llm, fallbackLlm, decision, imgGen, cfg, stNow, tab, convId,
-                    userPrompt, explicitMode, quote, allAttachments, includePageContext, retry, started,
+                    userPrompt, explicitMode, quote, allAttachments, includePageContext, retry, started, routeDec,
                 )
             } catch (ce: CancellationException) {
                 throw ce
@@ -542,7 +536,7 @@ class AiAgentCoordinator internal constructor(
         AiAgentCloudRunner(
             state, geckoEngine, gateway, actionsHandler, persistence,
             mainDispatcher, nowMs, elapsedRealtimeMs,
-            ::cleanupUnreferencedAttachmentFiles,
+            ::cleanupUnreferencedAttachmentFiles, pluginCommandExecutor(),
         ) { activeAgentJob === it }
     }
 
@@ -563,9 +557,10 @@ class AiAgentCoordinator internal constructor(
         includePageContext: Boolean,
         retry: AgentChatMessage?,
         started: Long,
+        routeDec: app.mbrowser.rust.PluginAiRouteDecisionDto? = null,
     ): Boolean = cloudRunner.execute(
         job, llm, fallbackLlm, decision, imgGen, cfg, stNow, tab, convId, userPrompt,
-        explicitMode, quote, allAttachments, includePageContext, retry, started, AGENT_CTX_TIMEOUT_MS,
+        explicitMode, quote, allAttachments, includePageContext, retry, started, AGENT_CTX_TIMEOUT_MS, routeDec,
     )
 
     private fun resetFailedCloudTurn(profileId: String, job: Job, failureMessage: String?) =

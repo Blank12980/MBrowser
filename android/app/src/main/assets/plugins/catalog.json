@@ -7,9 +7,9 @@
     "description": "Custom domain blocker/allowlist, extra tracking parameter stripper, header sanitizer, proxy override rule, and declarative DoNotTrack policy.",
     "descriptionRu": "Собственный блок-лист и белый список доменов, очистка лишних трекер-параметров, фильтрация заголовков, правило прокси и политика DoNotTrack.",
     "assetFile": "plugins/privacy-shield.mbplugin",
-    "packageSha256": "3bd7ca759be37ba19314fc08d18846cb82e2c7758699c1ddbdb73ed6fcd71e34",
-    "wasmSha256": "eb87d03104a4f04112036f8e4bcaaf5923a5e066e03af31b4467c37e4650662c",
-    "sizeBytes": 89514,
+    "packageSha256": "0ae131a9ba96d2a6dce610730848607a777fb47fb633d03c6364bf3700532373",
+    "wasmSha256": "611cbdc069cac60d96c70e422a93dded230b13732e4ddb6d0e7b3f2e53dcd098",
+    "sizeBytes": 99493,
     "capabilities": [
       "network.intercept",
       "network.headers",
@@ -40,9 +40,9 @@
     "description": "Omnibox bang shortcuts (!rs, !gh, !w), reading-comfort focus CSS, Start-Page widget, menu actions, and optional accent theme override.",
     "descriptionRu": "Быстрые команды в адресной строке (!rs, !gh, !w), фокус-CSS для чтения, виджет на стартовой, пункты меню и опциональный акцент темы.",
     "assetFile": "plugins/page-studio.mbplugin",
-    "packageSha256": "3b1a3bd435b9ff1ca29944f4596163002c8360a9d079864b0d4901ba52fd5d1e",
-    "wasmSha256": "4359c7397ce8f0461cb3cc098b4c5f76d8dbd25b02dd5d413cc6b8272c6b5fe4",
-    "sizeBytes": 86178,
+    "packageSha256": "ce32997abfc7478ce038db10907cae1d1376ebefd89c4c3af582defcdb788218",
+    "wasmSha256": "31ec98ca1a598a8b72a8b8899a2c162572cd58000f30536a3970d4038ca9d1a1",
+    "sizeBytes": 95720,
     "capabilities": [
       "navigation.intercept",
       "dom.write",
@@ -72,9 +72,9 @@
     "description": "Adds custom AI system instructions, exposes a text analyzer AI tool, and applies a custom glossary to webpage translations and Reader/Book text.",
     "descriptionRu": "Добавляет системные инструкции для ИИ, инструмент анализа текста для агента и пользовательский глоссарий для перевода страниц, режима чтения и книг.",
     "assetFile": "plugins/ai-reader-copilot.mbplugin",
-    "packageSha256": "bf4e9f455d6e811f0392fcb3eccc416321400889c6ae86336e3293b3dfc7a956",
-    "wasmSha256": "bca3b7ccec370b59f20228d3d9cffe82f6e70aece251dbc6e5688c873caa0727",
-    "sizeBytes": 88544,
+    "packageSha256": "8010faa8a5ead5a6d4a938e4b6d149f7ba2088fb12c3addf128a17c3600d7483",
+    "wasmSha256": "bf293575aeb9984e0bb8c33fb7ec456fe2ac35901f5f335e5949fa468cf3e51f",
+    "sizeBytes": 98550,
     "capabilities": [
       "ai.hooks",
       "ai.tools",
@@ -93,6 +93,35 @@
       "ui_render",
       "ui_action",
       "settings_changed"
+    ]
+  },
+  {
+    "id": "app.mbrowser.plugin.ai-gateway-router",
+    "name": "AI Gateway & Router",
+    "version": "1.0.0",
+    "author": "MBrowser Team",
+    "description": "Routes AI requests through Cloudflare Workers or custom SaaS gateways, contributes virtual model presets, dynamically routes cloud/offline tasks, exposes a redacted status tool, and can enrich web search queries.",
+    "descriptionRu": "Маршрутизирует запросы ИИ через Cloudflare Workers или собственные SaaS-шлюзы, добавляет виртуальные пресеты моделей, управляет выбором облако/офлайн, предоставляет инструмент статуса и может дополнять поисковые запросы.",
+    "assetFile": "plugins/ai-gateway-router.mbplugin",
+    "packageSha256": "0555d4016fa0ad13f793e1c679ce85c5756374c060c2d29485d5b0538bbf915a",
+    "wasmSha256": "6b69995a98161c7f803d4f3a990a0215b68718b2d5f5d961feff6d8995327753",
+    "sizeBytes": 102445,
+    "capabilities": [
+      "ai.models",
+      "ai.routing",
+      "ai.transport",
+      "ai.tools",
+      "ai.hooks",
+      "ui.settings",
+      "storage.kv"
+    ],
+    "hooks": [
+      "ai_model_catalog",
+      "ai_route_select",
+      "ai_transport_resolve",
+      "ai_list_tools",
+      "ai_tool_call",
+      "ai_tool_intercept"
     ]
   }
 ]

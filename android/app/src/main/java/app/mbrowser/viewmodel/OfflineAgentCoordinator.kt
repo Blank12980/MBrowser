@@ -53,6 +53,7 @@ internal class OfflineAgentCoordinator(
     private val offlineModelTitle: () -> String,
     private val scope: CoroutineScope,
     private val onLocalLlmActivity: () -> Unit = {},
+    private val pluginCommandExecutor: () -> PluginCommandExecutor? = { null },
 ) {
     private val sensitiveReadProfileTurns = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
@@ -187,37 +188,33 @@ internal class OfflineAgentCoordinator(
         onLocalLlmActivity()
         val hookRes = applyOfflinePromptPluginHook(mode, prompt, tab)
         if (hookRes.cancelReason != null) return@runCatching hookRes.cancelReason
-        val rawReply = OfflineAgent().run(
-            model = File(entry.localPath),
-            goal = hookRes.prompt,
+        val rawReply = executeOfflineAgentLoop(
+            entry = entry,
+            prompt = hookRes.prompt,
             mode = mode,
             history = history,
-            context = { includePage -> buildBrowserContext(tab, includePage, security) },
-            execute = { action, command, snapshot ->
+            tab = tab,
+            logs = logs,
+            security = security,
+            buildContext = { inc -> buildBrowserContext(tab, inc, security) },
+            executeAction = { act, cmd, snap ->
                 withContext(Dispatchers.Main.immediate) {
-                    executeOfflineAction(action, command, snapshot, conversationId, security)
+                    executeOfflineAction(act, cmd, snap, conversationId, security)
                 }
             },
-            onTool = { action, _, result ->
-                val cur = currentLive()
-                updateLive(
-                    cur.copy(
-                        tools = cur.tools + AgentToolEventDto(
-                            id = "offline-${cur.tools.size + 1}",
-                            name = action.wire,
-                            state = "done",
-                            text = result.text.take(MAX_TOOL_PREVIEW_CHARS),
-                        ),
-                    ),
-                )
-            },
-            onPhase = { phase -> updateLive(currentLive().copy(phase = phase)) },
-            onInference = { logs += offlineAgentTelemetry(it, mode, entry.displayName) },
+            approve = { t, d, job, target -> approveOfflineAction(t, d, job, target, conversationId) },
+            currentLive = currentLive,
+            updateLive = updateLive,
             onStream = onStream,
-            config = entry.config,
-            freeChatOnly = mode == "chat" && LocalLlmCapability.AGENT !in entry.capabilities,
+            offlineModelTitle = offlineModelTitle,
+            commandExecutor = pluginCommandExecutor(),
         )
-        applyOfflineResponsePluginHook(mode, rawReply, tab)
+        val respJob = checkNotNull(currentCoroutineContext()[Job])
+        applyOfflineResponsePluginHook(
+            mode, rawReply, tab, pluginCommandExecutor(),
+            tainted = security.sensitiveReadOccurred || security.untrustedContextLoaded,
+            approve = { t, d -> approveOfflineAction(t, d, respJob, tab, conversationId) },
+        )
     }.getOrElse { failure ->
         when (failure) {
             is CancellationException -> throw failure
@@ -427,10 +424,10 @@ internal class OfflineAgentCoordinator(
             }.joinToString("\n"),
             false,
         )
-        OfflineAction.NEW_TAB -> handleNewTab(origin, security, approve, result)
+        OfflineAction.NEW_TAB -> handleOfflineNewTabHelper(origin, security, navHooks, approve, result)
         OfflineAction.SELECT_TAB, OfflineAction.CLOSE_TAB -> handleTabSwitchOrClose(action, id, context, curState, origin, approve, result)
-        OfflineAction.BACK -> handleBack(origin, approve, result)
-        OfflineAction.FORWARD -> handleForward(origin, approve, result)
+        OfflineAction.BACK -> handleOfflineBackHelper(origin, navHooks, approve, result)
+        OfflineAction.FORWARD -> handleOfflineForwardHelper(origin, navHooks, approve, result)
         OfflineAction.SHOW_HISTORY -> if (origin.incognito) {
             result(
                 appStr(R.string.offline_history_hidden_incognito, "Regular tab history is hidden in Incognito."),
@@ -442,8 +439,8 @@ internal class OfflineAgentCoordinator(
         }
         OfflineAction.HISTORY -> result(searchHistoryText(curState, context.saved, origin, query), false)
         OfflineAction.SAVED -> result(searchSavedText(context.saved, origin, query), false)
-        OfflineAction.OPEN_SAVED -> openSavedById(context, curState, id, security, approve, result)
-        OfflineAction.FIND -> findTextOnOfflinePage(curState, context, query, result)
+        OfflineAction.OPEN_SAVED -> openOfflineSavedByIdHelper(context, curState, id, security, navHooks, approve, result)
+        OfflineAction.FIND -> findTextOnOfflinePageHelper(curState, context, query, result)
         OfflineAction.SCROLL_UP, OfflineAction.SCROLL_DOWN -> handleOfflineScrollAction(action, domAction, result)
         OfflineAction.CLICK_LINK, OfflineAction.DOWNLOAD_LINK, OfflineAction.NAVIGATE, OfflineAction.SEARCH ->
             OfflineAgentToolExecutor.executeNetworkAction(
@@ -458,7 +455,7 @@ internal class OfflineAgentCoordinator(
                 changed = changed,
                 freshState = { state.value },
             )
-        OfflineAction.THEME -> applyOfflineTheme(query, origin, job, result)
+        OfflineAction.THEME -> applyOfflineThemeHelper(query, origin, job, actionsHandler, result)
         OfflineAction.SUMMARIZE_DOCUMENT, OfflineAction.SEARCH_BOOK, OfflineAction.BOOKMARKS,
         OfflineAction.TRANSLATE_PAGE, OfflineAction.READER_MODE, OfflineAction.TOGGLE_PROXY ->
             OfflineAgentToolExecutor.execute(
@@ -473,36 +470,6 @@ internal class OfflineAgentCoordinator(
             )
         OfflineAction.DONE, OfflineAction.ASK_USER -> result(query, true)
     }
-
-    private suspend fun handleNewTab(
-        origin: BrowserTabState,
-        security: OfflineTurnSecurityState,
-        approve: suspend (String, String) -> Boolean,
-        result: (String, Boolean) -> OfflineObservation,
-    ): OfflineObservation = handleOfflineNewTabHelper(origin, security, navHooks, approve, result)
-
-    private suspend fun openSavedById(
-        context: OfflineBrowserContext,
-        curState: MBrowserUiState,
-        id: Int,
-        security: OfflineTurnSecurityState,
-        approve: suspend (String, String) -> Boolean,
-        result: (String, Boolean) -> OfflineObservation,
-    ): OfflineObservation = openOfflineSavedByIdHelper(context, curState, id, security, navHooks, approve, result)
-
-    private fun findTextOnOfflinePage(
-        curState: MBrowserUiState,
-        context: OfflineBrowserContext,
-        query: String,
-        result: (String, Boolean) -> OfflineObservation,
-    ): OfflineObservation = findTextOnOfflinePageHelper(curState, context, query, result)
-
-    private suspend fun applyOfflineTheme(
-        query: String,
-        origin: BrowserTabState,
-        job: Job,
-        result: (String, Boolean) -> OfflineObservation,
-    ): OfflineObservation = applyOfflineThemeHelper(query, origin, job, actionsHandler, result)
 
     private suspend fun handleTabSwitchOrClose(
         action: OfflineAction,

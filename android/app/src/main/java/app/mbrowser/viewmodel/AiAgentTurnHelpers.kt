@@ -30,6 +30,7 @@ internal data class CloudStreamEventCtx(
     val actionsHandler: AgentActionsHandler,
     val mainDispatcher: CoroutineDispatcher,
     val elapsedRealtimeMs: () -> Long,
+    val pluginCommandExecutor: PluginCommandExecutor? = null,
 )
 
 internal fun handleCloudAgentStreamEventHelper(
@@ -61,6 +62,19 @@ internal fun handleCloudAgentStreamEventHelper(
                 if (!ctx.job.isActive || ctx.state.value.activeProfileId != ctx.tab.profileId) null
                 else ctx.actionsHandler.handleAgentAction(event, ctx.tab, ctx.job).toString()
             }
+        }
+        "pluginCommands" -> {
+            PluginAiBridgeHelper.executeAiPluginCommands(
+                pluginId = event.optStringOrNull("pluginId"),
+                commands = event.optJSONArray("commands"),
+                tainted = event.optBoolean("tainted", false),
+                tab = ctx.tab,
+                commandExecutor = ctx.pluginCommandExecutor,
+                actionsHandler = ctx.actionsHandler,
+                job = ctx.job,
+                mainDispatcher = (ctx.mainDispatcher as? MainCoroutineDispatcher)?.immediate ?: ctx.mainDispatcher,
+            )
+            "{}"
         }
         else -> {
             val updated = AiAgentCloudHelpers.reduceLiveAgentEvent(

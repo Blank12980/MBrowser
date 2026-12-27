@@ -188,6 +188,36 @@ impl PluginManager {
                     })
             }
             PluginHookKind::SettingsChanged => Some("{}".into()),
+            PluginHookKind::AiModelCatalog => serde_json::from_slice::<mbrowser_plugin_sdk::AiModelCatalogRequest>(raw_bytes)
+                .ok()
+                .and_then(|ev| serde_json::to_string(&self.dispatch_ai_model_catalog(ev.is_incognito)).ok()),
+            PluginHookKind::AiRouteSelect => serde_json::from_slice::<mbrowser_plugin_sdk::AiRouteSelectEvent>(raw_bytes)
+                .ok()
+                .and_then(|ev| serde_json::to_string(&self.dispatch_ai_route_select(&ev)).ok()),
+            PluginHookKind::AiListTools => serde_json::from_slice::<mbrowser_plugin_sdk::AiListToolsEvent>(raw_bytes)
+                .ok()
+                .and_then(|ev| {
+                    let tools: Vec<_> = self
+                        .dispatch_ai_list_tools(&ev)
+                        .into_iter()
+                        .map(|d| {
+                            serde_json::json!({
+                                "pluginId": d.plugin_id,
+                                "toolName": d.tool_name,
+                                "qualifiedName": d.qualified_name,
+                                "description": d.decl.description,
+                                "parametersSchema": d.decl.parameters_schema,
+                            })
+                        })
+                        .collect();
+                    serde_json::to_string(&tools).ok()
+                }),
+            PluginHookKind::AiTransportResolve => serde_json::from_slice::<mbrowser_plugin_sdk::AiTransportEvent>(raw_bytes)
+                .ok()
+                .and_then(|ev| serde_json::to_string(&self.dispatch_ai_transport_resolve(&ev)).ok()),
+            PluginHookKind::AiToolIntercept => serde_json::from_slice::<mbrowser_plugin_sdk::AiToolInterceptEvent>(raw_bytes)
+                .ok()
+                .and_then(|ev| serde_json::to_string(&self.dispatch_ai_tool_intercept(&ev)).ok()),
         }
         .unwrap_or_else(|| "{}".into())
     }

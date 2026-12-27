@@ -45,6 +45,7 @@ data class PluginsUiState(
     val installed: List<InstalledPluginDto> = emptyList(),
     val catalog: List<BundledPluginCatalogEntry> = emptyList(),
     val uiSnapshot: PluginUiContributionState = PluginUiContributionState(),
+    val aiCatalog: app.mbrowser.rust.PluginAiCatalogDto = app.mbrowser.rust.PluginAiCatalogDto(),
     val pendingInstall: PendingPluginInstall? = null,
     val selectedPluginId: String? = null,
     val selectedLogs: List<PluginLogEntryDto> = emptyList(),
@@ -91,6 +92,15 @@ class PluginsCoordinator internal constructor(
     val uiContributions: PluginUiContributionState
         get() = _pluginsState.value.uiSnapshot
 
+    internal val cmdExecutor: PluginCommandExecutor
+        get() = commandExecutor
+
+    internal val pluginScope: CoroutineScope
+        get() = scope
+
+    internal val pluginIoDispatcher: CoroutineDispatcher
+        get() = ioDispatcher
+
     private fun runTracked(block: suspend kotlinx.coroutines.CoroutineScope.() -> Unit) {
         val job = scope.launch(ioDispatcher, block = block)
         activeJobs.add(job)
@@ -104,24 +114,16 @@ class PluginsCoordinator internal constructor(
         RustPluginBridge.initDir(pluginsDir, profileId)
         val installed = RustPluginBridge.listPlugins()
         val catalog = PluginPackageRepository.readBundledCatalog(appContext)
-        val snapshot = queryUiSnapshot()
+        val snapshot = PluginAiBridgeHelper.queryUiSnapshot(state.value)
+        val aiCatalog = PluginAiBridgeHelper.loadCatalog(state.value.activeTab.incognito)
         _pluginsState.value = PluginsUiState(
             installed = installed,
             catalog = catalog,
             uiSnapshot = snapshot,
+            aiCatalog = aiCatalog,
         )
+        PluginAiBridgeHelper.pushBrowserSnapshotIfNeeded(state.value, installed.any { it.enabled })
         if (syncConfig) onSyncEngineConfig()
-    }
-
-    private fun refreshUiContributions() {
-        if (!RustPluginBridge.hasHook(PluginHookMask.UI_RENDER)) return
-        val epoch = profileEpoch.get()
-        runTracked {
-            val snapshot = queryUiSnapshot()
-            if (profileEpoch.get() == epoch) {
-                _pluginsState.update { it.copy(uiSnapshot = snapshot) }
-            }
-        }
     }
 
     fun refresh() {
@@ -133,11 +135,13 @@ class PluginsCoordinator internal constructor(
             } else {
                 _pluginsState.value.catalog
             }
-            val snapshot = queryUiSnapshot()
+            val snapshot = PluginAiBridgeHelper.queryUiSnapshot(state.value)
+            val aiCatalog = PluginAiBridgeHelper.loadCatalog(state.value.activeTab.incognito)
             if (profileEpoch.get() == epoch) {
                 _pluginsState.update {
-                    it.copy(installed = installed, catalog = catalog, uiSnapshot = snapshot)
+                    it.copy(installed = installed, catalog = catalog, uiSnapshot = snapshot, aiCatalog = aiCatalog)
                 }
+                PluginAiBridgeHelper.pushBrowserSnapshotIfNeeded(state.value, installed.any { it.enabled })
                 onSyncEngineConfig()
             }
         }
@@ -217,7 +221,11 @@ class PluginsCoordinator internal constructor(
         _pluginsState.update { it.copy(pendingInstall = null) }
     }
 
-    fun confirmInstall(grantedCapabilities: List<String>, allowIncognito: Boolean) {
+    fun confirmInstall(
+        grantedCapabilities: List<String>,
+        allowIncognito: Boolean,
+        allowApiKeyForwarding: Boolean = false,
+    ) {
         val pending = _pluginsState.value.pendingInstall ?: return
         _pluginsState.update { it.copy(isBusy = true, pendingInstall = null, errorMessage = null) }
         scope.launch(ioDispatcher) {
@@ -228,6 +236,14 @@ class PluginsCoordinator internal constructor(
                 pending.sourceLabel,
             )
             if (res.ok && res.plugin != null) {
+                if (allowApiKeyForwarding &&
+                    app.mbrowser.data.PluginCapabilities.AI_TRANSPORT_CAPABILITY in grantedCapabilities
+                ) {
+                    RustPluginBridge.setState(
+                        res.plugin!!.id,
+                        PluginStatePatchDto(allowApiKeyForwarding = true),
+                    )
+                }
                 finishMutation("Installed: ${res.plugin!!.name}")
             } else {
                 fail(res.error ?: "Plugin install failed")
@@ -345,7 +361,12 @@ class PluginsCoordinator internal constructor(
                 )
             }
             if (resp.optBoolean("refreshUi", false)) {
-                _pluginsState.update { it.copy(uiSnapshot = queryUiSnapshot(), installed = RustPluginBridge.listPlugins()) }
+                _pluginsState.update {
+                    it.copy(
+                        uiSnapshot = PluginAiBridgeHelper.queryUiSnapshot(state.value),
+                        installed = RustPluginBridge.listPlugins(),
+                    )
+                }
                 onSyncEngineConfig()
             }
             loadLogs(pluginId)
@@ -387,7 +408,13 @@ class PluginsCoordinator internal constructor(
     }
 
     fun onPageEvent(stage: String, tabId: String, url: String, title: String, incognito: Boolean) {
-        if (stage == "loaded") refreshUiContributions()
+        if (stage == "loaded" && RustPluginBridge.hasHook(PluginHookMask.UI_RENDER)) {
+            val epoch = profileEpoch.get()
+            runTracked {
+                val snap = PluginAiBridgeHelper.queryUiSnapshot(state.value)
+                if (profileEpoch.get() == epoch) _pluginsState.update { it.copy(uiSnapshot = snap) }
+            }
+        }
         if (!RustPluginBridge.hasHook(PluginHookMask.PAGE_EVENT)) return
         scope.launch(ioDispatcher) {
             val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
@@ -414,7 +441,13 @@ class PluginsCoordinator internal constructor(
     }
 
     fun onTabEvent(kind: String, tabId: String, url: String, title: String, incognito: Boolean) {
-        refreshUiContributions()
+        if (RustPluginBridge.hasHook(PluginHookMask.UI_RENDER)) {
+            val epoch = profileEpoch.get()
+            runTracked {
+                val snap = PluginAiBridgeHelper.queryUiSnapshot(state.value)
+                if (profileEpoch.get() == epoch) _pluginsState.update { it.copy(uiSnapshot = snap) }
+            }
+        }
         if (!RustPluginBridge.hasHook(PluginHookMask.TAB_EVENT)) return
         scope.launch(ioDispatcher) {
             val payload = JSONObject()
@@ -490,53 +523,21 @@ class PluginsCoordinator internal constructor(
         }.ifEmpty { blocks }
     }
 
-    private fun queryUiSnapshot(): PluginUiContributionState {
-        if (!RustPluginBridge.hasHook(PluginHookMask.UI_RENDER)) return PluginUiContributionState()
-        val tab = state.value.activeTab
-        val payload = JSONObject()
-            .put("activeUrl", tab.url)
-            .put("activeTitle", tab.title)
-            .put("isIncognito", tab.incognito)
-            .put("lang", app.mbrowser.engine.AppLocaleManager.effectiveLanguageCode())
-            .put("isDarkTheme", state.value.customization.theme == app.mbrowser.data.ThemePreference.DARK ||
-                state.value.customization.theme == app.mbrowser.data.ThemePreference.DARK_HIGH_CONTRAST)
-            .toString()
-        val raw = RustPluginBridge.dispatchHook("ui_render", payload)
-        val wire = runCatching {
-            RustBridge.json.decodeFromString<PluginUiSnapshotWireDto>(raw)
-        }.getOrDefault(PluginUiSnapshotWireDto())
-        return PluginUiContributionState(
-            menuItems = wire.menuItems.map {
-                PluginUiMenuItem(it.pluginId, it.actionId, it.label, it.labelRu, it.subtitle, it.subtitleRu, it.icon, it.badge)
-            },
-            widgets = wire.widgets.map {
-                PluginUiWidgetCard(
-                    it.pluginId, it.widgetId, it.title, it.titleRu, it.body, it.bodyRu,
-                    it.badge, it.actionId, it.actionLabel, it.actionLabelRu,
-                )
-            },
-            themeOverride = wire.themeOverride?.takeIf { it.accentColorHex.isNotBlank() }?.let {
-                PluginThemeOverride(it.accentColorHex, it.pluginId)
-            },
-            extraCosmeticCss = wire.extraCosmeticCss,
-            proxyRules = wire.proxyRules.map {
-                PluginProxyRuleOverride(it.domainPattern, it.proxyUri, it.proxyAllSubresources, it.pluginId)
-            },
-        )
-    }
-
     private fun finishMutation(message: String?) {
         val installed = RustPluginBridge.listPlugins()
-        val snapshot = queryUiSnapshot()
+        val snapshot = PluginAiBridgeHelper.queryUiSnapshot(state.value)
+        val aiCatalog = PluginAiBridgeHelper.loadCatalog(state.value.activeTab.incognito)
         _pluginsState.update {
             it.copy(
                 installed = installed,
                 uiSnapshot = snapshot,
+                aiCatalog = aiCatalog,
                 isBusy = false,
                 statusMessage = message,
                 errorMessage = null,
             )
         }
+        PluginAiBridgeHelper.pushBrowserSnapshotIfNeeded(state.value, installed.any { it.enabled })
         if (message != null) state.setStatus(message)
         onSyncEngineConfig()
     }
@@ -547,5 +548,13 @@ class PluginsCoordinator internal constructor(
 
     companion object {
         private const val MAX_REMOTE_PLUGIN_BYTES = 16 * 1024 * 1024
+    }
+}
+
+fun PluginsCoordinator.setAllowApiKeyForwarding(pluginId: String, allow: Boolean) {
+    val patch = PluginStatePatchDto(allowApiKeyForwarding = allow)
+    pluginScope.launch(pluginIoDispatcher) {
+        RustPluginBridge.setState(pluginId, patch)
+        refresh()
     }
 }

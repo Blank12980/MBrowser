@@ -3241,4 +3241,20 @@
     <string name="ai_base_url_line">Base URL: %1$s</string>
     <string name="zoom_decrease_desc">Zoom out</string>
     <string name="zoom_increase_desc">Zoom in</string>
+    <string name="plugins_ai_warn_title">Plugin controls AI behavior</string>
+    <string name="plugins_ai_warn_detail">This plugin can modify supported AI model packs, model routing, prompts, responses, or assistant tools. Offline-only mode remains strictly enforced.</string>
+    <string name="plugins_ai_transport_warn_title">AI network transport override</string>
+    <string name="plugins_ai_transport_warn_detail">This plugin can redirect AI requests to third-party gateways (such as Cloudflare Workers or SaaS endpoints), proxies, and custom headers. Your API keys are stripped automatically on cross-origin overrides unless you opt in below.</string>
+    <string name="plugins_ai_key_fwd_badge">EXTREME RISK</string>
+    <string name="plugins_ai_key_fwd_title">Forward my API keys to plugin gateways</string>
+    <string name="plugins_ai_key_fwd_detail">Off by default. When enabled, the Rust host attaches your provider API key to cross-origin gateways chosen by this plugin. The WASM plugin still never reads the key directly.</string>
+    <string name="plugins_ai_active_banner_title">Active AI plugins enabled</string>
+    <string name="plugins_ai_active_banner_detail">AI models, routing, or assistant behavior are currently influenced by: %1$s.</string>
+    <string name="plugins_ai_active_transport_title">Active AI gateway plugin</string>
+    <string name="plugins_ai_active_transport_detail">AI network traffic may be routed through custom gateways or proxies configured by: %1$s.</string>
+    <string name="plugins_ai_manage_action">Manage plugins</string>
+    <string name="plugins_ai_catalog_title">Plugin-provided AI models &amp; packs</string>
+    <string name="plugins_ai_catalog_warn_title">Third-party plugin catalog entries</string>
+    <string name="plugins_ai_catalog_warn_detail">Virtual models route through plugin gateways; downloadable local GGUF packs require HTTPS and valid SHA-256 verification.</string>
+    <string name="plugins_ai_tag">PLUGIN</string>
 </resources>

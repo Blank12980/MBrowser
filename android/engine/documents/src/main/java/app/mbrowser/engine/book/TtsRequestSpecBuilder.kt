@@ -286,11 +286,12 @@ internal object TtsRequestSpecBuilder {
             cleanBase.endsWith("/v1", true) -> "$cleanBase/tts"
             else -> "$cleanBase/v1/tts"
         }
-        val headers = mapOf(
-            "Authorization" to "Bearer ${config.apiKey.trim()}",
-            "Content-Type" to "application/json",
-            "model" to effectiveModel,
-        )
+        val headers = buildMap {
+            if (config.apiKey.isNotBlank()) put("Authorization", "Bearer ${config.apiKey.trim()}")
+            put("Content-Type", "application/json")
+            put("model", effectiveModel)
+            putAll(config.extraHeaders)
+        }
         val body = buildJsonObject {
             if (includeFishBodyModel) put("model", effectiveModel)
             put("text", text)
@@ -313,11 +314,12 @@ internal object TtsRequestSpecBuilder {
         val voice = effectiveVoice.ifBlank { "21m00Tcm4TlvDq8ikWAM" }
         val base = cleanBase.removeSuffix("/v1").removeSuffix("/V1")
         val url = urlOverride ?: "$base/v1/text-to-speech/$voice"
-        val headers = mapOf(
-            "xi-api-key" to config.apiKey.trim(),
-            "Content-Type" to "application/json",
-            "Accept" to "audio/mpeg",
-        )
+        val headers = buildMap {
+            if (config.apiKey.isNotBlank()) put("xi-api-key", config.apiKey.trim())
+            put("Content-Type", "application/json")
+            put("Accept", "audio/mpeg")
+            putAll(config.extraHeaders)
+        }
         val body = buildJsonObject {
             put("text", text)
             put("model_id", config.modelId.trim().ifBlank { "eleven_multilingual_v2" })
@@ -334,10 +336,11 @@ internal object TtsRequestSpecBuilder {
         urlOverride: String?,
     ): TtsRequestSpec {
         val url = urlOverride ?: resolveOpenAiSpeechUrl(cleanBase)
-        val headers = mapOf(
-            "Authorization" to "Bearer ${config.apiKey.trim()}",
-            "Content-Type" to "application/json",
-        )
+        val headers = buildMap {
+            if (config.apiKey.isNotBlank()) put("Authorization", "Bearer ${config.apiKey.trim()}")
+            put("Content-Type", "application/json")
+            putAll(config.extraHeaders)
+        }
         val resolvedVoice = effectiveVoice.ifBlank {
             if (shouldDefaultOpenAiVoice(cleanBase, config.modelId)) "alloy" else ""
         }

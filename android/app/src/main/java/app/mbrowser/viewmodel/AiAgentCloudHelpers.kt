@@ -105,6 +105,7 @@ internal object AiAgentCloudHelpers {
         pageDomSummary: String,
         includePageContext: Boolean,
         retry: AgentChatMessage?,
+        routeOverrides: app.mbrowser.rust.PluginAiRouteDecisionDto? = null,
     ): String {
         val history = JSONArray()
         stNow.agentMessages.takeWhile { it.id != retry?.id }.takeLast(CLOUD_HISTORY_COUNT).forEach { msg ->
@@ -139,7 +140,11 @@ internal object AiAgentCloudHelpers {
               "imageModel": ${imgGen?.let(toDto) ?: "null"},
               "useDecisionGate": ${decision != null},
               "maxRetries": ${cfg.maxRetries},
-              "isIncognito": ${tab.incognito}
+              "isIncognito": ${tab.incognito},
+              "maxRoundsOverride": ${routeOverrides?.maxRounds ?: "null"},
+              "maxTokensOverride": ${routeOverrides?.maxTokens ?: "null"},
+              "temperatureOverride": ${routeOverrides?.temperature ?: "null"},
+              "disableServerWebTools": ${routeOverrides?.disableServerWebTools == true}
             }
         """.trimIndent()
     }

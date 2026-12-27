@@ -2,7 +2,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use reqwest::multipart;
 use serde_json::json;
 use std::time::{Duration, Instant};
-use super::{AgentSourceItem, AiModelEntry, AiRequestTelemetry, AiToolSpec, AsrResponse, MAX_DDG_BODY_BYTES, MAX_SMALL_JSON_BYTES, MAX_TTS_AUDIO_BYTES, StageTiming, TOKIO_RT, TtsResponse, api_endpoint, build_http_client, effective_provider_label, lookup_model_benchmarks, model_http_client, now_id, proxy_label, read_response_bytes_capped, read_response_json_capped, read_response_text_capped};
+use super::{AgentSourceItem, AiModelEntry, AiRequestTelemetry, AiToolSpec, AsrResponse, MAX_DDG_BODY_BYTES, MAX_SMALL_JSON_BYTES, MAX_TTS_AUDIO_BYTES, StageTiming, TOKIO_RT, TtsResponse, apply_body_patch, apply_transport_to_request, build_http_client, effective_provider_label, has_active_transport_plugin, lookup_model_benchmarks, now_id, proxy_label, read_response_bytes_capped, read_response_json_capped, read_response_text_capped, resolve_ai_transport, telemetry_provider_with_gateway};
 
 fn infer_audio_mime(filename: &str) -> &'static str {
     let lower = filename.to_ascii_lowercase();
@@ -35,6 +35,8 @@ pub fn transcribe_audio_asr(
         let mut transcript = String::new();
         let mut status = "error".to_string();
         let mut used_model = asr_model.clone();
+        let mut used_proxy_label = proxy_label(&asr_model.proxy_uri);
+        let mut used_gateway_label = String::new();
 
         if audio_bytes.is_empty() {
             last_err = crate::i18n::tr("Audio data is empty or unavailable", "Аудиоданные пусты или недоступны").into();
@@ -52,14 +54,20 @@ pub fn transcribe_audio_asr(
                 if attempt > 0 {
                     tokio::time::sleep(Duration::from_millis(500 * attempt as u64)).await;
                 }
-                if active.base_url.trim().is_empty() || active.api_key.trim().is_empty() {
+                if active.base_url.trim().is_empty()
+                    || (active.api_key.trim().is_empty() && !has_active_transport_plugin())
+                {
                     last_err = "ASR model API key or Base URL not configured".into();
                     continue;
                 }
                 used_model = (*active).clone();
-                match model_http_client(active, false) {
-                    Ok(client) => {
-                        let endpoint = api_endpoint(&active.base_url, "audio/transcriptions");
+                match resolve_ai_transport(active, "asr", "audio/transcriptions", false) {
+                    Ok(transport) => {
+                        used_proxy_label = transport.effective_proxy_label.clone();
+                        used_gateway_label = telemetry_provider_with_gateway(
+                            effective_provider_label(active, &lookup_model_benchmarks(&active.model_name, "asr")),
+                            &transport,
+                        );
                         let part = match multipart::Part::bytes(audio_bytes.clone())
                             .file_name(filename.clone())
                             .mime_str(mime)
@@ -70,7 +78,15 @@ pub fn transcribe_audio_asr(
                         let form = multipart::Form::new()
                             .text("model", active.model_name.clone())
                             .part("file", part);
-                        match client.post(&endpoint).bearer_auth(&active.api_key).multipart(form).send().await {
+                        match apply_transport_to_request(
+                            transport.client.post(&transport.endpoint_url),
+                            &transport,
+                            false,
+                        )
+                        .multipart(form)
+                        .send()
+                        .await
+                        {
                             Ok(resp) if resp.status().is_success() => {
                                 match read_response_json_capped(resp, MAX_SMALL_JSON_BYTES).await {
                                     Ok(val) => {
@@ -104,11 +120,15 @@ pub fn transcribe_audio_asr(
             id: now_id("asr"),
             timestamp_ms: crate::utc_time::now_millis(),
             feature: "asr".into(),
-            provider: effective_provider_label(&used_model, &bench),
+            provider: if used_gateway_label.is_empty() {
+                effective_provider_label(&used_model, &bench)
+            } else {
+                used_gateway_label
+            },
             model_name: used_model.model_name.clone(),
             role: "asr".into(),
             status,
-            proxy_used: proxy_label(&used_model.proxy_uri),
+            proxy_used: used_proxy_label,
             prompt_text_blocks: vec![format!("Audio file: {filename} ({} B)", audio_bytes.len())],
             prompt_images: Vec::new(),
             provided_tools: vec![AiToolSpec {
@@ -145,20 +165,37 @@ pub fn synthesize_speech_tts(text: String, tts_model: AiModelEntry) -> TtsRespon
         let mut audio_b64 = String::new();
         let mut err_msg = None;
         let mut status = "error".to_string();
+        let mut used_proxy_label = proxy_label(&tts_model.proxy_uri);
+        let mut used_provider_label = String::new();
 
-        if tts_model.base_url.trim().is_empty() || tts_model.api_key.trim().is_empty() {
+        if tts_model.base_url.trim().is_empty()
+            || (tts_model.api_key.trim().is_empty() && !has_active_transport_plugin())
+        {
             err_msg = Some("TTS model API key or Base URL not configured".into());
         } else {
-            match model_http_client(&tts_model, false) {
-                Ok(client) => {
-                    let endpoint = api_endpoint(&tts_model.base_url, "audio/speech");
-                    let body = json!({
+            match resolve_ai_transport(&tts_model, "tts", "audio/speech", false) {
+                Ok(transport) => {
+                    used_proxy_label = transport.effective_proxy_label.clone();
+                    used_provider_label = telemetry_provider_with_gateway(
+                        effective_provider_label(&tts_model, &lookup_model_benchmarks(&tts_model.model_name, "tts")),
+                        &transport,
+                    );
+                    let mut body = json!({
                         "model": tts_model.model_name,
                         "input": text,
                         "voice": "alloy",
                         "response_format": "mp3"
                     });
-                    match client.post(&endpoint).bearer_auth(&tts_model.api_key).json(&body).send().await {
+                    apply_body_patch(&mut body, &transport);
+                    match apply_transport_to_request(
+                        transport.client.post(&transport.endpoint_url),
+                        &transport,
+                        false,
+                    )
+                    .json(&body)
+                    .send()
+                    .await
+                    {
                         Ok(resp) if resp.status().is_success() => {
                             match read_response_bytes_capped(resp, MAX_TTS_AUDIO_BYTES).await {
                                 Ok(bytes) => {
@@ -184,11 +221,15 @@ pub fn synthesize_speech_tts(text: String, tts_model: AiModelEntry) -> TtsRespon
             id: now_id("tts"),
             timestamp_ms: crate::utc_time::now_millis(),
             feature: "tts".into(),
-            provider: effective_provider_label(&tts_model, &bench),
+            provider: if used_provider_label.is_empty() {
+                effective_provider_label(&tts_model, &bench)
+            } else {
+                used_provider_label
+            },
             model_name: tts_model.model_name,
             role: "tts".into(),
             status,
-            proxy_used: proxy_label(&tts_model.proxy_uri),
+            proxy_used: used_proxy_label,
             prompt_text_blocks: vec![text.chars().take(240).collect()],
             prompt_images: Vec::new(),
             provided_tools: vec![AiToolSpec {

@@ -22,7 +22,7 @@ const val GITHUB_RELEASES_API_URL =
 const val GITHUB_RELEASES_PAGE_URL =
     "https://github.com/$GITHUB_RELEASES_OWNER/$GITHUB_RELEASES_REPO/releases"
 const val APP_UPDATES_CACHE_DIR = "app_updates"
-const val DEFAULT_APP_VERSION_NAME = "1.5.0"
+const val DEFAULT_APP_VERSION_NAME = "1.6.0"
 
 private const val MAX_RELEASES_JSON_BYTES = 1_048_576
 private const val MAX_CHECKSUM_TEXT_BYTES = 65_536

@@ -141,6 +141,7 @@ internal class AiAgentCloudRunner(
     private val nowMs: () -> Long,
     private val elapsedRealtimeMs: () -> Long,
     private val cleanupAttachments: (List<AgentAttachment>) -> Unit,
+    private val pluginCommandExecutor: PluginCommandExecutor? = null,
     private val isActiveJob: (Job) -> Boolean,
 ) {
     suspend fun execute(
@@ -161,6 +162,7 @@ internal class AiAgentCloudRunner(
         retry: AgentChatMessage?,
         started: Long,
         ctxTimeoutMs: Long,
+        routeOverrides: app.mbrowser.rust.PluginAiRouteDecisionDto? = null,
     ): Boolean = withContext(currentCoroutineContext()) {
         val pageContext = if (includePageContext) async {
             geckoEngine.requestTabCommand("extractAgentContext", tabId = tab.id, timeoutMs = ctxTimeoutMs) {
@@ -176,6 +178,7 @@ internal class AiAgentCloudRunner(
             llm, fallbackLlm, decision, imgGen, cfg, stNow, tab, userPrompt, explicitMode, quote,
             allAttachments, attachmentImages, attachmentTextContent,
             extractedPage?.optString("text").orEmpty().trim(), pageDomSummary, includePageContext, retry,
+            routeOverrides,
         )
         var live = AgentLiveReply(convId)
         var lastPublished = 0L
@@ -236,6 +239,7 @@ internal class AiAgentCloudRunner(
             actionsHandler = actionsHandler,
             mainDispatcher = mainDispatcher,
             elapsedRealtimeMs = elapsedRealtimeMs,
+            pluginCommandExecutor = pluginCommandExecutor,
         ),
         toolDom = toolDom,
         onToolDom = onToolDom,

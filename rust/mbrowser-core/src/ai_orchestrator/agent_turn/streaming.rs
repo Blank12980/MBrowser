@@ -21,6 +21,9 @@ pub(super) struct Round {
     pub(super) annotations: Vec<Value>,
     pub(super) usage: Value,
     pub(super) ttft: u64,
+    pub(super) proxy_used: String,
+    pub(super) gateway_label: Option<String>,
+    pub(super) plugin_id: Option<String>,
     finished: bool,
 }
 
@@ -248,11 +251,16 @@ pub(super) async fn chat_round(
     model: &AiModelEntry,
     messages: &[Value],
     tools: &mut Vec<Value>,
+    max_tokens_override: Option<u32>,
+    temperature_override: Option<f32>,
     sink: &mut Sink<'_>,
 ) -> Result<Round, String> {
-    let client = model_http_client(model, false)?;
-    let endpoint = api_endpoint(&model.base_url, "chat/completions");
-    let mut body = json!({"model":model.model_name,"messages":messages,"stream":true,"max_tokens":AGENT_MAX_TOKENS,"stream_options":{"include_usage":true}});
+    let transport = resolve_ai_transport(model, "agent", "chat/completions", false)?;
+    let max_tokens = max_tokens_override.unwrap_or(AGENT_MAX_TOKENS).clamp(64, 16_384);
+    let mut body = json!({"model":model.model_name,"messages":messages,"stream":true,"max_tokens":max_tokens,"stream_options":{"include_usage":true}});
+    if let Some(temp) = temperature_override.filter(|t| t.is_finite()) {
+        body["temperature"] = json!(temp.clamp(0.0, 2.0));
+    }
     if !tools.is_empty() {
         body["tools"] = json!(tools);
     }
@@ -264,15 +272,16 @@ pub(super) async fn chat_round(
         body["provider"] = json!({"order":[provider],"allow_fallbacks":true});
     }
     let mut reasoning = apply_reasoning_effort(&mut body, model);
+    apply_body_patch(&mut body, &transport);
     let started = Instant::now();
     let mut response = loop {
-        let request = client
-            .post(&endpoint)
-            .bearer_auth(&model.api_key)
-            .header("HTTP-Referer", "https://mbrowser.app")
-            .header("X-Title", "MBrowser")
-            .json(&body)
-            .send();
+        let request = apply_transport_to_request(
+            transport.client.post(&transport.endpoint_url),
+            &transport,
+            true,
+        )
+        .json(&body)
+        .send();
         let response = live(request, sink)
             .await?
             .map_err(|e| e.without_url().to_string())?;
@@ -345,7 +354,12 @@ pub(super) async fn chat_round(
             message.chars().take(300).collect::<String>()
         ));
     };
-    let mut round = Round::default();
+    let mut round = Round {
+        proxy_used: transport.effective_proxy_label.clone(),
+        gateway_label: transport.gateway_label.clone(),
+        plugin_id: transport.plugin_id.clone(),
+        ..Round::default()
+    };
     let event_stream = is_sse_content_type(
         response
             .headers()

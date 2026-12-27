@@ -110,6 +110,10 @@ fn decision_endpoint_and_streaming_tool_round_trip() {
         use_decision_gate: true,
         max_retries: 0,
         is_incognito: false,
+        max_rounds_override: None,
+        max_tokens_override: None,
+        temperature_override: None,
+        disable_server_web_tools: false,
     };
     let mut events = Vec::new();
     let result = run_agent_turn(req, |event| {
@@ -307,6 +311,10 @@ fn modify_code_exposes_dom_tools_descriptions_and_stage_timings() {
         use_decision_gate: false,
         max_retries: 0,
         is_incognito: false,
+        max_rounds_override: None,
+        max_tokens_override: None,
+        temperature_override: None,
+        disable_server_web_tools: false,
     };
     let result = run_agent_turn(req, |_| Some(json!({})));
     server.join().unwrap();

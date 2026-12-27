@@ -43,6 +43,7 @@ import app.mbrowser.ui.theme.StatusBox
 import app.mbrowser.ui.theme.StatusTag
 import app.mbrowser.ui.theme.SubheadTitle
 import app.mbrowser.viewmodel.MBrowserViewModel
+import app.mbrowser.viewmodel.setAllowApiKeyForwarding
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -105,6 +106,12 @@ fun PluginDetailScreen(
                         StatusBox(stringResource(R.string.common_done), status, SemanticTone.POSITIVE)
                     }
                 }
+            }
+            item {
+                PluginDetailAiWarningAndToggle(
+                    plugin = plugin,
+                    onToggleApiKeyForwarding = { viewModel.plugins.setAllowApiKeyForwarding(plugin.id, it) },
+                )
             }
             item {
                 PluginControlsCard(

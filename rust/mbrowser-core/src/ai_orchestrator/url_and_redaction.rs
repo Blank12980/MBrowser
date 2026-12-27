@@ -322,7 +322,7 @@ fn has_domain_or_subdomain(lower: &str, suffix: &str) -> bool {
     lower == suffix || lower.ends_with(&format!(".{suffix}"))
 }
 
-pub(super) fn is_disallowed_internal_host(host: &str) -> bool {
+pub(crate) fn is_disallowed_internal_host(host: &str) -> bool {
     let lower = host.trim_end_matches('.').to_ascii_lowercase();
     lower.is_empty()
         || !lower.contains('.')

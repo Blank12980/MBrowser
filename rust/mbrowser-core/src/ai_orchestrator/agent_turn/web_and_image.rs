@@ -162,13 +162,17 @@ pub(super) async fn agent_image(model: &AiModelEntry, prompt: &str, refs: &[&str
             .0
     } else {
         let response = if refs.is_empty() {
-            client
-                .post(api_endpoint(&model.base_url, "images/generations"))
-                .bearer_auth(&model.api_key)
-                .json(&json!({"model":model.model_name,"prompt":prompt}))
-                .send()
-                .await
+            let transport = resolve_ai_transport(model, "agent_image", "images/generations", false)?;
+            apply_transport_to_request(
+                transport.client.post(&transport.endpoint_url),
+                &transport,
+                true,
+            )
+            .json(&json!({"model":model.model_name,"prompt":prompt}))
+            .send()
+            .await
         } else {
+            let transport = resolve_ai_transport(model, "agent_image", "images/edits", false)?;
             let mut form = multipart::Form::new()
                 .text("model", model.model_name.clone())
                 .text("prompt", prompt.to_string());
@@ -199,12 +203,14 @@ pub(super) async fn agent_image(model: &AiModelEntry, prompt: &str, refs: &[&str
                     .map_err(|_| crate::i18n::tr("Unsupported reference format", "Формат референса не поддерживается"))?;
                 form = form.part(if refs.len() == 1 { "image" } else { "image[]" }, part);
             }
-            client
-                .post(api_endpoint(&model.base_url, "images/edits"))
-                .bearer_auth(&model.api_key)
-                .multipart(form)
-                .send()
-                .await
+            apply_transport_to_request(
+                transport.client.post(&transport.endpoint_url),
+                &transport,
+                true,
+            )
+            .multipart(form)
+            .send()
+            .await
         }
         .map_err(|e| e.without_url().to_string())?;
         let status = response.status();

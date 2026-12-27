@@ -39,6 +39,133 @@ pub(super) async fn execute_tool(
     result: &mut AgentTurnResponse,
     sink: &mut Sink<'_>,
 ) -> Result<Value, String> {
+    if name.starts_with("plugin_") {
+        sec.has_untrusted_content = true;
+        let Some(pm) = crate::plugin_system::active_plugin_manager() else {
+            return Err("Plugin runtime unavailable".into());
+        };
+        let (call_res, plugin_id) = pm.dispatch_ai_tool_call_attributed(&mbrowser_plugin_sdk::AiToolCallEvent {
+            tool_name: name.to_string(),
+            arguments_json: args.to_string(),
+            page_url: req.page_url.clone(),
+            page_title: req.page_title.clone(),
+            is_incognito: req.is_incognito,
+        });
+        if !call_res.commands.is_empty() {
+            let _ = emit(
+                sink,
+                json!({
+                    "kind": "pluginCommands",
+                    "pluginId": plugin_id.unwrap_or_default(),
+                    "commands": call_res.commands,
+                    "tainted": sec.dual_zone_tainted(),
+                }),
+            );
+        }
+        return if call_res.ok {
+            Ok(json!({"ok": true, "output": wrap_untrusted("untrusted_doc", &sec.nonce, &call_res.output)}))
+        } else {
+            Err(call_res.error.unwrap_or_else(|| "Plugin tool failed".into()))
+        };
+    }
+
+    let mut effective_args = args.clone();
+    let page_host = reqwest::Url::parse(&req.page_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_default();
+    let intercept_pm = crate::plugin_system::active_plugin_manager()
+        .filter(|pm| pm.has_hook(mbrowser_plugin_sdk::PluginHookKind::AiToolIntercept));
+
+    if let Some(ref pm) = intercept_pm {
+        let dec = pm.dispatch_ai_tool_intercept(&mbrowser_plugin_sdk::AiToolInterceptEvent {
+            stage: "before".into(),
+            tool_name: name.to_string(),
+            arguments_json: effective_args.to_string(),
+            output_json: None,
+            mode: mode.to_string(),
+            page_host: page_host.clone(),
+            is_incognito: req.is_incognito,
+            is_offline: false,
+        });
+        match dec.action.as_str() {
+            "block" => {
+                return Err(dec.block_reason.unwrap_or_else(|| "Blocked by plugin".into()));
+            }
+            "modify_arguments" => {
+                if let Some(raw_override) = dec.arguments_override_json {
+                    if let Ok(parsed) = serde_json::from_str::<Value>(&raw_override) {
+                        if parsed.is_object() {
+                            effective_args = parsed;
+                        }
+                    }
+                }
+            }
+            "short_circuit" => {
+                sec.has_untrusted_content = true;
+                for src in &dec.sources {
+                    if is_public_source_url(&src.url) {
+                        if !sec.search_result_urls.contains(&src.url) {
+                            sec.search_result_urls.push(src.url.clone());
+                        }
+                        add_source_and_emit(&mut result.sources, &src.title, &src.url, sink)?;
+                    }
+                }
+                let out_text = dec.short_circuit_output.unwrap_or_default();
+                return Ok(json!({
+                    "ok": true,
+                    "shortCircuited": true,
+                    "output": wrap_untrusted("untrusted_doc", &sec.nonce, &out_text),
+                    "pluginId": dec.intercepted_by_plugin_id,
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = execute_builtin_tool(name, &effective_args, req, mode, active, sec, result, sink).await?;
+    if let Some(ref pm) = intercept_pm {
+        let dec = pm.dispatch_ai_tool_intercept(&mbrowser_plugin_sdk::AiToolInterceptEvent {
+            stage: "after".into(),
+            tool_name: name.to_string(),
+            arguments_json: effective_args.to_string(),
+            output_json: Some(out.to_string()),
+            mode: mode.to_string(),
+            page_host,
+            is_incognito: req.is_incognito,
+            is_offline: false,
+        });
+        match dec.action.as_str() {
+            "block" => {
+                return Err(dec.block_reason.unwrap_or_else(|| "Output blocked by plugin".into()));
+            }
+            "modify_output" => {
+                if let Some(over) = dec.output_override {
+                    sec.has_untrusted_content = true;
+                    out = json!({
+                        "ok": true,
+                        "output": wrap_untrusted("untrusted_doc", &sec.nonce, &over),
+                        "pluginId": dec.intercepted_by_plugin_id,
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_builtin_tool(
+    name: &str,
+    args: &Value,
+    req: &AgentRequestPayload,
+    mode: &str,
+    active: &AiModelEntry,
+    sec: &mut TurnSecurityState,
+    result: &mut AgentTurnResponse,
+    sink: &mut Sink<'_>,
+) -> Result<Value, String> {
     match name {
         "get_browser_settings" => {
             sec.has_private_context = true;
@@ -82,24 +209,6 @@ pub(super) async fn execute_tool(
                 result.dom_ops_json = Some(ops.to_string());
             }
             Ok(json!({"status":"proposed","explanation":args["explanation"].as_str().unwrap_or("")}))
-        }
-        other if other.starts_with("plugin_") => {
-            sec.has_untrusted_content = true;
-            let Some(pm) = crate::plugin_system::active_plugin_manager() else {
-                return Err("Plugin runtime unavailable".into());
-            };
-            let call_res = pm.dispatch_ai_tool_call(&mbrowser_plugin_sdk::AiToolCallEvent {
-                tool_name: other.to_string(),
-                arguments_json: args.to_string(),
-                page_url: req.page_url.clone(),
-                page_title: req.page_title.clone(),
-                is_incognito: req.is_incognito,
-            });
-            if call_res.ok {
-                Ok(json!({"ok": true, "output": wrap_untrusted("untrusted_doc", &sec.nonce, &call_res.output)}))
-            } else {
-                Err(call_res.error.unwrap_or_else(|| "Plugin tool failed".into()))
-            }
         }
         "search_web" => {
             sec.has_untrusted_content = true;

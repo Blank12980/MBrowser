@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 /// Current binary/JSON plugin ABI and API contract version.
-pub const PLUGIN_API_VERSION: u32 = 1;
+pub const PLUGIN_API_VERSION: u32 = 2;
 
 pub const HOOK_BEFORE_REQUEST: u64 = 1 << 0;
 pub const HOOK_RESPONSE_HEADERS: u64 = 1 << 1;
@@ -22,6 +22,11 @@ pub const HOOK_DOCUMENT_TEXT: u64 = 1 << 14;
 pub const HOOK_UI_RENDER: u64 = 1 << 15;
 pub const HOOK_UI_ACTION: u64 = 1 << 16;
 pub const HOOK_SETTINGS_CHANGED: u64 = 1 << 17;
+pub const HOOK_AI_MODEL_CATALOG: u64 = 1 << 18;
+pub const HOOK_AI_ROUTE_SELECT: u64 = 1 << 19;
+pub const HOOK_AI_LIST_TOOLS: u64 = 1 << 20;
+pub const HOOK_AI_TRANSPORT_RESOLVE: u64 = 1 << 21;
+pub const HOOK_AI_TOOL_INTERCEPT: u64 = 1 << 22;
 
 /// All supported plugin hook points across MBrowser subsystems.
 /// Integer discriminants are stable across the WASM ABI and Kotlin JNI bridge.
@@ -47,6 +52,11 @@ pub enum PluginHookKind {
     UiRender = 16,
     UiAction = 17,
     SettingsChanged = 18,
+    AiModelCatalog = 19,
+    AiRouteSelect = 20,
+    AiListTools = 21,
+    AiTransportResolve = 22,
+    AiToolIntercept = 23,
 }
 
 impl PluginHookKind {
@@ -69,6 +79,11 @@ impl PluginHookKind {
         Self::UiRender,
         Self::UiAction,
         Self::SettingsChanged,
+        Self::AiModelCatalog,
+        Self::AiRouteSelect,
+        Self::AiListTools,
+        Self::AiTransportResolve,
+        Self::AiToolIntercept,
     ];
 
     pub fn from_i32(id: i32) -> Option<Self> {
@@ -91,6 +106,11 @@ impl PluginHookKind {
             16 => Some(Self::UiRender),
             17 => Some(Self::UiAction),
             18 => Some(Self::SettingsChanged),
+            19 => Some(Self::AiModelCatalog),
+            20 => Some(Self::AiRouteSelect),
+            21 => Some(Self::AiListTools),
+            22 => Some(Self::AiTransportResolve),
+            23 => Some(Self::AiToolIntercept),
             _ => None,
         }
     }
@@ -115,6 +135,11 @@ impl PluginHookKind {
             "ui_render" => Some(Self::UiRender),
             "ui_action" => Some(Self::UiAction),
             "settings_changed" => Some(Self::SettingsChanged),
+            "ai_model_catalog" => Some(Self::AiModelCatalog),
+            "ai_route_select" => Some(Self::AiRouteSelect),
+            "ai_list_tools" => Some(Self::AiListTools),
+            "ai_transport_resolve" => Some(Self::AiTransportResolve),
+            "ai_tool_intercept" => Some(Self::AiToolIntercept),
             _ => None,
         }
     }
@@ -143,6 +168,11 @@ impl PluginHookKind {
             Self::UiRender => HOOK_UI_RENDER,
             Self::UiAction => HOOK_UI_ACTION,
             Self::SettingsChanged => HOOK_SETTINGS_CHANGED,
+            Self::AiModelCatalog => HOOK_AI_MODEL_CATALOG,
+            Self::AiRouteSelect => HOOK_AI_ROUTE_SELECT,
+            Self::AiListTools => HOOK_AI_LIST_TOOLS,
+            Self::AiTransportResolve => HOOK_AI_TRANSPORT_RESOLVE,
+            Self::AiToolIntercept => HOOK_AI_TOOL_INTERCEPT,
         }
     }
 
@@ -168,7 +198,11 @@ impl PluginHookKind {
             Self::TabEvent => &[PluginCapability::TabsRead, PluginCapability::TabsWrite],
             Self::DownloadIntercept => &[PluginCapability::DownloadsIntercept],
             Self::AiPrompt | Self::AiResponse => &[PluginCapability::AiHooks],
-            Self::AiToolCall => &[PluginCapability::AiTools],
+            Self::AiToolCall | Self::AiListTools => &[PluginCapability::AiTools],
+            Self::AiModelCatalog => &[PluginCapability::AiModels],
+            Self::AiRouteSelect => &[PluginCapability::AiRouting],
+            Self::AiTransportResolve => &[PluginCapability::AiTransport],
+            Self::AiToolIntercept => &[PluginCapability::AiTools, PluginCapability::AiHooks],
             Self::TranslateBlocks => &[PluginCapability::TranslationHooks],
             Self::DocumentText => &[PluginCapability::DocumentsHooks],
             Self::UiRender | Self::UiAction => &[
@@ -179,6 +213,11 @@ impl PluginHookKind {
             ],
             Self::SettingsChanged => &[],
         }
+    }
+
+    /// When true, all capabilities returned by `required_capabilities` must be granted.
+    pub fn requires_all_capabilities(self) -> bool {
+        matches!(self, Self::AiToolIntercept)
     }
 }
 
@@ -230,6 +269,12 @@ pub enum PluginCapability {
     AiHooks,
     #[serde(rename = "ai.tools")]
     AiTools,
+    #[serde(rename = "ai.models")]
+    AiModels,
+    #[serde(rename = "ai.routing")]
+    AiRouting,
+    #[serde(rename = "ai.transport")]
+    AiTransport,
     #[serde(rename = "translation.hooks")]
     TranslationHooks,
     #[serde(rename = "documents.hooks")]
@@ -268,6 +313,9 @@ impl PluginCapability {
         Self::SettingsWrite,
         Self::AiHooks,
         Self::AiTools,
+        Self::AiModels,
+        Self::AiRouting,
+        Self::AiTransport,
         Self::TranslationHooks,
         Self::DocumentsHooks,
         Self::UiMenu,
@@ -298,6 +346,9 @@ impl PluginCapability {
             Self::SettingsWrite => "settings.write",
             Self::AiHooks => "ai.hooks",
             Self::AiTools => "ai.tools",
+            Self::AiModels => "ai.models",
+            Self::AiRouting => "ai.routing",
+            Self::AiTransport => "ai.transport",
             Self::TranslationHooks => "translation.hooks",
             Self::DocumentsHooks => "documents.hooks",
             Self::UiMenu => "ui.menu",
@@ -316,7 +367,8 @@ impl PluginCapability {
             | Self::ProxyOverride
             | Self::DomJs
             | Self::HttpFetch
-            | Self::FingerprintOverride => CapabilityRisk::High,
+            | Self::FingerprintOverride
+            | Self::AiTransport => CapabilityRisk::High,
             Self::AdblockOverride
             | Self::DomRead
             | Self::DomWrite
@@ -327,6 +379,8 @@ impl PluginCapability {
             | Self::SettingsWrite
             | Self::AiHooks
             | Self::AiTools
+            | Self::AiModels
+            | Self::AiRouting
             | Self::TranslationHooks
             | Self::DocumentsHooks => CapabilityRisk::Elevated,
             Self::TabsRead

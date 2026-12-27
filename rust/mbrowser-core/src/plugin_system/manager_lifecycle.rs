@@ -7,6 +7,8 @@ impl PluginManager {
             probe_engine: create_probe_wasm_engine(),
             state: RwLock::new(PluginManagerState::default()),
             network_policy: Arc::new(RwLock::new(PluginNetworkPolicy::default())),
+            browser_snapshot: Arc::new(RwLock::new(PluginBrowserSnapshot::default())),
+            catalog_cache: Mutex::new(None),
             active_hook_mask: AtomicU64::new(0),
             state_version: AtomicU64::new(1),
         };
@@ -86,6 +88,7 @@ impl PluginManager {
                     updated_at_ms: 0,
                     fault_disabled: false,
                     last_error: None,
+                    allow_api_key_forwarding: false,
                 });
             let mut merged_record = record;
             merged_record.manifest = manifest;
@@ -322,6 +325,15 @@ impl PluginManager {
             None
         };
 
+        let keep_key_forwarding = prev.as_ref().is_some_and(|p| {
+            p.allow_api_key_forwarding
+                && p.granted_capabilities
+                    .contains(&PluginCapability::AiTransport)
+                && pkg
+                    .manifest
+                    .capabilities
+                    .contains(&PluginCapability::AiTransport)
+        });
         let record = PersistedPluginRecord {
             priority: prev
                 .as_ref()
@@ -341,6 +353,7 @@ impl PluginManager {
             source_label: source_label.chars().take(128).collect(),
             fault_disabled: false,
             last_error: None,
+            allow_api_key_forwarding: keep_key_forwarding,
         };
 
         let kv = Arc::new(Mutex::new(IsolatedKvStore::load(kv_path)));
@@ -448,6 +461,13 @@ impl PluginManager {
                     .collect::<BTreeSet<_>>()
                     .into_iter()
                     .collect();
+                if !entry
+                    .record
+                    .granted_capabilities
+                    .contains(&PluginCapability::AiTransport)
+                {
+                    entry.record.allow_api_key_forwarding = false;
+                }
             }
             entry.record.updated_at_ms = crate::utc_time::now_millis();
             (entry.to_info_dto(), entry.record.clone())
@@ -455,6 +475,37 @@ impl PluginManager {
         st.registry.plugins.insert(plugin_id.to_string(), rec_clone);
         self.persist_registry(&st);
         self.recompute_mask(&st);
+        self.bump_version();
+        Ok(dto)
+    }
+
+    pub fn set_allow_api_key_forwarding(
+        &self,
+        plugin_id: &str,
+        allow: bool,
+    ) -> Result<InstalledPluginInfoDto, String> {
+        let mut st = self.state.write().unwrap_or_else(|p| p.into_inner());
+        let Some(entry_arc) = st.loaded.get(plugin_id).cloned() else {
+            return Err(format!("Plugin not found: {plugin_id}"));
+        };
+        let (dto, rec_clone) = {
+            let mut entry = entry_arc
+                .lock()
+                .map_err(|_| "Plugin lock poisoned".to_string())?;
+            if allow
+                && !entry
+                    .record
+                    .granted_capabilities
+                    .contains(&PluginCapability::AiTransport)
+            {
+                return Err("Capability ai.transport must be granted first".into());
+            }
+            entry.record.allow_api_key_forwarding = allow;
+            entry.record.updated_at_ms = crate::utc_time::now_millis();
+            (entry.to_info_dto(), entry.record.clone())
+        };
+        st.registry.plugins.insert(plugin_id.to_string(), rec_clone);
+        self.persist_registry(&st);
         self.bump_version();
         Ok(dto)
     }

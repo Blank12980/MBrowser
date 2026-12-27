@@ -32,6 +32,7 @@ data class LlmEndpointConfig(
     val proxy: Proxy = Proxy.NO_PROXY,
     val proxyCredentials: HttpProxyCredentials? = null,
     val proxyLabel: String = "direct",
+    val extraHeaders: Map<String, String> = emptyMap(),
 )
 
 data class PreparedMarkupResult(
@@ -232,7 +233,7 @@ object BookTtsMarkupClient {
         val cleanRaw = rawText.trim()
         check(cleanRaw.isNotEmpty()) { docStr(R.string.doc_markup_err_empty_raw, "Empty fragment for markup") }
         check(skillMarkdown.isNotBlank()) { docStr(R.string.doc_markup_err_empty_skill, "Markup skill is empty") }
-        check(llmConfig.baseUrl.isNotBlank() && llmConfig.apiKey.isNotBlank()) {
+        check(llmConfig.baseUrl.isNotBlank() && (llmConfig.apiKey.isNotBlank() || llmConfig.extraHeaders.isNotEmpty())) {
             docStr(R.string.doc_markup_err_no_llm, "Text model (LLM) for markup is not configured")
         }
 
@@ -288,12 +289,14 @@ object BookTtsMarkupClient {
         val cleanBase = llmConfig.baseUrl.trim().trimEnd('/')
         val url = if (cleanBase.endsWith("/chat/completions", true)) cleanBase else "$cleanBase/chat/completions"
         val payload = buildChatCompletionPayload(llmConfig, systemPrompt, userPrompt, forceToolChoice)
+        val reqHeaders = linkedMapOf("Content-Type" to "application/json")
+        if (llmConfig.apiKey.isNotBlank()) {
+            reqHeaders["Authorization"] = "Bearer ${llmConfig.apiKey.trim()}"
+        }
+        reqHeaders.putAll(llmConfig.extraHeaders)
         val resp = ProxyHttpExecutor.post(
             url = url,
-            headers = mapOf(
-                "Content-Type" to "application/json",
-                "Authorization" to "Bearer ${llmConfig.apiKey.trim()}",
-            ),
+            headers = reqHeaders,
             bodyBytes = payload.toByteArray(Charsets.UTF_8),
             proxy = llmConfig.proxy,
             proxyCredentials = llmConfig.proxyCredentials,

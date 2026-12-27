@@ -57,6 +57,15 @@ object PluginCapabilities {
             "Modify assistant prompts, context, and replies", "Коррекция промптов, контекста и ответов ассистента"),
         cap("ai.tools", PluginCapabilityRisk.ELEVATED, "AI agent tools", "Инструменты ИИ-агента",
             "Expose callable tools to the AI assistant", "Добавление инструментов для вызова ИИ-агентом"),
+        cap("ai.models", PluginCapabilityRisk.ELEVATED, "AI model packs", "Паки моделей ИИ",
+            "Contribute cloud providers, presets, and SHA-256 local model packs",
+            "Добавление облачных провайдеров, пресетов и локальных паков моделей с SHA-256"),
+        cap("ai.routing", PluginCapabilityRisk.ELEVATED, "AI routing", "Маршрутизация ИИ",
+            "Select primary/fallback models and generation limits (respects offline-only)",
+            "Выбор основной/резервной модели и лимитов генерации с соблюдением офлайн-режима"),
+        cap("ai.transport", PluginCapabilityRisk.HIGH, "AI network transport", "Сетевой доступ ИИ",
+            "Override AI HTTPS gateway, proxy, auth headers, and request fields",
+            "Переопределение HTTPS-шлюза ИИ, прокси, заголовков авторизации и параметров запроса"),
         cap("translation.hooks", PluginCapabilityRisk.ELEVATED, "Translation hooks", "Хуки перевода",
             "Transform text blocks before/after translation", "Обработка блоков до и после перевода"),
         cap("documents.hooks", PluginCapabilityRisk.ELEVATED, "Reader & documents", "Читалка и документы",
@@ -79,6 +88,10 @@ object PluginCapabilities {
             "Persist up to 2 MiB private to this plugin (no SecureVault access)",
             "Хранение до 2 МиБ внутри плагина без доступа к паролям и SecureVault"),
     ).associateBy { it.wireId }
+
+    const val AI_TRANSPORT_CAPABILITY = "ai.transport"
+    val AI_MODEL_ROUTING_CAPABILITIES: Set<String> = setOf("ai.models", "ai.routing", "ai.transport")
+    val AI_CAPABILITIES: Set<String> = setOf("ai.models", "ai.routing", "ai.transport", "ai.hooks", "ai.tools")
 
     fun describe(wireId: String): PluginCapabilityMeta = entries[wireId] ?: PluginCapabilityMeta(
         wireId = wireId,

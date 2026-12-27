@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `1.5.x` | Yes |
-| `< 1.5.0` | No (upgrade to latest release) |
+| `1.6.x` | Yes |
+| `< 1.6.0` | No (upgrade to latest release) |
 
 ## Security Architecture Highlights
 
@@ -18,7 +18,8 @@
   - Custom/AMO `.xpi` extension installs serialize overlapping requests, enforce an install timeout, cancel stale prompts cleanly, fail closed when no permission prompt handler is attached, and bind permission prompts to the canonicalized HTTPS `WebExtension.location` source URL.
 - **Hybrid Rust Plugin Sandbox ([docs/plugins.md](docs/plugins.md)):**
   - Dynamic `.mbplugin` packages execute inside `wasmi 2.0.6` (no runtime `.so` `dlopen`, W^X safe) with deterministic CPU fuel limits, `EnforcedLimits::strict()`, linear memory caps, `allow_start_fn(false)` during inspection, reentrant `mb_alloc` guard, and persisted fault isolation (auto-disabled after 5 consecutive traps/panics).
-  - 26 granular capabilities (`Standard` / `Elevated` / `High`) require confirmation at install and highlight escalations on update; Incognito execution is OFF by default per plugin (enforced across network, adblock, clean-URL, navigation, offline, and cloud AI hooks via `isIncognito` with isolated ephemeral incognito instances/KV).
+  - 29 granular capabilities (`Standard` / `Elevated` / `High`, including `ai.models`, `ai.routing`, and High-risk `ai.transport`) require confirmation at install and highlight escalations on update; Incognito execution is OFF by default per plugin (enforced across network, adblock, clean-URL, navigation, offline, and cloud AI hooks via `isIncognito` with isolated ephemeral incognito instances/KV).
+  - **AI Transport Zero-Leak Guard (Plugin API v2):** WASM plugins never receive provider API keys or proxy credentials. Cross-origin `base_url_override` strips `Authorization` automatically unless the user explicitly enables per-plugin `allow_api_key_forwarding` (default `false`, reset on revocation/escalation), plugin-modified transport disables redirects (`Policy::none()` / `instanceFollowRedirects = false`), Kill Switch is non-bypassable, forbidden body/header keys are stripped, `AiRouteSelect` cannot bypass `offlineOnly`, `AiToolIntercept` requires both `ai.tools` + `ai.hooks` with untrusted nonce wrapping, and `OfflineAgent` GBNF strictly validates `^plugin_[a-z0-9_]{1,56}$`.
   - Isolated per-profile `kv.json` storage (≤ 512 keys, ≤ 2 MiB JSON-escaped) has zero access to `SecureVault`, passwords, or API keys. RFC 9110 header filtering and CRLF/CSS validation are enforced; `http.fetch` enforces HTTPS-only, proxy/Kill Switch routing (`socks5h://`), no redirects, DNS/IP private-range blocking (including IPv4-mapped IPv6 and special ranges), and 512 KiB streaming caps.
   - `.mbplugin` archives reject path traversal, duplicate entries, symlinks, and exceeded limits (16 MiB / 32 MiB / 128 entries), and undergo dry-run `wasmi` validation plus SHA-256 verification (required for remote/catalog integrity checks where pinned).
 - **AI Agent Security Model:**

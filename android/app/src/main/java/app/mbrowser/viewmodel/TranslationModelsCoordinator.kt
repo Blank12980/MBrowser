@@ -76,6 +76,9 @@ class TranslationModelsCoordinator internal constructor(
     private val abortWebTranslation: () -> Unit,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val pluginAiCatalogProvider: () -> app.mbrowser.rust.PluginAiCatalogDto = {
+        app.mbrowser.rust.PluginAiCatalogDto()
+    },
 ) {
     private val _modelImports = MutableStateFlow<Map<String, ModelTransferProgress>>(emptyMap())
     val modelImports = _modelImports.asStateFlow()
@@ -91,6 +94,7 @@ class TranslationModelsCoordinator internal constructor(
         translationModels = translationModels,
         scope = scope,
         ioDispatcher = ioDispatcher,
+        pluginAiCatalogProvider = pluginAiCatalogProvider,
     )
 
     val offlineAgentPack: TranslationModelPackage

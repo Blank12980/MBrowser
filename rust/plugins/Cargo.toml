@@ -4,6 +4,7 @@ members = [
     "privacy-shield",
     "page-studio",
     "ai-reader-copilot",
+    "ai-gateway-router",
 ]
 
 [profile.release]

@@ -82,6 +82,7 @@ class AiModelsCoordinator internal constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     localTtsSynthesizer: LocalTtsSynthesizer? = null,
+    private val pluginAiCatalogProvider: () -> app.mbrowser.rust.PluginAiCatalogDto = { app.mbrowser.rust.PluginAiCatalogDto() },
 ) : AiRuntimeResolverPort {
     val tts = TtsCatalogHelper(state, persistence, gateway, localTtsSynthesizer)
     fun addOrUpdateProvider(
@@ -357,6 +358,9 @@ class AiModelsCoordinator internal constructor(
         resolveModelRuntime(model, state.value)
 
     override fun resolveModelRuntime(model: AiModelConfig, state: MBrowserUiState): ResolvedAiModelRuntime? {
+        if (PluginAiBridgeHelper.isVirtualPluginModelId(model.id)) {
+            return PluginAiBridgeHelper.virtualRuntime(model.id, pluginAiCatalogProvider(), state)
+        }
         val key = state.aiApiKeys.firstOrNull { it.id == model.apiKeyId } ?: return null
         val provider = state.aiProviders.firstOrNull { it.id == key.providerId } ?: return null
         val effectiveBaseUrl = key.baseUrlOverride?.takeIf { it.isNotBlank() } ?: provider.baseUrl
@@ -385,15 +389,23 @@ class AiModelsCoordinator internal constructor(
         explicitOverrideModelId: String? = null,
         st: MBrowserUiState = state.value,
     ): Pair<ResolvedAiModelRuntime?, ResolvedAiModelRuntime?> {
-        val resolution = resolveFeatureModelConfigs(
-            feature = feature,
-            models = st.aiModels,
-            routing = st.aiFeatureRouting,
-            explicitOverrideModelId = explicitOverrideModelId,
-            enableFallbackModel = st.concurrencySettings.enableFallbackModel,
-            canResolve = { resolveModelRuntime(it, st) != null },
+        val allModels = st.aiModels + PluginAiBridgeHelper.virtualModelConfigs(pluginAiCatalogProvider())
+        val base = resolveFeatureModelConfigs(
+            feature, allModels, st.aiFeatureRouting, explicitOverrideModelId,
+            st.concurrencySettings.enableFallbackModel, canResolve = { resolveModelRuntime(it, st) != null },
         )
-        return resolution.primary?.let { resolveModelRuntime(it, st) } to resolution.fallback?.let { resolveModelRuntime(it, st) }
+        val pRt = base.primary?.let { resolveModelRuntime(it, st) }
+        val fRt = base.fallback?.let { resolveModelRuntime(it, st) }
+        val rDec = PluginAiBridgeHelper.resolveRoute(
+            feature, "default", "", st.activeTab, st, st.translationSettings.offlineOnly,
+            currentPrimaryId = pRt?.model?.id, currentFallbackId = fRt?.model?.id,
+        )
+        val pick: (String?) -> ResolvedAiModelRuntime? = { id ->
+            id?.takeIf { !LocalLlmEntry.isLocalRoutingId(it) }?.let { tid ->
+                allModels.firstOrNull { it.id == tid && it.enabled }?.let { resolveModelRuntime(it, st) }
+            }
+        }
+        return (pick(rDec?.primaryModelId) ?: pRt) to (pick(rDec?.fallbackModelId) ?: fRt)
     }
 
     override fun resolveJavaProxyForRuntime(rt: ResolvedAiModelRuntime): Pair<Proxy, HttpProxyCredentials?> {
@@ -456,32 +468,24 @@ class AiModelsCoordinator internal constructor(
         val cfg = ttsRt.model.ttsConfig
         val resolvedVoice = resolveEffectiveTtsVoice(ttsRt.model, state.value.ttsVoices, explicitVoiceEntityId)
         val (ttsProxy, ttsCreds) = resolveJavaProxyForRuntime(ttsRt)
+        val ttsTr = applyPluginTransportToJavaRuntime(ttsRt, "tts", state.value.activeTab.incognito, ttsProxy, ttsCreds)
         val ttsEndpoint = TtsEndpointConfig(
-            providerName = ttsRt.provider.name,
-            baseUrl = ttsRt.effectiveBaseUrl,
-            apiKey = ttsRt.effectiveSecretKey,
-            modelId = ttsRt.model.modelId,
-            apiFormat = cfg.apiFormat,
-            voiceId = resolvedVoice.effectiveVoiceId,
-            audioFormat = cfg.audioFormat,
-            proxy = ttsProxy,
-            proxyCredentials = ttsCreds,
-            proxyLabel = ttsRt.effectiveProxyProfileId,
+            providerName = ttsRt.provider.name, baseUrl = ttsTr.baseUrl, apiKey = ttsTr.apiKey,
+            modelId = ttsRt.model.modelId, apiFormat = cfg.apiFormat, voiceId = resolvedVoice.effectiveVoiceId,
+            audioFormat = cfg.audioFormat, proxy = ttsTr.proxy, proxyCredentials = ttsTr.proxyCredentials,
+            proxyLabel = ttsTr.proxyLabel, extraHeaders = ttsTr.extraHeaders,
         )
         val skillText = tts.readTtsSkillMarkdown(cfg)
         val llmRt = if (skillText.isNotBlank()) resolveTtsMarkupLlmRuntime(cfg) else null
         val llmEndpoint = llmRt?.let { rt ->
             val (llmProxy, llmCreds) = resolveJavaProxyForRuntime(rt)
+            val llmTr = applyPluginTransportToJavaRuntime(rt, "tts_markup", state.value.activeTab.incognito, llmProxy, llmCreds)
             LlmEndpointConfig(
-                providerName = rt.provider.name,
-                baseUrl = rt.effectiveBaseUrl,
-                apiKey = rt.effectiveSecretKey,
-                modelId = rt.model.modelId,
-                preferredSubProvider = rt.model.preferredSubProvider,
-                reasoningEffort = rt.model.reasoningEffort,
-                proxy = llmProxy,
-                proxyCredentials = llmCreds,
-                proxyLabel = rt.effectiveProxyProfileId,
+                providerName = rt.provider.name, baseUrl = llmTr.baseUrl, apiKey = llmTr.apiKey,
+                modelId = rt.model.modelId, preferredSubProvider = rt.model.preferredSubProvider,
+                reasoningEffort = rt.model.reasoningEffort, proxy = llmTr.proxy,
+                proxyCredentials = llmTr.proxyCredentials, proxyLabel = llmTr.proxyLabel,
+                extraHeaders = llmTr.extraHeaders,
             )
         }
         return ResolvedBookTtsPipeline(
@@ -505,13 +509,11 @@ class AiModelsCoordinator internal constructor(
             ?: resolveFeatureModels(AiRoutingFeature.AGENT).first?.takeIf { it.model.supportsVision }
             ?: return null
         val (javaProxy, proxyCreds) = resolveJavaProxyForRuntime(rt)
+        val tr = applyPluginTransportToJavaRuntime(rt, "ocr_vision", st.activeTab.incognito, javaProxy, proxyCreds)
         return XiaomiOcrEngine.EndpointConfig(
-            baseUrl = rt.effectiveBaseUrl,
-            modelName = rt.model.modelId,
-            apiKey = rt.effectiveSecretKey,
-            proxy = javaProxy,
-            proxyCredentials = proxyCreds,
-            hasExplicitProxy = rt.effectiveProxyProfileId != "global",
+            baseUrl = tr.baseUrl, modelName = rt.model.modelId, apiKey = tr.apiKey,
+            proxy = tr.proxy, proxyCredentials = tr.proxyCredentials,
+            hasExplicitProxy = rt.effectiveProxyProfileId != "global", extraHeaders = tr.extraHeaders,
         )
     }
 

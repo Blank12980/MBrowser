@@ -20,15 +20,25 @@ fn is_explicit_loopback_host(host: &str) -> bool {
 }
 
 pub(super) fn new_http_client(proxy_uri: Option<&str>, translation: bool) -> Result<Client, String> {
+    new_http_client_with_options(proxy_uri, translation, false, None)
+}
+
+pub(super) fn new_http_client_with_options(
+    proxy_uri: Option<&str>,
+    translation: bool,
+    no_redirects: bool,
+    timeout_secs: Option<u64>,
+) -> Result<Client, String> {
     let mut builder = Client::builder()
-        .timeout(Duration::from_secs(120))
+        .timeout(Duration::from_secs(timeout_secs.unwrap_or(120).clamp(5, 180)))
         .pool_idle_timeout(Duration::from_secs(60))
         .pool_max_idle_per_host(4)
         .no_proxy();
-    if translation {
-        builder = builder
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never());
+    if translation || no_redirects {
+        builder = builder.redirect(reqwest::redirect::Policy::none());
+        if translation {
+            builder = builder.retry(reqwest::retry::never());
+        }
     } else {
         builder = builder.redirect(reqwest::redirect::Policy::custom(|attempt| {
             if attempt.previous().len() >= 5 {
@@ -71,6 +81,8 @@ struct HttpPoolKey {
     origin: String,
     proxy: Option<String>,
     translation: bool,
+    no_redirects: bool,
+    timeout_secs: u64,
 }
 
 static MODEL_HTTP_CLIENTS: Lazy<Mutex<VecDeque<(HttpPoolKey, Client, Instant)>>> =
@@ -80,31 +92,50 @@ pub(crate) fn model_http_client(
     model: &AiModelEntry,
     translation: bool,
 ) -> Result<Client, String> {
-    let proxy = model.proxy_uri.as_deref().map(str::trim);
-    let raw_scope = model
-        .connection_scope
-        .as_deref()
+    model_http_client_with_options(
+        &model.base_url,
+        model.proxy_uri.as_deref(),
+        model.connection_scope.as_deref(),
+        translation,
+        false,
+        None,
+    )
+}
+
+pub(crate) fn model_http_client_with_options(
+    base_url: &str,
+    proxy_uri: Option<&str>,
+    connection_scope: Option<&str>,
+    translation: bool,
+    no_redirects: bool,
+    timeout_secs: Option<u64>,
+) -> Result<Client, String> {
+    let proxy = proxy_uri.map(str::trim);
+    let raw_scope = connection_scope
         .map(str::trim)
         .filter(|scope| !scope.is_empty())
         .unwrap_or("default");
     let incognito = raw_scope.starts_with("incog");
     if incognito {
         // Never share pooled connections or TLS session tickets across incognito sessions.
-        return new_http_client(proxy, translation);
+        return new_http_client_with_options(proxy, translation, no_redirects, timeout_secs);
     }
     let effective_scope = raw_scope.to_string();
-    let Ok(url) = reqwest::Url::parse(model.base_url.trim()) else {
-        return new_http_client(proxy, translation);
+    let Ok(url) = reqwest::Url::parse(base_url.trim()) else {
+        return new_http_client_with_options(proxy, translation, no_redirects, timeout_secs);
     };
+    let effective_timeout = timeout_secs.unwrap_or(120).clamp(5, 180);
     let key = HttpPoolKey {
         scope: effective_scope,
         incognito,
         origin: url.origin().ascii_serialization(),
         proxy: proxy.map(str::to_owned),
         translation,
+        no_redirects,
+        timeout_secs: effective_timeout,
     };
     let Ok(mut clients) = MODEL_HTTP_CLIENTS.lock() else {
-        return new_http_client(proxy, translation);
+        return new_http_client_with_options(proxy, translation, no_redirects, Some(effective_timeout));
     };
     let now = Instant::now();
     clients.retain(|(_, _, last_use)| now.duration_since(*last_use) < Duration::from_secs(120));
@@ -113,7 +144,7 @@ pub(crate) fn model_http_client(
         clients.push_back((key, client.clone(), now));
         return Ok(client);
     }
-    let client = new_http_client(proxy, translation)?;
+    let client = new_http_client_with_options(proxy, translation, no_redirects, Some(effective_timeout))?;
     if clients.len() >= 16 {
         clients.pop_front();
     }

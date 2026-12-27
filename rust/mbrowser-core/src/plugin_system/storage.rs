@@ -68,6 +68,8 @@ pub struct PersistedPluginRecord {
     pub fault_disabled: bool,
     #[serde(default)]
     pub last_error: Option<String>,
+    #[serde(default)]
+    pub allow_api_key_forwarding: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -109,6 +111,8 @@ pub struct InstalledPluginInfoDto {
     pub source_label: String,
     pub installed_at_ms: i64,
     pub updated_at_ms: i64,
+    #[serde(default)]
+    pub allow_api_key_forwarding: bool,
     pub telemetry: PluginTelemetryDto,
 }
 

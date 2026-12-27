@@ -8,11 +8,12 @@ pub use host::{HostApi, HttpFetchRequest, HttpFetchResponse, PluginContext};
 pub use manifest::{
     CapabilityRisk, PluginAiToolDecl, PluginCapability, PluginHookKind, PluginManifest,
     PluginSettingField, PluginSettingKind, SettingSelectOption, HOOK_ADBLOCK_CHECK,
-    HOOK_AI_PROMPT, HOOK_AI_RESPONSE, HOOK_AI_TOOL_CALL, HOOK_BEFORE_NAVIGATE,
-    HOOK_BEFORE_REQUEST, HOOK_CLEAN_URL, HOOK_DOCUMENT_TEXT, HOOK_DOWNLOAD_INTERCEPT,
-    HOOK_FINGERPRINT_POLICY, HOOK_PAGE_EVENT, HOOK_RESOLVE_PROXY, HOOK_RESPONSE_HEADERS,
-    HOOK_SETTINGS_CHANGED, HOOK_TAB_EVENT, HOOK_TRANSLATE_BLOCKS, HOOK_UI_ACTION, HOOK_UI_RENDER,
-    PLUGIN_API_VERSION,
+    HOOK_AI_LIST_TOOLS, HOOK_AI_MODEL_CATALOG, HOOK_AI_PROMPT, HOOK_AI_RESPONSE,
+    HOOK_AI_ROUTE_SELECT, HOOK_AI_TOOL_CALL, HOOK_AI_TOOL_INTERCEPT, HOOK_AI_TRANSPORT_RESOLVE,
+    HOOK_BEFORE_NAVIGATE, HOOK_BEFORE_REQUEST, HOOK_CLEAN_URL, HOOK_DOCUMENT_TEXT,
+    HOOK_DOWNLOAD_INTERCEPT, HOOK_FINGERPRINT_POLICY, HOOK_PAGE_EVENT, HOOK_RESOLVE_PROXY,
+    HOOK_RESPONSE_HEADERS, HOOK_SETTINGS_CHANGED, HOOK_TAB_EVENT, HOOK_TRANSLATE_BLOCKS,
+    HOOK_UI_ACTION, HOOK_UI_RENDER, PLUGIN_API_VERSION,
 };
 
 /// Unified plugin interface implemented identically by compile-time native Rust plugins
@@ -123,6 +124,46 @@ pub trait MBrowserPlugin: Send + Sync {
             error: Some(format!("Unknown plugin tool: {}", event.tool_name)),
             commands: Vec::new(),
         }
+    }
+
+    fn on_ai_model_catalog(
+        &mut self,
+        _ctx: &PluginContext<'_>,
+        _event: &AiModelCatalogRequest,
+    ) -> AiModelCatalogContribution {
+        AiModelCatalogContribution::default()
+    }
+
+    fn on_ai_route_select(
+        &mut self,
+        _ctx: &PluginContext<'_>,
+        _event: &AiRouteSelectEvent,
+    ) -> AiRouteSelectDecision {
+        AiRouteSelectDecision::default()
+    }
+
+    fn on_ai_list_tools(
+        &mut self,
+        _ctx: &PluginContext<'_>,
+        _event: &AiListToolsEvent,
+    ) -> AiListToolsResult {
+        AiListToolsResult::default()
+    }
+
+    fn on_ai_transport_resolve(
+        &mut self,
+        _ctx: &PluginContext<'_>,
+        _event: &AiTransportEvent,
+    ) -> AiTransportDecision {
+        AiTransportDecision::default()
+    }
+
+    fn on_ai_tool_intercept(
+        &mut self,
+        _ctx: &PluginContext<'_>,
+        _event: &AiToolInterceptEvent,
+    ) -> AiToolInterceptDecision {
+        AiToolInterceptDecision::default()
     }
 
     fn on_translate_blocks(
@@ -280,8 +321,13 @@ mod tests {
             let _ = cap.risk_tier();
         }
         assert_eq!(PluginCapability::DomJs.risk_tier(), CapabilityRisk::High);
+        assert_eq!(PluginCapability::AiTransport.risk_tier(), CapabilityRisk::High);
         assert_eq!(PluginCapability::StorageKv.risk_tier(), CapabilityRisk::Standard);
         assert_eq!(PluginCapability::AiTools.risk_tier(), CapabilityRisk::Elevated);
+        assert_eq!(PluginCapability::AiModels.risk_tier(), CapabilityRisk::Elevated);
+        assert_eq!(PluginCapability::AiRouting.risk_tier(), CapabilityRisk::Elevated);
+        assert!(PluginHookKind::AiToolIntercept.requires_all_capabilities());
+        assert!(!PluginHookKind::BeforeRequest.requires_all_capabilities());
     }
 
     #[test]
@@ -434,6 +480,11 @@ mod tests {
             (PluginHookKind::AiPrompt, serde_json::to_vec(&AiPromptHookEvent::default()).unwrap()),
             (PluginHookKind::AiResponse, serde_json::to_vec(&AiResponseHookEvent::default()).unwrap()),
             (PluginHookKind::AiToolCall, serde_json::to_vec(&AiToolCallEvent { tool_name: "nope".into(), ..Default::default() }).unwrap()),
+            (PluginHookKind::AiModelCatalog, serde_json::to_vec(&AiModelCatalogRequest::default()).unwrap()),
+            (PluginHookKind::AiRouteSelect, serde_json::to_vec(&AiRouteSelectEvent::default()).unwrap()),
+            (PluginHookKind::AiListTools, serde_json::to_vec(&AiListToolsEvent::default()).unwrap()),
+            (PluginHookKind::AiTransportResolve, serde_json::to_vec(&AiTransportEvent::default()).unwrap()),
+            (PluginHookKind::AiToolIntercept, serde_json::to_vec(&AiToolInterceptEvent::default()).unwrap()),
             (PluginHookKind::TranslateBlocks, serde_json::to_vec(&TranslationHookEvent::default()).unwrap()),
             (PluginHookKind::DocumentText, serde_json::to_vec(&DocumentHookEvent::default()).unwrap()),
             (PluginHookKind::UiRender, serde_json::to_vec(&UiRenderRequest::default()).unwrap()),

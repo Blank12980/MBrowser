@@ -36,8 +36,9 @@ fun PluginPermissionSheet(
     pending: PendingPluginInstall,
     previouslyGranted: Set<String> = emptySet(),
     previouslyAllowIncognito: Boolean = false,
+    previouslyAllowApiKeyForwarding: Boolean = false,
     onDismiss: () -> Unit,
-    onConfirm: (grantedCaps: List<String>, allowIncognito: Boolean) -> Unit,
+    onConfirm: (grantedCaps: List<String>, allowIncognito: Boolean, allowApiKeyForwarding: Boolean) -> Unit,
 ) {
     val manifest = pending.inspection.manifest
     if (manifest == null) {
@@ -61,6 +62,9 @@ fun PluginPermissionSheet(
     }
     var allowIncognito by remember(pending.inspection.packageSha256, pending.inspection.isUpdate) {
         mutableStateOf(if (pending.inspection.isUpdate) previouslyAllowIncognito else false)
+    }
+    var allowApiKeyForwarding by remember(pending.inspection.packageSha256, pending.inspection.isUpdate) {
+        mutableStateOf(if (pending.inspection.isUpdate) previouslyAllowApiKeyForwarding else false)
     }
     val hasHighRisk = PluginCommandExecutor.hasHighRiskCap(manifest.capabilities)
 
@@ -86,7 +90,9 @@ fun PluginPermissionSheet(
                     modifier = Modifier.weight(1f),
                     onClick = {
                         val granted = capStates.filterValues { it }.keys.toList()
-                        onConfirm(granted, allowIncognito)
+                        val fwd = allowApiKeyForwarding &&
+                            capStates[PluginCapabilities.AI_TRANSPORT_CAPABILITY] == true
+                        onConfirm(granted, allowIncognito, fwd)
                     },
                 )
             }
@@ -122,6 +128,12 @@ fun PluginPermissionSheet(
                     tone = SemanticTone.WARNING,
                 )
             }
+            PluginPermissionAiWarnings(
+                capabilities = manifest.capabilities,
+                transportChecked = capStates[PluginCapabilities.AI_TRANSPORT_CAPABILITY] == true,
+                allowApiKeyForwarding = allowApiKeyForwarding,
+                onToggleApiKeyForwarding = { allowApiKeyForwarding = it },
+            )
             MBrowserRuleList {
                 manifest.capabilities.forEachIndexed { idx, wireId ->
                     val meta = PluginCapabilities.describe(wireId)

@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 use std::time::Instant;
-use super::{AiModelEntry, AiRequestTelemetry, AiToolCallRecord, AiToolSpec, MAX_ERROR_BODY_BYTES, MAX_JSON_BODY_BYTES, MAX_SMALL_JSON_BYTES, PromptImageRef, StageTiming, api_endpoint, apply_reasoning_effort, compute_cost_usd, effective_provider_label, extract_image_ref_from_chat_json, extract_json_object, extract_reasoning_text, lookup_model_benchmarks, model_http_client, now_id, proxy_label, read_response_json_capped, read_response_text_capped, strip_reasoning_params};
+use super::{AiModelEntry, AiRequestTelemetry, AiToolCallRecord, AiToolSpec, MAX_ERROR_BODY_BYTES, MAX_JSON_BODY_BYTES, MAX_SMALL_JSON_BYTES, PromptImageRef, StageTiming, apply_body_patch, apply_reasoning_effort, apply_transport_to_request, compute_cost_usd, effective_provider_label, extract_image_ref_from_chat_json, extract_json_object, extract_reasoning_text, has_active_transport_plugin, lookup_model_benchmarks, now_id, proxy_label, read_response_json_capped, read_response_text_capped, resolve_ai_transport_for_url, strip_reasoning_params, telemetry_provider_with_gateway};
 
 pub struct DecisionOutcome {
     pub proceed: bool,
@@ -70,7 +70,7 @@ pub(super) async fn run_decision_gate(
             log: None,
         };
     };
-    if dm.base_url.trim().is_empty() || dm.api_key.trim().is_empty() {
+    if dm.base_url.trim().is_empty() || (dm.api_key.trim().is_empty() && !has_active_transport_plugin()) {
         return DecisionOutcome {
             proceed: heuristic_pass,
             reason: heuristic_reason.to_string(),
@@ -82,9 +82,9 @@ pub(super) async fn run_decision_gate(
 
     let started = Instant::now();
     let dm_name = dm.model_name.clone();
-    let dm_proxy = dm.proxy_uri.clone();
+    let mut dm_proxy_label = proxy_label(&dm.proxy_uri);
     let bench = lookup_model_benchmarks(&dm_name, "decision");
-    let provider_label = effective_provider_label(dm, &bench);
+    let mut provider_label = effective_provider_label(dm, &bench);
 
     let mut allow = heuristic_pass;
     let mut reasoning = heuristic_reason.to_string();
@@ -97,10 +97,19 @@ pub(super) async fn run_decision_gate(
     let mut err_msg: Option<String> = None;
     let mut ttft_ms = 0u64;
 
-    match model_http_client(dm, false) {
-        Ok(client) => {
-            let mut native = is_native_decision_model(dm);
-            let mut endpoint = if native { decision_endpoint(&dm.base_url) } else { api_endpoint(&dm.base_url, "chat/completions") };
+    let mut native = is_native_decision_model(dm);
+    let initial_url = native.then(|| decision_endpoint(&dm.base_url));
+    match resolve_ai_transport_for_url(
+        dm,
+        "decision_gate",
+        "chat/completions",
+        initial_url.as_deref(),
+        false,
+    ) {
+        Ok(transport) => {
+            dm_proxy_label = transport.effective_proxy_label.clone();
+            provider_label = telemetry_provider_with_gateway(provider_label, &transport);
+            let mut endpoint = transport.endpoint_url.clone();
             let native_body = || {
                 json!({
                     "model": dm.model_name,
@@ -137,28 +146,29 @@ pub(super) async fn run_decision_gate(
             if applied_reasoning {
                 body["max_tokens"] = json!(512);
             }
+            apply_body_patch(&mut body, &transport);
 
             let mut req_start = Instant::now();
-            let send_res = match client
-                .post(&endpoint)
-                .bearer_auth(&dm.api_key)
-                .header("HTTP-Referer", "https://mbrowser.app")
-                .header("X-Title", "MBrowser")
-                .json(&body)
-                .send()
-                .await
+            let send_res = match apply_transport_to_request(
+                transport.client.post(&endpoint),
+                &transport,
+                true,
+            )
+            .json(&body)
+            .send()
+            .await
             {
                 Ok(resp) if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) => {
                     strip_reasoning_params(&mut body);
                     req_start = Instant::now();
-                    client
-                        .post(&endpoint)
-                        .bearer_auth(&dm.api_key)
-                        .header("HTTP-Referer", "https://mbrowser.app")
-                        .header("X-Title", "MBrowser")
-                        .json(&body)
-                        .send()
-                        .await
+                    apply_transport_to_request(
+                        transport.client.post(&endpoint),
+                        &transport,
+                        true,
+                    )
+                    .json(&body)
+                    .send()
+                    .await
                 }
                 other => other,
             };
@@ -171,17 +181,17 @@ pub(super) async fn run_decision_gate(
                     let txt_lower = txt.to_ascii_lowercase();
                     if !native && code.as_u16() == 400 && (txt_lower.contains("/api/alpha/decisions") || txt_lower.contains("decisions model")) {
                         native = true;
-                        endpoint = decision_endpoint(&dm.base_url);
+                        endpoint = decision_endpoint(&transport.effective_base_url);
                         body = native_body();
                         req_start = Instant::now();
-                        match client
-                            .post(&endpoint)
-                            .bearer_auth(&dm.api_key)
-                            .header("HTTP-Referer", "https://mbrowser.app")
-                            .header("X-Title", "MBrowser")
-                            .json(&body)
-                            .send()
-                            .await
+                        match apply_transport_to_request(
+                            transport.client.post(&endpoint),
+                            &transport,
+                            true,
+                        )
+                        .json(&body)
+                        .send()
+                        .await
                         {
                             Ok(r) => Some(r),
                             Err(e) => {
@@ -294,7 +304,7 @@ pub(super) async fn run_decision_gate(
         model_name: dm_name,
         role: "decision".into(),
         status: status.clone(),
-        proxy_used: proxy_label(&dm_proxy),
+        proxy_used: dm_proxy_label,
         prompt_text_blocks: vec![format!("[{task_name}] {prompt_summary}")],
         prompt_images: Vec::new(),
         provided_tools: vec![AiToolSpec {
@@ -355,12 +365,12 @@ pub(super) async fn call_chat_completion(
     provided_tools: Vec<AiToolSpec>,
 ) -> Result<(String, AiRequestTelemetry), String> {
     let started = Instant::now();
-    if model.base_url.trim().is_empty() || model.api_key.trim().is_empty() {
+    if model.base_url.trim().is_empty() || (model.api_key.trim().is_empty() && !has_active_transport_plugin()) {
         return Err("API key or Base URL not configured for model".into());
     }
 
-    let client = model_http_client(model, false)?;
-    let endpoint = api_endpoint(&model.base_url, "chat/completions");
+    let transport = resolve_ai_transport_for_url(model, feature, "chat/completions", None, false)?;
+    let endpoint = transport.endpoint_url.clone();
 
     let mut body = json!({
         "model": model.model_name,
@@ -382,30 +392,31 @@ pub(super) async fn call_chat_completion(
         });
     }
     let applied_reasoning = apply_reasoning_effort(&mut body, model);
+    apply_body_patch(&mut body, &transport);
 
     let mut req_start = Instant::now();
     let preparation_ms = started.elapsed().as_millis() as u64;
-    let mut resp = client
-        .post(&endpoint)
-        .bearer_auth(&model.api_key)
-        .header("HTTP-Referer", "https://mbrowser.app")
-        .header("X-Title", "MBrowser")
+    let mut resp = apply_transport_to_request(
+        transport.client.post(&endpoint),
+        &transport,
+        true,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| e.without_url().to_string())?;
+    if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) {
+        strip_reasoning_params(&mut body);
+        req_start = Instant::now();
+        resp = apply_transport_to_request(
+            transport.client.post(&endpoint),
+            &transport,
+            true,
+        )
         .json(&body)
         .send()
         .await
         .map_err(|e| e.without_url().to_string())?;
-    if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) {
-        strip_reasoning_params(&mut body);
-        req_start = Instant::now();
-        resp = client
-            .post(&endpoint)
-            .bearer_auth(&model.api_key)
-            .header("HTTP-Referer", "https://mbrowser.app")
-            .header("X-Title", "MBrowser")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| e.without_url().to_string())?;
     }
     let headers_ms = req_start.elapsed().as_millis() as u64;
     let body_started = Instant::now();
@@ -468,7 +479,10 @@ pub(super) async fn call_chat_completion(
     let cost_usd = compute_cost_usd(&bench, input_tokens, cached_tokens, output_tokens);
     let decode_ms = body_started.elapsed().as_millis().max(1) as u64;
     let tokens_per_sec = (output_tokens as f64) / (decode_ms as f64 / 1000.0);
-    let provider_label = effective_provider_label(model, &bench);
+    let provider_label = telemetry_provider_with_gateway(
+        effective_provider_label(model, &bench),
+        &transport,
+    );
 
     let telemetry = AiRequestTelemetry {
         id: now_id("ai"),
@@ -478,7 +492,7 @@ pub(super) async fn call_chat_completion(
         model_name: model.model_name.clone(),
         role: model.role.clone(),
         status: "success".into(),
-        proxy_used: proxy_label(&model.proxy_uri),
+        proxy_used: transport.effective_proxy_label,
         prompt_text_blocks: prompt_text_preview,
         prompt_images,
         provided_tools,

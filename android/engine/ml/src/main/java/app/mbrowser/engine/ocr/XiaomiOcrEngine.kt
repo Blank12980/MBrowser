@@ -41,6 +41,7 @@ class XiaomiOcrEngine {
         val proxy: Proxy = Proxy.NO_PROXY,
         val proxyCredentials: HttpProxyCredentials? = null,
         val hasExplicitProxy: Boolean = false,
+        val extraHeaders: Map<String, String> = emptyMap(),
     )
 
     suspend fun recognize(
@@ -119,6 +120,7 @@ class XiaomiOcrEngine {
         if (endpoint.apiKey.isNotBlank()) {
             headers["Authorization"] = "Bearer ${endpoint.apiKey.trim()}"
         }
+        headers.putAll(endpoint.extraHeaders)
         return ProxyHttpExecutor.postStream(
             url = url,
             headers = headers,

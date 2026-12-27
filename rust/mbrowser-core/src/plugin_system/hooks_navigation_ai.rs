@@ -191,14 +191,22 @@ impl PluginManager {
     }
 
     pub fn dispatch_ai_response(&self, event: &AiResponseHookEvent) -> AiResponseHookDecision {
+        self.dispatch_ai_response_attributed(event).0
+    }
+
+    pub fn dispatch_ai_response_attributed(
+        &self,
+        event: &AiResponseHookEvent,
+    ) -> (AiResponseHookDecision, Vec<(String, mbrowser_plugin_sdk::HostCommand)>) {
         if !self.has_hook(PluginHookKind::AiResponse) {
-            return AiResponseHookDecision::default();
+            return (AiResponseHookDecision::default(), Vec::new());
         }
         let mut current = event.clone();
         let mut css = String::new();
         let mut banner: Option<String> = None;
         let mut dom_ops: Option<String> = None;
         let mut commands = Vec::new();
+        let mut attributed = Vec::new();
         let entries = self.ordered_eligible_entries(PluginHookKind::AiResponse, event.is_incognito);
         for (id, arc) in entries {
             let Ok(payload) = serde_json::to_vec(&current) else {
@@ -242,27 +250,44 @@ impl PluginManager {
                         });
                     }
                 }
-                commands.extend(filter_commands(&granted, dec.commands));
+                let filtered = filter_commands(&granted, dec.commands);
+                for cmd in &filtered {
+                    attributed.push((id.clone(), cmd.clone()));
+                }
+                commands.extend(filtered);
             }
         }
-        AiResponseHookDecision {
-            answer_override: (current.answer_text != event.answer_text)
-                .then_some(current.answer_text),
-            dom_patch_css: (!css.is_empty()).then_some(css),
-            dom_patch_banner: banner,
-            dom_ops_json: dom_ops,
-            commands,
-        }
+        (
+            AiResponseHookDecision {
+                answer_override: (current.answer_text != event.answer_text)
+                    .then_some(current.answer_text),
+                dom_patch_css: (!css.is_empty()).then_some(css),
+                dom_patch_banner: banner,
+                dom_ops_json: dom_ops,
+                commands,
+            },
+            attributed,
+        )
     }
 
     pub fn dispatch_ai_tool_call(&self, event: &AiToolCallEvent) -> AiToolCallResult {
+        self.dispatch_ai_tool_call_attributed(event).0
+    }
+
+    pub fn dispatch_ai_tool_call_attributed(
+        &self,
+        event: &AiToolCallEvent,
+    ) -> (AiToolCallResult, Option<String>) {
         if !self.has_hook(PluginHookKind::AiToolCall) {
-            return AiToolCallResult {
-                ok: false,
-                output: String::new(),
-                error: Some("No active plugins provide AI tools".into()),
-                commands: Vec::new(),
-            };
+            return (
+                AiToolCallResult {
+                    ok: false,
+                    output: String::new(),
+                    error: Some("No active plugins provide AI tools".into()),
+                    commands: Vec::new(),
+                },
+                None,
+            );
         }
         let found = {
             let st = self.state.read().unwrap_or_else(|p| p.into_inner());
@@ -273,42 +298,74 @@ impl PluginManager {
                 .or_else(|| tools.iter().find(|(t, _)| t.tool_name == event.tool_name))
                 .cloned()
         };
-        let Some((desc, entry_arc)) = found else {
-            return AiToolCallResult {
-                ok: false,
-                output: String::new(),
-                error: Some(format!("Plugin AI tool not found: {}", event.tool_name)),
-                commands: Vec::new(),
-            };
+        let dynamic_found = if found.is_none() {
+            event.tool_name.strip_prefix("plugin_").and_then(|rest| {
+                let (safe_pid, raw_name) = rest.split_once("__")?;
+                if raw_name.is_empty() {
+                    return None;
+                }
+                let entries =
+                    self.ordered_eligible_entries(PluginHookKind::AiToolCall, event.is_incognito);
+                entries.into_iter().find_map(|(pid, arc)| {
+                    let ok = sanitize_tool_segment(&pid) == safe_pid
+                        && arc.lock().ok().is_some_and(|e| {
+                            e.granted_set().contains(&PluginCapability::AiTools)
+                        });
+                    ok.then_some((pid, raw_name.to_string(), arc))
+                })
+            })
+        } else {
+            None
+        };
+        let (plugin_id, resolved_tool_name, entry_arc) = match (found, dynamic_found) {
+            (Some((desc, arc)), _) => (desc.plugin_id, desc.tool_name, arc),
+            (None, Some((pid, tname, arc))) => (pid, tname, arc),
+            (None, None) => {
+                return (
+                    AiToolCallResult {
+                        ok: false,
+                        output: String::new(),
+                        error: Some(format!("Plugin AI tool not found: {}", event.tool_name)),
+                        commands: Vec::new(),
+                    },
+                    None,
+                );
+            }
         };
         let call_event = AiToolCallEvent {
-            tool_name: desc.tool_name,
+            tool_name: resolved_tool_name,
             arguments_json: event.arguments_json.clone(),
             page_url: event.page_url.clone(),
             page_title: event.page_title.clone(),
             is_incognito: event.is_incognito,
         };
         let Ok(payload) = serde_json::to_vec(&call_event) else {
-            return AiToolCallResult {
-                ok: false,
-                output: String::new(),
-                error: Some("Failed to serialize AI tool call".into()),
-                commands: Vec::new(),
-            };
+            return (
+                AiToolCallResult {
+                    ok: false,
+                    output: String::new(),
+                    error: Some("Failed to serialize AI tool call".into()),
+                    commands: Vec::new(),
+                },
+                Some(plugin_id),
+            );
         };
         let Some((raw, granted)) = self.invoke_plugin_arc(
-            &desc.plugin_id,
+            &plugin_id,
             &entry_arc,
             PluginHookKind::AiToolCall,
             &payload,
             event.is_incognito,
         ) else {
-            return AiToolCallResult {
-                ok: false,
-                output: String::new(),
-                error: Some("Plugin AI tool execution failed or trapped".into()),
-                commands: Vec::new(),
-            };
+            return (
+                AiToolCallResult {
+                    ok: false,
+                    output: String::new(),
+                    error: Some("Plugin AI tool execution failed or trapped".into()),
+                    commands: Vec::new(),
+                },
+                Some(plugin_id),
+            );
         };
         let mut res: AiToolCallResult =
             serde_json::from_slice(&raw).unwrap_or_else(|e| AiToolCallResult {
@@ -318,7 +375,7 @@ impl PluginManager {
                 commands: Vec::new(),
             });
         res.commands = filter_commands(&granted, res.commands);
-        res
+        (res, Some(plugin_id))
     }
 
     pub fn dispatch_translate_blocks(&self, event: &TranslationHookEvent) -> TranslationHookDecision {

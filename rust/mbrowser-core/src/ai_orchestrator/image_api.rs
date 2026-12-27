@@ -2,7 +2,7 @@ use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use reqwest::{multipart, Client, Proxy};
 use serde_json::{json, Value};
 use std::time::Duration;
-use super::{AiModelEntry, MAX_BASE64_INPUT_BYTES, MAX_ERROR_BODY_BYTES, MAX_JSON_BODY_BYTES, api_endpoint, apply_reasoning_effort, extract_image_ref_from_chat_json, multimodal_content, normalize_validated_proxy_uri, public_ip, read_response_json_capped, read_response_text_capped, strip_reasoning_params, validate_public_https_url};
+use super::{AiModelEntry, MAX_BASE64_INPUT_BYTES, MAX_ERROR_BODY_BYTES, MAX_JSON_BODY_BYTES, apply_body_patch, apply_reasoning_effort, apply_transport_to_request, extract_image_ref_from_chat_json, multimodal_content, normalize_validated_proxy_uri, public_ip, read_response_json_capped, read_response_text_capped, resolve_ai_transport, strip_reasoning_params, validate_public_https_url};
 
 pub(super) fn should_use_chat_image_api(active: &AiModelEntry) -> bool {
     active.base_url.to_ascii_lowercase().contains("generativelanguage.googleapis.com")
@@ -28,15 +28,17 @@ pub(super) async fn request_openrouter_image(
     if let Some(provider) = model.preferred_sub_provider.as_deref().filter(|value| !value.trim().is_empty()) {
         payload["provider"] = json!({ "order": [provider], "allow_fallbacks": true });
     }
-    let response = client
-        .post(api_endpoint(&model.base_url, "images"))
-        .bearer_auth(&model.api_key)
-        .header("HTTP-Referer", "https://mbrowser.app")
-        .header("X-Title", "MBrowser")
-        .json(&payload)
-        .send()
-        .await
-        .map_err(|error| (0, error.without_url().to_string()))?;
+    let transport = resolve_ai_transport(model, "image_generate", "images", false)
+        .map_err(|e| (0, e))?;
+    let response = apply_transport_to_request(
+        transport.client.post(&transport.endpoint_url),
+        &transport,
+        true,
+    )
+    .json(&payload)
+    .send()
+    .await
+    .map_err(|error| (0, error.without_url().to_string()))?;
     let status = response.status();
     let data = read_response_text_capped(response, MAX_JSON_BODY_BYTES)
         .await
@@ -47,7 +49,7 @@ pub(super) async fn request_openrouter_image(
     let value: Value = serde_json::from_str(&data).map_err(|error| (status.as_u16(), error.to_string()))?;
     let reference = extract_image_ref_from_chat_json(&value)
         .ok_or_else(|| (status.as_u16(), crate::i18n::tr("OpenRouter did not return an image", "OpenRouter не вернул изображение").to_string()))?;
-    let bytes = resolve_extracted_image_bytes(client, &reference, model.proxy_uri.as_deref())
+    let bytes = resolve_extracted_image_bytes(client, &reference, transport.effective_proxy_uri.as_deref())
         .await
         .map_err(|error| (status.as_u16(), error))?;
     let input = value["usage"]["input_tokens"]
@@ -143,7 +145,8 @@ pub(super) async fn request_image_via_chat(
     prompt: &str,
     sources: &[&str],
 ) -> Result<(Vec<u8>, u32, u32), (u16, String)> {
-    let endpoint = api_endpoint(&active.base_url, "chat/completions");
+    let transport = resolve_ai_transport(active, "image_generate", "chat/completions", false)
+        .map_err(|e| (0u16, e))?;
     let content = multimodal_content(prompt, sources);
     let mut body = json!({
         "model": active.model_name,
@@ -159,27 +162,28 @@ pub(super) async fn request_image_via_chat(
         body["provider"] = json!({ "order": [sub], "allow_fallbacks": true });
     }
     let applied_reasoning = apply_reasoning_effort(&mut body, active);
+    apply_body_patch(&mut body, &transport);
 
-    let mut resp = client
-        .post(&endpoint)
-        .bearer_auth(&active.api_key)
-        .header("HTTP-Referer", "https://mbrowser.app")
-        .header("X-Title", "MBrowser")
+    let mut resp = apply_transport_to_request(
+        transport.client.post(&transport.endpoint_url),
+        &transport,
+        true,
+    )
+    .json(&body)
+    .send()
+    .await
+    .map_err(|e| (0u16, e.without_url().to_string()))?;
+    if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) {
+        strip_reasoning_params(&mut body);
+        resp = apply_transport_to_request(
+            transport.client.post(&transport.endpoint_url),
+            &transport,
+            true,
+        )
         .json(&body)
         .send()
         .await
         .map_err(|e| (0u16, e.without_url().to_string()))?;
-    if applied_reasoning && matches!(resp.status().as_u16(), 400 | 422) {
-        strip_reasoning_params(&mut body);
-        resp = client
-            .post(&endpoint)
-            .bearer_auth(&active.api_key)
-            .header("HTTP-Referer", "https://mbrowser.app")
-            .header("X-Title", "MBrowser")
-            .json(&body)
-            .send()
-            .await
-            .map_err(|e| (0u16, e.without_url().to_string()))?;
     }
 
     let status_u16 = resp.status().as_u16();
@@ -213,7 +217,7 @@ pub(super) async fn request_image_via_chat(
             ).to_string(),
         )
     })?;
-    let bytes = resolve_extracted_image_bytes(client, &img_ref, active.proxy_uri.as_deref())
+    let bytes = resolve_extracted_image_bytes(client, &img_ref, transport.effective_proxy_uri.as_deref())
         .await
         .map_err(|e| (200u16, e))?;
     Ok((bytes, in_tok, out_tok))
@@ -226,7 +230,8 @@ pub(super) async fn request_image_via_edits(
     pre_comp_bytes: &[u8],
     pre_mime: &str,
 ) -> Result<(Vec<u8>, u32, u32), (u16, String)> {
-    let endpoint = api_endpoint(&active.base_url, "images/edits");
+    let transport = resolve_ai_transport(active, "image_generate", "images/edits", false)
+        .map_err(|e| (0u16, e))?;
     let filename = match pre_mime {
         "image/jpeg" => "input.jpg",
         "image/png" => "input.png",
@@ -242,15 +247,15 @@ pub(super) async fn request_image_via_edits(
         .text("prompt", prompt.to_string())
         .text("response_format", "b64_json")
         .part("image", part);
-    let resp = client
-        .post(&endpoint)
-        .bearer_auth(&active.api_key)
-        .header("HTTP-Referer", "https://mbrowser.app")
-        .header("X-Title", "MBrowser")
-        .multipart(form)
-        .send()
-        .await
-        .map_err(|e| (0u16, e.without_url().to_string()))?;
+    let resp = apply_transport_to_request(
+        transport.client.post(&transport.endpoint_url),
+        &transport,
+        true,
+    )
+    .multipart(form)
+    .send()
+    .await
+    .map_err(|e| (0u16, e.without_url().to_string()))?;
 
     let status_u16 = resp.status().as_u16();
     if !resp.status().is_success() {
@@ -268,7 +273,7 @@ pub(super) async fn request_image_via_edits(
         .map_err(|e| (0u16, e))?;
     let img_ref = extract_image_ref_from_chat_json(&val)
         .ok_or_else(|| (200u16, crate::i18n::tr("API did not return data[0].b64_json or url", "API не вернул data[0].b64_json или url").to_string()))?;
-    let bytes = resolve_extracted_image_bytes(client, &img_ref, active.proxy_uri.as_deref())
+    let bytes = resolve_extracted_image_bytes(client, &img_ref, transport.effective_proxy_uri.as_deref())
         .await
         .map_err(|e| (200u16, e))?;
     Ok((bytes, 0, 0))

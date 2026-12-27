@@ -161,3 +161,21 @@ private fun applySafePluginSetting(
         }
     }
 }
+
+internal fun wirePluginHooksIntoCoordinators(
+    plugins: PluginsCoordinator,
+    tabs: NavigationTabsCoordinator,
+    downloads: ArchiveDownloadsCoordinator,
+    pageTranslation: WebPageTranslationCoordinator,
+) {
+    tabs.pluginHooks = object : PluginNavHooks {
+        override fun interceptNavigation(input: String, tabId: String, incognito: Boolean) =
+            plugins.interceptNavigation(input, tabId, incognito)
+        override fun onTabEvent(kind: String, tabId: String, url: String, title: String, incognito: Boolean) =
+            plugins.onTabEvent(kind, tabId, url, title, incognito)
+        override fun hookDocumentText(kind: String, title: String, urlOrPath: String, text: String, incognito: Boolean) =
+            plugins.hookDocumentText(kind, title, urlOrPath, text, incognito)
+    }
+    downloads.downloadInterceptHook = plugins::interceptDownload
+    pageTranslation.pluginTranslateBlocksHook = plugins::hookTranslateBlocks
+}

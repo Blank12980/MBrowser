@@ -39,6 +39,9 @@ class LocalLlmCoordinator internal constructor(
     private val translationModels: TranslationModelStore,
     private val scope: CoroutineScope,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val pluginAiCatalogProvider: () -> app.mbrowser.rust.PluginAiCatalogDto = {
+        app.mbrowser.rust.PluginAiCatalogDto()
+    },
 ) {
     val store: LocalLlmStore = LocalLlmStore(appContext, translationModels)
     val revision = store.revision
@@ -50,6 +53,9 @@ class LocalLlmCoordinator internal constructor(
     fun installedModels(): List<LocalLlmEntry> = store.listInstalledEntries()
 
     fun catalogPackages(): List<TranslationModelPackage> = translationModels.localLlmPackages()
+
+    fun pluginLocalCatalogItems(): List<app.mbrowser.data.LocalLlmCatalogItem> =
+        PluginAiBridgeHelper.pluginLocalLlmCatalogItems(pluginAiCatalogProvider())
 
     fun resolveModel(modelIdOrRoute: String?): LocalLlmEntry? = store.resolveInstalledEntry(modelIdOrRoute)
 

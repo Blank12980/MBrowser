@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+## [1.6.0] - 2026-12-27
+
+### Добавлено
+
+- **Plugin System v2 (`PLUGIN_API_VERSION = 2`, обратная совместимость с v1 `.mbplugin`):**
+  - В [`rust/mbrowser-plugin-sdk`](rust/mbrowser-plugin-sdk/src/lib.rs) добавлены 3 новых разрешения (`ai.models`, `ai.routing` — `Elevated`, `ai.transport` — `High`) и 5 хуков (`AiModelCatalog`, `AiRouteSelect`, `AiListTools`, `AiTransportResolve`, `AiToolIntercept`; итого 29 прав и 23 хука).
+  - Реализованы кастомные облачные/SaaS провайдеры и виртуальные пресеты моделей ИИ (`plugin:<id>:<slug>`), SHA-256-проверяемые локальные паки GGUF/перевода (кэш по `state_version`), динамическая маршрутизация облако↔офлайн с соблюдением `offlineOnly` и лимитов, динамические инструменты `plugin_*` (в облачном и офлайн ИИ-агенте через валидируемую GBNF-грамматику `^plugin_[a-z0-9_]{1,56}$`), перехват встроенных инструментов (`before`/`after`, `allow`/`block`/`modify_arguments`/`short_circuit`/`modify_output`), а также реальный `host_browser_query` (`browser_snapshot.rs`) с разделением прав и изоляцией инкогнито.
+  - Реализован перехват сетевого транспорта ИИ (`transport_hook.rs` в Rust и `PluginAiTransportJava.kt` в Android): Cloudflare Workers, пользовательские SaaS-шлюзы, прокси (`socks5://`→`socks5h://`), кастомные заголовки/авторизация и ограниченные патчи тела запроса (`messages`/`tools`/`prompt`/`system` защищены от перезаписи).
+  - Добавлен 4-й эталонный WASM-плагин [`rust/plugins/ai-gateway-router`](rust/plugins/ai-gateway-router/src/lib.rs) (`app.mbrowser.plugin.ai-gateway-router`), пересобраны все 4 `.mbplugin` пакета и `catalog.json`.
+  - В `PluginPermissionSheet`, `PluginDetailScreen`, `PluginsScreen`, `ModelsScreen` и `AgentScreen` добавлены предупреждающие плашки (`WARNING`/`ERROR`, паритет EN/RU) и явный opt-in переключатель `allow_api_key_forwarding` (по умолчанию выключен).
+
+### Исправлено
+
+- Закрыты пробелы Plugin System v1: обработка `pluginCommands` из `AiResponse` и `AiToolCallResult.commands` в облачном и офлайн-агенте (с подтверждением пользователя для исходящих команд при taint), реальная реализация `host_browser_query` вместо заглушки `None`, а также добавление `extraHeaders` в `BookTtsMarkupClient`, `TtsRequestSpecBuilder` и `XiaomiOcrEngine`.
+- Безопасность Plugin API v2: WASM-плагин никогда не получает `api_key` или учетные данные прокси; при смене домена (`base_url_override`) `Authorization` удаляется автоматически без явного opt-in `allow_api_key_forwarding` (при отзыве `ai.transport` флаг сбрасывается в `false`); отключены редиректы на перенаправленном транспорте (`Policy::none()` / `instanceFollowRedirects = false`); сохранена абсолютная блокировка Kill Switch и запрет обхода `offlineOnly` / `modify_code`.
+
 ## [1.5.0] - 2026-12-27
 
 ### Добавлено

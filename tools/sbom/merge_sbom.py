@@ -13,7 +13,7 @@ import uuid
 from typing import Any
 
 SPEC_VERSION = "1.5"
-DEFAULT_APP_VERSION = "1.5.0"
+DEFAULT_APP_VERSION = "1.6.0"
 REQ_LINE_RE = re.compile(
     r"^\s*([A-Za-z0-9][A-Za-z0-9_.-]*)(?:\[[^\]]+\])?"
     r"(?:\s*([!<>=~]+\s*[^\s,;]+(?:\s*,\s*[!<>=~]+\s*[^\s,;]+)*))?\s*$"

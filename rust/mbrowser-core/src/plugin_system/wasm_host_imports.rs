@@ -249,25 +249,40 @@ pub(super) fn register_host_imports(linker: &mut Linker<WasmHostState>) -> Resul
             |mut caller: Caller<'_, WasmHostState>,
              q_ptr: i32,
              q_len: i32,
-             _arg_ptr: i32,
-             _arg_len: i32|
+             arg_ptr: i32,
+             arg_len: i32|
              -> Result<u64, WasmiError> {
                 guard_no_reentrancy(&caller)?;
                 let Ok(query) = read_guest_utf8(&caller, q_ptr, q_len) else {
                     return Ok(0);
                 };
-                let result = match query.as_str() {
-                    "active_tab" if caller.data().has_cap(PluginCapability::TabsRead) => {
-                        caller.data().browser_snapshot.clone()
+                let arg_json = read_guest_utf8(&caller, arg_ptr, arg_len).unwrap_or_default();
+                let result = if let Some(ref store_arc) = caller.data().snapshot_store {
+                    store_arc.read().ok().and_then(|snap| {
+                        super::browser_snapshot::query_browser_snapshot(
+                            &snap,
+                            &caller.data().plugin_id,
+                            &caller.data().granted_capabilities,
+                            caller.data().is_incognito,
+                            &query,
+                            &arg_json,
+                        )
+                    })
+                } else {
+                    match query.as_str() {
+                        "active_tab" if caller.data().has_cap(PluginCapability::TabsRead) => {
+                            caller.data().browser_snapshot.clone()
+                        }
+                        "settings" if caller.data().has_cap(PluginCapability::SettingsRead) => {
+                            caller.data().browser_snapshot.clone()
+                        }
+                        "plugin_info" => Some(serde_json::json!({
+                            "id": caller.data().plugin_id,
+                            "pluginId": caller.data().plugin_id,
+                            "isIncognito": caller.data().is_incognito,
+                        })),
+                        _ => None,
                     }
-                    "settings" if caller.data().has_cap(PluginCapability::SettingsRead) => {
-                        caller.data().browser_snapshot.clone()
-                    }
-                    "plugin_info" => Some(serde_json::json!({
-                        "id": caller.data().plugin_id,
-                        "isIncognito": caller.data().is_incognito,
-                    })),
-                    _ => None,
                 };
                 Ok(match result.and_then(|v| serde_json::to_vec(&v).ok()) {
                     Some(bytes) => write_guest_bytes(&mut caller, &bytes),

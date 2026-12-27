@@ -120,6 +120,7 @@ fun AgentScreen(
     )
 
     val offlineAgentSelected = LocalLlmEntry.isLocalRoutingId(state.agentSelectedModelId)
+    val pluginsUi by viewModel.plugins.pluginsState.collectAsStateWithLifecycle()
     val catalogRev by viewModel.translation.modelCatalogRevision.collectAsStateWithLifecycle()
     val localRev by viewModel.translation.localLlms.revision.collectAsStateWithLifecycle()
     val localLlms = remember(catalogRev, localRev) {
@@ -131,8 +132,9 @@ fun AgentScreen(
             .getOrDefault("")
             .ifBlank { state.activeTab.title }
     }
-    val llmModels = remember(state.aiModels) {
-        state.aiModels
+    val llmModels = remember(state.aiModels, pluginsUi.aiCatalog) {
+        val virtual = app.mbrowser.viewmodel.PluginAiBridgeHelper.virtualModelConfigs(pluginsUi.aiCatalog)
+        (state.aiModels + virtual)
             .filter { isModelSelectableForFeature(AiRoutingFeature.AGENT, it) }
             .sortedBy { it.priority }
     }
@@ -158,7 +160,13 @@ fun AgentScreen(
             title = stringResource(if (state.showAgentHistory) R.string.ag_history_title else R.string.ag_role_assistant),
             onClose = onClose,
             extraActions = {
-                if (state.showAgentHistory) {
+                ActiveAiPluginsBanner(
+            installedPlugins = pluginsUi.installed,
+            isIncognito = state.activeTab.incognito,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
+        )
+
+        if (state.showAgentHistory) {
                     MBrowserIconButton(
                         icon = MBrowserIcons.Back,
                         contentDescription = stringResource(R.string.ag_back_to_chat),
@@ -180,6 +188,12 @@ fun AgentScreen(
                     )
                 }
             },
+        )
+
+        ActiveAiPluginsBanner(
+            installedPlugins = pluginsUi.installed,
+            isIncognito = state.activeTab.incognito,
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp),
         )
 
         if (state.showAgentHistory) {

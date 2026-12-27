@@ -3,6 +3,14 @@
 version = 4
 
 [[package]]
+name = "ai-gateway-router"
+version = "1.0.0"
+dependencies = [
+ "mbrowser-plugin-sdk",
+ "serde_json",
+]
+
+[[package]]
 name = "ai-reader-copilot"
 version = "1.0.0"
 dependencies = [
