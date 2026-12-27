@@ -26,7 +26,7 @@ sha2 = "0.10"
 sentencepiece-rs = "0.2.2"
 rar-reader = "0.1.0"
 once_cell = "1.20"
-mbrowser-plugin-sdk = { path = "../mbrowser-plugin-sdk" }
+mbrowser-plugin-sdk = { version = "1.0.0", path = "../mbrowser-plugin-sdk" }
 wasmi = { version = "2.0.6", default-features = false, features = ["stable", "std", "validate", "auto-dispatch"] }
 
 [profile.release]
