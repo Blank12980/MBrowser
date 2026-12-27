@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.net.InetAddress
 import java.net.ServerSocket
+import java.util.Locale
 import kotlin.concurrent.thread
 
 class AmoCatalogAndTorHelperTest {
@@ -31,13 +32,26 @@ class AmoCatalogAndTorHelperTest {
             }
         """.trimIndent()
 
-        val entry = AmoCatalogClient.parseAddonDetailJson(detailJson)
-        assertNotNull(entry)
-        assertEquals("uBlock Origin RU", entry?.name)
-        assertEquals("Efficient blocker", entry?.summary)
-        assertEquals("1.61.2", entry?.version)
-        assertTrue(entry?.isCurated == true)
-        assertTrue(AmoCatalogClient.isTrustedAmoXpiUrl(entry!!.downloadUrl))
+        val previousLocale = Locale.getDefault()
+        AppLocaleManager.resetForTests()
+        try {
+            Locale.setDefault(Locale.forLanguageTag("ru"))
+            val entry = AmoCatalogClient.parseAddonDetailJson(detailJson)
+            assertNotNull(entry)
+            assertEquals("uBlock Origin RU", entry?.name)
+            assertEquals("Efficient blocker", entry?.summary)
+            assertEquals("1.61.2", entry?.version)
+            assertTrue(entry?.isCurated == true)
+            assertTrue(AmoCatalogClient.isTrustedAmoXpiUrl(entry!!.downloadUrl))
+
+            Locale.setDefault(Locale.US)
+            val enEntry = AmoCatalogClient.parseAddonDetailJson(detailJson)
+            assertEquals("uBlock Origin", enEntry?.name)
+            assertEquals("Efficient blocker", enEntry?.summary)
+        } finally {
+            Locale.setDefault(previousLocale)
+            AppLocaleManager.resetForTests()
+        }
 
         val searchJson = """{"results": [$detailJson]}"""
         assertEquals(1, AmoCatalogClient.parseSearchResultsJson(searchJson).size)
