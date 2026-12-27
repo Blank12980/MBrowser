@@ -25,7 +25,7 @@ tesseract4android = "4.9.0"
 onnxruntime = "1.21.1"
 mlkitTranslate = "17.0.3"
 mlkitLanguageId = "17.0.6"
-litert = "2.4.0"
+litert = "2.4.2"
 mlkitTextRecognition = "16.0.1"
 
 junit = "4.13.2"
