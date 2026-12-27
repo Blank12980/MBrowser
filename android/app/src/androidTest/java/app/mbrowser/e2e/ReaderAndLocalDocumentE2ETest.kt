@@ -14,6 +14,7 @@ import app.mbrowser.MainActivity
 import app.mbrowser.R
 import app.mbrowser.ui.theme.MBrowserTestTags
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Rule
 import org.junit.Test
@@ -64,6 +65,8 @@ class ReaderAndLocalDocumentE2ETest {
         sampleFile.writeText(
             "MBrowser E2E Local Document\nParagraph one verifying offline FileProvider viewer pipeline.",
         )
+        val activity = composeRule.activity
+        val originalIntent = activity.intent
         try {
             val contentUri = FileProvider.getUriForFile(
                 context,
@@ -74,12 +77,18 @@ class ReaderAndLocalDocumentE2ETest {
                 .setClass(context, MainActivity::class.java)
                 .setDataAndType(contentUri, "text/plain")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            composeRule.activity.runOnUiThread {
-                composeRule.activity.startActivity(viewIntent)
+            activity.runOnUiThread {
+                activity.startActivity(viewIntent)
             }
             composeRule.waitForTag(MBrowserTestTags.LOCAL_DOCUMENT_SCREEN, timeoutMillis = 15_000L)
             composeRule.waitForText("MBrowser E2E Local Document", substring = true, timeoutMillis = 15_000L)
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                assertEquals(Intent.ACTION_VIEW, activity.intent?.action)
+            }
         } finally {
+            InstrumentationRegistry.getInstrumentation().runOnMainSync {
+                activity.intent = originalIntent
+            }
             sampleFile.delete()
         }
     }
