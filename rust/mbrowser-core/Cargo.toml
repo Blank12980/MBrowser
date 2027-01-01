@@ -11,7 +11,7 @@ name = "mbrowser_core"
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-jni = "0.21"
+jni = "0.22"
 tokio = { version = "1.42", features = ["rt-multi-thread", "net", "sync", "time", "macros"] }
 reqwest = { version = "0.12", default-features = false, features = ["http2", "json", "socks", "rustls-tls", "gzip", "stream", "multipart"] }
 adblock = { version = "0.13", default-features = false, features = ["full-regex-handling", "embedded-domain-resolver"] }
